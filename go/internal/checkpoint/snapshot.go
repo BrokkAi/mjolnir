@@ -5817,9 +5817,23 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 // had such a ref beside its own. A ref the snapshot also has is written again
 // by the caller; every other ref of the seed stays.
 func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadata WorkspaceSnapshotMetadata) error {
+	configured, err := runGit(runner, destination, []string{"config", "--type=bool", "--get", "core.ignorecase"}, nil)
+	if err != nil {
+		return err
+	}
+	// Exit 1: the setting is missing, which means false.
+	if configured.Status > 1 {
+		return gitFailure("read core.ignorecase", &configured)
+	}
+	// Refs are files, so names that differ only in case are one ref on a disk
+	// that ignores case. Git finds that out when it makes the clone.
+	place := func(name string) string { return name }
+	if strings.TrimSpace(checkpointLossy(configured.Stdout)) == "true" {
+		place = strings.ToLower
+	}
 	saved := map[string]bool{}
 	for name := range metadata.Refs {
-		saved[name] = true
+		saved[place(name)] = true
 	}
 	heads := []SnapshotHead{metadata.Head}
 	for _, tree := range metadata.Worktrees {
@@ -5827,7 +5841,7 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 	}
 	for _, head := range heads {
 		if head.Kind == core.SnapshotHeadBranch && head.Commit == "" {
-			saved[head.Name] = true
+			saved[place(head.Name)] = true
 		}
 	}
 	// Every directory of a saved name is a name no ref can have.
@@ -5844,8 +5858,9 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 	var remove []byte
 	for line := range bytes.Lines(listed) {
 		name := string(bytes.TrimSuffix(line, []byte("\n")))
-		inTheWay := saved[name] || directories[name]
-		for directory := range refDirectories(name) {
+		wanted := place(name)
+		inTheWay := saved[wanted] || directories[wanted]
+		for directory := range refDirectories(wanted) {
 			inTheWay = inTheWay || saved[directory]
 		}
 		if inTheWay {

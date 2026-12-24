@@ -189,3 +189,41 @@ func TestRestoreMakesRoomForSavedRefs(t *testing.T) {
 		})
 	}
 }
+
+// On a disk that ignores case, the clone's main and a saved Main are the same
+// file. Git records such a disk in core.ignorecase.
+func TestRestoreMakesRoomForSavedRefsThatDifferInCase(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		prepare func(r *snapRepo)
+		refs    string
+	}{
+		"branch with no commit": {prepare: func(*snapRepo) {}},
+		"branch below the name": {refs: "refs/heads/Main/topic", prepare: func(r *snapRepo) {
+			snapGit(r.checkout, "branch", "Main/topic", "origin/main")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
+			snapGit(r.checkout, "symbolic-ref", "HEAD", "refs/heads/Main")
+			test.prepare(r)
+			restored, err := captureAndRestore(r, false, func(checkout string) {
+				snapGit(checkout, "config", "core.ignorecase", "true")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapGit(restored, "for-each-ref", "--format=%(refname)", "refs/heads"); got != test.refs {
+				t.Fatalf("restored branches %q, want %q", got, test.refs)
+			}
+			if got := snapGit(restored, "symbolic-ref", "HEAD"); got != "refs/heads/Main" {
+				t.Fatalf("restored HEAD names %s", got)
+			}
+			if head := snapMust(headOID(fileGit{}, restored)); head != "" {
+				t.Fatalf("restored HEAD has commit %s", head)
+			}
+		})
+	}
+}
