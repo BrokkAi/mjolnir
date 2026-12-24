@@ -24,8 +24,9 @@ import (
 )
 
 // Hard-won: #1991: uploading a parked worker held foreground admission.
+// Hard-won: #2340: Restart of a parked session waited for a worker it does not have.
 func TestParkedWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"wake", "preempt", "drain"})
+	checkWorkerUploads(t, []string{"wake", "preempt", "drain", "restart", "restart-drain"})
 }
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
@@ -202,6 +203,12 @@ fi
 		defer result.Close()
 		defer acceptance.Close()
 		go func() { _, err := waitStartedLifecycle(t.Context(), started); done <- err }()
+	} else if strings.HasPrefix(mode, "restart") {
+		started, err := state.startRestartSession(t.Context(), id, false, nil)
+		fencedMustNoError(t, "start restart", err)
+		acceptance = started.acceptance.Clone()
+		defer acceptance.Close()
+		go func() { _, err := started.accepted(t.Context()); done <- err }()
 	} else {
 		go func() { done <- state.UnparkSession(t.Context(), id) }()
 	}
@@ -213,7 +220,7 @@ fi
 		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
 			return withOwner(state, func(owner *runtimeStateOwner) bool {
 				active, ok := owner.lifecycle[id]
-				return !ok || ((resume || move) && !active.isVisible())
+				return !ok || !active.isVisible()
 			})
 		})
 	}()
@@ -297,9 +304,12 @@ fi
 		fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
 		next.Release()
 	}
-	if mode == "drain" {
+	if mode == "drain" || mode == "restart-drain" {
 		// A handoff stops the upload, and the wake says that is why it ended.
 		wait("upload")
+		if acceptance != nil && acceptance.Borrow() != nil {
+			t.Fatal("a restart was accepted before its start was durable")
+		}
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
 		select {

@@ -388,6 +388,13 @@ func (s SettingsText) StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]s
 	if err == nil {
 		err = config.Validate()
 	}
+	if err == nil {
+		// A draft that is not a configuration yet has nothing to compare
+		// with; the save compares with the file.
+		if previous, previousErr := ConfigFromDraft(settingsClone(*draft)); previousErr == nil {
+			err = config.ValidateEditFrom(previous)
+		}
+	}
 	if err != nil {
 		return nil, settingsError(s.loc.F("these settings would not save: %v", s.loc.Reason(err)))
 	}

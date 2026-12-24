@@ -23140,6 +23140,16 @@
         "internal/core/config_machines.go"
       ]
     },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\\workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
