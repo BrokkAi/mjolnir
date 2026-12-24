@@ -783,15 +783,8 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 }
 
 // Hard-won: #1709: Cancelled unfenced in-place Move stayed unresolved forever and blocked sub-agent close and parent handback
-//
-// Rust marks this test `#[ignore = "requires a matching built mj-worker via
-// MJ_WORKER_BINARY"]`; the Go test skips the same way.
 func TestStuckCancelledInPlaceMove(t *testing.T) {
-	workerBinary := os.Getenv("MJ_WORKER_BINARY")
-	if workerBinary == "" {
-		t.Skip("requires a matching built mj-worker via MJ_WORKER_BINARY")
-	}
-	movesMust(t, core.VerifyWorkerBuild(workerBinary))
+	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_STUCK_CANCELLED_IN_PLACE_MOVE"
 	scenario, isChild := os.LookupEnv(child)
 	if !isChild {

@@ -653,6 +653,9 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 	if emptyWarning == nil {
 		t.Fatal("an unanswered turn must warn")
 	}
+	if completed.DiagnosticWords == nil || completed.DiagnosticWords.English() != completed.Diagnostic.Message {
+		t.Fatalf("the diagnostic %#v has the words %v", completed.Diagnostic, completed.DiagnosticWords)
+	}
 	if !strings.Contains(*emptyWarning, core.PromptEmptyResponseMarker) || !strings.Contains(*emptyWarning, "may never have been acted on") {
 		t.Fatal(*emptyWarning)
 	}
