@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -359,5 +360,126 @@ func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
 			}
 		}
 		expectRefusal("concurrent", "terminated or replaced")
+	}
+}
+
+func TestEc2RecordedAdmissionForBorrowedRegistration(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	operation := strings.Repeat("a", 32)
+	identity := filepath.Join(root, operation, "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(identity), 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	parent.TargetTemplateID = "spot"
+	parent.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: "owner", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(parent.Target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+	parent.TargetRuntime = &runtime
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	guard := func() (func(), error) { return r.acquireRecordedEc2AdmissionGuard(identity, parent.TargetTemplateID) }
+	var refusal *ec2AdmissionError
+	r.markEc2OperationUnreadable(identity, "spot", operation, "missing")
+	if _, err := guard(); !errors.As(err, &refusal) {
+		t.Fatalf("missing: %v", err)
+	}
+	instance := "i-1"
+	record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", InstanceID: &instance, State: controller.Ec2RecordStateActive}
+	if err := record.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	release, err := guard()
+	if err != nil || !r.hasPreSwapAdmissionsForEc2Identity(identity) {
+		t.Fatalf("healthy repair: %v", err)
+	}
+	r.markEc2OperationDead(identity, "spot", operation, "confirmed")
+	if _, err := guard(); !errors.As(err, &refusal) {
+		t.Fatalf("marked dead: %v", err)
+	}
+	release()
+	release()
+	if r.hasPreSwapAdmissionsForEc2Identity(identity) {
+		t.Fatal("admission not released")
+	}
+	record.InstanceTerminated = true
+	if err := record.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	r.clearEc2OperationDeadAfterReload(identity)
+	if _, err := guard(); !errors.As(err, &refusal) {
+		t.Fatalf("after reload: %v", err)
+	}
+	request := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "start", TaskName: "task", ProfileID: "codex", InitialPrompt: "work"}
+	if _, err := r.StartSubagentSession(t.Context(), request); !errors.As(err, &refusal) || refusal.target != "spot" {
+		t.Fatalf("registration: %v", err)
+	}
+	if ids, err := store.ListSubagentIDs(parent.ID); err != nil || len(ids) != 0 {
+		t.Fatalf("registered children %v: %v", ids, err)
+	}
+}
+
+func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	saveHost := func(operation, instance string, terminated bool) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, operation), 0700); err != nil {
+			t.Fatal(err)
+		}
+		record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", InstanceID: &instance, State: controller.Ec2RecordStateActive, InstanceTerminated: terminated}
+		if err := record.Save(root); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(root, operation, "id_ed25519")
+	}
+	old := saveHost(strings.Repeat("a", 32), "i-old", true)
+	next := saveHost(strings.Repeat("b", 32), "i-new", false)
+	owner := ec2PodmanTestSession(old, "owner", "group", core.SessionStateRunning, nil)
+	child := ec2PodmanTestSession(old, "borrower", "group", core.SessionStateProvisioning, &owner.ID)
+	owner.TargetTemplateID, child.TargetTemplateID = "spot", "spot"
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	relation := runtimeTestSubagent(child.ID, owner.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	loaded := withOwner(state, func(o *runtimeStateOwner) controller.Controller {
+		o.controllerField.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{IdentityFile: &next}}
+		return o.controllerField
+	})
+	var refusal *ec2AdmissionError
+	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
+		t.Fatalf("borrower create: %v", err)
+	}
+	release, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.hasPreSwapAdmissionsForEc2Identity(next) || state.hasPreSwapAdmissionsForEc2Identity(old) {
+		t.Fatal("owner did not use the replacement identity")
+	}
+	release()
+	// Legacy borrowers may only have an identity on their environment owner.
+	loaded.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
+		t.Fatalf("borrower without runtime: %v", err)
+	}
+	loaded.State.Sessions.IndexMut(owner.ID).TargetRuntime = nil
+	state.markEc2OperationDead(next, "spot", strings.Repeat("b", 32), "confirmed")
+	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
+		t.Fatalf("borrower without recorded identities: %v", err)
 	}
 }

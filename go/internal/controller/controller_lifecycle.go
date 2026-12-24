@@ -2465,12 +2465,9 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	}
 	cleanup := core.NewShutdownOnly(executor)
 	if attempt.alreadyQuiescent() {
-		// Bounded like the failed-launch cleanup it replaces, and ending
-		// for daemon shutdown.
-		parkedCleanup := core.NewCleanupTimeout(cleanup, FailedStartupCleanupTimeout)
-		parked := c.parkQuiescentSession(ctx, sessionID, executor, parkedCleanup, errorArg)
+		parked := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errorArg)
 		if parked == nil {
-			parked = controllerClearSuspendRecords(attempt, executor, parkedCleanup)
+			parked = controllerClearSuspendRecords(attempt, executor, cleanup)
 		}
 		switch {
 		case parked == nil, executor.ShutdownInterrupted():
@@ -2607,7 +2604,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		// checkpoint-only worker the capture launched before publishing.
 		// Like the restart below, it changes only the lifecycle state of
 		// the current record, whose placement the rollback already restored.
-		cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), FailedStartupCleanupTimeout)
+		cleanup := core.NewShutdownOnly(executor)
 		if err := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errors.New("Move failed; source returned to Parked")); err != nil {
 			return false, err
 		}
@@ -3179,11 +3176,11 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // failed: a lifecycle operation that started after the observation owns
 // the session, and its own outcome must not be overwritten by this one.
 // Returns whether anything changed.
-func (c *Controller) FailUnreadySession(sessionID string, cause string, observedUpdatedAt string) (bool, error) {
+func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
 		cause = launchFailureText(&c.Config, record.LastProfile, cause, "use Restart agent in the existing session")
 	}
-	record, err := store.FailUnreadySession(sessionID, cause, core.SessionStateRunning, observedUpdatedAt)
+	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {
 		return false, fmt.Errorf("persist a session whose harness never became usable: %w", err)
 	}
@@ -3192,18 +3189,6 @@ func (c *Controller) FailUnreadySession(sessionID string, cause string, observed
 	}
 	c.State.Sessions.Insert(sessionID, *record)
 	return true, nil
-}
-
-// Persist a worker-reported harness failure from an async lifecycle
-// method that only has a shared controller reference. The revision check
-// still belongs to the controller loaded from the current store.
-func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessionID string, cause string, observedUpdatedAt string) error {
-	loaded, err := ControllerLoad()
-	if err != nil {
-		return err
-	}
-	_, err = loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
-	return err
 }
 
 // Publish a safe lifecycle failure even if a previous internal error exists.

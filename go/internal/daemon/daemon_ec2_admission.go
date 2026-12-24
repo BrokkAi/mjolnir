@@ -98,9 +98,26 @@ func (r *RuntimeState) hasPreSwapAdmissionsForEc2Identity(identityPath string) b
 	return withOwner(r, func(o *runtimeStateOwner) bool { return o.preSwapAdmissions[canonicalEc2Identity(identityPath)] > 0 })
 }
 func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID string) (func(), error) {
-	selected := r.ec2IdentityForTargetInConfig(cfg, targetID)
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false)
+}
+
+func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID string) (func(), error) {
+	selected := canonicalEc2Identity(identityPath)
+	if selected == "" {
+		return func() {}, nil
+	}
+	return r.acquireEc2IdentityGuard(selected, targetID, true)
+}
+
+func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded bool) (func(), error) {
+	currentIdentity := func(o *runtimeStateOwner) string {
+		if recorded {
+			return selected
+		}
+		return r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
+	}
 	admitLocked := func(o *runtimeStateOwner) bool {
-		current := r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
+		current := currentIdentity(o)
 		dead := make(map[string]struct{}, len(o.deadConfiguredEc2Operations))
 		for k := range o.deadConfiguredEc2Operations {
 			dead[k] = struct{}{}
@@ -121,7 +138,7 @@ func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID strin
 		recheck *deadEc2OperationInfo
 	}
 	result := withOwner(r, func(o *runtimeStateOwner) decision {
-		current := r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
+		current := currentIdentity(o)
 		if selected != current {
 			return decision{}
 		}
@@ -129,6 +146,10 @@ func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID strin
 			if info, blocked := o.deadConfiguredEc2Operations[selected]; blocked && info.Unreadable {
 				return decision{recheck: &info}
 			}
+		}
+		if recorded {
+			_, blocked := o.deadConfiguredEc2Operations[selected]
+			return decision{allowed: !blocked}
 		}
 		return decision{allowed: admitLocked(o)}
 	})
@@ -151,8 +172,17 @@ func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID strin
 			}
 			return nil, &ec2AdmissionError{target: targetID}
 		}
+	}
+	if recorded {
+		// The configured target may already point at a replacement, with
+		// the dead operation cleared from the owner's admission map.
+		if ref, found := core.LookupEc2HostForIdentity(selected, core.Ec2RecordsDir()); found && ref.ConfirmedTerminated {
+			return nil, &ec2AdmissionError{target: targetID}
+		}
+	}
+	if recorded || result.recheck != nil {
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
-			if current, ok := o.deadConfiguredEc2Operations[selected]; ok && current.Unreadable {
+			if current, ok := o.deadConfiguredEc2Operations[selected]; result.recheck != nil && ok && current.Unreadable {
 				delete(o.deadConfiguredEc2Operations, selected)
 			}
 			return admitLocked(o)

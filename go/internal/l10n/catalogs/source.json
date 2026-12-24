@@ -10914,6 +10914,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir is still waiting for `%s`.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": {
       "in": [
         "internal/daemon/daemon_internal_inference.go"
@@ -18275,6 +18280,13 @@
     },
     "The turn changed before it could be stopped. To stop the current turn, try again.": {
       "in": [
+        "internal/core/relay.go",
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again.": {
+      "in": [
+        "internal/core/relay.go",
         "internal/transcript/projection_observation.go"
       ]
     },

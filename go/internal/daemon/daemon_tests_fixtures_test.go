@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -79,7 +80,11 @@ func startTestHTTPAPI(t *testing.T, state *RuntimeState) testHTTPAPI {
 	updates, delegationUpdates := sessionruntime.DelegationChannel()
 	shutdown, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	services, delegation := delegationSpawn(state, remote.Control, *delegationUpdates, shutdown)
+	// Hard-won: #2258: a quota check of a test profile ran a real `npm install`
+	// or the host's Codex, and the wait for it below outlasted Stop's. No test
+	// of this fixture reads quota, so the refresher gets no profile to check.
+	services, delegation := spawnWithQuotaSourceReader(state, remote.Control, *delegationUpdates, shutdown,
+		func(controller.Controller) []accounts.QuotaRefreshRequest { return nil })
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -105,9 +110,8 @@ func startTestHTTPAPI(t *testing.T, state *RuntimeState) testHTTPAPI {
 			if err == nil {
 				err = delegationResult.Err
 			}
-			// The delegation coordinator ended its quota refresher, which
-			// runs real harness programs against the test's profile homes;
-			// the test must not remove them under it.
+			// The delegation coordinator ended its quota refresher; a test
+			// must not remove a profile home under a check still running.
 			<-services.quotaRefresherStopped
 		}
 		stopped <- err
