@@ -1679,10 +1679,10 @@ const daemonRunningAgainDisplay = 8 * time.Second
 
 // expireDaemonRunningAgain takes the reconnect notice down once it has been
 // readable for daemonRunningAgainDisplay. Only that notice expires here: if
-// something else has taken the bar since, it is left alone. Answers whether
-// the bar changed, so the caller can draw the frame that shows the key
-// hints.
-func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.Time) bool {
+// something else has taken the bar since, it is left alone. since is a reading
+// of the bar's own clock. Answers whether the bar changed, so the caller can
+// draw the frame that shows the key hints.
+func expireDaemonRunningAgain(notices chat.Notices, since **time.Time) bool {
 	shownAt := *since
 	if shownAt == nil {
 		return false
@@ -1691,11 +1691,11 @@ func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.
 		*since = nil
 		return false
 	}
-	if now.Sub(*shownAt) < daemonRunningAgainDisplay {
+	if notices.Now().Sub(*shownAt) < daemonRunningAgainDisplay {
 		return false
 	}
 	*since = nil
-	return notices.Dismiss(now)
+	return notices.Dismiss()
 }
 
 func resumeProgressNotice(sessionName, profileID, targetID string) string {

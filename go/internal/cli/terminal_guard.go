@@ -512,8 +512,15 @@ func (g *terminalGuard) restoreLocked() {
 // about to end. A terminal that is still open, because the hangup was sent by
 // hand, gets its own modes back; one that is gone refuses. Nothing is written
 // to either.
+//
+// It keeps rawMu, as closeForExit keeps mu, so the hangup alone decides the
+// exit status. Every step of the entry, every write and every restore takes
+// rawMu, so the loop stops at its next one. It can neither take a terminal
+// that the hangup gave back for an interrupted start, which exits with status
+// 0, nor report an exit of its own (#2534).
 func (g *terminalGuard) leaveRawModeForHangup() {
-	if err := g.leaveRawMode(); err != nil {
+	g.rawMu.Lock()
+	if err := g.leaveRawModeLocked(); err != nil {
 		slog.Debug("the terminal is gone, so its raw mode was not turned off", "error", err)
 	}
 }
@@ -536,6 +543,11 @@ func (g *terminalGuard) enterRawMode() error {
 func (g *terminalGuard) leaveRawMode() error {
 	g.rawMu.Lock()
 	defer g.rawMu.Unlock()
+	return g.leaveRawModeLocked()
+}
+
+// leaveRawModeLocked is leaveRawMode for a caller that holds rawMu.
+func (g *terminalGuard) leaveRawModeLocked() error {
 	if g.rawModeLeft {
 		return nil
 	}

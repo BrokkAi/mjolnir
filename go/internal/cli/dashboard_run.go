@@ -254,6 +254,8 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 	// Startup awaited the daemon and restored state before this point; the
 	// first pass starts here, so only the first frame's own work is counted.
 	c.loopStalls.forgetPass()
+	// inputEnded is whether the loop ended because the terminal's input did.
+	inputEnded := false
 loop:
 	for {
 		c.loopStalls.phase(loopStallsPhaseHousekeeping)
@@ -553,6 +555,7 @@ loop:
 				if err := settleArms(); err != nil {
 					return nil, err
 				}
+				inputEnded = true
 				break loop
 			}
 			if event.err != nil {
@@ -620,8 +623,8 @@ loop:
 			c.loopStalls.woke("clock")
 			redraw := c.clockTickRedraws()
 			presence := c.daemonPresence.Borrow()
-			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, time.Now()) || redraw
-			redraw = expireDaemonRunningAgain(c.notices, &c.daemonRunningAgainSince, time.Now()) || redraw
+			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, c.notices.Now()) || redraw
+			redraw = expireDaemonRunningAgain(c.notices, &c.daemonRunningAgainSince) || redraw
 			// The startup pick fires at most once, and opening the
 			// conversation it chooses has to reach the screen.
 			redraw = c.maybeOpenStartupSession() || redraw
@@ -667,7 +670,7 @@ loop:
 				showDaemonReattached(c.dashboard)
 				c.daemonRunningAgainSince = nil
 				if notice, ok := c.dashboard.Notice(); ok && readsAs(notice, daemonRunningAgainNotice) {
-					since := time.Now()
+					since := c.notices.Now()
 					c.daemonRunningAgainSince = &since
 				}
 			case DaemonPresenceMissing:
@@ -744,7 +747,16 @@ loop:
 			break
 		}
 	}
-	return c.finishDashboard(restartExecutable, closeTerminal)
+	exit, err = c.finishDashboard(restartExecutable, closeTerminal)
+	if err == nil && inputEnded && restartExecutable == nil {
+		// Input ends only when the terminal is gone. The hangup that says so
+		// too may not have been handled yet, so this exit fails by itself.
+		// That includes a quit still waiting for its saves, which this cut
+		// short; a quit that has finished leaves the loop by its own way out.
+		// A restart goes on to the upgraded executable.
+		return nil, l10n.Errorf("the terminal closed while the dashboard was open")
+	}
+	return exit, err
 }
 
 // dispatchDashboardFeeds leaves queued feeds for the pass after an input

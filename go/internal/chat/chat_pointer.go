@@ -284,7 +284,7 @@ func (s *ChatState) HandleMouse(mouse tea.MouseMsg) ChatAction {
 }
 
 // handleMouseAt is HandleMouse with an explicit click time. A notice's minimum
-// display runs on the real clock that stamped it.
+// display runs on the notifications bar's own clock.
 func (s *ChatState) handleMouseAt(mouse tea.MouseMsg, now time.Time) ChatAction {
 	point := mouse.Mouse()
 	position := uv.Pos(point.X, point.Y)
@@ -302,7 +302,7 @@ func (s *ChatState) handleMouseAt(mouse tea.MouseMsg, now time.Time) ChatAction 
 		return ChatActionNone{}
 	}
 	if leftPress {
-		s.notices.Dismiss(time.Now())
+		s.notices.Dismiss()
 	}
 	// The topmost form receives the gesture before selection, scrollbars, or
 	// review controls. Reviewer elicitations keep priority while a stale
