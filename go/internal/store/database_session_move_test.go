@@ -501,12 +501,12 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 	moving.InPlace = true
 	dtOK(t, AcceptMoveOperation(&moving, true))
 	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
-	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade", nil)).IsCommitted() {
 		t.Fatal("the upgrade committed across an active borrowed Move")
 	}
 	moving.Phase = core.MovePhaseCompleted
 	dtOK(t, SaveMoveOperation(&moving))
-	if !dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+	if !dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade", nil)).IsCommitted() {
 		t.Fatal("the upgrade did not commit once the Move completed")
 	}
 	moving.Phase = core.MovePhaseCapturing

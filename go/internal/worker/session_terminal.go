@@ -106,13 +106,17 @@ func admitCounted(relay *RelayCell, count func(*DurableRelay) *int, refusal stri
 			return struct{}{}, errors.New(refusal)
 		}
 		*count(owner)++
+		owner.unjournaledAdmissions++
 		return struct{}{}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return func() {
-		relay.WriteDetached(func(owner *DurableRelay) { *count(owner)-- })
+		relay.WriteDetached(func(owner *DurableRelay) {
+			*count(owner)--
+			owner.endUnjournaledWork()
+		})
 	}, nil
 }
 

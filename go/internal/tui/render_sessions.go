@@ -379,11 +379,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			case SessionRowFormExpanded:
 				expandedSessionLines(&lines, session, displayName, role, detail, reviews, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
-					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git, verdict, hasVerdict)
+					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git, verdict, hasVerdict, dashboard.SessionWaking(session.ID))
 			case SessionRowFormCompact:
 				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
-					spinner, width, titleWidth, verdict, hasVerdict)
+					spinner, width, titleWidth, verdict, hasVerdict, dashboard.SessionWaking(session.ID))
 			}
 			if presentation.outsideFilter {
 				lines = append(lines, chat.StyledLine("  "+l10n.T("Outside filter"), chat.Muted()))
@@ -552,7 +552,7 @@ func expandedSessionLines(
 	detailedActivityClocks bool,
 	git *string,
 	verdict wiretypes.SessionVerdict,
-	hasVerdict bool,
+	hasVerdict, waking bool,
 ) {
 	style := chat.Style{}.Foreground(sessionBandColor(attention, session.State, verdict.SubtreeIdle)).Bold()
 	name := recoveryWarningName(session, displayName, nowEpochSeconds)
@@ -562,7 +562,7 @@ func expandedSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, git, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, diskFull, attention, waitingChild,
-			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks, verdict, hasVerdict))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks, verdict, hasVerdict, waking))
 
 	label, message, hasMessage, muted := "", "", false, false
 	if detail != nil {
@@ -690,7 +690,7 @@ func sessionActivityLine(
 	width int,
 	detailedActivityClocks bool,
 	verdict wiretypes.SessionVerdict,
-	hasVerdict bool,
+	hasVerdict, waking bool,
 ) chat.Line {
 	facts := SessionRowFacts{
 		detail:          detail,
@@ -719,9 +719,9 @@ func sessionActivityLine(
 		status = label + " " + client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt))
 	case facts.state == core.SessionStateError:
 		status = l10n.T("Error")
+	case waking:
+		status = l10n.T("Waking…")
 	case facts.state == core.SessionStateParked:
-		// A sub-agent whose turn ended: idle, with its processes stopped
-		// until its parent sends it more input.
 		status = l10n.T("Parked")
 	case session.State == core.SessionStateProvisioning:
 		startedAt, ok := sessionUpdatedAtEpochSeconds(session)
@@ -897,7 +897,7 @@ func compactSessionLines(
 	width int,
 	titleWidth int,
 	verdict wiretypes.SessionVerdict,
-	hasVerdict bool,
+	hasVerdict, waking bool,
 ) {
 	facts := SessionRowFacts{
 		detail:          detail,
@@ -916,7 +916,7 @@ func compactSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, nil, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, diskFull, attention, waitingChild,
-			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false, verdict, hasVerdict))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false, verdict, hasVerdict, waking))
 }
 
 // SessionRowFacts is the shared state used to derive a session's status,

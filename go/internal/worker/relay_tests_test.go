@@ -4248,12 +4248,12 @@ func TestAirTasksAreAuthoritativeAndReplayDoesNotAnticipateATurn(t *testing.T) {
 		rtNoErr(relay.setAirTasks([]AirTaskFixture{airTask("historical", "old"), airTask("live", "server")}))
 		rtNoErr(relay.AirTaskChanged("root", core.AirTaskUpdateFinished{TaskID: "historical", Settled: true, Failed: false}))
 		rtMust(relay.RecordObservation(core.RelayObservationNativeAgent{Event: core.NativeAgentEventReplayCommit{}}))
-		if relay.ActivityFacts().TaskSettledAtMs != nil {
+		if relay.ActivityFacts().TurnImminent {
 			t.Fatal("a replayed settle anticipates no turn")
 		}
 		rtEqual(t, len(relay.OperationalState().BackgroundCommands), 1)
 		rtNoErr(relay.AirTaskChanged("root", core.AirTaskUpdateFinished{TaskID: "live", Settled: true, Failed: false}))
-		rtEqual(t, relay.ActivityFacts().TaskSettledAtMs != nil, policy == HarnessTurnPolicyClaudeAdapter)
+		rtEqual(t, relay.ActivityFacts().TurnImminent, policy == HarnessTurnPolicyClaudeAdapter)
 		rtNoErr(relay.AirTaskChanged("root", core.AirTaskUpdateChanged{
 			TaskID:      "live",
 			Description: rtString("late progress"),
@@ -7162,7 +7162,7 @@ func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 
 		if row.promoted {
 			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
-			if !rtMust(relay.SubmitDueCapacityRetry(60_000, 60_000)) {
+			if !rtMust(relay.SubmitDueCapacityRetry(60_000)) {
 				t.Fatal("the retry is due")
 			}
 			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, retryID)

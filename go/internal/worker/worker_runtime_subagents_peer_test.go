@@ -686,8 +686,6 @@ func TestReconnectedDaemonPreventsAStaleUnknownOutcome(t *testing.T) {
 	endpoint.presence = presence
 	_, err = endpoint.enqueue(subagentsTestRequest("still-running"))
 	subagentsMust(t, err)
-	waiter := endpoint.registerWaiter("still-running")
-	defer waiter.finish()
 	clock.advance(45 * time.Second)
 	if !presence.isQueueUnavailableNow() {
 		t.Fatal("the queue is unavailable after the grace")
@@ -701,9 +699,9 @@ func TestReconnectedDaemonPreventsAStaleUnknownOutcome(t *testing.T) {
 		t.Fatal("the reconnected queue is available")
 	}
 
-	reply, err := endpoint.finishUnknownOutcome("still-running", "send_message", presence, waiter)
+	reply, done, err := endpoint.answerPeerSendUnavailable("still-running", "send_message", presence)
 	subagentsMust(t, err)
-	if reply != nil {
+	if done {
 		t.Fatalf("a fresh poll must resume the ordinary wait: %+v", reply)
 	}
 	peerQueueState(endpoint, func(state *queueState) {
@@ -930,8 +928,6 @@ func TestWaitingForTheDaemonYieldsWhileAPeerSendIsInFlight(t *testing.T) {
 		t.Fatalf("expected the peer slot: %+v", reclaim)
 	}
 	guard := reclaim.guard
-	waiter := endpoint.registerWaiter("peer-busy")
-	defer waiter.finish()
 	var yielded atomic.Bool
 	go func() {
 		time.Sleep(50 * time.Millisecond)
@@ -944,7 +940,7 @@ func TestWaitingForTheDaemonYieldsWhileAPeerSendIsInFlight(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	reply, err := endpoint.waitForDaemonResult(ctx, "peer-busy", "send_message", deadline, waiter)
+	reply, err := endpoint.waitForDaemonResult(ctx, "peer-busy", "send_message", deadline)
 	if err != nil {
 		t.Fatalf("the waiter must not starve the runtime: %v", err)
 	}
@@ -1174,9 +1170,9 @@ func TestWithdrawnSendIsNeverReclaimedByAConcurrentWaiter(t *testing.T) {
 	endpoint.state.mu.Lock()
 	delete(endpoint.state.state.peerSendInFlight, "withdrawn-race")
 	endpoint.state.mu.Unlock()
-	withdrawn, err := endpoint.answerUnavailable("withdrawn-race", "send_message", endpoint.presence)
+	withdrawn, err := endpoint.answerUnavailable("withdrawn-race", "send_message", endpoint.presence, false)
 	subagentsMust(t, err)
-	if _, ok := withdrawn.(unavailableReplyWithdrawn); !ok {
+	if reply, ok := withdrawn.(unavailableReplyAnswered); !ok || reply.answer.accepted {
 		t.Fatalf("%#v", withdrawn)
 	}
 	guard1.release()

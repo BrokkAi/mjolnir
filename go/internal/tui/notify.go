@@ -388,16 +388,6 @@ func (d *DashboardState) ReportOpenFailure(sessionID string, errorText string) {
 	d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.", name, errorText))
 }
 
-// sessionHasNoWorker reports whether sessionID is not running and no
-// transition is bringing it back, so it has no worker to attach to.
-func (d *DashboardState) sessionHasNoWorker(sessionID string) bool {
-	if d.TransitionKind(sessionID) != nil {
-		return false
-	}
-	session := d.state.Get().Sessions.GetShared(sessionID)
-	return session != nil && !session.State.HasLiveWorker()
-}
-
 // PaneSessionIsSuspended reports whether a pane holding sessionID must let
 // it go rather than attach to it: the session is suspended (or otherwise
 // not running) and no transition is bringing it back.
@@ -407,14 +397,15 @@ func (d *DashboardState) sessionHasNoWorker(sessionID string) bool {
 // finished native child's row is Stopped, and Browse let it go as soon as
 // the selection put it there).
 func (d *DashboardState) PaneSessionIsSuspended(sessionID string) bool {
-	return d.sessionHasNoWorker(sessionID) &&
-		!d.IsNativeAgent(sessionID) &&
-		!d.state.Get().Subagents.ContainsKey(sessionID)
+	// A parked root still has an input handle.
+	session := d.state.Get().Sessions.GetShared(sessionID)
+	return session != nil && session.State != core.SessionStateParked && !session.State.HasLiveWorker() &&
+		d.TransitionKind(sessionID) == nil && !d.IsNativeAgent(sessionID) && !d.state.Get().Subagents.ContainsKey(sessionID)
 }
 
 // PaneSessionCanAttach reports whether a pane showing sessionID may start
 // attaching to it: no lifecycle owns it, it has not failed, and it still
-// has a worker. A suspended session has none, so an attach would only wait
+// has an input handle. A suspended session has none, so an attach would only wait
 // out its timeout and report "Session opening did not respond" (R4-11).
 func (d *DashboardState) PaneSessionCanAttach(sessionID string) bool {
 	return d.TransitionKind(sessionID) == nil &&

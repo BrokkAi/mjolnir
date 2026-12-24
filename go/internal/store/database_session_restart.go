@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -652,7 +653,11 @@ func (ContainerUpgradeCommitWaiting) isContainerUpgradeCommit()   {}
 func (ContainerUpgradeCommitCommitted) IsCommitted() bool { return true }
 func (ContainerUpgradeCommitWaiting) IsCommitted() bool   { return false }
 
-func TryCommitContainerUpgrade(sessionID, operationID string) (ContainerUpgradeCommit, error) {
+// TryCommitContainerUpgrade commits the replacement unless a session bound to
+// the same environment is using it. waking names the sessions the caller knows
+// are being started: a wake may start the container before it saves anything
+// here.
+func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (ContainerUpgradeCommit, error) {
 	return submitDatabaseWrite("commit container upgrade", func(connection *Connection) (ContainerUpgradeCommit, error) {
 		tx, err := connection.Begin()
 		if err != nil {
@@ -684,7 +689,7 @@ func TryCommitContainerUpgrade(sessionID, operationID string) (ContainerUpgradeC
 			if moving != nil && moving.IsActive() {
 				blockers = append(blockers, fmt.Sprintf("moving session %s", peer.id))
 			}
-			if peer.id != sessionID && (peer.restartingWorker ||
+			if peer.id != sessionID && (peer.restartingWorker || slices.Contains(waking, peer.id) ||
 				(peer.state != core.SessionStateParked && (peer.state.HasLiveWorker() || peer.hasTarget))) {
 				kind := "child"
 				if peer.kind != nil {

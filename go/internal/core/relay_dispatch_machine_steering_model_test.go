@@ -257,7 +257,7 @@ func dsRetryAllowed(snapshot *RelaySnapshot, retry dsRetry, oldGate *dsRetry) bo
 	case dsRetryCapacity:
 		kind = RetryKindCapacity{PendingClose: false, DueDeadlineMs: 60_000}
 	}
-	allowed, ok := dsStep(&projected, DispatchEventRetryDue{Facts: facts, Kind: kind, NowMs: 60_000}).(DispatchEffectRetryAllowed)
+	allowed, ok := dsStep(&projected, DispatchEventRetryDue{Facts: facts, Kind: kind}).(DispatchEffectRetryAllowed)
 	return ok && allowed.Allowed
 }
 

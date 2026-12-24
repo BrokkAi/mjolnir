@@ -1517,7 +1517,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		facts := r.ActivityFacts()
 		followUp, isFollowUp := command.(core.RelayCommandHoldFollowUp)
 		imminentTurn := isFollowUp && followUp.Kind == core.HoldFollowUpKindProcessesExited &&
-			core.TurnImminent(&facts, core.EpochMillis())
+			facts.TurnImminent
 		if _, closing := r.pendingCloseBarrierID(); imminentTurn || !core.CanSubmit(&facts) || closing {
 			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState, "the worker cannot take a prompt right now", true), nil
 		}
@@ -2542,12 +2542,11 @@ func (r *DurableRelay) completionFacts(commandID string) *core.CompletionFacts {
 // ends, a tool or command finishes, a driver such as an active goal or
 // running background work stops), so none of them withdraws the intent; they
 // only delay the submit.
-func (r *DurableRelay) mayRetryDispatchNow(kind core.RetryKind, nowMs int64) bool {
+func (r *DurableRelay) mayRetryDispatchNow(kind core.RetryKind) bool {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	allowed, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventRetryDue{
 		Facts: r.ActivityFacts(),
 		Kind:  kind,
-		NowMs: nowMs,
 	})).(core.DispatchEffectRetryAllowed)
 	return ok && allowed.Allowed
 }
@@ -2563,7 +2562,7 @@ func (r *DurableRelay) submitAuthenticationRetry(expected uint64, login string) 
 		Intent:   intent,
 		Expected: expected,
 		Held:     login,
-		GateOpen: r.mayRetryDispatchNow(core.RetryKindAuthentication{PendingCheckpoint: r.pendingCheckpointBarrier()}, core.EpochMillis()),
+		GateOpen: r.mayRetryDispatchNow(core.RetryKindAuthentication{PendingCheckpoint: r.pendingCheckpointBarrier()}),
 	})
 	if decision != core.RetryDecisionSubmit {
 		return false, nil
@@ -2593,12 +2592,10 @@ func (r *DurableRelay) CapacityRetryDeadline() (int64, bool) {
 }
 
 // SubmitDueCapacityRetry admits a due retry through the same durable queue as
-// an external prompt. The fired monotonic timer names the persisted deadline;
-// nowMs is the actual wall time used to judge activity, even after a clock
-// adjustment.
-func (r *DurableRelay) SubmitDueCapacityRetry(dueDeadlineMs, nowMs int64) (bool, error) {
+// an external prompt. The fired monotonic timer names the persisted deadline.
+func (r *DurableRelay) SubmitDueCapacityRetry(dueDeadlineMs int64) (bool, error) {
 	_, closing := r.pendingCloseBarrierID()
-	if !r.mayRetryDispatchNow(core.RetryKindCapacity{PendingClose: closing, DueDeadlineMs: dueDeadlineMs}, nowMs) {
+	if !r.mayRetryDispatchNow(core.RetryKindCapacity{PendingClose: closing, DueDeadlineMs: dueDeadlineMs}) {
 		return false, nil
 	}
 	id := r.snapshot.CapacityRetry.CommandID

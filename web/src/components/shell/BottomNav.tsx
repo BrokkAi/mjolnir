@@ -1,10 +1,9 @@
 import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { tc } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { effectiveRoute } from '../../stores/selectors';
+import { rememberedWorkspaceId } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge, NAV_ITEMS, navigateNavItem } from './NavContent';
-import { useStartupAttention } from './useSessionSelectors';
 
 /**
  * Tab bar for top-level screens on phones. It is absent inside a
@@ -12,15 +11,11 @@ import { useStartupAttention } from './useSessionSelectors';
  */
 export function BottomNav() {
   const route = useUiStore(state => state.route);
-  const implicit = useUiStore(state => state.implicitRoute);
-  const remembered = useUiStore(state => state.selectedWorkspaceId);
-  const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const startupAttention = useStartupAttention();
+  const selected = useUiStore(state => state.selectedWorkspaceId);
+  const remembered = useSessionStore(state => rememberedWorkspaceId(state.meta?.workspaces, selected));
   const activityCount = useActivitySinceViewed();
   const signedIn = useSessionStore(state => state.auth === 'signed_in');
-  const shown = effectiveRoute(route, implicit, startupAttention, validRemembered);
-  if (!signedIn || !isTopLevelRoute(shown)) return null;
+  if (!signedIn || !isTopLevelRoute(route)) return null;
 
   return (
     <nav
@@ -30,13 +25,13 @@ export function BottomNav() {
       <ul className="grid grid-cols-5">
         {NAV_ITEMS.filter(item => item.name !== 'usage').map(item => {
           const Icon = item.icon;
-          const current = shown.name === item.name;
+          const current = route.name === item.name;
           return (
             <li key={item.name}>
               <button
                 type="button"
                 aria-current={current ? 'page' : undefined}
-                onClick={() => navigateNavItem(item, validRemembered, activityCount)}
+                onClick={() => navigateNavItem(item, remembered, activityCount)}
                 className={`relative flex h-14 w-full flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
                   current ? 'font-semibold text-accent' : 'text-muted hover:text-fg'
                 }`}

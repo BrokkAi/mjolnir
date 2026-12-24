@@ -17,7 +17,6 @@
 
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { attentionSessions, isLiveFailureSession, visibleLaunchFailures } from './selectors';
 import {
   ApiError,
   configureApi,
@@ -49,7 +48,7 @@ import {
 } from '../api/types';
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
-import { priorityActionKey, visiblePriorityNotificationItems, type PendingPriorityAction } from './priorityNotifications';
+import { priorityActionKey, type PendingPriorityAction } from './priorityNotifications';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
 import { failureDismissalTarget } from '../features/notifications/notificationsLogic';
 import {
@@ -80,7 +79,7 @@ interface SessionDetail {
 export { priorityActionKey, visiblePriorityNotificationItems } from './priorityNotifications';
 export type { PendingPriorityAction } from './priorityNotifications';
 
-interface SessionState {
+export interface SessionState {
   auth: AuthState;
   streamStatus: StreamStatus;
   upgrading: boolean;
@@ -101,13 +100,9 @@ interface SessionState {
   catalogResetEpoch: number;
   /** Moves whenever a session becomes confirmed missing or stops being so; every list refreshes on it. */
   missingEpoch: number;
-  attentionRowIds: ReadonlySet<string>;
-  elicitationRowIds: ReadonlySet<string>;
   dismissedLaunchFailureIds: Record<string, true>;
   /** Daemon incarnation for the displayed snapshot; survives `reset_required` until replaced. */
   snapshotIncarnation: string | null;
-  attentionCount: number;
-  hasStartupAttention: boolean;
   interned: InternedTable;
   cursor: RuntimeCursor | null;
   /** Latest server transcript version per session, from stream frames and conversation fetches. */
@@ -342,26 +337,9 @@ export function pruneElicitationSubmissionsForSessions(
   const hasDrafts = hasElicitationDrafts();
   if (!hasSubmissions && !hasDrafts) return;
   const storeState = useSessionStore.getState();
-  const rows: SessionRow[] = [];
-  const seen = new Set<string>();
-  const addRow = (row: SessionRow | undefined) => {
-    if (!row || seen.has(row.id)) return;
-    seen.add(row.id);
-    rows.push(row);
-  };
-  if (sessionsById === storeState.sessionsById) {
-    for (const id of new Set([...storeState.elicitationRowIds, ...storeState.onDemandOrder])) {
-      if (id !== extraSession?.id) addRow(selectSessionRow(storeState, id));
-    }
-  } else {
-    for (const row of Object.values(sessionsById)) {
-      if (row.id !== extraSession?.id) addRow(row);
-    }
-  }
-  addRow(extraSession);
   const liveKeys = new Set<string>();
   const pendingSummaryIds = new Set<string>();
-  for (const row of rows) {
+  const addRow = (row: SessionRow) => {
     if (row.detail === false) {
       for (const id of row.pending_elicitation_ids ?? []) {
         liveKeys.add(elicitationSubmissionKey(row.id, id));
@@ -382,6 +360,15 @@ export function pruneElicitationSubmissionsForSessions(
     if (form?.source === 'elicitation' && form.request_id) {
       liveKeys.add(elicitationSubmissionKey(card?.holder || row.id, form.request_id));
     }
+  };
+  // `extraSession` stands in for the store's own copy of the same session.
+  if (extraSession) addRow(extraSession);
+  for (const id in sessionsById) {
+    if (id !== extraSession?.id) addRow(sessionsById[id]);
+  }
+  for (const id of storeState.onDemandOrder) {
+    const row = id === extraSession?.id || sessionsById[id] ? undefined : storeState.details[id]?.row;
+    if (row) addRow(row);
   }
   const isLive = (key: string): boolean => {
     if (liveKeys.has(key)) return true;
@@ -424,7 +411,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const pendingPriorityActions = { ...state.pendingPriorityActions, [key]: flight };
       return {
         pendingPriorityActions,
-        ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
       };
     });
     try {
@@ -441,7 +427,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }, state.meta);
         return {
           pendingPriorityActions,
-          ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
         };
       });
       return owned ? settled : null;
@@ -454,7 +439,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         delete pendingPriorityActions[key];
         return {
           pendingPriorityActions,
-          ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
         };
       });
       if (owned) throw error;
@@ -462,7 +446,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
+  dismissedLaunchFailureIds: {}, snapshotIncarnation: null,
   interned: {},
   cursor: null,
   conversationVersions: {},
@@ -564,7 +548,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionsById: {},
       pendingPriorityActions: {},
       details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
+  dismissedLaunchFailureIds: {}, snapshotIncarnation: null,
       interned: {},
       cursor: null,
       conversationVersions: {},
@@ -612,7 +596,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       dismissedLaunchFailureIds,
       snapshotIncarnation: incarnation,
-      ...derived({ ...state, meta: nextMeta, pendingPriorityActions }, rows, Object.keys(rows), visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
       details,
       onDemandOrder: state.onDemandOrder.filter(id => Boolean(details[id]?.row)),
       interned,
@@ -791,12 +774,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
       }
       const { sessions: _s, cursor: _c, interned: _i, ...metadata } = frame.metadata as Record<string, unknown>;
-      const needsDerived =
-        changes.length > 0 ||
-        frame.metadata.decision_cards !== undefined ||
-        frame.metadata.priority_notifications !== undefined ||
-        frame.metadata.priority_activity !== undefined ||
-        frame.metadata.launch_failures !== undefined;
       const meta = { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) };
       const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
       const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
@@ -807,9 +784,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
         pendingPriorityActions,
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
-        ...(needsDerived
-          ? derived({ ...current, meta, pendingPriorityActions }, sessionsById, changes.map(([id]) => id), visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
-          : {}),
         conversationVersions,
         interned,
         meta,
@@ -878,7 +852,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
+            return { sessionsById: rows, details, ...withoutMissing(state, [id]) };
           }
           details[id] = detail;
           return { details, ...withoutMissing(state, [id]) };
@@ -934,10 +908,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...state.dismissedLaunchFailureIds,
         [id]: true,
       };
-      return {
-        dismissedLaunchFailureIds,
-        ...derived(state, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
-      };
+      return { dismissedLaunchFailureIds };
     }),
 
   noteDestroyRequested: id => {
@@ -976,8 +947,8 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     pending_elicitation_ids: _ids,
     ...fields
   } = summary;
-  // Both preferences are omitted when false, even after a true detail row.
-  return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true,
+  // The server omits these flags when false, even after a true detail row.
+  return { ...held, ...fields, waking: summary.waking === true, notifications_ignored: summary.notifications_ignored === true,
     work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
 }
 
@@ -1021,23 +992,6 @@ export function selectSessionRowOr(state: SessionState, id: string, fallback: Se
 export const selectDetailStale = (state: SessionState, id: string): boolean => state.details[id]?.stale === true;
 export const selectDetailEpoch = (state: SessionState, id: string): number => state.details[id]?.epoch ?? 0;
 
-function derived(state: SessionState, rows: Record<string, SessionRow>, ids: string[], failures: SnapshotMetadata['launch_failures'] | undefined, reset = false) {
-  const attentionRowIds = new Set(reset ? [] : state.attentionRowIds);
-  const elicitationRowIds = new Set(reset ? [] : state.elicitationRowIds);
-  for (const id of ids) {
-    const row = rows[id];
-    if (row && attentionSessions([row]).length) attentionRowIds.add(id); else attentionRowIds.delete(id);
-    if (row && ((row.detail === false ? (row.pending_elicitation_count > 0 || (row.pending_elicitation_ids?.length ?? 0) > 0) : (row.pending_elicitations?.length ?? 0) > 0) || row.notification_card?.form?.source === 'elicitation')) elicitationRowIds.add(id); else elicitationRowIds.delete(id);
-  }
-  const hiddenDismissals = (state.meta?.priority_notifications?.items.length ?? 0) -
-    visiblePriorityNotificationItems(state.meta?.priority_notifications, state.pendingPriorityActions).length;
-  const decisionCount = Math.max(0, (state.meta?.priority_notifications?.count ?? 0) - hiddenDismissals);
-  const attentionCount = decisionCount + (failures?.length ?? 0);
-  const activityFailure = state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true;
-  const sessionFailure = Object.values(rows).some(isLiveFailureSession);
-  return { attentionRowIds, elicitationRowIds, attentionCount, hasStartupAttention: attentionCount > 0 || activityFailure || sessionFailure };
-}
-
 function pruneDismissedFailures(
   dismissed: Record<string, true>,
   failures: SnapshotMetadata['launch_failures'] | undefined,
@@ -1052,25 +1006,6 @@ function pruneDismissedFailures(
   }
   return next;
 }
-
-useSessionStore.subscribe((state, previous) => {
-  if (state.sessionsById !== previous.sessionsById && state.attentionRowIds === previous.attentionRowIds) {
-    useSessionStore.setState(derived(state, state.sessionsById, Object.keys(state.sessionsById), visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds), true));
-    return;
-  }
-  if (
-    state.meta?.priority_notifications !== previous.meta?.priority_notifications ||
-    state.meta?.priority_activity !== previous.meta?.priority_activity ||
-    state.pendingPriorityActions !== previous.pendingPriorityActions ||
-    state.meta?.launch_failures !== previous.meta?.launch_failures ||
-    state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds
-  ) {
-    const next = derived(state, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds));
-    if (next.attentionCount !== state.attentionCount || next.hasStartupAttention !== state.hasStartupAttention) {
-      useSessionStore.setState({ attentionCount: next.attentionCount, hasStartupAttention: next.hasStartupAttention });
-    }
-  }
-});
 
 function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], suspendedChanged: boolean, changedParents: readonly string[]) {
   const parents = new Set(changedParents);

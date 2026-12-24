@@ -1,6 +1,7 @@
-// Recent session launch failures reported by the daemon. Shared between
-// Workspaces and Priority so desktop (which does not mount Workspaces) and the
-// web viewer surface the same alerts that `attentionCount` counts.
+// Recent session launch failures reported by the daemon. Workspaces lists all
+// of them with `LaunchFailureAlerts`, muted sessions included, as it does for
+// sessions. Priority draws `LaunchFailureAlert` for those `priorityLaunchFailures`
+// keeps.
 
 import { TriangleAlert, X } from 'lucide-react';
 import type { SessionRow, ViewerLaunchFailure } from '../api/types';
@@ -10,18 +11,12 @@ import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
 import { useVisibleLaunchFailures } from './shell/useSessionSelectors';
 
-export function LaunchFailureAlerts({
-  rows,
-  from,
-}: {
-  rows: Record<string, SessionRow>;
-  from?: 'priority';
-}) {
+export function LaunchFailureAlerts({ rows }: { rows: Record<string, SessionRow> }) {
   const visible = useVisibleLaunchFailures();
   if (visible.length === 0) return null;
   return (
     <section aria-label={t('Launch failures')} className="flex min-w-0 flex-col gap-2">
-      {visible.map(failure => <LaunchFailureAlert key={failure.id} failure={failure} rows={rows} from={from} />)}
+      {visible.map(failure => <LaunchFailureAlert key={failure.id} failure={failure} rows={rows} />)}
     </section>
   );
 }

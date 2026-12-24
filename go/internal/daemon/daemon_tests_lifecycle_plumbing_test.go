@@ -232,6 +232,15 @@ func TestAClosePastItsVerifiedCheckpointCannotBeCancelled(t *testing.T) {
 		if durable != nil {
 			insertTestSession(state, runtimeTestSession("session-1", "workspace", *durable))
 		}
+		if kind == lifecycleKindUnpark {
+			// Only a sub-agent's unpark is published as an operation.
+			withOwner(state, func(owner *runtimeStateOwner) struct{} {
+				before := owner.controllerField.State
+				owner.controllerField.State.Subagents.Insert("session-1", attnSubagent("session-1", "parent"))
+				owner.recordsChanged(&before)
+				return struct{}{}
+			})
+		}
 		release := make(chan struct{})
 		result, err := state.startOrJoinLifecycle(ctx, "session-1", kind, closeTestWaiter(release))
 		if err != nil {

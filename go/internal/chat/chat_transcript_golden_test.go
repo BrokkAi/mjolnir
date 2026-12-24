@@ -405,6 +405,12 @@ func TestGoldenConversationTitle(t *testing.T) {
 	}
 
 	draw("idle", chat)
+	chat.setParked(true)
+	draw("parked", chat)
+	chat.SetWaking(true)
+	draw("waking", chat)
+	chat.SetWaking(false)
+	chat.setParked(false)
 	view := wiretypes.RuntimeReviewView{
 		ReviewID:  "",
 		Roots:     []string{},

@@ -84,7 +84,7 @@ func TestAReminderAfterAnAutonomousTurnNamesTheRunningProcesses(t *testing.T) {
 	facts := observedWorkFixture()
 	turn.WorkFacts = &facts
 	liveness := core.Liveness{Known: true}
-	if _, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, nil); err != nil {
+	if _, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	sent, ok, _ := submitted.submitted.TryRecv()

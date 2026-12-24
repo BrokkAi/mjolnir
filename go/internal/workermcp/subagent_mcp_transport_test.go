@@ -369,7 +369,7 @@ func workerReplyWithMessage(t *testing.T, accepted bool, payload string) string 
 // daemon_unavailable payload in place of a result; the model must read it
 // as a tool error, not as a queued request.
 func TestADaemonUnavailableRefusalReachesTheModelAsAToolError(t *testing.T) {
-	payload := `{"status":"daemon_unavailable","accepted":false,"tool":"spawn_worker","daemon_disconnected_seconds":45,"will_notify_on_return":true,"error":"Mjolnir is not collecting this session's requests (for 45s), so spawn_worker was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry."}`
+	payload := `{"status":"daemon_unavailable","accepted":false,"tool":"spawn_worker","daemon_disconnected_seconds":45,"will_notify_on_return":true,"error":"Mjolnir is not collecting this session's requests (for 45s), so spawn_worker returned no result and changed nothing. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry."}`
 	value, isError := answeredByWorker(t, workerReplyWithMessage(t, false, payload))
 	if !isError {
 		t.Fatal(value)
@@ -389,7 +389,7 @@ func TestADaemonUnavailableRefusalReachesTheModelAsAToolError(t *testing.T) {
 	if subagentValue(value, "will_notify_on_return") != true {
 		t.Fatal(value)
 	}
-	if !strings.Contains(subagentText(value, "error"), "was not queued or executed") {
+	if !strings.Contains(subagentText(value, "error"), "returned no result and changed nothing") {
 		t.Fatal(value)
 	}
 }

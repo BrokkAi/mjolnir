@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { getClientState, uploadAttachment } from '../../api/client';
+import { isParkedRoot } from '../../api/types';
 import type {
   FileAttachmentRef,
   UploadedAttachment,
@@ -598,7 +599,9 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     : transitioning
       ? t('This session is transitioning…')
       : canPrompt
-        ? t('Message the agent…')
+        ? isParkedRoot(session)
+          ? t('Send a message to wake this session…')
+          : t('Message the agent…')
         : canShell
           ? t('Shell command (!command)…')
           : t('This session cannot take messages.');

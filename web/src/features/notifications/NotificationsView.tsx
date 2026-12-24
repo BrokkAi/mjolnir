@@ -5,10 +5,11 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
-import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
+import { priorityLaunchFailures } from '../../stores/selectors';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -333,7 +334,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const decisionCards = useSessionStore(state => state.decisionCards);
   const priorityNotifications = useSessionStore(state => state.meta?.priority_notifications);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
-  const liveLaunchFailures = useVisibleLaunchFailures();
+  const liveLaunchFailures = useSessionStore(useShallow(priorityLaunchFailures));
   const pendingPriorityActions = useSessionStore(state => state.pendingPriorityActions);
   const skipped = useUiStore(state => state.skippedPriorityIds);
   const navigate = useUiStore(state => state.navigate);
@@ -343,9 +344,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const entries = trackedActivity ?? priorityActivity?.items ?? [];
   const liveLaunchesById = useMemo(() => new Map(liveLaunchFailures.map(failure => [failure.id, failure])), [liveLaunchFailures]);
   const unlistedLaunchFailures = useMemo(() => liveLaunchFailures.filter(failure =>
-    !(failure.session_id && sessionsById[failure.session_id]?.notifications_ignored) &&
     !entries.some(item => item.kind === 'launch' && item.launch?.launch_id === failure.id),
-  ), [entries, liveLaunchFailures, sessionsById]);
+  ), [entries, liveLaunchFailures]);
 
   useEffect(() => {
     setActivityViewing(tab === 'activity', priorityActivity);

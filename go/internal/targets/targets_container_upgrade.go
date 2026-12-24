@@ -1265,8 +1265,16 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	if err := owned(backup, sessionID); err != nil {
 		return err
 	}
-	if backup.ID != r.SourceID || backup.State.Running {
-		return errors.New("retained source identity or stopped state changed")
+	if backup.ID != r.SourceID {
+		return errors.New("retained source identity changed")
+	}
+	// A sub-agent's wake that found the container stopped may have started it
+	// by name just before the rename. It runs no worker: the wake is refused
+	// before it launches one.
+	if backup.State.Running {
+		if err := checkedContainerStateChange(&host, "kill", r.SourceID, containerStateGoalNotRunning, executor); err != nil {
+			return err
+		}
 	}
 	if err := core.ReachTestHook("container_upgrade_source_retained_before_replacement"); err != nil {
 		return err

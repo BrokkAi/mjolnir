@@ -41,6 +41,9 @@ func ReconcileManagedCheckpointArchives() (int, error) {
 			}
 		}
 	}
+	if err := releaseInPlaceMoveSources(&state, operations); err != nil {
+		return 0, err
+	}
 	legacyRows, err := store.LoadLegacyMoveOperations()
 	if err != nil {
 		return 0, err

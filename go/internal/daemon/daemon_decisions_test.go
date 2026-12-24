@@ -218,7 +218,7 @@ func TestDecisionProjectionPublishesWithoutWorkerEvents(t *testing.T) {
 		t.Fatal("missing worker facts")
 	}
 	facts := published.Operational.Get().Facts()
-	if quiet := core.QuietAt(&facts, core.EpochMillis()); !quiet.IsYes() {
+	if quiet := core.QuietOf(&facts); !quiet.IsYes() {
 		t.Fatalf("idle worker not quiet: %v", quiet)
 	}
 	_, err = state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: lead.ID, DecisionID: "dec_projection", RequestID: "append", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Because"}}}})

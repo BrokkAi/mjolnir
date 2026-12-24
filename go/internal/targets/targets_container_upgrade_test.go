@@ -681,6 +681,60 @@ func trimCapPrefixes(capability string) string {
 	return capability
 }
 
+// Hard-won: #1898: a parked sub-agent's wake that starts the source by name just before it is renamed must not leave every retry of the upgrade refused.
+func TestReplacementStopsASourceThatAWakeRestartedBeforeTheRename(t *testing.T) {
+	session := "0123456789abcdef0123456789abcdef"
+	plan := ContainerUpgradeTestPlan(session)
+	names := map[string]string{plan.Name: plan.SourceID}
+	running := map[string]bool{plan.SourceID: true}
+	engine := &testExecutor{}
+	engine.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "podman" {
+			return core.CommandOutput{}, nil
+		}
+		args := command.Args
+		switch args[0] {
+		case "container", "inspect":
+			name := args[len(args)-1]
+			id, found := names[name]
+			if !found && name == plan.SourceID {
+				id, found = name, true
+			}
+			if !found {
+				return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, nil
+			}
+			body, err := json.Marshal([]any{map[string]any{
+				"Id": id, "Name": name, "Image": "sha256:source",
+				"Config": map[string]any{"Image": plan.CurrentImage, "User": "0:0", "WorkingDir": "", "Env": []string{},
+					"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: session}},
+				"HostConfig": map[string]any{"NetworkMode": "bridge"},
+				"Mounts":     []any{},
+				"State":      map[string]any{"Status": "fixture", "Running": running[id]},
+			}})
+			return core.CommandOutput{Stdout: body}, err
+		case "kill":
+			running[args[1]] = false
+		case "rename":
+			running[plan.SourceID] = true // the wake's start, just before the rename
+			delete(names, plan.Name)
+			names[args[2]] = plan.SourceID
+		case "run":
+			if running[plan.SourceID] {
+				t.Error("the replacement started beside its running source")
+			}
+			names[plan.Name] = "replacement"
+			running["replacement"] = true
+		}
+		return core.CommandOutput{}, nil
+	}
+	if err := plan.Replace(session, "test-instance", engine); err != nil {
+		t.Fatal(err)
+	}
+	if !running["replacement"] {
+		t.Fatal("the replacement did not start")
+	}
+}
+
 // fakeVM is the one VM the fake engine runs.
 type fakeVM struct {
 	id              string

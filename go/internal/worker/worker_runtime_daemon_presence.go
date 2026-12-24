@@ -56,13 +56,13 @@ const DaemonUnavailableGrace = 45 * time.Second
 type DaemonReturnNotice struct {
 	IncidentID string `json:"incident_id"`
 	ArmedAtMs  int64  `json:"armed_at_ms"`
-	// BlockedTools are daemon-only calls refused before they were queued or
-	// executed. They can be retried safely once the daemon collects
-	// requests again.
+	// BlockedTools are daemon-only calls that ended without a result or an
+	// effect. They can be retried safely once the daemon collects requests
+	// again.
 	BlockedTools []string `json:"blocked_tools" serde:"default"`
-	// UnknownOutcomeTools are calls the daemon claimed before it stopped
-	// collecting. They stayed queued, so their outcome is unknown and a
-	// mutating call must not be blindly retried.
+	// UnknownOutcomeTools are calls that may have taken effect, because the
+	// daemon claimed them before it stopped collecting. They stayed queued
+	// and must not be blindly retried.
 	UnknownOutcomeTools []string `json:"unknown_outcome_tools" serde:"default"`
 	NeedsSubagentQueue  bool     `json:"needs_subagent_queue" serde:"default"`
 	NeedsHistoryQueue   bool     `json:"needs_history_queue" serde:"default"`
@@ -381,8 +381,7 @@ func (p *DaemonPresence) historyUnavailableSeconds() uint64 {
 type noticeToolKind int
 
 const (
-	// noticeToolBlocked: refused before the daemon could execute it; safe
-	// to retry.
+	// noticeToolBlocked: it had no effect; safe to retry.
 	noticeToolBlocked noticeToolKind = iota
 	// noticeToolUnknownOutcome: claimed before the daemon stopped; its
 	// outcome is unknown.

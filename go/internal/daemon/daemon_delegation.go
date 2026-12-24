@@ -48,11 +48,10 @@ type childCompletionAwaitingChildren struct{}
 type childCompletionDraining struct{}
 
 // The child ended its reminder turn waiting for processes it started: no
-// report, no park. Judged again at `recheck_at_ms` (the give-up deadline,
-// or sooner while a harness turn of the child's own may be about to
-// open), or when the worker publishes a change.
+// report, no park. Judged again when the worker publishes a change, or at
+// recheckAtMs, the give-up deadline, when that wait has one.
 type childCompletionHeld struct {
-	recheckAtMs int64
+	recheckAtMs *int64
 }
 
 // The reviewer's turn ended while its worker still holds a handback the
@@ -692,8 +691,8 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 		var peerEventKey *string
 		peerEvidence := core.PeerEvidenceFor(peerAccepted, nil)
 		// Claim at the single pending-to-executing
-		// transition, before any side effect (including a
-		// non-durable ListAgents). A withdrawn request is
+		// transition, before executing anything, a read
+		// included. A withdrawn request is
 		// retired without executing; a claim that failed
 		// in transport stays retryable.
 		claim, err := l.backend.claimSubagentRequests(ctx, parent, []string{request.RequestID})
@@ -982,8 +981,8 @@ func (l *delegationLoop) completionFinished(joined async.JoinResult[async.Result
 		if l.versions.changedSince(&judged, id, nil) {
 			return
 		}
-		if held, isHeld := done.(childCompletionHeld); isHeld {
-			remaining := time.Duration(max(held.recheckAtMs-core.EpochMillis(), 0)) * time.Millisecond
+		if held, isHeld := done.(childCompletionHeld); isHeld && held.recheckAtMs != nil {
+			remaining := time.Duration(max(*held.recheckAtMs-core.EpochMillis(), 0)) * time.Millisecond
 			at := time.Now().Add(remaining)
 			l.retry[id] = completionRetryWaiting(ordinal, &at)
 			return
@@ -1085,10 +1084,10 @@ func completeChild(ctx context.Context, state *RuntimeState, backend *ApiBackend
 		return childCompletionDraining{}, nil
 	}
 	return settleChild(ctx, state, backend, work, *relation, childSeen{
-		handbackQueued:      handbackQueued,
-		inFlight:            observation.InFlight,
-		liveness:            observation.WorkLiveness,
-		turnImminentUntilMs: observation.TurnImminentUntilMs,
+		handbackQueued: handbackQueued,
+		inFlight:       observation.InFlight,
+		liveness:       observation.WorkLiveness,
+		turnImminent:   observation.TurnImminent,
 	}, outcome, reviewOpen)
 }
 
@@ -1165,15 +1164,15 @@ type childSeen struct {
 	inFlight []string
 	// Whether the processes the turn left running are still alive.
 	liveness *core.WorkLiveness
-	// When a harness turn of the child's own may be about to open. A held
+	// Whether a harness turn of the child's own may be about to open. A held
 	// child's "processes exited" wake waits for it rather than racing it.
-	turnImminentUntilMs *int64
+	turnImminent bool
 }
 
 func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, work *core.UpgradeWork, relation core.SubagentRecord, seen childSeen, outcome core.MaterializedTurnOutcome, reviewOpen bool) (childCompletion, error) {
 	// `work` is dropped where Rust drops it, and on every earlier return.
 	defer func() { work.Release() }()
-	handbackQueued, inFlight, liveness, turnImminentUntilMs := seen.handbackQueued, seen.inFlight, seen.liveness, seen.turnImminentUntilMs
+	handbackQueued, inFlight, liveness := seen.handbackQueued, seen.inFlight, seen.liveness
 	childID := relation.ChildSessionID
 	if relation.Kind == core.SubagentKindReviewer {
 		report, err := joinBlocking(ctx, func() (core.SubagentReport, error) { return store.LoadSubagentReport(childID) })
@@ -1242,7 +1241,7 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 	}
 	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindRemind)) {
 		nudge, err := backend.RemindSubagentToHandBack(ctx, childID, relation.HandbackTool, &outcome,
-			&core.Liveness{Known: true, Liveness: liveness}, inFlight, turnImminentUntilMs)
+			&core.Liveness{Known: true, Liveness: liveness}, inFlight, seen.turnImminent)
 		if err != nil {
 			return nil, err
 		}
