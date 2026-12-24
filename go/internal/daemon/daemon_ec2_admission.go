@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -29,22 +29,11 @@ type deadEc2OperationInfo struct {
 }
 
 func canonicalEc2Identity(identity string) string {
-	if identity == "" {
+	op, ok := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
+	if !ok {
 		return ""
 	}
-	identity = filepath.Clean(identity)
-	dir := filepath.Dir(identity)
-	if filepath.Base(identity) != "id_ed25519" || filepath.Dir(dir) != filepath.Clean(core.Ec2RecordsDir()) || filepath.Base(dir) == "." {
-		return ""
-	}
-	operation := filepath.Base(dir)
-	if len(operation) != 32 {
-		return ""
-	}
-	if _, err := hex.DecodeString(operation); err != nil {
-		return ""
-	}
-	return identity
+	return filepath.Join(filepath.Clean(core.Ec2RecordsDir()), op, "id_ed25519")
 }
 
 func (r *RuntimeState) ec2IdentityForTargetInConfig(cfg *core.Config, targetTemplateID string) string {
@@ -143,13 +132,13 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			return decision{}
 		}
 		if selected != "" {
-			if info, blocked := o.deadConfiguredEc2Operations[selected]; blocked && info.Unreadable {
-				return decision{recheck: &info}
+			if info, blocked := o.deadConfiguredEc2Operations[selected]; blocked {
+				if info.Unreadable {
+					return decision{recheck: &info}
+				}
+				return decision{}
 			}
-		}
-		if recorded {
-			_, blocked := o.deadConfiguredEc2Operations[selected]
-			return decision{allowed: !blocked}
+			return decision{allowed: true}
 		}
 		return decision{allowed: admitLocked(o)}
 	})
@@ -165,22 +154,28 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 		if !found {
 			return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
 		}
-		if record.InstanceTerminated && record.ReplacementTombstone {
+		if record.InstanceTerminated {
 			r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
-			if svc := r.ec2Replacement.Load(); svc != nil {
-				svc.wakes.wake(info.TargetName, false)
+			if record.ReplacementTombstone {
+				if svc := r.ec2Replacement.Load(); svc != nil {
+					svc.wakes.wake(info.TargetName, false)
+				}
 			}
 			return nil, &ec2AdmissionError{target: targetID}
 		}
 	}
-	if recorded {
-		// The configured target may already point at a replacement, with
-		// the dead operation cleared from the owner's admission map.
-		if ref, found := core.LookupEc2HostForIdentity(selected, core.Ec2RecordsDir()); found && ref.ConfirmedTerminated {
-			return nil, &ec2AdmissionError{target: targetID}
+	if selected != "" {
+		// Check SQLite for both configured and recorded EC2 operations so a
+		// manual destroy whose config removal failed still blocks admission.
+		if op, ok := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir()); ok {
+			terminated, err := store.IsEc2OperationTerminated(op)
+			if err != nil {
+				return nil, err
+			}
+			if terminated {
+				return nil, &ec2AdmissionError{target: targetID}
+			}
 		}
-	}
-	if recorded || result.recheck != nil {
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
 			if current, ok := o.deadConfiguredEc2Operations[selected]; result.recheck != nil && ok && current.Unreadable {
 				delete(o.deadConfiguredEc2Operations, selected)
@@ -208,6 +203,28 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 }
 
 func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) error {
+	// Older builds kept termination evidence only in resources.json.
+	records, failures, err := controller.Ec2RecordsTolerant(core.Ec2RecordsDir())
+	if err != nil {
+		slog.Warn("could not scan EC2 records for terminated hosts", "error", err)
+	}
+	for _, failure := range failures {
+		slog.Warn("could not read EC2 record for termination import", "path", failure.Path, "error", failure.Err)
+	}
+	for i := range records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := controller.RecordEc2HostTermination(&records[i]); err != nil {
+			if errors.Is(err, store.ErrEc2TerminationConflict) {
+				slog.Warn("could not import EC2 termination; conflicting metadata", "operation", records[i].Operation, "error", err)
+				r.pushNotice("", l10n.F("EC2 host record %s conflicts with recorded termination metadata: %s", records[i].Operation, err.Error()))
+				continue
+			}
+			return fmt.Errorf("import EC2 termination %s: %w", records[i].Operation, err)
+		}
+	}
+
 	cfg := withOwner(r, func(o *runtimeStateOwner) core.Config { return o.controllerField.Config })
 	for name, machine := range cfg.Machines {
 		if err := ctx.Err(); err != nil {
@@ -229,6 +246,14 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
 		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
 			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
+		}
+		terminated, termErr := store.IsEc2OperationTerminated(operation)
+		if termErr != nil {
+			return termErr
+		}
+		if terminated {
+			r.markEc2OperationDead(identity, string(name), operation, "confirmed terminated")
+			continue
 		}
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
