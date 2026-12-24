@@ -985,11 +985,12 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
-	cancellationOnly bool
-	retryScheduled   bool
-	detail           string
-	refusal          *core.Refusal
-	reason           *sessiontypes.LifecycleFailureReason
+	cancellationOnly           bool
+	retryScheduled             bool
+	replacementResumeHandedOff bool
+	detail                     string
+	refusal                    *core.Refusal
+	reason                     *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -1052,7 +1053,12 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg), retryScheduled: errors.Is(errorArg, core.ErrRetryScheduled)}
+	failure := lifecycleFailure{
+		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
+		cancellationOnly:           lifecycleCancellationOnly(errorArg),
+		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
+		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
+	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {
@@ -1074,6 +1080,9 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 
 // Rebuild the error a waiter sees, with the refusal still attached.
 func (l *lifecycleFailure) intoError() error {
+	if l.replacementResumeHandedOff {
+		return controller.ErrReplacementResumeHandedOff
+	}
 	var rebuilt error
 	if l.refusal != nil {
 		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}

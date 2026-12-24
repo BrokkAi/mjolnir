@@ -3327,7 +3327,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
 			}
-			return struct{}{}, configureDshNativeSubagents(root, sessionID, home, suppressNative)
+			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative)
 		}); err != nil {
 			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
 		}

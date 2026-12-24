@@ -156,7 +156,7 @@ func AppendComposedSessionInstructions(launch *core.WorkerLaunchConfig, destinat
 // AppendStagedInstructions appends text to the harness's instruction file in
 // the staged home destination, unless the file already contains it.
 func AppendStagedInstructions(harness core.HarnessKind, destination string, text string) error {
-	path := filepath.Join(destination, harness.AgentInstructionsFile())
+	path := filepath.Join(destination, harness.StagedUserPath(harness.AgentInstructionsFile()))
 	separator := ""
 	contents, err := os.ReadFile(path)
 	switch {
@@ -193,6 +193,9 @@ func AppendStagedInstructions(harness core.HarnessKind, destination string, text
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return rustIOError(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		return fmt.Errorf("create directory for staged harness instructions %s: %w", path, rustIOError(err))
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
 	if err != nil {
@@ -1372,6 +1375,10 @@ func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths 
 	paths = append(paths, core.AwsCredentialsFiles[:]...)
 	if harness == core.HarnessKindCodex {
 		paths = append(paths, StagedCatalogFile)
+	}
+	if harness == core.HarnessKindDsh {
+		// Releases through 3.15.0 staged these where DSH does not read them (#2235).
+		paths = append(append(paths, harness.AgentInstructionsFile()), harness.SyncedSkillDirs()...)
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)

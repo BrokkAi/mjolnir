@@ -328,7 +328,7 @@ func reviewerStageVibeConfig(spec *LaunchSpec, home string) error {
 // come from the environment, so nothing else is needed.
 func reviewerStageDshHome(source, home string) error {
 	if err := core.AtomicWrite(filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile),
-		[]byte(core.DshNativeSubagentsPatch(true))); err != nil {
+		[]byte(core.DshNativeSubagentsPatch())); err != nil {
 		return err
 	}
 	data, ok, err := reviewerReadOptional(filepath.Join(source, core.DshSdkProfilePatchPath))

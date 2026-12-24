@@ -1190,6 +1190,11 @@ func (t *lifecycleTask) run() {
 		// A create a person cancelled ends here, even when shutdown stopped
 		// its cleanup.
 		handedOff = t.operationControl.cancelledForShutdown()
+	case lifecycleKindResume:
+		// Shutdown can also leave a partial or already started destination.
+		// Only a clean replacement rollback transfers the retry.
+		failure, failed := lifecycleFailureOfResult(result)
+		handedOff = failed && failure.replacementResumeHandedOff
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()

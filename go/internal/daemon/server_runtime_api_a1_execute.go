@@ -665,11 +665,16 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		omittedLimit += len(prepared) - *action.Limit
 		prepared = prepared[len(prepared)-*action.Limit:]
 	}
+	versions := map[string]string{}
 	detailsByChild := map[string]store.SubagentListingDetails{}
 	if len(prepared) > 0 {
 		detailIDs := make([]string, 0, len(prepared))
 		for _, item := range prepared {
 			detailIDs = append(detailIDs, item.relation.ChildSessionID)
+			record := item.observation.record
+			if item.state == "error" && record != nil && record.State == core.SessionStateError {
+				versions[item.relation.ChildSessionID] = record.UpdatedAt
+			}
 		}
 		listedDetails, err := apiBlocking(ctx, "load child listing details", func() ([]store.SubagentListingDetails, error) {
 			return store.ListSubagentDetailsAmong(parentSessionID, detailIDs)
@@ -679,6 +684,15 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		for _, detail := range listedDetails {
 			detailsByChild[detail.Relation.ChildSessionID] = detail
+		}
+	}
+	var pendingAutoResume map[string]bool
+	if len(versions) > 0 {
+		pendingAutoResume, err = apiBlocking(ctx, "check child EC2 auto-resumes", func() (map[string]bool, error) {
+			return store.PendingEc2AutoResumeSessions(versions)
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	agents := make([]any, 0, len(prepared))
@@ -728,9 +742,16 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
 		compactDeliveredEntries(entry)
-		if state == "error" && output != nil {
-			entry.Set("error", *output)
-			entry.Set("next_action", core.FailedChildCloseGuidance)
+		if state == "error" {
+			if output != nil {
+				entry.Set("error", *output)
+			}
+			if pendingAutoResume[relation.ChildSessionID] {
+				entry.Set("auto_resume_pending", true)
+				entry.Set("next_action", core.PendingEc2AutoResumeGuidance)
+			} else if output != nil {
+				entry.Set("next_action", core.FailedChildCloseGuidance)
+			}
 		}
 		if displayRecord != nil && displayRecord.State == core.SessionStateProvisioning && hasProjection {
 			for _, operation := range projection.Metadata.Lifecycles {
