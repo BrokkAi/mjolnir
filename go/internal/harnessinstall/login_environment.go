@@ -227,7 +227,7 @@ func Bootstrap() (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return nil, errors.New("target login environment requires a Unix account")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -259,14 +259,14 @@ const LoginEnvironmentProbeTimeout = 240 * time.Second
 // Discover reproduces the account's terminal environment: on Unix through
 // its login shell, on Windows through the account's registry-backed
 // environment block (CreateEnvironmentBlock with bInherit = FALSE).
-// Cancelling ctx stops the login shell; the environment block needs no probe,
-// so Windows does not use ctx.
+// Cancelling ctx stops the account lookup and the login shell; the environment
+// block needs no probe, so Windows does not use ctx.
 func Discover(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return discoverWindowsAccount()
 	}
 	started := time.Now()
-	account, err := accountCurrent()
+	account, err := accountCurrent(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func AccountShell() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", errors.New("target shell environment requires a Unix account")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -305,7 +305,7 @@ func AccountName() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", errors.New("account names come from the Unix account database")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -361,13 +361,13 @@ func accountTool(name string) (string, error) {
 // configured with. Go has no such call without cgo, so the entry comes from
 // the system's own account-database tool: `getent passwd` (NSS) or, on
 // macOS, Directory Services through `dscl`.
-func accountCurrent() (Account, error) {
+func accountCurrent(ctx context.Context) (Account, error) {
 	var account Account
 	var err error
 	if runtime.GOOS == "darwin" {
-		account, err = accountFromDirectoryServices()
+		account, err = accountFromDirectoryServices(ctx)
 	} else {
-		account, err = accountFromNameService()
+		account, err = accountFromNameService(ctx)
 	}
 	if err != nil {
 		return Account{}, err
@@ -386,12 +386,12 @@ func accountCurrent() (Account, error) {
 
 // accountFromNameService reads `getent passwd <euid>`:
 // name:password:uid:gid:gecos:home:shell.
-func accountFromNameService() (Account, error) {
+func accountFromNameService(ctx context.Context) (Account, error) {
 	getent, err := accountTool("getent")
 	if err != nil {
 		return Account{}, err
 	}
-	output, err := core.Capture(context.Background(), exec.Command(getent, "passwd", strconv.Itoa(os.Geteuid())))
+	output, err := core.Capture(ctx, exec.Command(getent, "passwd", strconv.Itoa(os.Geteuid())))
 	if err != nil {
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}
@@ -416,7 +416,7 @@ func accountFromNameService() (Account, error) {
 // accountFromDirectoryServices reads the account's name and home through the
 // system library (os/user uses getpwuid_r on macOS) and its shell from
 // Directory Services.
-func accountFromDirectoryServices() (Account, error) {
+func accountFromDirectoryServices(ctx context.Context) (Account, error) {
 	current, err := user.LookupId(strconv.Itoa(os.Geteuid()))
 	if err != nil {
 		var unknown user.UnknownUserIdError
@@ -425,7 +425,7 @@ func accountFromDirectoryServices() (Account, error) {
 		}
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}
-	output, err := core.Capture(context.Background(), exec.Command("/usr/bin/dscl", ".", "-read", "/Users/"+current.Username, "UserShell"))
+	output, err := core.Capture(ctx, exec.Command("/usr/bin/dscl", ".", "-read", "/Users/"+current.Username, "UserShell"))
 	if err != nil {
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}

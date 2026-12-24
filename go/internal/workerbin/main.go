@@ -988,6 +988,9 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 		var stop context.CancelFunc
 		ctx, stop = core.ContextUntilInputCloses(ctx, os.Stdin)
 		defer stop()
+		// Installer locks, downloads and commands watch the preparation's
+		// token, not the context.
+		ctx = core.WithPreparationCancellation(ctx, ctx)
 	}
 	if err := bootstrapLoginEnvironment(ctx, parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)

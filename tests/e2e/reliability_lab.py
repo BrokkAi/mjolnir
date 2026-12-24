@@ -1164,6 +1164,11 @@ for line in sys.stdin:
         # Keep the ambient shim too: it remains useful for any setup/probe
         # command that runs before the worker takes the managed entrypoint.
         (fixture_bin / "codex-acp").symlink_to(bridge)
+        # A quota check runs the profile's own `codex` when there is one.
+        # Without it each check first prepares the managed Node.js, and the
+        # daemon does not wait for a running check when it stops, so the check's
+        # `npm --version` could outlive the daemon.
+        (fixture_bin / "codex").symlink_to(managed_codex)
         # Let the viewer own allocation. Probing a free port and closing the
         # socket leaves a race with the daemon's other ephemeral sockets.
         port = phone_port
