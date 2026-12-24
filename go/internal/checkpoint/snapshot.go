@@ -4985,11 +4985,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if output.Status != 0 {
 			return gitFailure("resolve effective origin", &output)
 		}
-		text, err := gitDecodeUTF8(bytes.TrimSuffix(output.Stdout, []byte("\n")))
-		if err != nil {
-			return err
-		}
-		local, ok, err := localOriginRoute(repository.path, text)
+		local, ok, err := localOriginRoute(repository.path, string(bytes.TrimSuffix(output.Stdout, []byte("\n"))))
 		if err != nil {
 			return err
 		}
