@@ -781,7 +781,7 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 	for _, commandID := range interrupted {
 		dispatch := r.snapshot.Dispatches[commandID]
 		if _, retired := dispatch.Command.(core.RelayCommandCancel); retired {
-			if _, err := r.RecordCommandInterrupted(commandID, core.OutcomeReasonWorkerRestarted, "worker restarted with a retired cancel command"); err != nil {
+			if _, err := r.recordWordedInterruption(commandID, core.OutcomeReasonWorkerRestarted, l10n.Msg("worker restarted with a retired cancel command")); err != nil {
 				return err
 			}
 			continue

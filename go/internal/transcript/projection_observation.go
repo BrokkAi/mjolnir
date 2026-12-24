@@ -1132,7 +1132,7 @@ func projectCommandFailure(
 		if existing := index.get(userShellItemID(commandID)); existing != nil {
 			item := cloneTranscriptItem(existing)
 			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-				item.Body = userShellInterrupted(body, message)
+				item.Body = userShellInterrupted(body, message, failure.words)
 			}
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			upsert(mutation, item)
@@ -1481,11 +1481,11 @@ func userShellWithStatus(body core.TranscriptBodySystem, status l10n.Message, en
 	return body
 }
 
-func userShellInterrupted(body core.TranscriptBodySystem, message string) core.TranscriptBodySystem {
+func userShellInterrupted(body core.TranscriptBodySystem, message string, words *l10n.Message) core.TranscriptBodySystem {
 	if body.Words != nil && !body.Words.IsZero() {
 		return userShellLine(body.Words.
 			WithArg(userShellStatusArg, l10n.MsgC("shell command", "interrupted")).
-			WithArg(userShellErrorArg, l10n.Msg("\nerror: %s", message)))
+			WithArg(userShellErrorArg, l10n.Msg("\nerror: %s", sentenceArg(message, words))))
 	}
 	body = userShellWithStatus(body, l10n.Message{}, "interrupted")
 	body.Text = fmt.Sprintf("%s\nerror: %s", body.Text, message)

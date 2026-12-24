@@ -3216,7 +3216,7 @@ func TestAUserShellLineChangesStatusThroughItsStoredWordsNotItsText(t *testing.T
 	if queued.Text != wantQueued {
 		t.Fatalf("the queued line reads %q, want %q", queued.Text, wantQueued)
 	}
-	interrupted := userShellInterrupted(userShellWithStatus(queued, userShellRunning(), "running"), "worker stopped")
+	interrupted := userShellInterrupted(userShellWithStatus(queued, userShellRunning(), "running"), "worker stopped", nil)
 	if want := strings.Replace(wantQueued, "queued", "interrupted", 1) + "\nerror: worker stopped"; interrupted.Text != want {
 		t.Errorf("the interrupted line reads %q, want %q", interrupted.Text, want)
 	}
@@ -3224,7 +3224,20 @@ func TestAUserShellLineChangesStatusThroughItsStoredWordsNotItsText(t *testing.T
 	if !strings.Contains(inFrench, french.Fc("shell command", "interrupted")) || !strings.Contains(inFrench, "$ make test") || inFrench == interrupted.Text {
 		t.Errorf("the interrupted line in French reads %q", inFrench)
 	}
-	legacy := userShellInterrupted(core.TranscriptBodySystem{Text: "Shell · running\n$ echo Shell · queued"}, "worker stopped")
+	// A command the worker interrupted with a sentence of its own is worded whole.
+	reason := l10n.Msg("shell command was cancelled before it started")
+	session := core.MaterializedSessionEmpty("session-1")
+	projectionApplyObservation(t, &session, projectionQueued("shell", core.RelayCommandRunUserShell{Command: "make test"}, 300))
+	projectionApplyObservation(t, &session, core.RelayObservationCommandInterrupted{CommandID: "shell",
+		Command: core.RelayCommandKindRunUserShell, Message: reason.English(), Words: &reason})
+	line := session.Transcript[len(session.Transcript)-1].Body.(core.TranscriptBodySystem)
+	if !strings.HasSuffix(line.Text, "\nerror: shell command was cancelled before it started") {
+		t.Errorf("the cancelled line reads %q", line.Text)
+	}
+	if words := line.Words.In(french); reason.In(french) == reason.English() || !strings.HasSuffix(words, "\n"+french.F("error: %s", reason.In(french))) {
+		t.Errorf("the cancelled line in French reads %q", words)
+	}
+	legacy := userShellInterrupted(core.TranscriptBodySystem{Text: "Shell · running\n$ echo Shell · queued"}, "worker stopped", nil)
 	if want := "Shell · interrupted\n$ echo Shell · queued\nerror: worker stopped"; legacy.Text != want || legacy.Words != nil {
 		t.Errorf("a line stored without words reads %q, want %q", legacy.Text, want)
 	}

@@ -844,8 +844,9 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				}
 				return false, dispatch()
 			}
-			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
+			stalled := l10n.Msg("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
+			cause := stalled.English()
 			proceed, err := RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
 				// A control request may have acquired a cut since cutHeld was
 				// observed. Decide and journal on the relay writer.
@@ -857,7 +858,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				// behind the seal, and the next worker settles what is left,
 				// as after any worker death.
 				if !guard.ClosePending() {
-					if err := interruptInFlightLocked(guard, inFlight, cause); err != nil {
+					if err := interruptInFlightLocked(guard, inFlight, stalled); err != nil {
 						return false, err
 					}
 					// As when the bridge faults before opening, clear any
@@ -905,7 +906,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		}
 		onEvent := func(event core.RuntimeEvent, open bool) (bool, error) {
 			if !open {
-				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+				if err := interruptInFlight(relay, inFlight); err != nil {
 					return false, err
 				}
 				return true, nil
@@ -1100,7 +1101,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				return false, err
 			}
 			if !stopped {
-				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+				if err := interruptInFlight(relay, inFlight); err != nil {
 					return false, err
 				}
 			}
@@ -2052,7 +2053,7 @@ func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight m
 				runtime.Gosched()
 			}
 		case closed:
-			if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+			if err := interruptInFlight(relay, inFlight); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -2401,7 +2402,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		for _, entry := range takeInFlightCommands(inFlight) {
 			if _, err := relay.recordWordedInterruption(entry.commandID, core.OutcomeReasonRuntimeStopped,
-				l10n.Msg("ACP runtime stopped before the command completed")); err != nil {
+				l10n.Msg(acpRuntimeStoppedMidCommand)); err != nil {
 				return err
 			}
 		}
@@ -2436,22 +2437,27 @@ func takeInFlightCommands(inFlight map[string]core.RelayCommand) []inFlightComma
 	return entries
 }
 
-func interruptInFlight(relay *RelayCell, inFlight map[string]core.RelayCommand, message string) error {
-	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+// acpRuntimeStoppedMidCommand is why the commands in flight were interrupted
+// when the ACP runtime ended, whether or not it reported that it stopped.
+const acpRuntimeStoppedMidCommand l10n.Text = "ACP runtime stopped before the command completed"
 
-		return interruptInFlightLocked(guard, inFlight, message)
+// interruptInFlight interrupts the commands in flight of an ACP runtime that
+// ended without reporting it.
+func interruptInFlight(relay *RelayCell, inFlight map[string]core.RelayCommand) error {
+	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+		return interruptInFlightLocked(guard, inFlight, l10n.Msg(acpRuntimeStoppedMidCommand))
 	})
 }
 
-func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, message string) error {
+func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, words l10n.Message) error {
 	if _, err := relay.RecordObservation(core.RelayObservationSessionFault{
 		Reason:  core.OutcomeReasonRuntimeUnavailable,
-		Message: message,
+		Message: words.English(),
 	}); err != nil {
 		return err
 	}
 	for _, entry := range takeInFlightCommands(inFlight) {
-		if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonRuntimeFailure, message); err != nil {
+		if _, err := relay.recordWordedInterruption(entry.commandID, core.OutcomeReasonRuntimeFailure, words); err != nil {
 			return err
 		}
 	}
@@ -2662,8 +2668,8 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 					slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
 						return shell.CommandID == command.ShellCommandID
 					}) {
-					if _, err := guard.RecordCommandInterrupted(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
-						"shell command was cancelled before it started"); err != nil {
+					if _, err := guard.recordWordedInterruption(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
+						l10n.Msg("shell command was cancelled before it started")); err != nil {
 						return 0, err
 					}
 				}

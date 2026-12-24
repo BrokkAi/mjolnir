@@ -25699,6 +25699,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "shell command was cancelled before it started": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "show available Mjolnir and agent commands": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -26485,6 +26490,11 @@
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
       ]
     },
     "the host did not report its boot ID": {
@@ -27553,6 +27563,11 @@
       ]
     },
     "worker restarted while the ACP command was in flight; it was not replayed": {
+      "in": [
+        "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker restarted with a retired cancel command": {
       "in": [
         "internal/worker/relay_journal.go"
       ]
