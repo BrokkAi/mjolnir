@@ -95,15 +95,42 @@ type capacityOutage struct {
 	generation uint64
 	since      time.Time
 	log        failureLog
-	// failures and skipRounds are the wait, counted in timer rounds. A refresh
-	// or a launch on the host restarts it; the failures already reported stay
-	// reported.
+	// A refresh or a launch on the host restarts the wait; the failures already
+	// reported stay reported.
+	probeWait
+	// instances are the waits of a fleet's instances, by storage host. Rounds
+	// the fleet sits out still measure the storage of an instance whose own
+	// wait is over, so one that answers is measured every round.
+	instances map[string]*probeWait
+}
+
+// probeWait is how long a machine that does not answer is left alone, counted
+// in timer rounds.
+type probeWait struct {
 	failures   int
 	skipRounds int
-	// answering are the instances of a fleet that answered when last probed.
-	// Rounds the fleet sits out still measure their storage, because the wait
-	// is for the instances that do not answer.
-	answering map[string]struct{}
+}
+
+// failed lengthens the wait. An extra probe, such as one for a full disk,
+// leaves the rounds still to skip as they are. With none left, it stands in
+// for the next round's probe.
+func (w *probeWait) failed() {
+	if w.skipRounds != 0 {
+		return
+	}
+	w.failures++
+	delay := hostRetryDelays[min(w.failures, len(hostRetryDelays))-1]
+	w.skipRounds = int(delay/CapacityPollInterval) - 1
+}
+
+// admitRound reports whether the wait is over, and counts the round against it
+// when it is not.
+func (w *probeWait) admitRound() bool {
+	if w.skipRounds == 0 {
+		return true
+	}
+	w.skipRounds--
+	return false
 }
 
 // failureLog reports each distinct failure of one operation once until the
@@ -123,17 +150,25 @@ func (l *failureLog) level(text string) slog.Level {
 }
 
 // admitRound reports whether a timer round probes the target. When it does
-// not, the round counts against the target's wait, and answering names the
-// instances whose storage the round still measures.
-func (s *capacityProbeState) admitRound(targetID string) (admitted bool, answering map[string]struct{}) {
+// not, the round counts against the target's wait, and storageOf names the
+// fleet instances whose storage the round still measures.
+func (s *capacityProbeState) admitRound(targetID string) (admitted bool, storageOf map[string]struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	outage := s.outages[targetID]
-	if outage == nil || outage.skipRounds == 0 {
+	if outage == nil {
 		return true, nil
 	}
-	outage.skipRounds--
-	return false, maps.Clone(outage.answering)
+	storageOf = map[string]struct{}{}
+	for host, wait := range outage.instances {
+		if wait.admitRound() {
+			storageOf[host] = struct{}{}
+		}
+	}
+	if outage.admitRound() {
+		return true, nil
+	}
+	return false, storageOf
 }
 
 // restartWait makes the next timer round probe the target: a launch is about
@@ -146,13 +181,14 @@ func (s *capacityProbeState) restartWait(targetID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if outage := s.outages[targetID]; outage != nil {
-		outage.failures, outage.skipRounds = 0, 0
+		outage.probeWait = probeWait{}
 	}
 }
 
 // settleStorage records which of the probed instances of a fleet answered a
-// storage probe. The fleet's own wait and reported failures stay as they are:
-// its next probe reports an instance that still does not answer.
+// storage probe, which ends their wait and lengthens that of the others. The
+// fleet's own wait and reported failures stay as they are: its next probe
+// reports an instance that still does not answer.
 func (s *capacityProbeState) settleStorage(targetID string, probed, answered map[string]struct{}, err error) {
 	if err != nil {
 		slog.Debug("fleet storage probe failed", "target_id", targetID, "error", err)
@@ -164,12 +200,16 @@ func (s *capacityProbeState) settleStorage(targetID string, probed, answered map
 		return
 	}
 	for host := range probed {
-		delete(outage.answering, host)
+		wait := outage.instances[host]
+		if wait == nil {
+			continue
+		}
+		if _, ok := answered[host]; ok {
+			*wait = probeWait{}
+		} else {
+			wait.failed()
+		}
 	}
-	if outage.answering == nil {
-		outage.answering = map[string]struct{}{}
-	}
-	maps.Copy(outage.answering, answered)
 }
 
 // settle records how the poller's probe of a configured target ended, and
@@ -189,18 +229,30 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		outage = &capacityOutage{target: target, generation: generation, since: time.Now()}
 		s.outages[target.ID] = outage
 	}
-	outage.answering = answered
 	// The first failure that answers a refresh restarts the wait. One probe
 	// runs at a time, so a failure from before the refresh came earlier.
 	if generation > outage.generation {
-		outage.generation, outage.failures, outage.skipRounds = generation, 0, 0
+		outage.generation, outage.probeWait, outage.instances = generation, probeWait{}, nil
 	}
-	// An extra probe for a full disk leaves the rounds still to skip as they
-	// are. With none left, it stands in for the next round's probe.
-	if outage.skipRounds == 0 {
-		outage.failures++
-		delay := hostRetryDelays[min(outage.failures, len(hostRetryDelays))-1]
-		outage.skipRounds = int(delay/CapacityPollInterval) - 1
+	outage.failed()
+	if target.Kind == core.DeploymentCapacityKindAwsFleet {
+		// Built from the probes, so an instance that left the fleet is dropped.
+		instances := map[string]*probeWait{}
+		for index := range target.Probes {
+			host := probeStorageHost(&target.Probes[index])
+			if _, settled := instances[host]; settled {
+				continue
+			}
+			wait := &probeWait{}
+			if _, ok := answered[host]; !ok {
+				if known := outage.instances[host]; known != nil {
+					wait = known
+				}
+				wait.failed()
+			}
+			instances[host] = wait
+		}
+		outage.instances = instances
 	}
 	text := err.Error()
 	slog.Log(context.Background(), outage.log.level(text), "capacity probe failed", "target_id", target.ID, "error", text,
@@ -538,7 +590,13 @@ loop:
 			}
 			if busy := samples.of(target.ID); busy != nil {
 				busy.wholeDue = busy.wholeDue || whole && busy.storageOf != nil
-				maps.Copy(busy.storageDue, storageOf)
+				for host := range storageOf {
+					// The running probe answers a round for the machines it
+					// measures, but not a report that came after it began.
+					if _, probed := busy.storageOf[host]; !round || busy.storageOf != nil && !probed {
+						busy.storageDue[host] = struct{}{}
+					}
+				}
 				continue
 			}
 			samples.start(target, latest.refreshGeneration, storageOf, collect)
@@ -592,7 +650,8 @@ type runningCapacityProbe struct {
 	// It is nil for a probe of the whole target.
 	storageOf map[string]struct{}
 	// storageDue are the target's machines whose storage was asked for while
-	// the probe ran: their disk was reported full, or a round came.
+	// the probe ran: their disk was reported full, or a round came that the
+	// probe does not measure them for.
 	storageDue map[string]struct{}
 	// wholeDue is set when a probe of the whole fleet became due while a
 	// storage probe ran.

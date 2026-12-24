@@ -1435,16 +1435,78 @@ func TestAnInstanceThatRecoversInAnOfflineFleetIsMeasuredAgain(t *testing.T) {
 			t.Errorf("a storage probe was published as the fleet's reading: %+v", reading)
 		}
 	})
-	// The failed probe can also have named no answering instances at all.
-	probes := newCapacityProbeState()
-	fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
-	for range 2 {
-		probes.settle(fleet, 0, nil, errors.New("no route to host"))
+}
+
+// A brief failure of a healthy instance must not leave it unmeasured until the
+// fleet's wait for another instance ends.
+func TestABriefFailureOfAnInstanceIsRetriedInTheNextRound(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		fails, recovers int
+	}{
+		{"of a storage probe", 235, 245},
+		{"of a probe of the whole fleet", 205, 215},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+				f.set("healthy", fleetInstance{freeKiB: roomKiB})
+				f.set("offline", fleetInstance{fails: "no route to host"})
+				f.publish(0, "healthy", "offline")
+				f.at(tc.fails)
+				f.set("healthy", fleetInstance{fails: "session refused"})
+				f.at(tc.recovers)
+				f.set("healthy", fleetInstance{freeKiB: roomKiB})
+				f.at(451)
+				f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450)
+				f.expectStarts("offline", 0, 30, 90, 210, 450)
+			})
+		})
 	}
-	recovered := map[string]struct{}{"recovers": {}}
-	probes.settleStorage(fleet.ID, recovered, recovered, nil)
-	if admitted, answering := probes.admitRound(fleet.ID); admitted || !maps.Equal(answering, recovered) {
-		t.Errorf("round admitted: %t, answering: %v", admitted, answering)
+}
+
+func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		f.set("first", fleetInstance{fails: "no route to host"})
+		for _, host := range []string{"second", "third"} {
+			f.set(host, fleetInstance{freeKiB: roomKiB})
+		}
+		f.publish(0, "first", "second", "third")
+		f.at(451)
+		f.expectStarts("first", 0, 30, 90, 210, 450)
+		f.mu.Lock()
+		f.starts = map[string][]int{}
+		f.mu.Unlock()
+		// The fleet waits from 450 to 930. The second instance goes offline
+		// and waits as long as any other host that does.
+		f.set("second", fleetInstance{fails: "no route to host"})
+		f.at(719)
+		f.expectStarts("first")
+		f.expectStarts("second", 480, 510, 570, 690)
+		// Its wait would last until 930. An answer to a full disk ends it.
+		f.set("second", fleetInstance{freeKiB: roomKiB})
+		targets.ObserveNoSpace("second", "No space left on device")
+		f.at(771)
+		f.expectRoom("a round the fleet sat out", "second", true)
+		f.at(931)
+		f.expectStarts("second", 719, 720, 750, 780, 810, 840, 870, 900, 930)
+		f.expectStarts("first", 930)
+	})
+	fleet := func(hosts ...string) core.DeploymentCapacityTarget {
+		target := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
+		for _, host := range hosts {
+			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
+		}
+		return target
+	}
+	probes := newCapacityProbeState()
+	probes.settle(fleet("left", "stays"), 0, nil, errors.New("no route to host"))
+	probes.settle(fleet("stays", "joined"), 0, nil, errors.New("no route to host"))
+	waits := map[string]int{}
+	for host, wait := range probes.outages["aws:fleet"].instances {
+		waits[host] = wait.failures
+	}
+	if want := map[string]int{"stays": 2, "joined": 1}; !maps.Equal(waits, want) {
+		t.Errorf("failures of the instances = %v, want %v", waits, want)
 	}
 }
 
@@ -1525,6 +1587,22 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 			})
 		})
 	}
+	t.Run("no second probe for a round during a probe of the whole fleet", func(t *testing.T) {
+		runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+			f.set("healthy", fleetInstance{freeKiB: roomKiB})
+			f.set("offline", fleetInstance{fails: "no route to host", delay: 5 * time.Second})
+			f.publish(0, "healthy", "offline")
+			f.at(210)
+			f.set("healthy", fleetInstance{fails: "session refused"})
+			f.at(237)
+			f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210)
+			f.expectStarts("offline", 0, 30, 90, 210)
+			f.publish(1, "healthy", "offline")
+			f.at(271)
+			f.expectStarts("healthy", 237, 270)
+			f.expectStarts("offline", 237, 270)
+		})
+	})
 	t.Run("the round of an instance that answers", func(t *testing.T) {
 		runFleetTest(t, func(t *testing.T, f *fleetFixture) {
 			f.set("healthy", fleetInstance{freeKiB: roomKiB})
