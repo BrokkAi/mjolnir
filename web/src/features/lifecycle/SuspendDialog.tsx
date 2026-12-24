@@ -12,9 +12,9 @@ import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
+import { UntrackedLists, pathList, unreadable } from './UntrackedLists';
 
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
-const UNREADABLE_IDENTITY_PREFIX = 'unreadable:';
 
 export function isInterruptSuspendRefusal(message: string): boolean {
   return message.includes(INTERRUPT_REFUSAL_HINT);
@@ -23,11 +23,7 @@ export function isInterruptSuspendRefusal(message: string): boolean {
 export function hasUnreadableUntracked(preflight: SuspendPreflight): boolean {
   return !preflight.raw && [
     ...preflight.untracked, ...preflight.nested_repositories, ...preflight.keep_dir_entries,
-  ].some(entry => entry.identity.startsWith(UNREADABLE_IDENTITY_PREFIX));
-}
-
-function unreadable(identity: string): boolean {
-  return identity.startsWith(UNREADABLE_IDENTITY_PREFIX);
+  ].some(entry => unreadable(entry.identity));
 }
 
 /** The exact externally tagged `UntrackedConsent::Shown` items for a preflight. */
@@ -67,25 +63,6 @@ export function formatBytes(bytes: number): string {
   }
   const shown = unit === 0 || value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
   return `${shown.toLocaleString(activeLocale(), { useGrouping: false })} ${units[unit]}`;
-}
-
-function pathList(paths: string[], empty: string) {
-  if (paths.length === 0) return <p className="text-xs text-muted">{empty}</p>;
-  const shown = paths.slice(0, 20);
-  return (
-    <div className="flex flex-col gap-1">
-      <ul className="ml-4 list-disc break-all text-xs text-fg">
-        {shown.map((path, index) => (
-          <li key={`${path}-${index}`}>{path}</li>
-        ))}
-      </ul>
-      {paths.length > shown.length && (
-        <p className="text-xs text-muted">
-          {tn(paths.length - shown.length, 'and %d more', 'and %d more', paths.length - shown.length)}
-        </p>
-      )}
-    </div>
-  );
 }
 
 function Section({
@@ -310,53 +287,7 @@ export function SuspendDialog({
                 tone={preflight.raw ? 'normal' : 'danger'}
               >
                 {needsUntracked && <p className="text-xs text-muted">{t('Ignored files are never kept.')}</p>}
-                {preflight.untracked.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Files')}</p>
-                    {pathList(
-                      preflight.untracked.map(entry =>
-                        unreadable(entry.identity) ? tf('%s (unreadable)', entry.path) : entry.path,
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.nested_repositories.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
-                    {pathList(
-                      preflight.nested_repositories.map(entry =>
-                        unreadable(entry.identity)
-                          ? tf('%s (nested repository, unreadable)', entry.path)
-                          : tf('%s (nested repository)', entry.path),
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.untracked_stashes.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
-                    {pathList(
-                      preflight.untracked_stashes.map(entry =>
-                        tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message),
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.keep_dir_entries.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Keep directory files')}</p>
-                    {pathList(
-                      preflight.keep_dir_entries.map(entry => {
-                        const path = `.mj/keep/${entry.path}`;
-                        return unreadable(entry.identity) ? tf('%s (unreadable)', path) : path;
-                      }),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
+                <UntrackedLists preflight={preflight} />
                 {discardAll && (
                   <p className="text-xs text-danger">
                     {t(

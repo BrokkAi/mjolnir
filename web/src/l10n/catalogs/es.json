@@ -877,6 +877,7 @@
     "I installed it myself": "Lo instalé yo mismo",
     "I understand %s has uncommitted changes": "Entiendo que %s tiene cambios sin commit",
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": "Entiendo que se descartarán todos los archivos sin seguimiento, repositorios anidados, stashes y archivos de conservación de esta sesión (todos los repositorios y árboles de trabajo vinculados), incluidos los archivos ilegibles o modificados recientemente.",
+    "I understand that Git operations in progress across this session will be aborted.": "Entiendo que se cancelarán las operaciones de Git en curso en toda esta sesión.",
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": "Entiendo que se puede perder el estado de la capa escribible del contenedor, incluidos los paquetes instalados manualmente, y que un punto de control no conserva todo el entorno.",
     "I understand the active turn is interrupted and the session is checkpointed before it moves.": "Entiendo que el turno activo se interrumpe y que se crea un punto de control de la sesión antes del traslado.",
     "I understand these Git operations will be aborted.": "Entiendo que se cancelarán estas operaciones de Git.",

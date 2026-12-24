@@ -12,11 +12,13 @@ import {
   type ResumeQueueDisposition,
   type RoutePreview,
   type SessionResourceAllocation,
+  type SuspendConsent,
 } from '../../api/types';
 import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
+import { UntrackedLists, untrackedCount } from '../lifecycle/UntrackedLists';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -148,6 +150,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string } | null>(null);
   const preparation = preview?.preparation;
   const [preparing, setPreparing] = useState(false);
+  // The daemon binds consent into the preparation, so an answer prepares again.
+  // Until that finishes this holds it; then the preparation does.
+  const [pendingConsent, setPendingConsent] = useState<SuspendConsent>();
   const [prepareError, setPrepareError] = useState('');
   const [skipKeepPaths, setSkipKeepPaths] = useState<string[]>([]);
   const [skipInput, setSkipInput] = useState('');
@@ -167,6 +172,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     initialized.current = '';
     allocationTarget.current = '';
     setPreview(null);
+    setPendingConsent(undefined);
     setPrepareError('');
     setMoveError('');
     setReviewStale(false);
@@ -221,6 +227,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
+  const consent = pendingConsent ?? (reviewStale ? undefined : preparation?.selection.consent);
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
@@ -267,6 +274,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     }
     setReviewStale(false);
     setPreview(null);
+    setPendingConsent(undefined);
     setPrepareError('');
     setSkipKeepPaths([]);
     setAcknowledge(false);
@@ -295,10 +303,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
 
   const buildSelection = useCallback(
-    (skip: string[]): MoveSelection => {
+    (skip: string[], consent?: SuspendConsent): MoveSelection => {
       // The display summary includes inherited values. Replay the original
       // request, changing only an editable delegation choice.
-      if (retained) return subagents ? { ...retained.selection, subagents } : retained.selection;
+      if (retained) {
+        return { ...retained.selection, ...(subagents ? { subagents } : {}), ...(consent ? { consent } : {}) };
+      }
       return {
         session_id: sessionId,
         profile_id: profileId || null,
@@ -309,6 +319,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
         resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         skip_keep_paths: skip,
+        ...(consent ? { consent } : {}),
       };
     },
     [
@@ -326,7 +337,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
 
   const runPrepare = useCallback(
-    async (skip: string[]) => {
+    async (skip: string[], consent?: SuspendConsent) => {
       if (!detail || submitting.current || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
@@ -344,24 +355,27 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       const controller = new AbortController();
       prepareController.current = controller;
       setPreparing(true);
+      setPendingConsent(consent);
       setPrepareError('');
       setMoveError('');
       const expectedChoice = choiceKey;
       try {
         await validateAutoSelection(controller, expectedChoice);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
-        const next = await prepareMove(buildSelection(skip), controller.signal);
+        const next = await prepareMove(buildSelection(skip, consent), controller.signal);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreview({ preparation: next, key: expectedChoice });
         setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
-        setAcknowledge(false);
+        // Answering another question prepares again; it does not take back this answer.
+        setAcknowledge(acknowledged => acknowledged && next.active);
       } catch (error) {
         if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
         if (prepareController.current === controller) {
           prepareController.current = null;
           setPreparing(false);
+          setPendingConsent(undefined);
         }
       }
     },
@@ -375,9 +389,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         ? [...new Set([...skipKeepPaths, path])]
         : skipKeepPaths.filter(item => item !== path);
       setSkipKeepPaths(next);
-      void runPrepare(next);
+      void runPrepare(next, consent);
     },
-    [skipKeepPaths, runPrepare],
+    [skipKeepPaths, runPrepare, consent],
   );
 
   const addSkip = useCallback(() => {
@@ -387,8 +401,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     const next = [...new Set([...skipKeepPaths, path])];
     setSkipInput('');
     setSkipKeepPaths(next);
-    void runPrepare(next);
-  }, [skipInput, skipKeepPaths, runPrepare]);
+    void runPrepare(next, consent);
+  }, [skipInput, skipKeepPaths, runPrepare, consent]);
 
   const confirm = useCallback(async () => {
     if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
@@ -437,7 +451,18 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     !delegationError &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
+  const suspend = preparation?.suspend_preflight;
+  // A retry of a sealed Move keeps the consent it was accepted with; the daemon refuses any other.
+  const sealedRetry = !!retained && preparation?.operation_id === retained.operation_id;
+  const discardAgreed = consent?.discard_untracked === 'Any';
+  const abortAgreed = consent?.abort_operations === 'Any';
+  // An answer that will be sent stays on screen, even once nothing is listed, so it can be withdrawn.
+  const asksDiscard = !!suspend && !sealedRetry && !suspend.raw && (untrackedCount(suspend) > 0 || discardAgreed);
+  const asksAbort = !!suspend && !sealedRetry && (suspend.operations.length > 0 || abortAgreed);
+  // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
+  const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
+  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving &&
+    (!preparation?.active || acknowledge) && !blocked && (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -446,7 +471,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     ];
     return [...new Set(ids)];
   }, [detail]);
-  const suspend = preparation?.suspend_preflight;
 
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
@@ -679,7 +703,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             <button
               type="button"
               disabled={!canPrepare}
-              onClick={() => void runPrepare(skipKeepPaths)}
+              onClick={() => void runPrepare(skipKeepPaths, consent)}
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
@@ -822,6 +846,49 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
                     </p>
                   ))}
+                  {asksAbort && (
+                    <label className="flex items-start gap-2 text-sm text-fg">
+                      <input
+                        type="checkbox"
+                        checked={abortAgreed}
+                        onChange={event => void runPrepare(skipKeepPaths, {
+                          ...consent,
+                          abort_operations: event.target.checked ? 'Any' : 'None',
+                        })}
+                        className="mt-0.5"
+                      />
+                      {t('I understand that Git operations in progress across this session will be aborted.')}
+                    </label>
+                  )}
+                  {asksDiscard && (
+                    <div className="flex flex-col gap-1.5">
+                      {untrackedCount(suspend) > 0 && (
+                        <p className="text-sm text-danger">
+                          {tn(
+                            untrackedCount(suspend),
+                            '%d untracked item will not be kept',
+                            '%d untracked items will not be kept',
+                            untrackedCount(suspend),
+                          )}
+                        </p>
+                      )}
+                      <UntrackedLists preflight={suspend} />
+                      <label className="flex items-start gap-2 text-sm text-fg">
+                        <input
+                          type="checkbox"
+                          checked={discardAgreed}
+                          onChange={event => void runPrepare(skipKeepPaths, {
+                            ...consent,
+                            discard_untracked: event.target.checked ? 'Any' : 'None',
+                          })}
+                          className="mt-0.5"
+                        />
+                        {t(
+                          'I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.',
+                        )}
+                      </label>
+                    </div>
+                  )}
                   {suspend.blockers.map(blocker => (
                     <p key={`${blocker.kind}:${blocker.paths.join(',')}`} className="text-sm text-danger">
                       {blocker.kind}: {blocker.paths.join(', ')} — {blocker.remedy}
