@@ -459,10 +459,43 @@ func (c *Controller) failCreate(ctx context.Context, sessionID string, failure e
 			"session_id", sessionID, "error", alternateErrorText(failure))
 		return fmt.Errorf("the Mjolnir daemon stopped during this launch: %w", failure)
 	}
+	failure = c.withLoginRemedy(sessionID, failure)
 	if err := c.failStartup(ctx, sessionID, failure, cleanup); err != nil {
 		return fmt.Errorf("startup cleanup remains pending: %s: %w", alternateErrorText(err), failure)
 	}
 	return failure
+}
+
+// remediedLaunchFailure is a launch failure worded with the login step that
+// fixes it. It still matches the error it words.
+type remediedLaunchFailure struct {
+	text  string
+	cause error
+}
+
+func (e *remediedLaunchFailure) Error() string { return e.text }
+func (e *remediedLaunchFailure) Unwrap() error { return e.cause }
+
+// withLoginRemedy adds login instructions to a failure to authenticate, so the
+// record and the caller of the create both get them. A sub-agent's failure
+// goes to its parent agent as it is.
+func (c *Controller) withLoginRemedy(sessionID string, failure error) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || c.State.Subagents.ContainsKey(sessionID) {
+		return failure
+	}
+	var startupFailure sessionruntime.WorkerStartupFailure
+	var preparationFailure sessiontypes.HarnessPreparationFailure
+	var harnessFailure core.WorkerHarnessStartupFailure
+	if !errors.As(failure, &startupFailure) && !errors.As(failure, &preparationFailure) && !errors.As(failure, &harnessFailure) {
+		return failure
+	}
+	original := alternateErrorText(failure)
+	text := launchFailureText(&c.Config, session.LastProfile, original, "retry the launch")
+	if text == original {
+		return failure
+	}
+	return &remediedLaunchFailure{text: text, cause: failure}
 }
 
 // failStartup records why a startup failed for good, then removes what it
@@ -477,18 +510,11 @@ func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
 	previous := *current
-	cause := noteNewSessionLaunchFailure(sessionID, errorArg)
+	prefix := "worker bootstrap failed: "
 	if c.State.Subagents.ContainsKey(sessionID) {
-		cause = "sub-agent startup failed: " + cause
-	} else {
-		var startupFailure sessionruntime.WorkerStartupFailure
-		var preparationFailure sessiontypes.HarnessPreparationFailure
-		var harnessFailure core.WorkerHarnessStartupFailure
-		if errors.As(errorArg, &startupFailure) || errors.As(errorArg, &preparationFailure) || errors.As(errorArg, &harnessFailure) {
-			cause = launchFailureText(&c.Config, previous.LastProfile, cause, "retry the launch")
-		}
-		cause = "worker bootstrap failed: " + cause
+		prefix = "sub-agent startup failed: "
 	}
+	cause := prefix + noteNewSessionLaunchFailure(sessionID, errorArg)
 	applyFailedStartup(&c.State, sessionID, cause)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err

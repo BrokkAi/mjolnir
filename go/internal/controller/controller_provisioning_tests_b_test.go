@@ -222,10 +222,17 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	}
 	requireNoError(t, controller.persistSessionState(sessionID))
 	err = store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		return controller.failStartup(ctx, sessionID, sessiontypes.HarnessPreparationFailure{Step: "login", ErrorText: "initialize ACP bridge (" + core.PromptAuthRequiredMarker + "): login required"}, refused)
+		return controller.failCreate(ctx, sessionID, sessiontypes.HarnessPreparationFailure{Step: "login", ErrorText: "initialize ACP bridge (" + core.PromptAuthRequiredMarker + "): login required"}, refused, func() bool { return false })
 	})
-	if !errors.Is(err, core.ErrRetryScheduled) {
-		t.Fatalf("failed teardown = %v, want one the daemon retries", err)
+	// The caller of the create gets the login step too, not only the record.
+	var preparation sessiontypes.HarnessPreparationFailure
+	if !errors.As(err, &preparation) {
+		t.Fatalf("failed create = %v, want the harness failure kept", err)
+	}
+	for _, want := range []string{"startup cleanup remains pending: ", "mj login --profile codex"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("failed create = %q, want it to contain %q", err, want)
+		}
 	}
 	if got := stops.Load(); got != 1 {
 		t.Fatalf("stop commands = %d, want 1: failed stop must prevent checkout cleanup", got)
