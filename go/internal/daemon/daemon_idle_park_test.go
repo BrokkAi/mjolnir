@@ -424,6 +424,10 @@ func TestInputReachesAParkedSessionOnceItsNewActorIsThere(t *testing.T) {
 				if err := waitForResult(t, done, test.name); err == nil || !strings.Contains(err.Error(), "does not support image prompts") {
 					t.Fatalf("refusal = %v", err)
 				}
+				// The same prompt from a composer that opened before the wake.
+				if err := test.input(t.Context(), state); err == nil || !strings.Contains(err.Error(), "does not support image prompts") {
+					t.Fatalf("refusal once the session runs = %v", err)
+				}
 			} else {
 				submit := nextRawSubmit(t, manager)
 				if !state.sessionInputRouting(record.ID) {

@@ -476,31 +476,6 @@ func (r *RuntimeState) ensureSessionAwake(ctx context.Context, sessionID string)
 	return release, started, nil
 }
 
-// wakeForPrompt is EnsureSessionAwakeForInput for a person's prompt. Nobody
-// knows whether the agent of a parked session takes images, so a prompt that
-// has some is checked once the agent has said so.
-func (r *RuntimeState) wakeForPrompt(ctx context.Context, sessionID string, images bool) (release func(), err error) {
-	release, started, err := r.ensureSessionAwake(ctx, sessionID)
-	if err != nil || !started || !images {
-		return release, err
-	}
-	sessions := r.sessionManager.Client()
-	err = waitForStartedWorker(ctx, sessions, sessionID)
-	if err == nil {
-		var handle client.SessionHandle
-		if handle, err = sessions.Session(ctx, sessionID); err == nil {
-			if view := handle.View(); view.Snapshot != nil && !view.Snapshot.Operational.Get().AcceptsPromptImages() {
-				err = core.RefusalPreconditionf("this session does not support image prompts")
-			}
-		}
-	}
-	if err != nil {
-		release()
-		return nil, err
-	}
-	return release, nil
-}
-
 const (
 	idleParkOtherOperation = "another operation of the session is running"
 	idleParkNotRunning     = "the session is not running"
