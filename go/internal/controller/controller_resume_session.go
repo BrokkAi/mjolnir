@@ -83,6 +83,7 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 		executor,
 		onAccepted,
 		nil,
+		ResumeWorker{},
 	)
 }
 
@@ -94,7 +95,7 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 // resolving a larger size than the lease holds. Nil is only for callers
 // that make no admission decision (restart recovery, tests): the resume
 // then resolves the destination default itself, unclamped.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep ResumeWorker) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -107,6 +108,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		executor,
 		onAccepted,
 		sizelessDefault,
+		prep,
 	)
 }
 
@@ -139,6 +141,7 @@ func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operat
 		executor,
 		func() {},
 		nil,
+		ResumeWorker{},
 	)
 }
 
@@ -169,12 +172,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep ResumeWorker) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault, prep)
 	})
 }
 
@@ -188,7 +191,7 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep ResumeWorker) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
@@ -335,15 +338,18 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			onAccepted()
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
+				// Live observation may settle a Move and clear queued prompts
+				// before reporting harness failure. It must never be replayed.
+				prep = ResumeWorker{}
 				worker = retainedWorkerLive{}
 			}
-			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID)
+			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID)
+			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentRetainedContainerMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
@@ -365,7 +371,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID)
+			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentUnknown:
 			return none, fmt.Errorf(
 				"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",

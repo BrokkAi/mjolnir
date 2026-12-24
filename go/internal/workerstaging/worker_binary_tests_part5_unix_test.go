@@ -39,7 +39,7 @@ func TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica(t *testing.T) 
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica")).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 

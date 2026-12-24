@@ -344,63 +344,6 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	return state
 }
 
-// activityOnThisClock is state with the times every surface counts from on this
-// host's clock: when the harness was last heard from, and when the turn, the
-// step and the background work began. Each age reads short by at most the time
-// the answer took. An unchanged state is not sent again and keeps these times.
-func activityOnThisClock(state core.RelayOperationalState, clock core.WorkerClock) core.RelayOperationalState {
-	latest := func(at *int64) *int64 {
-		if at == nil {
-			return nil
-		}
-		local := clock.Latest(*at)
-		return &local
-	}
-	var converted func(core.ActivityState) core.ActivityState
-	converted = func(activity core.ActivityState) core.ActivityState {
-		activity.StartedAtMs = latest(activity.StartedAtMs)
-		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
-		if activity.LastKnown != nil {
-			known := converted(*activity.LastKnown)
-			activity.LastKnown = &known
-		}
-		return activity
-	}
-	state.LastACPActivityAtMs = latest(state.LastACPActivityAtMs)
-	state.Activity = converted(state.Activity)
-
-	if state.ActivePrompt != nil {
-		prompt := *state.ActivePrompt
-		prompt.StartedAtMs = clock.Latest(prompt.StartedAtMs)
-		state.ActivePrompt = &prompt
-	}
-	if state.HarnessTurn != nil {
-		turn := *state.HarnessTurn
-		turn.StartedAtMs = clock.Latest(turn.StartedAtMs)
-		state.HarnessTurn = &turn
-	}
-	state.ActivityTurnStartedAtMs = latest(state.ActivityTurnStartedAtMs)
-	state.CurrentStepStartedAtMs = latest(state.CurrentStepStartedAtMs)
-	state.ForegroundToolStartedAtMs = latest(state.ForegroundToolStartedAtMs)
-	state.ToolsInFlight = slices.Clone(state.ToolsInFlight)
-	for i := range state.ToolsInFlight {
-		state.ToolsInFlight[i].StartedAtMs = clock.Latest(state.ToolsInFlight[i].StartedAtMs)
-	}
-	state.BackgroundCommands = slices.Clone(state.BackgroundCommands)
-	for i := range state.BackgroundCommands {
-		state.BackgroundCommands[i].StartedAtMs = clock.Latest(state.BackgroundCommands[i].StartedAtMs)
-	}
-	state.ActiveAgentTerminals = slices.Clone(state.ActiveAgentTerminals)
-	for i := range state.ActiveAgentTerminals {
-		state.ActiveAgentTerminals[i].StartedAtMs = clock.Latest(state.ActiveAgentTerminals[i].StartedAtMs)
-	}
-	state.ActiveUserShells = slices.Clone(state.ActiveUserShells)
-	for i := range state.ActiveUserShells {
-		state.ActiveUserShells[i].StartedAtMs = latest(state.ActiveUserShells[i].StartedAtMs)
-	}
-	return state
-}
-
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
 // worker that publishes only when the task settled. That time is from the
 // worker's clock and is compared with this host's, so clock skew can end the
@@ -442,7 +385,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
 		clock = reply.workerClock(response.WorkerTimeMs)
-		received := activityOnThisClock(c.receivedState(response.State), clock)
+		received := c.receivedState(response.State).OnThisClock(clock)
 		if response.WorkerTimeMs != nil {
 			arrivedAtMs := reply.receivedMs
 			received.ArrivedAtMs = &arrivedAtMs

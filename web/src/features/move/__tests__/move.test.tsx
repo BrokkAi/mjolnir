@@ -931,6 +931,41 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('keeps memory below the new-container minimum when only the CPU is typed', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const small = liveRow('s1', {
+      ...SESSION,
+      resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 3 * GIB },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([small], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: ['t1', 't2'].map(id => viewerTarget(id, { container_host_limits: { cpus: 8, memory_bytes: 16 * GIB } })),
+      bundles: [],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const cpu = screen.getByLabelText('CPU cores');
+    const memory = screen.getByLabelText('Memory (GiB)');
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+
+    fireEvent.change(cpu, { target: { value: '0' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('CPU must be a whole number of at least 1.');
+    fireEvent.change(cpu, { target: { value: '3' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.change(memory, { target: { value: '17' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('Memory exceeds the 16 GiB on this host.');
+    fireEvent.change(memory, { target: { value: '3' } });
+
+    fireEvent.click(prepare);
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes: 3 * GIB });
+  });
+
   it('leaves the size of a session without one to the daemon until one is typed', async () => {
     const prepareBodies: MoveSelection[] = [];
     mockFetch({

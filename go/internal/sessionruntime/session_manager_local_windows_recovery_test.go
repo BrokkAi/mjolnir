@@ -134,7 +134,7 @@ func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandO
 func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 	const marker = "MJ_TEST_LOCAL_WINDOWS_RECOVERY"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -226,7 +226,7 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
 	const marker = "MJ_TEST_LOCAL_WINDOWS_ALIVE"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -278,7 +278,7 @@ func TestLocalWindowsRecoveryAliveSkipsPreparation(t *testing.T) {
 func TestLocalWindowsRecoveryUsesOnlyAdmittedObservation(t *testing.T) {
 	const marker = "MJ_TEST_LOCAL_PREFLIGHT_NO_PREPARE"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

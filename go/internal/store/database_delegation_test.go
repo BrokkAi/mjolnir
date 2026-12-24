@@ -26,7 +26,7 @@ func delegationIsolated(t *testing.T, marker, instance, test string) bool {
 		Env(marker, "1").
 		Env("MJ_INSTANCE", instance).
 		IsolatedStore(t.TempDir()).
-		Run()
+		Run(t)
 	return false
 }
 

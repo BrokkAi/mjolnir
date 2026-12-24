@@ -22,7 +22,8 @@ export function containerSizeOf(allocation?: SessionResourceAllocation | null): 
     : undefined;
 }
 
-function hostTotals(target?: ViewerTarget): HostContainerSize | undefined {
+/** The most one container on `target` may have: its host's totals, when known. */
+export function hostTotals(target?: ViewerTarget): HostContainerSize | undefined {
   return target?.container_capacity?.total ?? target?.container_host_limits;
 }
 
@@ -67,15 +68,27 @@ function belowMinimum(size: HostContainerSize): string {
   return '';
 }
 
-/** The size typed into the fields, or why `target` cannot have it. */
-export function readSizeEdit(edit: SizeEdit, target?: ViewerTarget): { size?: HostContainerSize; error: string } {
+/**
+ * The size typed into the fields, or why `target` cannot have it. `exempt` is what the daemon accepts
+ * below the minimum for a new container: any size for a session that is moved or resumed, and only the
+ * session's recorded size when its container settings are saved.
+ */
+export function readSizeEdit(
+  edit: SizeEdit,
+  target?: ViewerTarget,
+  exempt?: HostContainerSize | 'any',
+): { size?: HostContainerSize; error: string } {
   const cpus = Number(edit.cpu);
-  if (!Number.isInteger(cpus)) return { error: tf('CPU must be a whole number of at least %d.', MIN_CPUS) };
+  if (!Number.isInteger(cpus) || cpus < 1) {
+    return { error: tf('CPU must be a whole number of at least %d.', exempt === 'any' ? 1 : MIN_CPUS) };
+  }
   const limit = hostTotals(target);
   const memory = parseGiB(edit.memory);
   if (memory === null) return { error: t('Memory must be a positive number of GiB.') };
   const size = { cpus, memory_bytes: memory };
-  const tooSmall = belowMinimum(size);
+  const allowedBelowMinimum =
+    exempt === 'any' || (exempt?.cpus === cpus && exempt.memory_bytes === memory);
+  const tooSmall = allowedBelowMinimum ? '' : belowMinimum(size);
   if (tooSmall) return { error: tooSmall };
   if (limit && cpus > limit.cpus) {
     return {

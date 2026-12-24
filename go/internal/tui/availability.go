@@ -337,6 +337,8 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		if profileGone {
 			mode.profileStepSkipped = false
 		}
+		// A check still running would launch the choice that is gone.
+		d.EndResumePreflight()
 		mode.noteDestinationChange()
 		if mode.moving && profileGone {
 			mode.picker.profileSelectionRequest = nil
@@ -523,6 +525,8 @@ func (d *DashboardState) closeWizardWithoutChoices(profileID *string, targetID s
 			reason = l10n.F("No runtime is available here. %s: %s", targetID, missing)
 		}
 	}
+	// A check still running would launch the draft that is closed here.
+	d.invalidateSessionPreflight()
 	d.mode = ModeDashboard{}
 	d.SetFailureNotice(reason)
 }

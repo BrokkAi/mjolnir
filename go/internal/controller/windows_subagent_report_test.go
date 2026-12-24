@@ -15,7 +15,7 @@ import (
 func TestWindowsReportDirectoryUsesPinnedReadOnlyHelper(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_REPORT_RUNNER"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	digest := strings.Repeat("a", 64)
