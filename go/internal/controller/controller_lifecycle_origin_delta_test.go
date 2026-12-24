@@ -62,6 +62,24 @@ func originDeltaChild(t *testing.T, marker string, values []string, configure fu
 	return false
 }
 
+// originDeltaMarkerReached waits for the stand-in worker to record marker. It
+// gives up only once stopped closes: the stop has then ended, so the worker
+// will not record it. The stop's own context bounds the wait.
+func originDeltaMarkerReached(stopped <-chan struct{}, marker string) bool {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+		select {
+		case <-stopped:
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
 func originDeltaReasonOf(err error) (sessiontypes.LifecycleFailureReason, bool) {
 	var reason sessiontypes.LifecycleFailureReason
 	if errors.As(err, &reason) {
@@ -375,6 +393,7 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 		}
 		probe := &originDeltaProbe{rejectReadmit: mode == "readmission"}
 
+		stopped := make(chan struct{})
 		signalDone := make(chan struct{})
 		go func() {
 			defer close(signalDone)
@@ -382,17 +401,10 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 			if mode == "confirm" {
 				marker = hook + ".confirm"
 			}
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if _, err := os.Stat(marker); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					message := "the cut hook was never reached in mode " + mode
-					probe.failedAssertion.Store(&message)
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
+			if !originDeltaMarkerReached(stopped, marker) {
+				message := "the cut hook was never reached in mode " + mode
+				probe.failedAssertion.Store(&message)
+				return
 			}
 			if !probe.active.Load() {
 				message := "upgrade admission must be yielded before the worker reaches " + mode
@@ -422,10 +434,11 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 			}
 		}()
 		result := attempt.requestCutCheckedStop(ctx, &admission, &relay, core.RelayRequestRequestQuiesce{BarrierCommandID: "barrier-command", Expected: cursor}, probe)
+		close(stopped)
 		<-signalDone
 		requireNoError(t, os.WriteFile(hook+".release", []byte("release"), 0o644))
 		if message := probe.failedAssertion.Load(); message != nil {
-			t.Fatal(*message)
+			t.Fatalf("%s: %v", *message, result)
 		}
 		if probe.begun.Load() != 1 || probe.ended.Load() != 1 || probe.active.Load() {
 			t.Fatalf("begun = %d, ended = %d, active = %v", probe.begun.Load(), probe.ended.Load(), probe.active.Load())
@@ -635,19 +648,14 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 		if !capable {
 			t.Fatal("the worker is not capable")
 		}
+		stopped := make(chan struct{})
 		reached := make(chan bool, 1)
 		go func() {
-			marker := filepath.Join(data, "hook.requested")
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				if _, err := os.Stat(marker); err == nil {
-					cancelled.cancelled.Store(true)
-					reached <- true
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
+			found := originDeltaMarkerReached(stopped, filepath.Join(data, "hook.requested"))
+			if found {
+				cancelled.cancelled.Store(true)
 			}
-			reached <- false
+			reached <- found
 		}()
 		sealed := false
 		_, _, stopErr := controller.prepareCheckpointStop(
@@ -668,6 +676,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			core.MovePurposeQuotaRetry,
 			&sealed,
 		)
+		close(stopped)
 		found := <-reached
 		requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0o644))
 		if !found {
