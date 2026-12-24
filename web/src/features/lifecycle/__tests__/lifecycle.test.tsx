@@ -303,6 +303,36 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
+  it('gives a session without a size none when only a mount changes', async () => {
+    const actions: ControllerAction[] = [];
+    mockFetch({
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+    useSessionStore.setState({
+      sessionsById: { s1: session({ resource_allocation: undefined }) },
+      meta: metadata({
+        targets: [{
+          ...target,
+          remembered_container_size: { cpus: 6, memory_bytes: 12 * GiB },
+          default_resource_allocation: { kind: 'container', cpus: 6, memory_bytes: 12 * GiB },
+        }],
+      }),
+    });
+    render(<SessionActionModal />);
+    openModal('container-settings');
+    fireEvent.change(await screen.findByLabelText('Mount 1 source'), { target: { value: '/other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save container settings' }));
+    await waitFor(() => expect(actions).toEqual([{
+      action: 'set-container-settings',
+      session_id: 's1',
+      resource_allocation: null,
+      mounts: [{ source: '/other', destination: '/work', read_only: true }],
+    }]));
+  });
+
   it('serializes mounts, previews a container upgrade, then confirms writable-layer loss', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({

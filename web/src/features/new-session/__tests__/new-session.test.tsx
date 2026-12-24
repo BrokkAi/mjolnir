@@ -531,7 +531,7 @@ describe('new session wizard', () => {
     expect(action.profile_id).toBe('p1');
     expect(action.target_id).toBe('t1');
     expect(action.bundle_id).toBe('b1');
-    expect(action.resource_allocation).toEqual({ kind: 'container', cpus: 2, memory_bytes: 8 * GIB });
+    expect(action).not.toHaveProperty('resource_allocation');
     expect(action.additional_mounts).toEqual([
       { source: '/host/data', destination: '/workspace/data', read_only: true },
     ]);
@@ -540,6 +540,98 @@ describe('new session wizard', () => {
       'destination',
       'read_only',
     ]);
+  });
+
+  describe('container size', () => {
+    let bodies: Record<string, unknown>[];
+    const publish = (sequence: number, target: Partial<ViewerTarget> = {}) =>
+      act(() => useSessionStore.getState().applySnapshot(
+        snapshot([], {
+          sequence,
+          meta: {
+            profiles: [viewerProfile('p1')],
+            targets: [viewerTarget('t1', { default_container_size_source: 'target', ...target })],
+            bundles: [
+              // The project asks for more memory than the host has.
+              { id: 'b1', primary_repository: 'app', repositories: [], default_container_size: { cpus: 6, memory_bytes: 64 * GIB } },
+              { id: 'plain', primary_repository: 'app', repositories: [] },
+            ],
+          },
+        }),
+      ));
+    const none = { cpus: 0, memory_bytes: 0 };
+    const nearlyFull: Partial<ViewerTarget> = {
+      container_memory_hard_limit_reason: 'this target is configured to enforce RAM limits',
+      container_capacity: {
+        total: { cpus: 8, memory_bytes: 32 * GIB },
+        reserved: none,
+        committed: none,
+        remaining: { cpus: 8, memory_bytes: 5 * GIB },
+        complete: true,
+      },
+    };
+    const shows = (cpu: number, memory: number) => {
+      expect(screen.getByLabelText('CPU cores')).toHaveValue(cpu);
+      expect(screen.getByLabelText('Memory (GiB)')).toHaveValue(memory);
+    };
+    const launchable = () => waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+
+    beforeEach(() => {
+      bodies = [];
+      mockFetch({
+        '/api/v1/options': () => jsonResponse({
+          ...LAUNCH_OPTIONS,
+          bundles: [...LAUNCH_OPTIONS.bundles, { ...LAUNCH_OPTIONS.bundles[0], id: 'plain' }],
+          default: { ...LAUNCH_OPTIONS.default, bundle_id: 'b1' },
+        }),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/preflight/new': () => jsonResponse(preflight()),
+        '/api/v1/actions': (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response('', { status: 202 });
+        },
+      });
+    });
+
+    it('shows the default of the chosen project and leaves it to the daemon', async () => {
+      publish(2);
+      render(<NewSessionView workspaceId="w1" />);
+      await launchable();
+      shows(6, 32);
+      expect(screen.getByText("This is the project's default size.")).toBeInTheDocument();
+
+      // The daemon decides about a default, so one it would refuse now only warns.
+      publish(3, nearlyFull);
+      expect(screen.getByText('This launch would be refused: This host has 5 GiB of RAM left; choose less.')).toBeInTheDocument();
+      expect(launchButton()).toBeEnabled();
+
+      fireEvent.click(screen.getByRole('option', { name: /^plain/ }));
+      shows(2, 8);
+      expect(screen.getByText("This is the target's default size.")).toBeInTheDocument();
+      await launchable();
+      fireEvent.click(screen.getByLabelText('Remember this size for this host'));
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).not.toHaveProperty('resource_allocation');
+      expect(bodies[0].remember_container_size).toBe(true);
+    });
+
+    it('checks a typed size at once, keeps it when the project changes, and sends it', async () => {
+      publish(2, nearlyFull);
+      render(<NewSessionView workspaceId="w1" />);
+      await launchable();
+      fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+      expect(screen.getByText('This host has 5 GiB of RAM left; choose less.')).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Memory (GiB)'), { target: { value: '4.5' } });
+      fireEvent.click(screen.getByRole('option', { name: /^plain/ }));
+      shows(3, 4.5);
+      await launchable();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes: 4.5 * GIB });
+    });
   });
 
   it('creates a GitHub project for an isolated target, or takes the one that already has its name', async () => {
