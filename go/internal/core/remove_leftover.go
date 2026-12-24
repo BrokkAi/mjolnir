@@ -18,9 +18,9 @@ const (
 	// LeftoverScratch holds nothing that grants access: a spool, a staged
 	// copy, a build directory. A failure is logged at WARN.
 	LeftoverScratch Leftover = iota
-	// LeftoverSecret holds credentials or a private key, or a launch file
-	// or staged profile that can carry them. A failure is logged at ERROR,
-	// because a person has to delete it.
+	// LeftoverSecret holds credentials or a private key, a launch file or
+	// staged profile that can carry them, or a recording of a person's
+	// voice. A failure is logged at ERROR, because a person has to delete it.
 	LeftoverSecret
 )
 
@@ -32,14 +32,14 @@ func SecretStagingDir() (string, error) {
 }
 
 // CreateSecretStaging creates a private directory for files that can carry
-// credentials while the daemon uses them. Only the daemon may call it: the
+// credentials or a person's voice while the daemon uses them. Only the daemon may call it: the
 // caller removes the directory with RemoveAllLeftover, and the next daemon of
 // this data directory removes what a daemon that died left behind. It leaves a
 // directory alone while the arguments of a running process name it, so a
 // program that uses the directory must have the path in its arguments, or run in
 // it under CaptureUntilOwnerExits, whose guard has.
 func CreateSecretStaging() (string, error) {
-	if err := EnsureMayControlStore(CurrentDataLayout().Root(), "stage credentials in this data directory"); err != nil {
+	if err := EnsureMayControlStore(CurrentDataLayout().Root(), "stage private files in this data directory"); err != nil {
 		return "", err
 	}
 	parent, err := SecretStagingDir()
@@ -76,7 +76,7 @@ func reportLeftover(path string, kind Leftover, err error) bool {
 	}
 	switch kind {
 	case LeftoverSecret:
-		slog.Error("could not remove a temporary path that may hold credentials; delete it by hand",
+		slog.Error("could not remove a temporary path that may hold private data; delete it by hand",
 			"path", path, "error", err.Error())
 	default:
 		slog.Warn("could not remove a temporary path; it stays on disk", "path", path, "error", err.Error())
