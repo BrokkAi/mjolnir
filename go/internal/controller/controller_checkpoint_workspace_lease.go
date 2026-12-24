@@ -73,11 +73,23 @@ func IdleWorkspaceLeaseAcquireForUpgrade(ctx context.Context, admission *core.Se
 	return idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, harness, core.WorkerReplacementAutomaticUpgrade)
 }
 
+// workerNotIdle is the refusal of a worker that has work.
+const workerNotIdle = "the session is not idle"
+
 // Rust: `IdleWorkspaceLease::acquire_for_replacement`.
 func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind, replacement core.WorkerReplacement) (IdleWorkspaceLease, bool, error) {
+	lease, refused, err := idleWorkspaceLeaseAcquireWithTerms(ctx, admission, handle, harness, replacement, nil)
+	return lease, refused == "" && err == nil, err
+}
+
+// idleWorkspaceLeaseAcquireWithTerms: refused is empty when the worker holds
+// its idle barrier, and otherwise says why it does not. With park the worker
+// also applies those terms (ReserveIdleForPark), and a worker that cannot is
+// sessionruntime.ErrIdleParkUnsupported.
+func idleWorkspaceLeaseAcquireWithTerms(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind, replacement core.WorkerReplacement, park *core.IdleParkTerms) (lease IdleWorkspaceLease, refused string, err error) {
 	workerOwner, err := store.WorkerPermitAcquire(ctx, handle.ID(), admission)
 	if err != nil {
-		return IdleWorkspaceLease{}, false, err
+		return IdleWorkspaceLease{}, "", err
 	}
 	// The permit goes with every return that does not hand it to the lease.
 	handedOn := false
@@ -93,14 +105,16 @@ func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *cor
 				return nil, err
 			}
 			if lease == nil {
+				refused = workerNotIdle
 				return nil, nil
 			}
-			commandID, readyCursor, reserved, err := idleWorkspaceLeaseReserveConnectionForUpgrade(ctx, lease.ConnectionMut(), harness, replacement)
+			commandID, readyCursor, refusal, err := idleWorkspaceLeaseReserveConnection(ctx, lease.ConnectionMut(), harness, replacement, park)
 			if err != nil {
 				lease.Close()
 				return nil, err
 			}
-			if !reserved {
+			if refusal != "" {
+				refused = refusal
 				// A legacy bootstrap may already hold BeginCheckpoint.
 				// Disconnect on deferral so the worker cancels that barrier.
 				lease.Close()
@@ -116,13 +130,13 @@ func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *cor
 			}, nil
 		})
 	if err != nil {
-		return IdleWorkspaceLease{}, false, err
+		return IdleWorkspaceLease{}, "", err
 	}
 	if acquired == nil {
-		return IdleWorkspaceLease{}, false, nil
+		return IdleWorkspaceLease{}, refused, nil
 	}
 	handedOn = true
-	return *acquired, true, nil
+	return *acquired, "", nil
 }
 
 // IdleWorkspaceLeaseAcquireUnverified reserves an idle worker whose events
@@ -191,18 +205,27 @@ func IdleWorkspaceLeaseAcquireUnverified(ctx context.Context, admission *core.Se
 // The same atomic idle/barrier handshake for managed and recovery connections.
 // Rust: `IdleWorkspaceLease::reserve_connection_for_upgrade`.
 func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connection *sessionruntime.StandaloneSession, harness core.HarnessKind, replacement core.WorkerReplacement) (string, core.RelayCursor, bool, error) {
+	commandID, readyCursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, replacement, nil)
+	return commandID, readyCursor, refused == "" && err == nil, err
+}
+
+func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessionruntime.StandaloneSession, harness core.HarnessKind, replacement core.WorkerReplacement, park *core.IdleParkTerms) (string, core.RelayCursor, string, error) {
 	type reservation struct {
 		commandID   string
 		readyCursor core.RelayCursor
-		reserved    bool
+		refused     string
 	}
 	result, err := withTimeout(ctx, idleWorkerReservationTimeout, "idle worker reservation timed out; worker was left running",
 		func(ctx context.Context) (reservation, error) {
 			idleContext := core.NewIdleContext(harness, replacement)
 			if !connection.OperationalState().IdleFor(&idleContext).IsIdle() {
-				return reservation{}, nil
+				return reservation{refused: workerNotIdle}, nil
 			}
-			commandID, err := core.NewCommandID("worker-upgrade")
+			label := "worker-upgrade"
+			if park != nil {
+				label = "idle-park"
+			}
+			commandID, err := core.NewCommandID(label)
 			if err != nil {
 				return reservation{}, err
 			}
@@ -215,13 +238,20 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 			// holds open in the session terminal. The worker decides that
 			// with the reservation, so the reservation says which kind it is.
 			unrequested := replacement.Unrequested()
-			if !preparationFailed && protocol >= 21 && !legacyGoal {
+			if park != nil {
+				// Never the plain reservation: it does not look for the
+				// processes that a park would end.
+				refused, err := connection.ReserveIdleForPark(ctx, commandID, *park)
+				if err != nil || refused != "" {
+					return reservation{refused: refused}, err
+				}
+			} else if !preparationFailed && protocol >= 21 && !legacyGoal {
 				reserved, err := connection.ReserveIdle(ctx, commandID, unrequested)
 				if err != nil {
 					return reservation{}, err
 				}
 				if !reserved {
-					return reservation{}, nil
+					return reservation{refused: workerNotIdle}, nil
 				}
 			} else {
 				// Old ReserveIdle predicates refuse a saved goal even when no
@@ -250,7 +280,7 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 					cursor := *published
 					if err := validateCheckpointBarrierSnapshot(&snapshot, commandID, &cursor); err != nil {
 						if CheckpointWasDeferred(err) {
-							return reservation{}, nil
+							return reservation{refused: err.Error()}, nil
 						}
 						return reservation{}, err
 					}
@@ -260,7 +290,7 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 				if !snapshot.Operational.Get().IdleFor(&holdingBarrier).IsIdle() {
 					// Dropping the connection releases the barrier even if its
 					// acknowledgement was lost. No worker is stopped.
-					return reservation{}, nil
+					return reservation{refused: workerNotIdle}, nil
 				}
 				if readyCursor != nil {
 					// An accepted BeginCheckpoint has the same identity as
@@ -271,17 +301,17 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 					// session terminal, and took the bootstrap path above,
 					// which did not ask it about one.
 					terminalUnasked := preparationFailed && unrequested && protocol >= core.RelaySessionTerminalProtocol
-					if (legacyGoal && !preparationFailed) || terminalUnasked {
+					if park == nil && ((legacyGoal && !preparationFailed) || terminalUnasked) {
 						confirmed, err := connection.ReserveIdle(ctx, commandID, unrequested)
 						if err != nil {
 							return reservation{}, err
 						}
 						if !confirmed {
 							// Disconnect so the worker cancels the accepted barrier.
-							return reservation{}, nil
+							return reservation{refused: workerNotIdle}, nil
 						}
 					}
-					return reservation{commandID: commandID, readyCursor: *readyCursor, reserved: true}, nil
+					return reservation{commandID: commandID, readyCursor: *readyCursor}, nil
 				}
 				if err := sleepWithContext(ctx, 25*time.Millisecond); err != nil {
 					return reservation{}, err
@@ -289,9 +319,9 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 			}
 		})
 	if err != nil {
-		return "", core.RelayCursor{}, false, err
+		return "", core.RelayCursor{}, "", err
 	}
-	return result.commandID, result.readyCursor, result.reserved, nil
+	return result.commandID, result.readyCursor, result.refused, nil
 }
 
 func (i *IdleWorkspaceLease) protocolVersion() uint32 {

@@ -232,8 +232,8 @@ func TestAClosePastItsVerifiedCheckpointCannotBeCancelled(t *testing.T) {
 		if durable != nil {
 			insertTestSession(state, runtimeTestSession("session-1", "workspace", *durable))
 		}
-		if kind == lifecycleKindUnpark {
-			// Only a sub-agent's unpark is published as an operation.
+		if kind == lifecycleKindPark || kind == lifecycleKindUnpark {
+			// Only a sub-agent's park and unpark are published as operations.
 			withOwner(state, func(owner *runtimeStateOwner) struct{} {
 				before := owner.controllerField.State
 				owner.controllerField.State.Subagents.Insert("session-1", attnSubagent("session-1", "parent"))

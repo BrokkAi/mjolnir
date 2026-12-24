@@ -779,6 +779,15 @@ func TestSavingKeepsTheFilesCommentsAndOrder(t *testing.T) {
 		t.Fatalf("auto AFK %d", got)
 	}
 
+	// Zero turns idle parking off and absent means the default, so a save
+	// keeps the two apart.
+	configTestLacks(t, saved, "idle_park_after_minutes")
+	off := uint32(0)
+	config.Advanced.IdleParkAfterMinutes = &off
+	configTestSave(t, config, path)
+	configTestContains(t, configTestReadFile(t, path), "idle_park_after_minutes = 0")
+	configTestAssertEqual(t, configTestLoad(t, path), config)
+
 	// A version 12 file is marked as this build's, in place.
 	configTestWrite(t, path, "# keep me\nversion = 12 # the file format\n")
 	configTestSave(t, configTestLoad(t, path), path)
