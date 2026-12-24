@@ -694,8 +694,9 @@ func stageBinary(host CacheHost, home, binary, program string, executor core.Com
 		return "", errors.New("mbx install directory is outside the SSH host home")
 	}
 	upload := core.SSHCommandOwned(core.SshTrafficClassBulk, host.SSH, []string{
-		"sh", "-c", `mkdir -p -- "$1" && cat > "$2"`, "hel-mbx-stage", core.Text(parent), core.Text(temporary),
-	}).WithPurpose("upload the pinned mbx binary to the SSH host").GzipSSHStdin()
+		"sh", "-c", `export LC_ALL=C; mkdir -p -- "$1" && cat > "$2"`, "hel-mbx-stage", core.Text(parent), core.Text(temporary),
+	}).WithPurpose("upload the pinned mbx binary to the SSH host").GzipSSHStdin().
+		WithWritesPath(core.Text(temporary))
 	file, err := os.Open(binary)
 	if err != nil {
 		return "", err

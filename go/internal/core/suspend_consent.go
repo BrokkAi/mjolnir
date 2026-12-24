@@ -368,6 +368,10 @@ type SuspendBlocker struct {
 // cannot clear it.
 const SuspendBlockerUnsealedMoveSource = "unsealed_move_source"
 
+// SuspendBlockerUncopyableKeepFiles is the kind of the blocker for `.mj/keep/`
+// paths that a Move carries but cannot copy.
+const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
+
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is. It is English: it goes into the prompt that asks the agent
 // to clear the blockers and into the daemon's refusal.
@@ -398,6 +402,8 @@ func (b *SuspendBlocker) title(l l10n.Localizer) string {
 		return l.T("Untracked submodule registration")
 	case "tracked_keep_files":
 		return l.T("Tracked .mj/keep files")
+	case SuspendBlockerUncopyableKeepFiles:
+		return l.T(".mj/keep files that cannot be copied")
 	case SuspendBlockerUnsealedMoveSource:
 		return l.T("Cancelled Move without a sealed checkpoint")
 	default:

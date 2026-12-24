@@ -803,3 +803,140 @@ func TestPendingEc2AutoResume(t *testing.T) {
 		t.Errorf("empty lookup = %#v, %v", got, err)
 	}
 }
+
+func TestEc2RetireGroupOnTerminatedHost(t *testing.T) {
+	const isolated = "MJ_EC2_RETIRE_STORE_TEST"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := session("owner", "project")
+	owner.State = core.SessionStateRunning
+	owner.Checkpoint = nil
+	target := core.TargetLocatorSshPodman{Host: "host", ContainerID: "shared", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+	owner.Target, owner.TargetRuntime = target, &runtime
+	dtOK(t, SaveSession(&owner))
+	_, err := PublishGeneration(owner.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false)
+	dtOK(t, err)
+	child := session("child", "project")
+	child.State = core.SessionStateParked
+	child.Checkpoint = nil
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime = target, nil // Legacy borrower inherits its owner's runtime.
+	relation := testSubagent(owner.ID, child.ID)
+	dtOK(t, SaveSubagentSession(&child, &relation))
+
+	env := dtMust(SessionEnvironment(owner.ID))
+	group := Ec2HostFenceGroupCommit{IdentityPath: identity, EnvironmentID: env.ID, Workers: dtMust(EnvironmentWorkers(env.ID)), Members: []core.SessionRecord{owner, child}, FailureWords: l10n.Msg("Host terminated"), MountSkipWords: l10n.Msg("Replace mounts")}
+	skip := func() {
+		t.Helper()
+		if out := dtMust(RetireGroupOnTerminatedEc2Host(group)); !out.Skipped {
+			t.Fatalf("premature retirement: %#v", out)
+		}
+	}
+	skip()
+	dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: "old"}))
+	skip() // Termination is durable before a Spot claim exists.
+	paused := core.Ec2AttemptDispositionPreprovisionPaused
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhasePaused, CurrentAttemptDisposition: &paused, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	_, _, err = ClaimEc2HostReplacement(row)
+	dtOK(t, err)
+	skip()
+	if ops := dtMust(ListReleasedEc2ReplacementOldOperations()); len(ops) != 0 {
+		t.Fatalf("premature recovery: %v", ops)
+	}
+	advance := func(phase core.Ec2HostReplacementPhase) {
+		t.Helper()
+		var changed bool
+		row, changed, err = UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(r *core.Ec2HostReplacementRecord) error {
+			r.Phase = phase
+			r.CurrentAttemptDisposition = nil
+			return nil
+		})
+		if err != nil || !changed {
+			t.Fatalf("advance to %s: %v", phase, err)
+		}
+	}
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhasePreprovisioning, core.Ec2ReplacementPhaseFencing, core.Ec2ReplacementPhaseReleasingOldEIP, core.Ec2ReplacementPhaseProvisioning, core.Ec2ReplacementPhaseSwappingTarget, core.Ec2ReplacementPhaseResumingSessions} {
+		skip()
+		advance(phase)
+	}
+	if ops := dtMust(ListReleasedEc2ReplacementOldOperations()); !slices.Equal(ops, []string{"old"}) {
+		t.Fatalf("released operations: %v", ops)
+	}
+	group.Members[1].UpdatedAt = "stale"
+	skip()
+	group.Members = group.Members[:1]
+	skip()
+	group.Members = append(group.Members, child)
+	workers := group.Workers
+	group.Workers = nil
+	skip()
+	group.Workers = workers
+
+	if out := dtMust(RetireGroupOnTerminatedEc2Host(group)); out.Skipped || len(out.Sessions) != 2 {
+		t.Fatalf("group after swap: %#v", out)
+	}
+	if replacement := dtMust(LoadEc2HostReplacement(row.TargetName)); len(replacement.SessionsToResume) != 0 {
+		t.Fatalf("queued late resume: %+v", replacement)
+	}
+	current, err := ReadDurableSessionRecord(owner.ID)
+	dtOK(t, err)
+	if current.State != core.SessionStateError || current.Target != nil || current.LastError == nil || *current.LastError != group.MountSkipWords.English() {
+		t.Fatalf("retired owner: %#v", current)
+	}
+	current, err = ReadDurableSessionRecord(child.ID)
+	dtOK(t, err)
+	if current.State != core.SessionStateLost || current.Target != nil {
+		t.Fatalf("retired borrower: %#v", current)
+	}
+	final, err := SessionEnvironment(child.ID)
+	dtOK(t, err)
+	if final == nil || final.ID != env.ID || final.Phase != EnvironmentPhaseReclaimed {
+		t.Fatalf("environment after last retirement: %#v", final)
+	}
+	c, err := openReader(DatabasePath())
+	dtOK(t, err)
+	defer c.Close()
+	var suppressed bool
+	dtOK(t, c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", child.ID).Scan(&suppressed))
+	if !suppressed {
+		t.Fatal("parked host loss was not suppressed")
+	}
+
+	// Standalone children own their environments. A quiet parked child
+	// remains wakeable even when no replacement can queue a resume.
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseCleaningOldHost, core.Ec2ReplacementPhaseFailed, core.Ec2ReplacementPhaseCancelled, core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCompleted} {
+		advance(phase)
+		parked := owner
+		parked.AdditionalMounts = nil
+		parked.ID = string(phase)
+		parked.State = core.SessionStateParked
+		target.BorrowedFrom = nil
+		target.ContainerID = parked.ID
+		parked.Target = target
+		dtOK(t, SaveSession(&parked))
+		dtMust(PublishGeneration(parked.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
+		data := dtMust(json.Marshal(testSubagent(owner.ID, parked.ID)))
+		_, err = submitDatabaseWrite("test standalone child", func(c *Connection) (struct{}, error) {
+			_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?,?,?,?)", parked.ID, owner.ID, parked.ID, string(data))
+			return struct{}{}, err
+		})
+		dtOK(t, err)
+		group.EnvironmentID = dtMust(SessionEnvironment(parked.ID)).ID
+		group.Workers = dtMust(EnvironmentWorkers(group.EnvironmentID))
+		group.Members = []core.SessionRecord{parked}
+		out := dtMust(RetireGroupOnTerminatedEc2Host(group))
+		snapshot := dtMust(ActorSubmissionCheck(parked.ID, nil))
+		rel := dtMust(LoadSubagent(parked.ID))
+		if out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != core.SessionStateStopped || out.Sessions[0].LastError != nil || out.Sessions[0].Target != nil || !rel.AutoSuspended || snapshot.CloseKind == nil || *snapshot.CloseKind != core.CloseKindSuspend {
+			t.Fatalf("%s: outcome=%+v snapshot=%+v relation=%+v", phase, out, snapshot, rel)
+		}
+	}
+}

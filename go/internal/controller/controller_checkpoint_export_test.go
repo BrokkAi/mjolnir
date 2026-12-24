@@ -885,3 +885,54 @@ func TestACheckpointThatCannotBeRebuiltIsRefusedWithAWayForward(t *testing.T) {
 		t.Fatalf("%s", reason)
 	}
 }
+
+// Hard-won: #2517: a branch with no commit stopped the capture, and an export needs a HEAD that names a commit.
+func TestAStoppedSessionOnABranchWithNoCommitExportsItsWork(t *testing.T) {
+	fixture := newExportFixture(t, true)
+	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
+	store.TestGit(fixture.work, []string{"checkout", "-q", "--orphan", "pages"})
+	repository := exportOriginDeltaRepository(t, &fixture, "")
+	if repository.Metadata.HeadCommit != "" {
+		t.Fatalf("saved HEAD = %q, want none", repository.Metadata.HeadCommit)
+	}
+	record := stoppedExportSession(t, &fixture, repository)
+	record.ManagedWorktree = nil
+
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	empty := filepath.Join(fixture.temp, "empty")
+	store.TestGit(fixture.temp, []string{"init", "-q", empty})
+	exportWriteFile(t, filepath.Join(fixture.temp, "patch"), patch.Bytes)
+	store.TestGit(empty, []string{"apply", filepath.Join(fixture.temp, "patch")})
+	for _, name := range []string{"both.txt", "committed.txt", "latin.txt"} {
+		want, err := os.ReadFile(filepath.Join(fixture.work, name))
+		requireNoError(t, err)
+		if got, err := os.ReadFile(filepath.Join(empty, name)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+
+	bundle, err := ExportCheckpointBundle(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	live, exportErr := checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, fixture.work, &fixture.base, nil, false, nil)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	for _, data := range [][]byte{bundle.Bytes, live} {
+		exportWriteFile(t, filepath.Join(fixture.temp, "bundle"), data)
+		heads := store.TestGit(fixture.source, []string{"bundle", "list-heads", filepath.Join(fixture.temp, "bundle")})
+		if !strings.Contains(heads, head+" refs/heads/feature/export") || strings.Contains(heads, "HEAD") {
+			t.Fatalf("bundled refs = %s", heads)
+		}
+	}
+
+	// A linked worktree bundles only its own branch, which has no commit here.
+	lane := filepath.Join(fixture.temp, "lane")
+	store.TestGit(fixture.work, []string{"worktree", "add", "-q", "--detach", lane, "feature/export"})
+	store.TestGit(lane, []string{"checkout", "-q", "--orphan", "lane"})
+	_, exportErr = checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, lane, &fixture.base, nil, false, nil)
+	var refused checkpoint.SessionExportErrorRefused
+	if !errors.As(exportErr, &refused) || !strings.Contains(string(refused), "no commits beyond the session base") {
+		t.Fatalf("bundle of a branch with no commit: %v", exportErr)
+	}
+}

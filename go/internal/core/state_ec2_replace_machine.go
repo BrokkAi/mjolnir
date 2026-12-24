@@ -115,6 +115,23 @@ func (r *Ec2HostReplacementRecord) PausedBeforeFencing() bool {
 	return r.Phase == Ec2ReplacementPhasePaused && r.CurrentAttemptDisposition != nil && *r.CurrentAttemptDisposition == Ec2AttemptDispositionPreprovisionPaused
 }
 
+// FenceReleased reports when the replacement can no longer fence this
+// operation or add sessions to its automatic resume queue.
+func (r *Ec2HostReplacementRecord) FenceReleased() bool {
+	switch r.Phase {
+	case Ec2ReplacementPhaseResumingSessions, Ec2ReplacementPhaseCleaningOldHost,
+		Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFailed, Ec2ReplacementPhaseCancelled:
+		return true
+	case Ec2ReplacementPhasePaused:
+		return !r.PausedBeforeFencing()
+	case Ec2ReplacementPhasePreprovisioning, Ec2ReplacementPhasePreprovisionAborted,
+		Ec2ReplacementPhaseFencing, Ec2ReplacementPhaseReleasingOldEIP,
+		Ec2ReplacementPhaseProvisioning, Ec2ReplacementPhaseSwappingTarget:
+		return false
+	}
+	return false
+}
+
 // PauseAfterFencing keeps the cleanup operation and message for the owner.
 func (r *Ec2HostReplacementRecord) PauseAfterFencing() {
 	r.Phase = Ec2ReplacementPhasePaused

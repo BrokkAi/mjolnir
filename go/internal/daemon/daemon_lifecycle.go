@@ -1534,6 +1534,7 @@ func (t *lifecycleTask) run() {
 	})
 	state.publishRevision()
 	state.wakeKeepS3Cleanup()
+	state.wakeDeadHostRetirementForSession(sessionID)
 	releaseStartupEnqueue()
 	// Keep the notice under upgrade admission, but publish the
 	// result first: the relay actor can queue submissions
@@ -1998,5 +1999,6 @@ func (l *lifecycleIntent) Drop() {
 		}
 		return struct{}{}
 	})
+	l.state.wakeDeadHostRetirementForSession(l.sessionID)
 	l.state.publishRevision()
 }

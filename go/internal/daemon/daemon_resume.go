@@ -189,15 +189,6 @@ func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, session
 	return false, nil
 }
 
-// Legacy borrowers recorded only their locator. Inherit the environment
-// runtime only while the borrower still has that exact placement.
-func borrowedEc2Runtime(session *core.SessionRecord, env *store.EnvironmentRecord) *core.TargetRuntimeSettings {
-	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
-		return env.Placement.Runtime
-	}
-	return nil
-}
-
 func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 	runtime, err := controller.EffectiveSessionTargetRuntime(session)
 	if err != nil || runtime == nil {
@@ -1000,7 +991,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return
 	}
 	if kept {
-		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.", short, retained)
+		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.", short, retained)
 	} else {
 		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}

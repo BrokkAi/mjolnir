@@ -499,8 +499,6 @@
     "\"%s\" (effort \"%s\")": "« %s » (effort « %s »)",
     "$%s USD%s": "$%s USD%s",
     "%.0f%% left": "%.0f %% restant",
-    "%.1f KB": "%.1f Ko",
-    "%.1f MB": "%.1f Mo",
     "%.1fG": "%.1fG",
     "%.1fK": "%.1fK",
     "%.1fM": "%.1fM",
@@ -678,10 +676,6 @@
       "other": "%d shells"
     },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d commandes shell actives\nLa plus ancienne : %s\nEn cours · %s",
-    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
-      "one": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
-      "other": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés."
-    },
     "%d started turns without a completion report": "%d tours démarrés sans rapport d'achèvement",
     "%d sub · %d/%d": "%d ss-ag. · %d/%d",
     "%d sub-agent has a turn running.": {
@@ -731,6 +725,14 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d fichier non suivi ne sera pas conservé (les fichiers ignorés ne le sont jamais) :",
       "other": "%d fichiers non suivis ne seront pas conservés (les fichiers ignorés ne le sont jamais) :"
+    },
+    "%d untracked item will not be copied into the container and will be lost.": {
+      "one": "%d élément non suivi ne sera pas copié dans le conteneur et sera perdu.",
+      "other": "%d éléments non suivis ne seront pas copiés dans le conteneur et seront perdus."
+    },
+    "%d untracked item will not be copied into the container. It stays in the original checkout.": {
+      "one": "%d élément non suivi ne sera pas copié dans le conteneur. Il reste dans la copie de travail d'origine.",
+      "other": "%d éléments non suivis ne seront pas copiés dans le conteneur. Ils restent dans la copie de travail d'origine."
     },
     "%d untracked item will not be kept": {
       "one": "%d élément non suivi ne sera pas conservé",
@@ -1107,6 +1109,7 @@
       "one": "... et %d de plus",
       "other": "... et %d de plus"
     },
+    ".mj/keep files that cannot be copied": "Fichiers .mj/keep impossibles à copier",
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": ".mj/keep/ : %s, non enregistré par la suspension ; copiez d'abord ce dont vous avez besoin, par exemple avec `mj fetch`",
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s n'est pas une commande de Mjolnir ni de l'agent ; elle n'a pas été envoyée",
     "/clear requires an idle session with no queued work": "/clear nécessite une session inactive sans travail en file d'attente",
@@ -2305,6 +2308,7 @@
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorer et suspendre omet de la copie de récupération les dépôts Git imbriqués non suivis.",
     "Ignore notifications": "Ignorer les notifications",
     "Ignore notifications for this session": "Ignorer les notifications de cette session",
+    "Ignored files such as build output, .env, and node_modules will not be copied.": "Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
     "Image %s is not present in Apple container storage on %s: %s": "L'image %s n'est pas présente dans le stockage du conteneur Apple sur %s : %s",
     "Image %s is not present in Docker storage.": "L'image %s n'est pas présente dans le stockage Docker.",
     "Image %s is not present in local Podman storage.": "L'image %s n'est pas présente dans le stockage Podman local.",
@@ -3586,7 +3590,7 @@
     "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La session %s n'a renvoyé aucune réponse ; des identifiants plus récents du profil %s ont été envoyés. Renvoyez le prompt.",
     "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La session %s n'a renvoyé aucune réponse ; le profil %s n'avait pas d'identifiants plus récents à envoyer. L'échec est consigné dans la transcription.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé.",
-    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé. Sa copie de travail contient des modifications non commitées ; elle a donc été conservée dans %s.",
+    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.": "La session %s a été perdue, car sa cible gérée n'existe plus ; son enregistrement a été supprimé. Sa copie de travail contient des modifications non commitées, ou des commits ou stashes dans un sous-module qui n'existent nulle part ailleurs ; elle a donc été conservée dans %s.",
     "Session %s was lost, but its record could not be removed: %s": "La session %s a été perdue, mais son enregistrement n'a pas pu être supprimé : %s",
     "Session %s: %s": "Session %s : %s",
     "Session %s: transcript projection failed: %s": "Session %s : la projection de la transcription a échoué : %s",
@@ -3761,6 +3765,7 @@
     "Stable SSH destination that the new host can use to reach this host": "Destination SSH stable que le nouvel hôte peut utiliser pour joindre cet hôte",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identifiant stable choisi par le producteur ; répétez-le après une réponse ambiguë",
     "Stage 2": "Étape 2",
+    "Staged (%d) and unstaged (%d) changes will be copied into the container.": "Les modifications indexées (%d) et non indexées (%d) seront copiées dans le conteneur.",
     "Start %d queued command after move": {
       "one": "Lancer %d commande en file d'attente après le déplacement",
       "other": "Lancer %d commandes en file d'attente après le déplacement"
@@ -5174,6 +5179,7 @@
     "no MCP server named %s is configured; none are configured": "aucun serveur MCP nommé %s n'est configuré ; aucun n'est configuré",
     "no accounting identity exists for that session": "aucune identité de comptabilisation n'existe pour cette session",
     "no checkpoint · %s": "aucun point de contrôle · %s",
+    "no commits yet": "aucun commit pour l'instant",
     "no compiled DSN": "aucun DSN compilé",
     "no configured MCP servers": "aucun serveur MCP configuré",
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": "aucun presse-papiers de bureau n'est accessible : lancez Hel dans une session Wayland avec wl-clipboard installé, ou une session X11 avec xclip installé",

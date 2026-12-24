@@ -78,11 +78,19 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
           )}
         </p>
       )}
+      {preview.staged_files + preview.unstaged_files > 0 && (
+        <p className="text-xs text-warn">{t('Staged and unstaged changes are copied into the container.')}</p>
+      )}
+      {preview.untracked_files > 0 && (
+        <p className="text-xs text-warn">
+          {preview.host_checkout_retained
+            ? t('Untracked files are not copied. They stay in the original checkout.')
+            : t('Untracked files are not copied and will be lost.')}
+        </p>
+      )}
       {dirty > 0 && (
         <p className="text-xs text-warn">
-          {t(
-            'Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.',
-          )}
+          {t('Ignored files such as build output, .env, and node_modules are not copied.')}
         </p>
       )}
       {preview.host_checkout_retained && (
