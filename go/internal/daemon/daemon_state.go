@@ -192,7 +192,7 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 		reviewerRuntime,
 	)
 	clock := newInactivity(controllerArg.Config.Advanced.AutoAfkMinutes)
-	runtimeOwner := newRuntimeStateOwner(controllerArg, func(child string, reason string) {
+	runtimeOwner := newRuntimeStateOwner(controllerArg, func(child string, reason l10n.Message) {
 		reviewHost.ChildEnded(child, reason)
 	})
 	runtimeOwner.sessionGate = sessionGate
@@ -1898,7 +1898,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 
 func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason string) {
 	if r.isReviewerChild(sessionID) {
-		r.ReviewHost().ChildEnded(sessionID, fmt.Sprintf("the reviewer's startup failed: %s", reason))
+		r.ReviewHost().ChildEnded(sessionID, l10n.Msg("the reviewer's startup failed: %s", reason))
 	}
 }
 

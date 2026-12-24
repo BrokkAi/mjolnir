@@ -224,6 +224,14 @@
     "runtime choice": {
       "Apple container": "Conteneur Apple"
     },
+    "session end": {
+      "destroyed-with-data-loss": "détruite avec perte de données",
+      "error": "erreur",
+      "lost": "perdue",
+      "parked": "en veille",
+      "removed": "supprimée",
+      "stopped": "arrêtée"
+    },
     "session filter": {
       "blocked": "bloquées",
       "done": "terminées",
@@ -325,6 +333,14 @@
       "direct pull": "pull direct",
       "direct push": "push direct",
       "same-host pipe": "pipe sur le même hôte"
+    },
+    "turn outcome": {
+      "completed, end of turn": "terminé, fin du tour",
+      "completed, waiting for input": "terminé, en attente d'une réponse",
+      "failed: %s": "échec : %s",
+      "failed: quota limit reached": "échec : limite de quota atteinte",
+      "failed: unknown failure": "échec : cause inconnue",
+      "interrupted": "interrompu"
     },
     "usage filter": {
       "All": "Tous"
@@ -3352,6 +3368,7 @@
     "Review trigger: %s": "Déclencheur de la relecture : %s",
     "Review was cancelled when Mjolnir restarted; request review again.": "La relecture a été annulée au redémarrage de Mjolnir ; demandez une nouvelle relecture.",
     "Reviewer %d": "Relecteur %d",
+    "Reviewer %d (session %s)": "Relecteur %d (session %s)",
     "Reviewer %d effort": "Effort du relecteur %d",
     "Reviewer %d effort is unavailable.": "L'effort du relecteur %d est indisponible.",
     "Reviewer %d model": "Modèle du relecteur %d",
@@ -4572,6 +4589,7 @@
     "another operation is already running for this session": "une autre opération est déjà en cours pour cette session",
     "answering a decision card": "réponse à une carte de décision",
     "applies queued": "appliquer la file",
+    "approval recording failed: %s": "échec de l'enregistrement de l'approbation : %s",
     "archive yielded to daemon handoff": "l'archivage a cédé la place au transfert du démon",
     "archived · %d message": {
       "one": "archivée · %d message",
@@ -5426,10 +5444,12 @@
     "reverse-i-search [%s]: ": "recherche arrière [%s] : ",
     "review %s: %s, finished %s": "relecture %s : %s, fin %s",
     "review committed work now, or report how review is configured": "relire maintenant le travail commité, ou indiquer comment la relecture est configurée",
+    "review persistence stopped": "l'enregistrement de la relecture s'est arrêté",
     "review profile %s is unavailable: %v": "le profil de relecture %s est indisponible : %v",
     "review profile %s model discovery timed out": "la découverte des modèles du profil de relecture %s a expiré",
     "review runs before push when reviewers are set in Settings › Code Review": "la relecture s'exécute avant le push lorsque des relecteurs sont définis dans Paramètres › Relecture de code",
     "review started on %s": "relecture démarrée sur %s",
+    "review state is not loaded": "l'état de la relecture n'est pas chargé",
     "review: %s": "relecture : %s",
     "reviewer model discovery timed out for model %s": "la découverte des modèles de relecteur a expiré pour le modèle %s",
     "reviewer model must not be empty": "le modèle du relecteur ne doit pas être vide",
@@ -5644,6 +5664,7 @@
     "the argument '%s' cannot be used with:": "l'argument '%s' ne peut pas être utilisé avec :",
     "the attachment filename must be valid UTF-8": "le nom de fichier de la pièce jointe doit être de l'UTF-8 valide",
     "the cancel key to cancel %s": "touche d'annulation pour annuler : %s",
+    "the change could not be captured: %s": "impossible de capturer la modification : %s",
     "the container daemon no longer has a matching daemon-container.json owner record": "le démon du conteneur n'a plus d'enregistrement de propriétaire daemon-container.json correspondant",
     "the container upgrade did not finish; its environment and recovery intent were retained": "la mise à niveau du conteneur ne s'est pas terminée ; son environnement et son intention de récupération ont été conservés",
     "the controller could not check this checkout": "le contrôleur n'a pas pu vérifier cette copie de travail",
@@ -5696,6 +5717,16 @@
     "the provider could not stop this background task": "le fournisseur n'a pas pu arrêter cette tâche en arrière-plan",
     "the release's update manifest has no checksum for %s": "le manifeste de mise à jour de la version n'a pas de somme de contrôle pour %s",
     "the request body is larger than this request accepts (%d bytes)": "le corps de la requête dépasse ce que cette requête accepte (%d octets)",
+    "the reviewer failed to start: %s": "le relecteur n'a pas pu démarrer : %s",
+    "the reviewer finished without calling handback": "le relecteur a terminé sans appeler handback",
+    "the reviewer reported the review was blocked": "le relecteur a signalé que la relecture était bloquée",
+    "the reviewer returned an empty report": "le relecteur a rendu un rapport vide",
+    "the reviewer's session ended (%s)": "la session du relecteur s'est terminée (%s)",
+    "the reviewer's session ended (%s): %s": "la session du relecteur s'est terminée (%s) : %s",
+    "the reviewer's session ended before the review was restored (%s)": "la session du relecteur s'est terminée avant la restauration de la relecture (%s)",
+    "the reviewer's session was destroyed": "la session du relecteur a été détruite",
+    "the reviewer's startup failed: %s": "échec du démarrage du relecteur : %s",
+    "the reviewer's turn ended (%s) without a handback": "le tour du relecteur s'est terminé (%s) sans compte rendu",
     "the saved default names an unknown profile \"%s\"; name a profile_id": "la valeur par défaut enregistrée désigne un profil inconnu « %s » ; indiquez un profile_id",
     "the saved default names an unknown target \"%s\"; name a target_id": "la valeur par défaut enregistrée désigne une cible inconnue « %s » ; indiquez un target_id",
     "the server at this URL did not answer with %s; it is not a Mjolnir API": "le serveur à cette URL n'a pas répondu avec %s ; ce n'est pas une API Mjolnir",

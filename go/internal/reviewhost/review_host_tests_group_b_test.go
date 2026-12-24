@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -509,7 +510,7 @@ func TestStartupReapsSettledAndOrphanedReviewersButPreservesTheirBusyPeer(t *tes
 	driver, _ := review.TurnReviewDriverStart(groupBSeed("inspect the changes"), "partly-failed-group", 2)
 	driver.DeltaCaptured([]core.RepoDelta{pushDelta("/workspace/app", "newtree")})
 	failedChild := "failed-child"
-	driver.RoleFailed("reviewer-1", &failedChild, "startup failed")
+	driver.RoleFailed("reviewer-1", &failedChild, l10n.Msg("startup failed"))
 	var registrations []core.ReviewerRegistration
 	for _, pair := range [][2]string{{"reviewer-1", "failed-child"}, {"reviewer-2", "busy-child"}} {
 		child := pair[1]
@@ -599,7 +600,7 @@ func TestARestoredReviewerThatEndsWithoutAnOutcomeLeavesAnIncompleteReview(t *te
 	environment := newFakeEnvironment()
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	realDefect := "real defect"
 	finishChild(t, host, environment, session, children[1], &realDefect)
 	waitUntilReviewResolves(t, host, session)
@@ -628,7 +629,7 @@ func TestARestoredReviewerWhoseSessionAlreadyEndedFailsItsRole(t *testing.T) {
 	session := testSessionID("restored-start")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding("busy-child-1", ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	realDefect := "real defect"
@@ -657,7 +658,7 @@ func TestARestoredReviewerWhoseStandingCannotBeReadWaitsAndReadsAgain(t *testing
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.failNextStandingRead("busy-child-1", "database is locked")
-	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding("busy-child-1", ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	// The unread child is neither started nor failed while the read fails.
@@ -697,11 +698,11 @@ func TestAnEndedReviewerWhoseStandingCannotBeReadIsReadAgainBeforeItSettles(t *t
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.failNextStandingRead(children[0], "database is locked")
 	environment.setStanding(children[0], ChildStanding{
-		Ended:    strPtr("stopped"),
+		Ended:    endedAs(core.SessionStateStopped),
 		Handback: storedHandback(t, environment, "reviewer-1", "real defect"),
 	})
 
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	other := "other"
 	finishChild(t, host, environment, session, children[1], &other)
 	// The first read fails, so the role waits; the read repeated on the
@@ -731,7 +732,7 @@ func TestAnEndedReviewersFailureIsAppliedAfterAFailedOutcomeSave(t *testing.T) {
 	first := groupBFinishAsync(t, host, session, children[0], "real defect")
 	gate.awaitEntered(t)
 	// Reviewer 2's session ends while that save is pending.
-	host.ChildEnded(children[1], "the reviewer's session ended (error)")
+	host.ChildEnded(children[1], l10n.Msg("the reviewer's session ended (error)"))
 	time.Sleep(200 * time.Millisecond)
 	gate.release()
 	if failure := groupBAwaitFailure(t, first); !strings.Contains(failure, "database busy") {
@@ -768,7 +769,7 @@ func TestAReviewerThatEndedBehindAFailingSaveIsSettledFromItsStanding(t *testing
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
-	environment.setStanding(children[1], ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding(children[1], ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 
 	// Reviewer 1's outcome is saving, and both it and the next save fail.
 	gate := environment.blockSaves()
@@ -782,7 +783,7 @@ func TestAReviewerThatEndedBehindAFailingSaveIsSettledFromItsStanding(t *testing
 	// The delegation that carries the handback gives up on the failure.
 	second := groupBFinishAsync(t, host, session, children[1], "late report")
 	time.Sleep(200 * time.Millisecond)
-	host.ChildEnded(children[1], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[1], l10n.Msg("the reviewer's session ended (stopped)"))
 	time.Sleep(200 * time.Millisecond)
 	gate.release()
 	if failure := groupBAwaitFailure(t, first); !strings.Contains(failure, "database busy") {
@@ -822,9 +823,9 @@ func TestAnEndedReviewersHandbackForAnotherCommandIsNotItsAnswer(t *testing.T) {
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	stale := storedHandback(t, environment, "reviewer-1", "an earlier task's report")
 	stale.CommandID = "another-command"
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: stale})
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: stale})
 
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	other := "other"
 	finishChild(t, host, environment, session, children[1], &other)
 	waitUntilReviewResolves(t, host, session)
@@ -876,7 +877,7 @@ func TestAReviewWhoseRequesterWasDestroyedIsDroppedWithoutRetrying(t *testing.T)
 	environment.ownerDeleted.Store(true)
 
 	for _, child := range children {
-		host.ChildEnded(child, "the reviewer's session ended (removed)")
+		host.ChildEnded(child, l10n.Msg("the reviewer's session ended (removed)"))
 	}
 	waitUntilReviewResolves(t, host, session)
 
@@ -906,7 +907,7 @@ func TestAReviewerEndingUnderADestroyedRequesterDropsTheReview(t *testing.T) {
 
 	// One reviewer ends; the other is still running, so the group has not
 	// resolved and only the owner check can end the review.
-	host.ChildEnded(children[0], "the reviewer's session ended (removed)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (removed)"))
 	waitUntilReviewResolves(t, host, session)
 	// The failed outcome save queued a save of the restored state before the
 	// owner check dropped the review. That save belongs to the first attempt,
@@ -936,9 +937,9 @@ func TestAReviewerThatEndsWithAnUndeliveredHandbackResolvesWithIt(t *testing.T) 
 		t.Fatalf("the handback answers its recovered turn with %v, want real defect", answer)
 	}
 	handback.CommandID = recovered
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: handback})
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
 
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	noFindings := "No findings."
 	finishChild(t, host, environment, session, children[1], &noFindings)
 	waitUntilReviewResolves(t, host, session)
@@ -962,8 +963,8 @@ func TestARestoredReviewerCanHandBackItsPreloadedPrompt(t *testing.T) {
 	startupKey := core.SubagentKindReviewer.StartupRequestKey("key-" + children[0])
 	group := core.GeneratedPromptSubagentSpawnID(startupKey)
 	handback.CommandID = store.StartupStepID(group, "prompt")
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: handback})
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	noFindings := "No findings."
 	finishChild(t, host, environment, session, children[1], &noFindings)
 	waitUntilReviewResolves(t, host, session)
@@ -987,12 +988,12 @@ func TestAReviewerEndingAfterItsOutcomeOrTwiceFailsNothingMore(t *testing.T) {
 		t.Fatalf("the report is saved: %v", err)
 	}
 	// Closing a finished child ends its session; its report stands.
-	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
+	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	if _, shown := host.View(session); !shown {
 		t.Fatal("reviewer 2 is still awaited")
 	}
 	for range 2 {
-		host.ChildEnded(children[1], "the reviewer's session ended (error)")
+		host.ChildEnded(children[1], l10n.Msg("the reviewer's session ended (error)"))
 	}
 	waitUntilReviewResolves(t, host, session)
 

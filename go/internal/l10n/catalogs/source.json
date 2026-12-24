@@ -754,6 +754,38 @@
         ]
       }
     },
+    "session end": {
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "removed": {
+        "in": [
+          "internal/daemon/review_host_controller_environment.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "session filter": {
       "blocked": {
         "in": [
@@ -1129,6 +1161,38 @@
       "same-host pipe": {
         "in": [
           "internal/core/state_session_move.go"
+        ]
+      }
+    },
+    "turn outcome": {
+      "completed, end of turn": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "completed, waiting for input": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: quota limit reached": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: unknown failure": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/core/state.go"
         ]
       }
     },
@@ -2301,11 +2365,15 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/core/review_verdict.go",
+        "internal/core/state.go",
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
+        "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
+        "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
@@ -3475,6 +3543,8 @@
         "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/daemon/review_host_controller_environment.go",
+        "internal/review/driver.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",
@@ -15177,7 +15247,13 @@
     },
     "Reviewer %d": {
       "in": [
+        "internal/review/driver.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Reviewer %d (session %s)": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "Reviewer %d effort": {
@@ -21058,6 +21134,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "approval recording failed: %s": {
+      "in": [
+        "internal/reviewhost/review_host_resolve.go"
+      ]
+    },
     "archive yielded to daemon handoff": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -25335,6 +25416,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "review persistence stopped": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
     "review profile %s is unavailable: %v": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25353,6 +25439,11 @@
     "review started on %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "review state is not loaded": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
       ]
     },
     "review: %s": {
@@ -26429,6 +26520,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "the change could not be captured: %s": {
+      "in": [
+        "internal/reviewhost/review_host_dispatch.go"
+      ]
+    },
     "the container daemon no longer has a matching daemon-container.json owner record": {
       "in": [
         "internal/cli/daemon.go"
@@ -26690,6 +26786,56 @@
     "the request body is larger than this request accepts (%d bytes)": {
       "in": [
         "internal/server/server_errors.go"
+      ]
+    },
+    "the reviewer failed to start: %s": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer finished without calling handback": {
+      "in": [
+        "internal/reviewhost/review_host_host.go"
+      ]
+    },
+    "the reviewer reported the review was blocked": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer returned an empty report": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer's session ended (%s)": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended (%s): %s": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended before the review was restored (%s)": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer's session was destroyed": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's startup failed: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
+    "the reviewer's turn ended (%s) without a handback": {
+      "in": [
+        "internal/daemon/daemon_delegation.go"
       ]
     },
     "the saved default names an unknown profile \"%s\"; name a profile_id": {
