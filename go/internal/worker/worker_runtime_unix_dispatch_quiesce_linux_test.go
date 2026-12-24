@@ -127,7 +127,7 @@ func TestQuiescenceReturnsTheRequestWhenACPExitsFirst(t *testing.T) {
 	// The ACP task exits with success.
 	finished := make(chan coordinatorResult, 1)
 	go func() {
-		accepted, err := awaitCoordinatorAfterACP(eventTask, acpExited)
+		accepted, err := awaitCoordinatorAfterACP(relay, abort, eventTask, acpExited, nil)
 		finished <- coordinatorResult{accepted: accepted, err: err}
 	}()
 	var result coordinatorResult
@@ -258,7 +258,7 @@ func TestQuiescenceCompletesUnderContinuousPassiveOutputAndResumesSendersOnRefus
 		} else if _, accepted := ok.Payload.(core.RelayResponsePayloadQuiesceAccepted); !accepted {
 			t.Fatalf("answer %#v", ok.Payload)
 		}
-		accepted, err := awaitCoordinatorAfterACP(coordinator, acpExited)
+		accepted, err := awaitCoordinatorAfterACP(relay, abort, coordinator, acpExited, nil)
 		if err != nil || accepted == nil || accepted.Operation != "operation" {
 			t.Fatalf("the coordinator ended with %v, %v", accepted, err)
 		}
