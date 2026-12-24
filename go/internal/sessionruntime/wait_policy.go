@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ApiBackgroundWork is the observed provider-owned background work; absent
@@ -338,7 +339,7 @@ func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDe
 		result.Outcome = WaitOutcomeQuotaLimit
 		if recovery != nil {
 			notice := recovery.Notice
-			result.Message = &notice
+			result.Message, result.MessageWords = &notice, nil
 		}
 	} else if result.Outcome == WaitOutcomeFinished && outcome.RequiresInput(verdict) {
 		result.Outcome = WaitOutcomeInputRequired
@@ -456,7 +457,9 @@ type WaitDecision struct {
 	Outcome    WaitOutcome
 	StopReason *string
 	Message    *string
-	TurnID     *uint64
+	// MessageWords is Message in pieces, when it is a sentence of ours.
+	MessageWords *l10n.Message
+	TurnID       *uint64
 	// Turn is which transcript positions the finished turn covers, so its
 	// summary can be read.
 	Turn *TurnSpan
@@ -487,10 +490,11 @@ func WaitDecisionFromOutcome(outcome *core.MaterializedTurnOutcome) WaitDecision
 		kind = WaitOutcomeError
 	}
 	decision := WaitDecision{
-		Outcome:    kind,
-		StopReason: result.StopReason,
-		Message:    result.Message,
-		TurnID:     outcome.AcceptedOrdinal,
+		Outcome:      kind,
+		StopReason:   result.StopReason,
+		Message:      result.Message,
+		MessageWords: outcome.Words,
+		TurnID:       outcome.AcceptedOrdinal,
 	}
 	if outcome.TurnStartPosition != nil {
 		decision.Turn = &TurnSpan{

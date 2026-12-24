@@ -4234,7 +4234,12 @@ func (v RelayCommandOutcomeContextCleared) MarshalJSON() ([]byte, error) {
 type RelayCommandOutcomePrompt struct {
 	StopReason string          `json:"stop_reason"`
 	Diagnostic *TurnDiagnostic `json:"diagnostic,omitempty"`
-	Usage      *TokenUsage     `json:"usage,omitempty"`
+	// DiagnosticWords is the diagnostic's message in pieces, for each reader
+	// to word in its own language; nil for a provider's message. It is
+	// beside the diagnostic because older readers refuse a field they do not
+	// know inside it.
+	DiagnosticWords *l10n.Message `json:"diagnostic_words,omitempty"`
+	Usage           *TokenUsage   `json:"usage,omitempty"`
 	// What the worker observed of a sub-agent's processes and working tree
 	// when the turn ended, captured before this outcome is published, so
 	// the facts and the outcome are one record and replay carries them.
