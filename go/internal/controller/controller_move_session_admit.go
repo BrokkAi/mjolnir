@@ -375,37 +375,17 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		return err
 	}
 	RestoreMoveQueueHold(operation)
-	discarded := operation.Queue == core.ResumeQueueDispositionDiscard
-	sourceProfile := operation.SourceProfileID
-	sourceTarget := operation.SourceTargetTemplateID
-	destinationProfile := *operation.Selection.ProfileID
-	destinationTarget := *operation.Selection.TargetTemplateID
-	// The two moves are different events for the person reading the
-	// conversation: one rebuilt the environment, the other kept it. Each
-	// combination is a whole sentence, so a translation can reorder it.
-	var words l10n.Message
-	switch {
-	case operation.QuotaStopReason != nil && discarded:
-		words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.",
-			sourceProfile, destinationProfile, *operation.QuotaStopReason)
-	case operation.QuotaStopReason != nil:
-		words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
-			sourceProfile, destinationProfile, *operation.QuotaStopReason)
-	case operation.InPlace && discarded:
-		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
-	case operation.InPlace:
-		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
-	case discarded:
-		words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
-	default:
-		words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.",
-			sourceProfile, sourceTarget, destinationProfile, destinationTarget)
-	}
-	if _, err := relay.Submit(ctx, fmt.Sprintf("%s-notice", operation.OperationID), core.RecordNoticeOf(words)); err != nil {
-		return err
+	// The store queued an in-place Move's line as it finished the queue.
+	if !operation.InPlace {
+		words := l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was accepted. The interrupted prompt was not replayed.",
+			operation.SourceProfileID, operation.SourceTargetTemplateID, *operation.Selection.ProfileID, *operation.Selection.TargetTemplateID)
+		if operation.Queue == core.ResumeQueueDispositionDiscard {
+			words = l10n.Msg("Moved from %s / %s to %s / %s in a fresh environment. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+				operation.SourceProfileID, operation.SourceTargetTemplateID, *operation.Selection.ProfileID, *operation.Selection.TargetTemplateID)
+		}
+		if _, err := relay.Submit(ctx, operation.NoticeCommandID(), core.RecordNoticeOf(words)); err != nil {
+			return err
+		}
 	}
 	// Queue completion is already durable. Pin release is cleanup, retried
 	// by ordinary attachment from this operation's finished record.

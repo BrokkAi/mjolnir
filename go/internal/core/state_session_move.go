@@ -1405,6 +1405,37 @@ func (o *MoveOperation) DestinationContainerSettings() ContainerSettings {
 	return ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: allocation}
 }
 
+// NoticeCommandID identifies the conversation's line about this Move, so the
+// relay records it once however often it is submitted.
+func (o *MoveOperation) NoticeCommandID() string { return o.OperationID + "-notice" }
+
+// SwitchedInPlaceNotice words the conversation's line about a finished
+// in-place Move. Each combination is a whole sentence, so a translation can
+// reorder it.
+func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
+	profile, target := o.SourceProfileID, o.SourceTargetTemplateID
+	if o.Selection.ProfileID != nil {
+		profile = *o.Selection.ProfileID
+	}
+	if o.Selection.TargetTemplateID != nil {
+		target = *o.Selection.TargetTemplateID
+	}
+	switch {
+	case o.Queue == ResumeQueueDispositionDiscard:
+		// Discarding the queue also drops a quota switch's continuation.
+		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case o.QuotaStopReason != nil:
+		// It does not say that the interrupted work continues: a child that
+		// handed back has its continuation refused or withdrawn.
+		return l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
+			o.SourceProfileID, profile, *o.QuotaStopReason)
+	default:
+		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	}
+}
+
 // IsResolved: explicit Resume resolves a cancelled Move by finishing its
 // queue without ever admitting it. Its archives are then historical, just
 // as for a completed Move, and cannot make a later Move a retry.

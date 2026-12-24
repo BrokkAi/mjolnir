@@ -191,13 +191,25 @@ func initializeRepository(t testing.TB, path string) {
 
 // cloneRepository clones origin as parent/name with a test identity and
 // returns the clone's path.
-func cloneRepository(t testing.TB, parent, origin, name string) string {
+func cloneRepository(t testing.TB, parent, origin, name string, options ...string) string {
 	t.Helper()
 	destination := filepath.Join(parent, name)
-	git(parent, "clone", "-q", origin, destination)
+	git(parent, slices.Concat([]string{"clone", "-q"}, options, []string{origin, destination})...)
 	git(destination, "config", "user.name", "Hel Test")
 	git(destination, "config", "user.email", "hel@example.test")
 	return destination
+}
+
+// cloneWithoutConversion is cloneRepository for a test that needs the files
+// as they are committed, whatever the host's configuration: Git for Windows
+// sets core.autocrlf=true, and a person's own attributes file can set
+// eol=crlf, which applies even with core.autocrlf=false.
+func cloneWithoutConversion(t testing.TB, parent, origin, name string) string {
+	t.Helper()
+	attributes := filepath.Join(parent, "no-attributes")
+	archiveWriteFile(t, attributes, nil)
+	return cloneRepository(t, parent, origin, name,
+		"-c", "core.autocrlf=false", "-c", "core.attributesFile="+filepath.ToSlash(attributes))
 }
 
 func commitFile(t testing.TB, repository, name string, contents []byte, message string) {

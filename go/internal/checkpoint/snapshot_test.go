@@ -406,8 +406,12 @@ func TestLiveCaptureOfARawCheckoutWithADamagedSubmodule(t *testing.T) {
 				if got := snapGit(restored, "rev-parse", ":sub"); got != want {
 					t.Fatalf("restored gitlink %s, want %s", got, want)
 				}
-				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != content {
-					t.Fatalf("restored file %q, want %q", got, content)
+				want = content
+				if status == "" {
+					want = checkedOut(t, restored, "file", []byte(content))
+				}
+				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != want {
+					t.Fatalf("restored file %q, want %q", got, want)
 				}
 			})
 		}

@@ -773,6 +773,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	if inMemory := fixture.Controller.State.Sessions.Index(core.LatchRelaySession).LastError; inMemory != nil {
 		t.Fatalf("the in-memory view must clear the stale Move failure too: %q", *inMemory)
 	}
+	requireNoSwitchedInPlaceNotice(t)
 	settled := tcLoadMove(t)
 	if !settled.InPlaceState.HandoffComplete() {
 		t.Fatal("the handoff must be complete")
@@ -1231,5 +1232,105 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	}
 	if calls := executor.MoveStopCalls(); calls != 0 {
 		t.Fatalf("settling a changed store must not re-execute the Move: %d move stop calls", calls)
+	}
+}
+
+// requireSwitchedInPlaceNotice checks that the store holds one line for the
+// conversation: that the Move switched the session in place.
+func requireSwitchedInPlaceNotice(t *testing.T, operationID, text string) {
+	t.Helper()
+	notices, err := store.LoadSessionNotices(core.LatchRelaySession)
+	requireNoError(t, err)
+	if len(notices) != 1 || notices[0].CommandID != operationID+"-notice" || notices[0].Text != text ||
+		notices[0].Words == nil || notices[0].Words.English() != text {
+		t.Fatalf("queued lines = %+v, want one that says %q", notices, text)
+	}
+}
+
+// requireNoSwitchedInPlaceNotice checks that a Move that recovery only closed
+// tells the conversation nothing: its queue may still be held, or its
+// environment may be a new one.
+func requireNoSwitchedInPlaceNotice(t *testing.T) {
+	t.Helper()
+	notices, err := store.LoadSessionNotices(core.LatchRelaySession)
+	requireNoError(t, err)
+	if len(notices) != 0 {
+		t.Fatalf("queued lines = %+v, want none", notices)
+	}
+}
+
+// A Resume that rebuilt the environment closes the Move, but the environment
+// that the Move switched is gone.
+func TestAnInPlaceMoveClosedByARebuiltEnvironmentDoesNotSayThatItSwitched(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	operation.InPlaceState.MarkHandoffComplete()
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	requireNoError(t, fixture.Controller.retireDeadInPlaceMove(core.LatchRelaySession, "the environment was rebuilt"))
+	if settled := tcLoadMove(t); settled.Phase != core.MovePhaseCompleted || !settled.QueueAdmissionFinished {
+		t.Fatalf("the Move is not closed: %+v", settled)
+	}
+	requireNoSwitchedInPlaceNotice(t)
+}
+
+// An in-place Move from an earlier release can still have to admit its queue
+// on the destination. It says that the session switched as any other does.
+func TestAnEarlierReleasesInPlaceMoveSaysThatItSwitched(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	for _, stored := range []string{"retained checkpoint", "before revision 148"} {
+		t.Run(stored, func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			installIsolatedWriter(t)
+			ctx := context.Background()
+			fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+			defer fixture.Drop()
+			relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+			stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, relayRoot)
+			operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+			record := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+			record.LastProfile = InPlaceDestinationProfile
+			if stored == "before revision 148" {
+				legacy := core.LegacyMoveOperation{
+					InPlace: true, OperationID: operation.OperationID, SourceProfileID: InPlaceSourceProfile,
+					SourceTargetTemplateID: record.TargetTemplateID, DestinationTarget: record.Target,
+					DestinationNativeSessionID: record.NativeSessionID, Checkpoint: record.Checkpoint,
+					Queue: core.ResumeQueueDispositionDiscard, Phase: core.LegacyMovePhaseStartingQueue, QueueAdmissionStarted: true,
+				}
+				_, err := fixture.Controller.RecoverLegacyMoveOperation(ctx, core.LatchRelaySession, &legacy, stagedMoveExecutor())
+				requireNoError(t, err)
+				// What the daemon does once the recovery returns.
+				requireNoError(t, store.DeleteMoveOperation(core.LatchRelaySession))
+			} else {
+				operation.Phase = core.MovePhaseSourceRetired
+				operation.QueueAdmissionStarted = true
+				operation.Checkpoint = record.Checkpoint
+				operation.DestinationTarget = record.Target
+				operation.DestinationNativeSessionID = record.NativeSessionID
+				if !operation.CheckpointRetained() {
+					t.Fatal("the fixture retains no checkpoint")
+				}
+				requireNoError(t, store.SaveMoveOperation(&operation))
+				admission := store.SessionAdmission(core.LatchRelaySession)
+				channels := StartSourceRelayManager(ctx, relayRoot)
+				requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, stagedMoveExecutor(), &channels.Control, MoveSourceRelay{}, LifecycleWorker{}))
+				outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{}, stagedMoveExecutor())
+				requireNoError(t, err)
+				if outcome.Outcome != "completed" {
+					t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
+				}
+				requireNoError(t, channels.Shutdown.Shutdown(ctx))
+			}
+			requireSwitchedInPlaceNotice(t, operation.OperationID, fmt.Sprintf(
+				"Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+				InPlaceSourceProfile, record.TargetTemplateID, InPlaceDestinationProfile, record.TargetTemplateID))
+		})
 	}
 }
