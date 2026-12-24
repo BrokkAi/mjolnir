@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,11 @@ type GitCommand struct {
 	// `GIT_INDEX_FILE`, which is the only way to stage a tree without
 	// touching the repository's real index.
 	Env [][2]string
+	// ReadOnly is for a command that changes nothing and takes no lock. With a
+	// Context, SystemGit.Run kills it at once when the Context ends and also
+	// when this process ends, so a caller may stop waiting for it. A command
+	// with Stdin does not get this.
+	ReadOnly bool
 }
 
 // GitOutput is a finished Git command: its exit status (-1 when it has none,
@@ -118,10 +124,13 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	process := prepareGitCommand(repository, command)
 	var output core.ProcessOutput
 	var err error
-	if g.Context != nil {
-		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
-	} else {
+	switch {
+	case g.Context == nil:
 		output, err = core.RunWithInput(process, command.Stdin)
+	case command.ReadOnly && len(command.Stdin) == 0:
+		output, err = core.CaptureUntilOwnerExits(g.Context, process, math.MaxInt)
+	default:
+		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
 	}
 	return finishedGit(repository, output, err)
 }
