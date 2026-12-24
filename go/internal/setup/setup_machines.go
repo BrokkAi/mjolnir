@@ -77,6 +77,24 @@ func (m *MachineProbe) Runtimes() []MachineRuntime {
 	return runtimes
 }
 
+// runtimesByID is Runtimes as a configuration reads them.
+func (m *MachineProbe) runtimesByID() iter.Seq2[string, core.TargetTemplate] {
+	return func(yield func(string, core.TargetTemplate) bool) {
+		for _, runtime := range m.Runtimes() {
+			if !yield(runtime.ID, runtime.Target) {
+				return
+			}
+		}
+	}
+}
+
+// BareRefusal is why config cannot take the bare runtime this probe found,
+// which it does not have yet, or nil.
+func (m *MachineProbe) BareRefusal(config *core.Config) error {
+	_, refusal := config.MachineRuntimeAdditions(m.MachineID, m.Machine, m.runtimesByID())
+	return refusal
+}
+
 // The runtimes the machine answered it can run.
 func (m *MachineProbe) Usable() iter.Seq[*RuntimeProbe] {
 	return func(yield func(*RuntimeProbe) bool) {
@@ -557,40 +575,22 @@ func engineRuntimeID(machineID string, engine string) string {
 // under the configuration file's lock. A runtime switched off with
 // `enabled = false` is still configured, so its kind is never added again.
 // A machine that changed or was removed while it was probed is left as it
-// is now. A machine whose workspace directory no session can use gains no
-// bare runtime, because saving one is refused and would lose the others too.
-// Returns the runtimes added, by machine; the file is not touched when there
-// are none.
+// is now. Returns the runtimes added, by machine; the file is not touched
+// when there are none.
 func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func() bool) (map[core.MachineID]map[string]core.TargetTemplate, error) {
-	additions := func(config *core.Config) (result map[core.MachineID]map[string]core.TargetTemplate, withoutBare []core.MachineID) {
+	additions := func(config *core.Config) (result map[core.MachineID]map[string]core.TargetTemplate, bareRefusals map[core.MachineID]error) {
 		result = map[core.MachineID]map[string]core.TargetTemplate{}
+		bareRefusals = map[core.MachineID]error{}
 		for _, probe := range probes {
-			runtimes := probe.Runtimes()
-			found := func(yield func(string, core.TargetTemplate) bool) {
-				for _, runtime := range runtimes {
-					if !yield(runtime.ID, runtime.Target) {
-						return
-					}
-				}
-			}
-			added := config.MachineRuntimeAdditions(probe.MachineID, probe.Machine, found)
-			offered := len(added)
-			maps.DeleteFunc(added, func(_ string, target core.TargetTemplate) bool {
-				bare, ok := target.(core.TargetTemplateSshBare)
-				if !ok {
-					return false
-				}
-				_, usable := core.WorkspacePrefixForSSH(bare.SSH.Os, bare.WorkspacePrefix)
-				return !usable
-			})
-			if len(added) < offered {
-				withoutBare = append(withoutBare, probe.MachineID)
+			added, bareRefusal := config.MachineRuntimeAdditions(probe.MachineID, probe.Machine, probe.runtimesByID())
+			if bareRefusal != nil {
+				bareRefusals[probe.MachineID] = bareRefusal
 			}
 			if len(added) > 0 {
 				result[probe.MachineID] = added
 			}
 		}
-		return result, withoutBare
+		return result, bareRefusals
 	}
 	if cancelled() {
 		return nil, l10n.Errorf("machine runtime detection cancelled")
@@ -600,10 +600,10 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 	if err != nil {
 		return nil, err
 	}
-	pending, withoutBare := additions(&existing)
-	for _, id := range withoutBare {
-		slog.Warn("not adding the bare runtime found on this machine because no session can use its workspace_prefix; correct it in Settings and check again",
-			"machine_id", string(id))
+	pending, bareRefusals := additions(&existing)
+	for _, id := range slices.Sorted(maps.Keys(bareRefusals)) {
+		slog.Warn("left out the bare runtime found on this machine until its workspace_prefix is corrected",
+			"machine_id", string(id), "error", bareRefusals[id])
 	}
 	if len(pending) == 0 {
 		return map[core.MachineID]map[string]core.TargetTemplate{}, nil

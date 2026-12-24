@@ -1593,6 +1593,7 @@
     "Copy to the system clipboard failed: %s": "Falló la copia al portapapeles del sistema: %s",
     "Copy to the terminal clipboard failed: %s": "Falló la copia al portapapeles del terminal: %s",
     "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": "Corrige o elimina la entrada en [profiles.%s] de config.toml. `mj models --profile %s --unrestricted` muestra los valores exactos que anuncia el perfil.",
+    "Correct the machine's workspace directory, then check the machine again.": "Corrige el directorio de espacios de trabajo de la máquina y vuelve a comprobar la máquina.",
     "Could not acknowledge work complete for %s: %s": "No se pudo confirmar el aviso de trabajo completado de %s: %s",
     "Could not add the runtimes of %s: %s": "No se pudieron agregar los entornos de ejecución de %s: %s",
     "Could not answer a decision card: %s": "No se pudo responder a una tarjeta de decisión: %s",

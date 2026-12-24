@@ -824,7 +824,7 @@ func testMachineSettings(ctx context.Context, state *serverState, settings clien
 		if err != nil {
 			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 		}
-		if added, err = client.AddProbedRuntimes(&draft, &current, &probe); err != nil {
+		if added, err = settings.AddProbedRuntimes(&draft, &current, &probe); err != nil {
 			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 		}
 	}

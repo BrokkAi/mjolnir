@@ -112,6 +112,48 @@ func TestAvailabilityOffersStoppedAppleContainerTargetsAndExcludesBrokenOnes(t *
 	}
 }
 
+// A machine whose workspace_prefix no session can use gains no bare runtime
+// (#2303). The notes every surface lists beside the runtimes are the only
+// place that can say so, until the prefix is corrected or the person adds or
+// switches off that runtime.
+func TestAvailabilityNotesSayWhyAMachinesBareRuntimeIsNotOffered(t *testing.T) {
+	ssh := core.SshConnection{Host: "box.example.test"}
+	machine := core.MachineSsh{SSH: ssh, WorkspacePrefix: "./"}
+	docker := core.TargetTemplateSshDocker{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example.invalid/agent:latest"}}
+	report := &setup.AvailabilityReport{Machines: []setup.MachineProbe{{
+		MachineID: "box",
+		Machine:   machine,
+		Outcome: setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{
+			{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusReady},
+			{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusReady},
+		}},
+	}}}
+	noted := func(targets map[string]core.TargetTemplate) wiretypes.RuntimeAvailability {
+		config := core.DefaultConfig()
+		config.Machines["box"] = machine
+		config.Targets = targets
+		report.Targets = targets
+		return project(report, &config, &installedEngines{})
+	}
+	const fix = "Correct the machine's workspace directory in Settings › Machines, then choose Detect runtimes in Settings › Runtimes."
+	const why = `Not offering the bare runtime of box: machine "box": workspace_prefix "./" must name a directory below the login's home, ` +
+		"such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without .."
+	for _, targets := range []map[string]core.TargetTemplate{{"box-docker": docker}, {}} {
+		got := noted(targets)
+		if len(got.TargetNotes) != 1 || got.TargetNotes[0].Full != why+" "+fix || got.TargetNotes[0].Routine {
+			t.Fatalf("with %v: notes %+v", targets, got.TargetNotes)
+		}
+		browser := got.Browser.TargetNotes
+		if len(browser) != 1 || !strings.HasSuffix(browser[0].Full, fix) || strings.Contains(browser[0].Full, `"./"`) {
+			t.Fatalf("with %v: browser notes %+v", targets, browser)
+		}
+	}
+	bare := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "./"}
+	if got := noted(map[string]core.TargetTemplate{"box": bare}); len(got.TargetNotes) != 0 {
+		t.Fatalf("a machine that has its bare runtime: notes %+v", got.TargetNotes)
+	}
+}
+
 // The engine installation fact also decides whether this computer has no
 // container engine at all, which every surface that lists runtimes says
 // (RuntimeAvailability.NoContainerEngine): it follows the same refresh.

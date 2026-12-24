@@ -483,10 +483,32 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		}
 		projection.TargetNotes = append(projection.TargetNotes, wiretypes.AvailabilityNote{Text: text, Full: full, Routine: group.answeredNothing})
 	}
+	// A bare runtime the machine could run and its own workspace directory
+	// rules out is not added, so nothing else says why it is missing.
+	bareRefused := map[string]struct{}{}
+	for _, name := range slices.Sorted(maps.Keys(machines)) {
+		refusal := machines[name].BareRefusal(config)
+		if refusal == nil {
+			continue
+		}
+		bareRefused[name] = struct{}{}
+		const fix = "Correct the machine's workspace directory in Settings › Machines, then choose Detect runtimes in Settings › Runtimes."
+		text := sentence(fmt.Sprintf("Not offering the bare runtime of %s: %s", name, refusal), fix)
+		projection.TargetNotes = append(projection.TargetNotes, wiretypes.AvailabilityNote{Full: text, Text: text, Routine: false})
+		browserText := fmt.Sprintf("Not offering the bare runtime of %s: no session can use the machine's workspace directory.", name)
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, wiretypes.AvailabilityNote{
+			Full: browserText + " " + fix, Text: browserText, Routine: false,
+		})
+	}
 	for id := range config.MachinesWithoutRuntimes() {
 		name := string(id)
 		probe, found := machines[name]
 		if !found {
+			continue
+		}
+		if _, refused := bareRefused[name]; refused {
+			// The note above says it, with the fix Detect runtimes is not.
+			projection.MachinesWithoutRuntime[name] = "no session can use its workspace directory; correct it in Settings › Machines."
 			continue
 		}
 		reason := findingReason(probe)

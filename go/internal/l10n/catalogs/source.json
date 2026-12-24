@@ -6467,6 +6467,11 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
+    "Correct the machine's workspace directory, then check the machine again.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "Could not acknowledge work complete for %s: %s": {
       "in": [
         "internal/tui/notifications_pane.go"

@@ -4,6 +4,7 @@ package tui
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,6 +162,50 @@ func TestAMachineAnswerForAnEditedConnectionIsDropped(t *testing.T) {
 	}
 	if corrected, ok := again.Machines[0].Second.(core.MachineSsh); !ok || corrected.SSH.Host != "builder.example.test.internal" {
 		t.Fatalf("asked %#v", again.Machines[0].Second)
+	}
+}
+
+// A machine that runs containers but whose workspace directory rules out its
+// bare runtime (#2303) says so on its own page, where that directory is set.
+func TestAMachinesPageSaysWhyItsBareRuntimeWasLeftOut(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	config := core.DefaultConfig()
+	machine := core.MachineSsh{SSH: core.SshConnection{Host: "old.example.test"}, WorkspacePrefix: "./"}
+	config.Machines["old"] = machine
+	dashboard.SetConfig(config)
+	dashboard.BeginSetup()
+	setupChoose(t, dashboard, "machines")
+	setupChoose(t, dashboard, "old")
+	dialog := setupDialog(t, dashboard)
+	dialog.form.Focus(SetupControlCheckMachine)
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok {
+		t.Fatal("Test asks the machine")
+	}
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "old",
+			Machine:   check.Machines[0].Second,
+			Finding: wiretypes.MachineFindingAnswered{Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+				{First: "old", Second: core.TargetTemplateSshBare{SSH: machine.SSH, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "./"}},
+				{First: "old-docker", Second: core.TargetTemplateSshDocker{SSH: machine.SSH, ContainerTemplate: core.ContainerTemplate{
+					Image: client.DefaultImage, PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+				}}},
+			}},
+		}},
+	}, nil)
+	dialog = setupDialog(t, dashboard)
+	if runtimes := client.MachineRuntimeIDs(dialog.draft, "old"); !slices.Equal(runtimes, []string{"old-docker"}) {
+		t.Fatalf("runtimes = %v", runtimes)
+	}
+	shown := strings.Join(strings.Fields(strings.NewReplacer("│", " ", "┃", " ").Replace(strings.Join(drawn(dashboard, 140, 40), " "))), " ")
+	for _, want := range []string{"Added its runtimes: old-docker.", `workspace_prefix "./" must name a directory`, "Correct the machine's workspace directory"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("the page does not say %q:\n%s", want, shown)
+		}
 	}
 }
 

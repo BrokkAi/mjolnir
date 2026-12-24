@@ -114,13 +114,17 @@ func (s SettingsText) MergeDetection(
 				continue
 			}
 			merge.FoundAny = merge.FoundAny || len(finding.Runtimes) > 0
+			added, err := s.AddProbedRuntimes(draft, &current, probe)
+			if err != nil {
+				return DetectionMerge{}, err
+			}
+			// Adding them may have left one out, which the finding now says.
+			if now, ok := probe.Finding.(wiretypes.MachineFindingAnswered); ok {
+				finding = now
+			}
 			for _, runtime := range finding.Rejected {
 				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
 				merge.Rejected = append(merge.Rejected, runtime)
-			}
-			added, err := AddProbedRuntimes(draft, &current, probe)
-			if err != nil {
-				return DetectionMerge{}, err
 			}
 			if answered != nil {
 				answered(probe, added)

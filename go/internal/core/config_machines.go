@@ -315,26 +315,36 @@ func (c Config) ValidateEditFrom(previous Config) error {
 	before, after := sshMachineUses(previous), sshMachineUses(c)
 	for _, id := range sortedKeys(after) {
 		now := after[id]
-		os, prefix := now.machine.SSH.Os, now.machine.WorkspacePrefix
-		if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+		refusal := workspacePrefixRefusal(id, now.machine)
+		if refusal == nil {
 			continue
 		}
 		was, existed := before[id]
 		if !existed {
 			was, existed = renamedSSHMachine(now.machine.SSH, before, after)
 		}
-		if existed && was.machine.SSH.Os == os && was.machine.WorkspacePrefix == prefix &&
+		if existed && was.machine.SSH.Os == now.machine.SSH.Os && was.machine.WorkspacePrefix == now.machine.WorkspacePrefix &&
 			now.bareRuntimes <= was.bareRuntimes {
 			continue
 		}
-		if os.IsWindows() {
-			return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
-				debugString(string(id)), debugString(prefix))
-		}
-		return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
-			debugString(string(id)), debugString(prefix))
+		return refusal
 	}
 	return nil
+}
+
+// workspacePrefixRefusal is why no bare session can run on machine id with the
+// workspace_prefix it has, or nil when one can.
+func workspacePrefixRefusal(id MachineID, machine MachineSsh) error {
+	os, prefix := machine.SSH.Os, machine.WorkspacePrefix
+	if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+		return nil
+	}
+	if os.IsWindows() {
+		return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
+			debugString(string(id)), debugString(prefix))
+	}
+	return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
+		debugString(string(id)), debugString(prefix))
 }
 
 // sshMachineUse is an SSH machine and how many bare runtimes run on it.
