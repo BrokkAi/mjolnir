@@ -1093,8 +1093,8 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		// listings is how many the scan makes. It reads each worker's marker
 		// once for each listing.
 		listings int
-		// rows are "target session" with the Podman storage whether the
-		// workspace is a guess, and the other targets it could be.
+		// rows are "target session" with whether the workspace is a guess,
+		// and the other targets it could be.
 		rows     []string
 		hidden   int
 		warnings []string
@@ -1107,27 +1107,27 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		"local Podman with different storage": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
 			markers:  map[string]string{first: "b", second: "a"},
-			listings: 1, rows: []string{"b " + first + " volume", "a " + second + " layer"},
+			listings: 1, rows: []string{"b " + first, "a " + second},
 		},
 		"a renamed Podman target": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
 			markers:  map[string]string{first: "old"},
-			listings: 1, rows: []string{"a " + first + " layer or b"},
+			listings: 1, rows: []string{"a " + first + " or b"},
 		},
 		"one renamed Podman target": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}},
 			markers:  map[string]string{first: "old", second: ""},
-			listings: 1, rows: []string{"a " + first + " layer", "a " + second + " layer"},
+			listings: 1, rows: []string{"a " + first, "a " + second},
 		},
 		"Podman workers with and without a marker": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}, "c": core.TargetTemplateLocalPodman{ContainerTemplate: layer}},
 			markers:  map[string]string{first: "", second: "b"},
-			listings: 1, rows: []string{"a " + first + " layer or b, c", "b " + second + " volume"},
+			listings: 1, rows: []string{"a " + first + " or b, c", "b " + second},
 		},
 		"SSH Podman": {
 			targets:  targetMap{"a": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: volume}},
 			markers:  map[string]string{first: "b"},
-			listings: 1, rows: []string{"b " + first + " volume"},
+			listings: 1, rows: []string{"b " + first},
 		},
 		"SSH Docker": {
 			targets:  targetMap{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}},
@@ -1157,7 +1157,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		"two engines on one machine": {
 			targets:  targetMap{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}},
 			markers:  map[string]string{first: "b"},
-			listings: 2, rows: []string{"a " + first, "b " + first + " layer"},
+			listings: 2, rows: []string{"a " + first, "b " + first},
 		},
 		"another instance's container": {
 			targets:  targetMap{"a": core.TargetTemplateLocalDocker{ContainerTemplate: layer}, "b": core.TargetTemplateLocalDocker{ContainerTemplate: layer}},
@@ -1198,21 +1198,6 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		var rows []string
 		for _, candidate := range scan.Candidates {
 			row := candidate.TargetTemplateID + " " + candidate.SessionID
-			var storage core.PodmanWorkspaceLocator
-			switch locator := candidate.Locator.(type) {
-			case core.TargetLocatorLocalPodman:
-				storage = locator.WorkspaceStorage
-			case core.TargetLocatorSshPodman:
-				storage = locator.WorkspaceStorage
-			default:
-			}
-			switch storage.(type) {
-			case core.PodmanWorkspaceLocatorVolume:
-				row += " volume"
-			case core.PodmanWorkspaceLocatorContainerLayer:
-				row += " layer"
-			default:
-			}
 			if candidate.GuessedWorkspace != "" {
 				row += " derived"
 			}
@@ -1387,45 +1372,42 @@ func TestActingOnAnotherOrUnknownInstanceRequiresTheExplicitFlag(t *testing.T) {
 }
 
 // Hard-won: 4f38727b: orphan destruction left the Podman workspace volume behind
-func TestAPodmanOrphanDestroyPlanRemovesItsWorkspaceVolume(t *testing.T) {
-	// `destroy_orphan_worker` rescans, so this drives the two steps it runs
-	// on the candidate it finds: the scan's locator and the close plan
-	// built from it. Those are what carried the container-layer default.
-	session := "0123456789abcdef0123456789abcdef"
-	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
-	controller, listing := podmanScanController(erroredPodmanSession(t, session))
-	controller.Config.Targets["local"] = template
-	candidates, err := scanTargetWorkers([]string{"local"}, controller.Config.Targets, listing.executor(t))
-	requireNoError(t, err)
-
-	if len(candidates) != 1 {
-		t.Fatalf("expected one orphan candidate, got %+v", candidates)
-	}
-	candidate := candidates[0]
+func TestClosingAnAdoptedPodmanWorkerRemovesItsWorkspaceVolume(t *testing.T) {
+	// The target's settings no longer say that the workspace is in a volume;
+	// the container does (#2444).
+	const session = "0123456789abcdef0123456789abcdef"
 	container, err := core.ResourceName(session)
 	requireNoError(t, err)
 	volume := container + "-workspace"
-	podman, ok := candidate.Locator.(core.TargetLocatorLocalPodman)
-	if !ok {
-		t.Fatalf("candidate locator = %+v", candidate.Locator)
-	}
-	if storage, ok := podman.WorkspaceStorage.(core.PodmanWorkspaceLocatorVolume); !ok || storage.Name != volume {
-		t.Fatalf("candidate locator lost the volume storage: %+v", candidate.Locator)
-	}
-	backend, err := recoveryBackendLocator(template, candidate.Locator, session)
-	requireNoError(t, err)
-	plan, err := targets.ClosePlan(&backend, session)
-	requireNoError(t, err)
-	removesVolume := false
-	for _, command := range plan.Scripts() {
-		if slices.Contains(command.Args, volume) && slices.ContainsFunc(command.Args, func(argument string) bool {
-			return strings.Contains(argument, "podman volume rm")
-		}) {
-			removesVolume = true
+	layer := recoveryContainer(core.PodmanWorkspaceStorageContainerLayer{})
+	box := core.SshConnection{Host: "box.test"}
+	for name, test := range map[string]struct {
+		template core.TargetTemplate
+		locator  core.TargetLocator
+	}{
+		"local": {core.TargetTemplateLocalPodman{ContainerTemplate: layer}, core.TargetLocatorLocalPodman{ContainerID: container}},
+		"SSH":   {core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}, core.TargetLocatorSshPodman{Host: box.Host, ContainerID: container}},
+	} {
+		var inspected []string
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			inspected = append(inspected, command.Program+" "+strings.Join(command.Args, " "))
+			return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"Type":"volume","Name":%q,"Source":"/volumes/x/_data","Destination":"/workspace/%s","RW":true}]`, volume, session)}, nil
+		}}
+		locator, err := adoptedWorkspaceStorage(test.template, test.locator, session, "box", executor)
+		requireNoError(t, err)
+		if len(inspected) != 1 || !strings.Contains(inspected[0], "inspect") || strings.HasPrefix(inspected[0], "ssh ") != (name == "SSH") {
+			t.Fatalf("%s: commands %q", name, inspected)
 		}
-	}
-	if !removesVolume {
-		t.Fatalf("destroy plan does not remove the workspace volume: %+v", plan)
+		backend, err := recoveryBackendLocator(test.template, locator, session)
+		requireNoError(t, err)
+		plan, err := targets.ClosePlan(&backend, session)
+		requireNoError(t, err)
+		if !slices.ContainsFunc(plan.Scripts(), func(command core.CommandSpec) bool {
+			script := strings.Join(command.Args, " ")
+			return strings.Contains(script, "podman volume rm") && strings.Contains(script, volume)
+		}) {
+			t.Fatalf("%s: the close plan does not remove the workspace volume: %+v", name, plan)
+		}
 	}
 }
 

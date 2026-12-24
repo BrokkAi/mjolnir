@@ -932,7 +932,7 @@ func TestMoveDestinationGenerationsHaveIndependentContainerAndVolumeOwnership(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceStorage, err := core.PodmanWorkspaceLocatorFor(&container, testSession)
+	sourceStorage, err := core.PodmanWorkspaceLocatorNamed(&container, mustResourceName(t, testSession))
 	if err != nil {
 		t.Fatal(err)
 	}

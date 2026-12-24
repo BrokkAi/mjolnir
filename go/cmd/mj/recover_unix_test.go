@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -64,7 +66,7 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			recover, mark := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.first, "box-b": test.second})
+			recover, mark, _ := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.first, "box-b": test.second})
 			// The first scan starts the daemon and names this instance.
 			stdout, _ := recover("scan", "--json")
 			var scan core.RecoveryScan
@@ -100,11 +102,81 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 	}
 }
 
+// Adoption used to record the storage its target configures now, and closing
+// the session then left the container's real volume or directory (#2444).
+func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
+	t.Parallel()
+	const sessionID = core.LatchRelaySession
+	container, err := core.ResourceName(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := container + "-workspace"
+	podman := func(storage core.PodmanWorkspaceStorage) core.TargetTemplate {
+		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: storage}}
+	}
+	layer, volume := podman(core.PodmanWorkspaceStorageContainerLayer{}), podman(core.PodmanWorkspaceStoragePodmanVolume{})
+	helper := podman(core.PodmanWorkspaceStorageHostHelper{Root: "/srv/work", Helper: []string{"ws", "--now"}})
+	mount := func(kind, name, source string) string {
+		return fmt.Sprintf(`[{"Type":%q,"Name":%q,"Source":%q,"Destination":"/workspace/%s","Driver":"local","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"}]`, kind, name, source, sessionID)
+	}
+	volumeMount, directoryMount := mount("volume", resource, "/volumes/"+resource+"/_data"), mount("bind", "", "/srv/work/"+resource)
+	for name, test := range map[string]struct {
+		target core.TargetTemplate
+		mounts string
+		want   core.PodmanWorkspaceLocator
+		// refusal is what adopt says when it saves nothing.
+		refusal string
+	}{
+		"a volume through a target without one":   {target: layer, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
+		"a volume through a target with a helper": {target: helper, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
+		"no storage through a volume target":      {target: volume, mounts: "[]", want: core.PodmanWorkspaceLocatorContainerLayer{}},
+		"a user's own directory":                  {target: volume, mounts: mount("bind", "", "/home/me/project"), want: core.PodmanWorkspaceLocatorContainerLayer{}},
+		"a helper's directory":                    {target: helper, mounts: directoryMount, want: core.PodmanWorkspaceLocatorHostPath{Path: "/srv/work/" + resource, Helper: []string{"ws", "--now"}, Resource: resource}},
+		"a helper's directory without its helper": {target: volume, mounts: directoryMount, refusal: `keeps its workspace in /srv/work/` + resource},
+		"an inspection that says nothing":         {target: volume, mounts: "", refusal: "could not read where worker"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recover, mark, root := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.target})
+			stdout, _ := recover("scan", "--json")
+			var scan core.RecoveryScan
+			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+				t.Fatal(err)
+			}
+			mark(scan.InstanceID, true)
+			if err := os.WriteFile(filepath.Join(root, "mounts"), []byte(test.mounts), 0o666); err != nil {
+				t.Fatal(err)
+			}
+
+			stdout, stderr := recover("adopt", "--session", sessionID, "--target", "box-a")
+
+			state, err := store.LoadStateFrom(filepath.Join(root, "data", "mj.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := state.Sessions.GetShared(sessionID)
+			if test.refusal != "" {
+				if stdout != "" || !strings.Contains(stderr, test.refusal) || record != nil {
+					t.Fatalf("adopt printed %q, %q and saved %+v", stdout, stderr, record)
+				}
+				return
+			}
+			if record == nil {
+				t.Fatalf("adopt saved nothing: %s", stderr)
+			}
+			if got := record.Target.(core.TargetLocatorLocalPodman).WorkspaceStorage; !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("recorded %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
 // recoverFixture is a configuration with targets, behind an `ssh` and a
 // `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
 // and mark has the engine list the worker, with the marker of a target named
 // old-name when marked is set.
-func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string, marked bool)) {
+func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string, marked bool), root string) {
 	const sessionID = core.LatchRelaySession
 	storage := upgradeStorage(t)
 	tools := filepath.Join(storage.path(), "tools")
@@ -142,12 +214,16 @@ case "$*" in
 `+reach)
 	core.InstallFakeCommand(tools, "podman", `case "$*" in
   ps*) cat `+core.PosixQuote(listing)+` ;;
+  *" inspect "*) cat `+core.PosixQuote(filepath.Join(storage.path(), "mounts"))+` ;;
 `+reach)
 	// The scan also asks this machine's other engines.
 	for _, engine := range []string{"docker", "container"} {
 		core.InstallFakeCommand(tools, engine, "case \"$1\" in ps|list) echo '[]' ;; *) exit 1 ;; esac\n")
 	}
 
+	if err := os.WriteFile(filepath.Join(storage.path(), "mounts"), []byte("[]"), 0o666); err != nil {
+		t.Fatal(err)
+	}
 	config := core.DefaultConfig()
 	config.Phone.Enabled = false
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(home, ".codex"))
@@ -165,7 +241,7 @@ case "$*" in
 		setEnv(command, "PATH", tools+":/usr/bin:/bin")
 		output := runCaptured(t, command)
 		if !output.Status.Success() {
-			t.Fatalf("recover %v: %s", args, output.Stderr)
+			t.Logf("recover %v failed: %s", args, output.Stderr)
 		}
 		return string(output.Stdout), string(output.Stderr)
 	}
@@ -187,5 +263,5 @@ case "$*" in
 			t.Fatal(err)
 		}
 	}
-	return recover, mark
+	return recover, mark, storage.path()
 }
