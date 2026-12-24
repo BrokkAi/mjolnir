@@ -395,13 +395,6 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return outcome, nil
 		}
 		if request.idle != nil {
-			if request.idle.Mode == IdleParkAfterInquiry {
-				// No turn runs under the reservation, so no agent can open a
-				// decision or cause other work after this.
-				if refused, err = c.IdleParkRefusal(session); err != nil || refused != "" {
-					return ParkOutcomeBusy, err
-				}
-			}
 			if request.idle.Mode == IdleParkInsteadOfUpgrade {
 				if WorkerRunsInstalledBuild(snapshot.WorkerBuild, core.WorkerBuildID()) {
 					refused = "worker already current"
