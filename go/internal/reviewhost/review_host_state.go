@@ -401,13 +401,13 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and wait for the user to answer the open card; use `append_decision_context` for late evidence, or `withdraw_decision` and `propose_decision` with `review_checkin: true` if options must change. Continue independent work while waiting.", strings.Join(cards, ", ")))
 	}
 	if len(parent) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize recurring findings, evidence and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize the current open problem, its root cause, concrete options and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
 	}
 	if len(needsCard) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and call `propose_decision` with `review_checkin: true`, `review_root` when multiple roots are paused, and concrete situation-specific options, findings, evidence and your recommendation. Continue independent work while waiting for the user to answer the card.", strings.Join(needsCard, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and call `propose_decision` with `review_checkin: true`, `review_root` when multiple roots are paused, a summary of the current open problem and its root cause, concrete situation-specific options and your recommendation. Continue independent work while waiting for the user to answer the card.", strings.Join(needsCard, ", ")))
 	}
 	if len(direct) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report recurring findings, evidence and options to the user, ask for approval on how to proceed, and end your turn (an answer to a question tool does not resume reviews).", strings.Join(direct, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report the current open problem, its root cause, concrete options and your recommendation to the user, ask for approval on how to proceed, and end your turn (an answer to a question tool does not resume reviews).", strings.Join(direct, ", ")))
 	}
 	if len(legacy) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent with `handback`.", strings.Join(legacy, ", ")))
