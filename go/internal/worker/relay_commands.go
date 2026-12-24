@@ -520,12 +520,15 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 	}
 	controls.Status = core.TurnControlStatusReady
 	primary := core.TurnControlAction{Kind: core.TurnControlKindInterrupt, Command: interrupt}
-	if r.hasHeldClaudeTurn() {
+	if r.hasHeldClaudeTurn() || r.activeMailboxSteer != nil {
 		controls.Primary = &primary
 		return controls
 	}
 	// Input that waits for the park question to end can only wait for it.
-	if len(r.snapshot.QueuedPrompts) > 0 && !core.IsParkQuestion(r.snapshot.ActivePrompt.CommandID) {
+	// A hidden mailbox wake at the queue head is never a user steering target.
+	if len(r.snapshot.QueuedPrompts) > 0 &&
+		!core.CarriesMailboxWake(r.snapshot.QueuedPrompts[0].CommandID) &&
+		!core.IsParkQuestion(r.snapshot.ActivePrompt.CommandID) {
 		head := r.snapshot.QueuedPrompts[0]
 		dispatch, dispatched := r.snapshot.Dispatches[head.CommandID]
 		canSteer := false
@@ -1361,11 +1364,17 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	if refusal != nil {
 		return invalidState(refusal.Error())
 	}
-	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok &&
-		!slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
+	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok {
+		// Protect normal wakes from user queue removal, while still allowing
+		// explicit discard of a legacy unconfirmed steering hold.
+		if !r.snapshot.RemovableQueuedPrompt(remove.QueuedCommandID) {
+			return invalidRequest("cannot remove a mailbox wake")
+		}
+		if !slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == remove.QueuedCommandID
 		}) {
-		return invalidRequest("unknown queued prompt")
+			return invalidRequest("unknown queued prompt")
+		}
 	}
 	var barrierCommandID *string
 	switch barrier := command.(type) {
@@ -1742,6 +1751,9 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		}
 	case core.RelayCommandClearQueuedPrompts:
 		for _, queued := range r.snapshot.QueuedPrompts {
+			if !r.snapshot.RemovableQueuedPrompt(queued.CommandID) {
+				continue
+			}
 			removedCommandIDs = append(removedCommandIDs, queued.CommandID)
 		}
 	default:
@@ -1884,21 +1896,6 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 			message = core.PublicRefusalTurnChangedBeforeDelivery
 		}
 		if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected, message); err != nil {
-			return nil, err
-		}
-	}
-	// Mailbox and user input share the same serialized steering decision.
-	// Claim the events into the durable queue before dispatch, so a hook,
-	// retry, restart or idle wake cannot also deliver them.
-	codexSteering := r.automaticSteerActivePrompt()
-	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil) ||
-		(r.snapshot.InPlaceMoveHold == nil && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
-		var partition *bool
-		if r.isCodex() {
-			parent := true
-			partition = &parent
-		}
-		if err := r.enqueueMailboxWake(partition); err != nil {
 			return nil, err
 		}
 	}
@@ -2118,13 +2115,89 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 	return steer.ActivePromptID, steer.QueuedPromptID, true
 }
 
-// acpCanSteerMailboxWake is whether a waking mailbox event can go to the
-// harness as an ACP steer into the running turn: the harness takes mailbox
-// events through its prompt queue, and automatic steering can reach the turn
-// now.
+// ClaimPendingMailboxSteer reserves waking mail for the running turn in a
+// process-local lease. Like activeHookLease, only an explicit acknowledgement
+// removes the events from the durable pending list.
+func (r *DurableRelay) ClaimPendingMailboxSteer(acpSessionConfigured bool) (*ClaimedMailboxSteer, error) {
+	if r.checkpointOnly || !acpSessionConfigured || r.snapshot.InPlaceMoveHold != nil ||
+		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() || r.closeRequested() ||
+		r.snapshot.ActivePrompt == nil || len(r.snapshot.QueuedPrompts) != 0 || r.activeMailboxSteer != nil ||
+		r.mailboxSteerBlockedPromptID == r.snapshot.ActivePrompt.CommandID {
+		return nil, nil
+	}
+	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
+		return nil, err
+	}
+	var partition *bool
+	switch {
+	// DSH takes the entire batch.
+	case r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil:
+	case r.codexParentSteering() && r.automaticSteerActivePrompt():
+		parent := true
+		partition = &parent
+	default:
+		return nil, nil
+	}
+	events := r.pendingMailboxPartition(partition)
+	if !slices.ContainsFunc(events, func(e core.MailboxEvent) bool { return e.Wake }) {
+		return nil, nil
+	}
+	suffix, err := relayRandomHex("mailbox steer lease ID")
+	if err != nil {
+		return nil, err
+	}
+	leaseID, activePromptID := "mailbox-steer-"+suffix, r.snapshot.ActivePrompt.CommandID
+	r.activeMailboxSteer = &activeMailboxSteer{leaseID: leaseID, activePromptID: activePromptID, events: events}
+	return &ClaimedMailboxSteer{
+		LeaseID:        leaseID,
+		ActivePromptID: activePromptID,
+		Prompt:         []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(events))},
+	}, nil
+}
+
+// AckMailboxSteer commits only the batch ACP injected into the current turn.
+func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, error) {
+	lease := r.activeMailboxSteer
+	if lease == nil || lease.leaseID != leaseID {
+		return false, nil
+	}
+	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != activePromptID {
+		r.activeMailboxSteer = nil
+		return false, nil
+	}
+	events := slices.Clone(lease.events)
+	keys := make([]string, len(events))
+	for i, event := range events {
+		keys[i] = event.Key
+	}
+	_, err := r.appendLeaseAck(nil, core.RelayObservationMailboxEventsDelivered{
+		EventKeys: keys, Path: core.MailboxDeliveryPathSteering, PromptCommandID: &activePromptID, Events: events,
+	}, leaseAckSteer)
+	return err == nil, err
+}
+
+// ReleaseMailboxSteer leaves mail pending and suppresses retries on the
+// lease's active prompt until that turn ends. Stale lease IDs are ignored
+// without mutating state.
+func (r *DurableRelay) ReleaseMailboxSteer(leaseID, _ string) error {
+	lease := r.activeMailboxSteer
+	if lease == nil || (leaseID != "" && lease.leaseID != leaseID) {
+		return nil
+	}
+	r.activeMailboxSteer = nil
+	if r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == lease.activePromptID {
+		r.mailboxSteerBlockedPromptID = lease.activePromptID
+	}
+	_, _, err := r.promoteNextQueuedCommand()
+	return err
+}
+
 func (r *DurableRelay) acpCanSteerMailboxWake() bool {
 	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
 		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+		return false
+	}
+	if r.snapshot.ActivePrompt != nil && r.mailboxSteerBlockedPromptID == r.snapshot.ActivePrompt.CommandID {
 		return false
 	}
 	return r.automaticSteerActivePrompt()
@@ -2134,6 +2207,9 @@ func (r *DurableRelay) acpCanSteerMailboxWake() bool {
 // prompt on its own now. The dispatch machine decides in three steps, and the
 // relay's own facts (a queued checkpoint, a pending close) join each step.
 func (r *DurableRelay) automaticSteerActivePrompt() bool {
+	if r.activeMailboxSteer != nil {
+		return false
+	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	cheap := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventAutomaticSteer{Context: core.AutomaticSteerContext{
 		Enabled:        r.automaticSteering,
@@ -2803,7 +2879,7 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 		if err := r.prepareJournalAppend(&commandID, recorded); err != nil {
 			return 0, err
 		}
-		event, err := r.prepareRelayEvent(&commandID, recorded, false)
+		event, err := r.prepareRelayEvent(&commandID, recorded, leaseAckNone)
 		if err != nil {
 			return 0, err
 		}
@@ -2812,7 +2888,7 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 		if !ok {
 			panic("prepared interruption must be persisted")
 		}
-		ordinal, err := r.commitPreparedRelayEvent(persist.Event, false)
+		ordinal, err := r.commitPreparedRelayEvent(persist.Event, leaseAckNone)
 		var durable *core.RelaySnapshot
 		if err == nil {
 			snapshot := r.snapshot.Clone()
@@ -3110,7 +3186,7 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 }
 
 func (r *DurableRelay) mailboxWakeIsAllowed() bool {
-	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
+	if r.activeMailboxSteer != nil || r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return false
 	}
 	if _, wake := r.firstUnleasedWakeEvent(); !wake {
@@ -3145,14 +3221,8 @@ func (r *DurableRelay) codexParentSteering() bool {
 		r.steeringSupported != nil && *r.steeringSupported
 }
 
-func (r *DurableRelay) mailboxCommandCanSteer(id string, command core.RelayCommand) bool {
-	if !r.isCodex() || !core.CarriesMailboxWake(id) {
-		return true
-	}
-	wake, ok := command.(core.RelayCommandMailboxWake)
-	return r.codexParentSteering() && ok && !slices.ContainsFunc(wake.Events, func(event core.MailboxEvent) bool {
-		return !event.IsParentMessage()
-	})
+func (r *DurableRelay) mailboxCommandCanSteer(id string, _ core.RelayCommand) bool {
+	return !core.CarriesMailboxWake(id)
 }
 
 // pendingMailboxPartition is a copy of the pending mailbox events, only the
@@ -3177,13 +3247,18 @@ func (r *DurableRelay) hookLease() *core.MailboxHookLease {
 	return r.snapshot.MailboxHookLease
 }
 
-// unleasedPendingMailboxEvents are the pending events no hook lease holds.
+// unleasedPendingMailboxEvents are the pending events no lease holds.
 // The result is read-only: with no lease it is the snapshot's own slice.
 func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
-	if r.activeHookLease == nil && r.snapshot.MailboxHookLease == nil {
+	if r.activeMailboxSteer == nil && r.activeHookLease == nil && r.snapshot.MailboxHookLease == nil {
 		return r.snapshot.PendingMailboxEvents
 	}
 	leasedKeys := map[string]struct{}{}
+	if steer := r.activeMailboxSteer; steer != nil {
+		for _, e := range steer.events {
+			leasedKeys[e.Key] = struct{}{}
+		}
+	}
 	for _, lease := range []*core.MailboxHookLease{r.activeHookLease, r.snapshot.MailboxHookLease} {
 		if lease == nil {
 			continue
@@ -3336,6 +3411,9 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		return empty, nil
 	}
 	reserveParent := hookEvent == "PostToolUse" && r.codexParentSteering()
+	if r.activeMailboxSteer != nil && !reserveParent {
+		return empty, nil
+	}
 	var partition *bool
 	if reserveParent {
 		parent := false
@@ -3418,14 +3496,14 @@ func (r *DurableRelay) ackMailbox(leaseID string) (core.RelayResponsePayload, er
 		id := copied.CommandID
 		commandID = &id
 	}
-	if _, err := r.appendHookAck(commandID, core.RelayObservationMailboxEventsDelivered{
+	if _, err := r.appendLeaseAck(commandID, core.RelayObservationMailboxEventsDelivered{
 		EventKeys: eventKeys,
 		Path:      core.MailboxDeliveryPathToolHook,
 		HookEvent: &hookEvent,
 		Events:    events,
 		LeaseID:   nil,
 		Steering:  steering,
-	}); err != nil {
+	}, leaseAckHook); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadMailboxAcknowledged{Acknowledged: true}, nil

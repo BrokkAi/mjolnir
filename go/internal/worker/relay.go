@@ -123,8 +123,8 @@ type SteeringDeliveryMode int
 
 const (
 	SteeringDeliveryModeAcp SteeringDeliveryMode = iota
-	// SteeringDeliveryModeAcpWithMailbox delivers waking events through the
-	// durable prompt queue and ACP steering.
+	// SteeringDeliveryModeAcpWithMailbox delivers waking events directly over ACP
+	// steering without adding them to the prompt queue.
 	SteeringDeliveryModeAcpWithMailbox
 	SteeringDeliveryModeHookPostToolBatch
 	SteeringDeliveryModeHookTurnEnd
@@ -133,7 +133,7 @@ const (
 // steeringDeliveryModeForHarness is SteeringDeliveryMode::for_harness.
 func steeringDeliveryModeForHarness(harness core.HarnessKind, boundaryHook bool) SteeringDeliveryMode {
 	switch {
-	case harness == core.HarnessKindDsh || harness == core.HarnessKindAntigravity:
+	case harness == core.HarnessKindDsh:
 		return SteeringDeliveryModeAcpWithMailbox
 	case harness == core.HarnessKindClaude && boundaryHook:
 		return SteeringDeliveryModeHookPostToolBatch
@@ -391,8 +391,27 @@ type bufferedSessionChunk struct {
 	firstBufferedAt time.Time
 }
 
+// activeMailboxSteer is the process-local lease for direct ACP mailbox
+// steering. Like activeHookLease, it is never journaled: only an explicit
+// "injected" acknowledgement consumes the events, while refusal, timeout,
+// turn end, or restart leaves them pending for the next turn.
+type activeMailboxSteer struct {
+	leaseID        string
+	activePromptID string
+	events         []core.MailboxEvent
+}
+
+// ClaimedMailboxSteer is a batch to send directly over ACP during ActivePromptID.
+type ClaimedMailboxSteer struct {
+	LeaseID        string
+	ActivePromptID string
+	Prompt         []acpschema.ContentBlock
+}
+
 type DurableRelay struct {
-	rootOwner *WorkerRootOwner
+	activeMailboxSteer          *activeMailboxSteer
+	mailboxSteerBlockedPromptID string
+	rootOwner                   *WorkerRootOwner
 	// quiescedOp is the operation that quiesced this relay; set once
 	// a worker's suspension has sealed it against further changes.
 	quiescedOp *string

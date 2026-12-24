@@ -81,9 +81,8 @@ func TestSubagentReportRootAnchoredAcrossPathReplacement(t *testing.T) {
 	if err := os.Rename(original, moved); err != nil {
 		// A Windows root handle denies renaming the open directory (ERROR_SHARING_VIOLATION).
 		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(32)) {
-			empty, removeErr := removeOpenSubagentReports(handle, []string{"aa"})
-			if removeErr != nil || !empty {
-				t.Fatalf("remove: empty=%v err=%v", empty, removeErr)
+			if err := removeOpenSubagentReports(handle, []string{"aa"}); err != nil {
+				t.Fatal(err)
 			}
 			if _, err := os.Stat(filepath.Join(outside, "aa", "keep")); err != nil {
 				t.Fatalf("outside child changed: %v", err)
@@ -95,9 +94,8 @@ func TestSubagentReportRootAnchoredAcrossPathReplacement(t *testing.T) {
 	if err := InstallDirectoryLink(outside, original); err != nil {
 		t.Fatal(err)
 	}
-	empty, err := removeOpenSubagentReports(handle, []string{"aa"})
-	if err != nil || !empty {
-		t.Fatalf("remove: empty=%v err=%v", empty, err)
+	if err := removeOpenSubagentReports(handle, []string{"aa"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(moved, "aa")); !os.IsNotExist(err) {
 		t.Fatalf("original child remains: %v", err)
@@ -166,7 +164,7 @@ func TestReportWalkRejectsReplacedDirectoryIdentity(t *testing.T) {
 	}
 }
 
-func TestReportPruningOnlyRemovesDirectories(t *testing.T) {
+func TestReportRemovalKeepsTheSharedReportRoot(t *testing.T) {
 	base := t.TempDir()
 	for _, suffix := range []string{ReportRootDir, ProjectReportRootDir} {
 		root := filepath.Join(base, filepath.FromSlash(suffix))
@@ -179,32 +177,12 @@ func TestReportPruningOnlyRemovesDirectories(t *testing.T) {
 		if err := RemoveSubagentReports(root, root, []string{"aa"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Lstat(root); !os.IsNotExist(err) {
-			t.Fatalf("empty root remains: %v", err)
+		if _, err := os.Lstat(filepath.Join(root, "aa")); !os.IsNotExist(err) {
+			t.Fatalf("child remains: %v", err)
 		}
-		if err := os.WriteFile(root, []byte("keep"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		parent, err := os.OpenRoot(filepath.Dir(root))
-		if err != nil {
-			t.Fatal(err)
-		}
-		verifiedPath := filepath.Join(filepath.Dir(root), "verified")
-		if err := os.Mkdir(verifiedPath, 0700); err != nil {
-			t.Fatal(err)
-		}
-		verified, err := os.OpenRoot(verifiedPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = removeEmptyReportDirectory(parent, verified, filepath.Base(root))
-		verified.Close()
-		parent.Close()
-		if err == nil {
-			t.Fatal("pruned a replacement file")
-		}
-		if _, err := os.Stat(root); err != nil {
-			t.Fatal(err)
+		// Another session can be about to create its reports there.
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+			t.Fatalf("shared report root was removed: %v", err)
 		}
 	}
 }

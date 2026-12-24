@@ -374,7 +374,7 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 		len(r.snapshot.QueuedPrompts) != 0 ||
 		r.snapshot.ActivePrompt != nil ||
 		r.snapshot.MailboxHookLease != nil ||
-		r.activeHookLease != nil ||
+		r.activeMailboxSteer != nil || r.activeHookLease != nil ||
 		wakeWaiting ||
 		r.snapshot.Goal.Running() ||
 		r.ClosePending()
