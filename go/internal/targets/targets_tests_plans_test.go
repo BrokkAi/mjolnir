@@ -2497,19 +2497,87 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	}
 }
 
-func TestTildeWorkspacePrefixBecomesHomeRelative(t *testing.T) {
+func TestWorkspacePrefixNamesADirectoryBelowHomeOrAnAbsoluteOne(t *testing.T) {
 	// Remote commands are single-quoted, so a literal "~" would name a real
-	// directory instead of the login home.
-	ssh := testSSH()
-	template := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateSshBare, SSH: &ssh, WorkspacePrefix: "~/hel"}
-	if workspace, err := core.WorkspaceFor(template, testSession); err != nil || workspace != "hel/"+testSession {
-		t.Fatalf("%q %v", workspace, err)
+	// directory instead of the login home, and what follows "~/" must not
+	// become an absolute path.
+	for _, test := range []struct {
+		os         core.SshHostOs
+		workspaces map[string]string
+		refused    []string
+	}{
+		{core.SshHostOsPosix, map[string]string{
+			core.DefaultWorkspacePrefix: core.DefaultWorkspacePrefix + "/",
+			"~/hel":                     "hel/",
+			"./hel/":                    "hel/",
+			"~//srv":                    "srv/",
+			"~/./srv":                   "srv/",
+			`~/C:\data`:                 `C:\data/`,
+			`~\data`:                    `~\data/`,
+			"/srv//":                    "/srv/",
+		}, []string{"", "~", "~/", "~//", "~/.", ".", "./", "/", "//", "/.", "~/../srv", "/srv/..", "a\x00b"}},
+		{core.SshHostOsWindows, map[string]string{
+			core.DefaultWorkspacePrefix: `.local\share\mjolnir\workspaces\`,
+			"~//srv":                    `srv\`,
+			`~/\data`:                   `data\`,
+			`~\data`:                    `data\`,
+			`~\.\\data\x`:               `data\x\`,
+			`C:\data\`:                  `C:\data\`,
+			"C:/data":                   `C:\data\`,
+			"C:/data//":                 `C:\data\`,
+		}, []string{"~", `~\`, "~//", `~\.`, `~/C:\data`, "~/C:/data", "C:data", "C:", `C:\`, "C:/", `C:\.`, `\srv`, "/srv", `\\host\share\x`, `a\..\b`, `~\..\srv`}},
+	} {
+		ssh := testSSH()
+		ssh.Os = test.os
+		workspaceFor := func(prefix string) (string, error) {
+			return core.WorkspaceFor(&core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateSshBare, SSH: &ssh, WorkspacePrefix: prefix}, testSession)
+		}
+		for prefix, want := range test.workspaces {
+			workspace, err := workspaceFor(prefix)
+			if err != nil || workspace != want+testSession {
+				t.Errorf("%q on %q: %q %v", prefix, test.os, workspace, err)
+				continue
+			}
+			// Cleanup must accept every workspace a prefix can give.
+			if err := core.VerifySessionWorkspaceFor(test.os, workspace, testSession); err != nil {
+				t.Errorf("%q on %q: %v", workspace, test.os, err)
+			}
+		}
+		for _, prefix := range test.refused {
+			if workspace, err := workspaceFor(prefix); err == nil {
+				t.Errorf("%q on %q must be refused, not %q", prefix, test.os, workspace)
+			}
+		}
 	}
+	// Sessions recorded where an older reading of the prefix put them can
+	// still be reached and removed.
+	for os, workspace := range map[core.SshHostOs]string{
+		core.SshHostOsPosix:   "/srv/" + testSession,
+		core.SshHostOsWindows: `C:data\` + testSession,
+	} {
+		ssh := testSSH()
+		ssh.Os = os
+		if err := core.VerifyLocator(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh, Workspace: workspace}, testSession); err != nil {
+			t.Errorf("%q: %v", workspace, err)
+		}
+	}
+}
 
-	for _, degenerate := range []string{"~", "~/"} {
-		template := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateSshBare, SSH: &ssh, WorkspacePrefix: degenerate}
-		if _, err := core.WorkspaceFor(template, testSession); err == nil {
-			t.Fatalf("prefix %q must be rejected", degenerate)
+// The probe quotes its paths, so a "~" would never be expanded and the wrong
+// filesystem could be measured. A prefix no session can use, which an older
+// configuration may hold, must not cost the host its probe.
+func TestHostCapacityProbeReadsTheWorkspacePrefixBelowHome(t *testing.T) {
+	for prefix, want := range map[string]string{"~//srv": "srv", "/srv": "/srv", "~/.": ""} {
+		config := core.DefaultConfig()
+		config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: prefix}}
+		var state core.StateState
+		hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+		if len(hosts) != 1 || len(hosts[0].Probes) != 1 {
+			t.Fatalf("%q: %+v", prefix, hosts)
+		}
+		paths := hosts[0].StableIdentity.Connections[0].Paths
+		if !slices.Contains(paths, core.RemoteWorkersDirectory) || slices.Contains(paths, prefix) != (prefix == want) || want != "" && !slices.Contains(paths, want) {
+			t.Errorf("%q: %q", prefix, paths)
 		}
 	}
 }
