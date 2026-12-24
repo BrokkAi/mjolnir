@@ -407,29 +407,31 @@ func unmarshalTurnOutcomeKind(data []byte) (TurnOutcomeKind, error) {
 }
 
 // turnOutcomeKindString is the Display impl of TurnOutcomeKind.
-func turnOutcomeKindString(kind TurnOutcomeKind) string {
+func turnOutcomeKindString(kind TurnOutcomeKind) string { return TurnOutcomeWords(kind).English() }
+
+// TurnOutcomeWords is how a turn ended, for each reader to word. A stop reason
+// and a failure's text stay as they were reported.
+func TurnOutcomeWords(kind TurnOutcomeKind) l10n.Message {
 	result := kind.Result()
 	switch result.Kind {
 	case TurnResultKindCompleted:
-		return "completed, end of turn"
+		return l10n.MsgC("turn outcome", "completed, end of turn")
 	case TurnResultKindInputRequired:
-		return "completed, waiting for input"
+		return l10n.MsgC("turn outcome", "completed, waiting for input")
 	case TurnResultKindCancelled, TurnResultKindInterrupted:
-		return "interrupted"
+		return l10n.MsgC("turn outcome", "interrupted")
 	case TurnResultKindFailed, TurnResultKindRejected:
 		if result.Kind == TurnResultKindFailed && result.Reason != nil && *result.Reason == OutcomeReasonQuotaLimit {
-			return "failed: quota limit reached"
+			return l10n.MsgC("turn outcome", "failed: quota limit reached")
 		}
-		message := "unknown failure"
-		if result.Message != nil {
-			message = *result.Message
+		if result.Message == nil {
+			return l10n.MsgC("turn outcome", "failed: unknown failure")
 		}
 		if result.StopReason != nil {
-			return "failed: " + stopReasonWords(message)
+			return l10n.MsgC("turn outcome", "failed: %s", stopReasonWords(*result.Message))
 		}
-		first, _, _ := strings.Cut(message, "\n")
-		first = strings.TrimSuffix(first, "\r")
-		return "failed: " + strings.TrimSpace(first)
+		first, _, _ := strings.Cut(*result.Message, "\n")
+		return l10n.MsgC("turn outcome", "failed: %s", strings.TrimSpace(first))
 	}
 	panic(fmt.Sprintf("unclassified turn result kind %q", string(result.Kind)))
 }
@@ -1357,6 +1359,26 @@ func (s SessionState) DisplayLabel() string {
 	return string(s)
 }
 
+// EndWords is the state a session ended in, for a sentence each reader words.
+// Its English is the wire spelling.
+func (s SessionState) EndWords() l10n.Message {
+	switch s {
+	case SessionStateStopped:
+		return l10n.MsgC("session end", "stopped")
+	case SessionStateParked:
+		return l10n.MsgC("session end", "parked")
+	case SessionStateLost:
+		return l10n.MsgC("session end", "lost")
+	case SessionStateError:
+		return l10n.MsgC("session end", "error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.MsgC("session end", "destroyed-with-data-loss")
+	default:
+		// A session does not end in any other state.
+		return l10n.Msg("%s", s.AsStr())
+	}
+}
+
 // SessionStateFromStored reads a stored spelling. Rows written before the
 // verb was renamed still say "archived".
 func SessionStateFromStored(value string) (SessionState, bool) {
@@ -1405,6 +1427,19 @@ func (s SessionState) IsActive() bool {
 	}
 }
 
+// HasRelayActor reports whether the session manager drives the worker of a
+// session in this state, provided the session has a target. See
+// sessionruntime.SessionTargetIsPollable for why the other active states have
+// no actor.
+func (s SessionState) HasRelayActor() bool {
+	switch s {
+	case SessionStateRunning, SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing:
+		return true
+	default:
+		return false
+	}
+}
+
 // RemovedHostOutcome is the only rule for which sessions leave their state when
 // their host is removed from configuration, and for the state they enter.
 //
@@ -1427,20 +1462,27 @@ func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (S
 }
 
 // AdmitsRestart reports whether a session in this state may be asked to
-// restart its agent. Restart replaces the worker inside the session's
-// environment, which an inactive session has given up. A stopped record can
-// still name its target while cleanup is deferred, so the target does not
-// answer this. The published offer and the daemon's admission both ask here.
-func (s SessionState) AdmitsRestart() bool { return s.IsActive() }
+// restart its agent. Restart replaces the worker through the session's relay
+// actor, or wakes a parked session. A stopped record can still name its target
+// while cleanup is deferred, so the target does not answer this. The published
+// offer and the daemon's admission both ask here.
+func (s SessionState) AdmitsRestart() bool {
+	return s.HasRelayActor() || s == SessionStateParked
+}
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
-// take one, and what to do instead. A lost session can be resumed from its
-// recovery copy as a suspended one can.
-func RestartRefusal(sessionID string, state SessionState, hasRecoveryCopy bool) Refusal {
+// take one, and what to do instead. canResume is whether the session has
+// something to resume from: see SessionRecord.HasResumeSource, or a failed
+// first launch, which Resume runs again.
+func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusal {
 	switch {
-	case hasRecoveryCopy && state == SessionStateStopped:
+	case state == SessionStateProvisioning:
+		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
+	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	case canResume && state == SessionStateStopped:
 		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
-	case hasRecoveryCopy && state == SessionStateLost:
+	case canResume && state == SessionStateLost:
 		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
 	default:
 		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
@@ -3276,6 +3318,13 @@ func (r *SessionRecord) CurrentPublication() *PublicationAssessment {
 // published mirror to recover from.
 func (r *SessionRecord) HasRecoveryCopy() bool {
 	return r.Checkpoint != nil || r.PublishedMirrorAtMs != nil
+}
+
+// HasResumeSource reports whether Resume has something to work from: a
+// recovery copy, or the environment a failed session kept, which Resume
+// repairs in place.
+func (r *SessionRecord) HasResumeSource() bool {
+	return r.HasRecoveryCopy() || (r.State == SessionStateError && r.Target != nil)
 }
 
 // LatestRecoveryCopyAtMs is the time of the newest recovery copy, the

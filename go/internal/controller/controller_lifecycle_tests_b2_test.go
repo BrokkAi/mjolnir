@@ -30,7 +30,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // Answers every command as a present target, except the platform probe,
@@ -445,7 +444,7 @@ func (preflightHereExecutor) ExecuteWithStdin(_ *core.CommandSpec, stdin io.Read
 	if err := json.NewDecoder(stdin).Decode(&spec); err != nil {
 		return core.CommandOutput{}, err
 	}
-	result, err := worker.RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
@@ -618,11 +617,11 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	if preflight.Untracked[0].Path != "scratch.txt" {
 		t.Fatalf("untracked path = %q", preflight.Untracked[0].Path)
 	}
-	if len(preflight.KeepDirEntries) != 1 {
-		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirEntries)
+	if len(preflight.KeepDirs) != 1 {
+		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if want := filepath.Join(sessionID, "note.txt"); preflight.KeepDirEntries[0].Path != want {
-		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirEntries[0].Path, want)
+	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "This session" {
+		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirs[0].Path, want)
 	}
 	if preflight.UntrackedCount() != 2 {
 		t.Fatalf("untracked count = %d", preflight.UntrackedCount())
@@ -673,7 +672,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	}
 }
 
-func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t *testing.T) {
+func TestSuspendPreflightManagedWorktreeUsesCaptureRepositoryID(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
@@ -748,11 +747,11 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 	if preflight.Untracked[0].Checkout.RepositoryID != expectedRepositoryID {
 		t.Fatalf("untracked checkout = %+v", preflight.Untracked[0].Checkout)
 	}
-	if len(preflight.KeepDirEntries) != 1 {
-		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirEntries)
+	if len(preflight.KeepDirs) != 1 {
+		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if preflight.KeepDirEntries[0].Checkout.RepositoryID != expectedRepositoryID {
-		t.Fatalf("keep-dir checkout = %+v", preflight.KeepDirEntries[0].Checkout)
+	if preflight.KeepDirs[0].Checkout.RepositoryID != expectedRepositoryID {
+		t.Fatalf("keep-dir checkout = %+v", preflight.KeepDirs[0].Checkout)
 	}
 	if len(preflight.Operations) != 1 {
 		t.Fatalf("operations = %+v", preflight.Operations)
@@ -761,9 +760,6 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 		t.Fatalf("operation checkout = %+v", preflight.Operations[0].Checkout)
 	}
 
-	// Passing `preflight.ShownConsent()` directly into capture using the
-	// layout's repository id must succeed without refusing mismatched ids.
-	shown := preflight.ShownConsent()
 	input, err := checkpoint.ManagedCloneSnapshotInput(
 		expectedRepositoryID,
 		cloneRoot,
@@ -772,17 +768,14 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 		nil,
 	)
 	requireNoError(t, err)
+	consent := preflight.ShownConsent()
 	captureConsent := checkpoint.SessionCaptureConsent{
 		Repositories: map[string]checkpoint.CaptureConsent{
-			expectedRepositoryID: {
-				MoveKeep:   nil,
-				Untracked:  shown.DiscardUntracked,
-				Operations: shown.AbortOperations,
-			},
+			expectedRepositoryID: consent.CaptureConsent(),
 		},
 	}
 	if _, err := checkpoint.CaptureSessionSnapshot(checkpoint.SystemGit{}, []checkpoint.RepositoryInput{input}, captureConsent); err != nil {
-		t.Fatalf("preflight.shown_consent() must match capture repository id: %v", err)
+		t.Fatalf("capture with consent: %v", err)
 	}
 }
 

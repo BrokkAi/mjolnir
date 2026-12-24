@@ -77,12 +77,12 @@ func (s *HostState) cancelReview(key ReviewKey) error {
 }
 
 // Fail ends a review that cannot continue without advancing its baseline.
-func (s *HostState) Fail(key ReviewKey, message string) {
+func (s *HostState) Fail(key ReviewKey, message l10n.Message) {
 	slot, found := s.Reviews[key]
 	if !found {
 		return
 	}
-	Answer(slot.StartReply, StartRefusal(message))
+	Answer(slot.StartReply, StartRefusal(message.English()))
 	slot.StartReply = nil
 	slot.Open.Active = nil
 	requests := slot.Driver.RequestFailed(message)
@@ -389,7 +389,8 @@ func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdi
 				BaseCommit: baseCommit,
 				HeadCommit: headCommit,
 				Tree:       delta.CurrentTree,
-				Verdict:    verdict,
+				// Only agents read this copy, in English.
+				Verdict: core.ReviewVerdictIn(verdict, l10n.Localizer{}),
 
 				ReviewToolsUnavailable: !toolsUsable,
 			},
@@ -442,7 +443,7 @@ func RecordApproval(ctx context.Context, completion PushCompletion) (Approval, e
 	var rejected *sessionruntime.RelayRejected
 	if errors.As(err, &rejected) && !rejected.IsRetryable() {
 		return Approval{
-			Verdict:  core.ReviewVerdictFailed{Reason: fmt.Sprintf("approval recording failed: %s", err)},
+			Verdict:  core.ReviewFailureOf(l10n.Msg("approval recording failed: %s", err)),
 			Recorded: false,
 		}, nil
 	}

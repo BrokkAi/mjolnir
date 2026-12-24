@@ -36,7 +36,7 @@ func TestOnlyLegacyWorkersUseTheActorStartupClock(t *testing.T) {
 	}
 	expired := start.Add(HarnessReadinessTimeout)
 	cause, due := legacy.ObserveWorker(expired, protocol-1, state)
-	if !due || !strings.Contains(cause, "Restart agent") {
+	if !due || !strings.Contains(cause, "did not observe a usable harness") {
 		t.Fatalf("legacy cause = %q, %v", cause, due)
 	}
 	if cause, due := current.ObserveWorker(expired, protocol, state); due {
@@ -44,7 +44,7 @@ func TestOnlyLegacyWorkersUseTheActorStartupClock(t *testing.T) {
 	}
 	state.HarnessPreparation = core.HarnessPreparationFailed{
 		Step:  "session-open",
-		Error: "worker deadline expired; Restart agent",
+		Error: "worker deadline expired",
 		AtMs:  1,
 	}
 	cause, due = current.ObserveWorker(expired, protocol, state)

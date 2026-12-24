@@ -1231,13 +1231,6 @@ func (s *ChatState) TranscriptPosition() TranscriptPosition {
 	}
 }
 
-func (s *ChatState) transcriptMessageEntry(stableID string) (int, bool) {
-	index := s.entryIndex(func(entry *core.ChatEntry) bool {
-		return entry.MessageID != nil && *entry.MessageID == stableID
-	})
-	return index, index >= 0
-}
-
 func (s *ChatState) RestoreTranscriptPosition(position TranscriptPosition) {
 	// Restoration owns the viewport; a fresh opening reveal would move an
 	// explicitly followed tail back to the start of the latest reply.
@@ -1264,41 +1257,71 @@ func (s *ChatState) resolveTranscriptPosition() {
 			}
 		}
 	case SavedTranscriptAnchorEntry:
-		var index int
-		var found bool
-		if position.HasStableID {
-			index, found = s.transcriptMessageEntry(position.StableID)
-		} else {
+		row := position.Row
+		index := s.entryIndex(func(entry *core.ChatEntry) bool {
+			if position.HasStableID {
+				return entry.MessageID != nil && *entry.MessageID == position.StableID
+			}
+			return entry.StartSeq == position.StartSeq
+		})
+		if index < 0 && !s.awaitsHistory(position) {
+			// The saved entry left the conversation. Go to the start of the
+			// next one that remains.
+			row = 0
 			index = s.entryIndex(func(entry *core.ChatEntry) bool {
-				return entry.StartSeq == position.StartSeq
+				return position.isBefore(entry.StartSeq, scrollbarIdentityOf(entry).id)
 			})
-			found = index >= 0
 		}
-		if found {
-			anchor = TranscriptAnchorRow{Entry: index, Row: position.Row}
+		if index >= 0 {
+			anchor = TranscriptAnchorRow{Entry: index, Row: row}
+			if position.HasRevealedThrough {
+				s.revealedAnchor = &revealedAnchor{
+					replyStartSeq:  position.StartSeq,
+					newestStartSeq: position.RevealedThrough,
+				}
+			}
 		}
 	}
 	if anchor != nil {
 		s.anchor = anchor
-		if position.Kind == SavedTranscriptAnchorEntry && position.HasRevealedThrough {
-			s.revealedAnchor = &revealedAnchor{
-				replyStartSeq:  position.StartSeq,
-				newestStartSeq: position.RevealedThrough,
-			}
-		}
-	} else if !s.pendingHistoryHolds(position) && !s.transcriptLoading {
-		// The conversation no longer contains the saved entry.
+	} else if !s.awaitsHistory(position) {
 		s.anchor = TranscriptAnchorBottom{}
 	}
 }
 
-// pendingHistoryHolds is whether a saved position will resolve once the
-// pending history is converted.
+// isBefore is whether the saved entry comes before another one in transcript
+// order: by position, then by stable ID. Item positions start at 1
+// (core.TranscriptItem.Validate), so a saved ID at position 0 is a target known
+// only by its ID. It has no place in that order and is before nothing. Neither
+// is an opening reveal: the reader did not choose it, so no other entry takes
+// its place, and without it the view follows the tail.
+func (a SavedTranscriptAnchor) isBefore(startSeq uint64, stableID string) bool {
+	if a.HasRevealedThrough {
+		return false
+	}
+	if !a.HasStableID {
+		return a.StartSeq < startSeq
+	}
+	return a.StartSeq != 0 &&
+		(a.StartSeq < startSeq || a.StartSeq == startSeq && a.StableID < stableID)
+}
+
+// awaitsHistory is whether a saved position may resolve to an entry that is
+// not loaded yet.
+func (s *ChatState) awaitsHistory(position SavedTranscriptAnchor) bool {
+	return s.transcriptLoading || s.pendingHistoryHolds(position)
+}
+
+// pendingHistoryHolds is whether the pending history has the saved entry or,
+// if that is gone, the next one that remains.
 func (s *ChatState) pendingHistoryHolds(position SavedTranscriptAnchor) bool {
 	if position.Kind == SavedTranscriptAnchorRow {
 		return position.Entry < len(s.pendingHistory)
 	}
 	return slices.ContainsFunc(s.pendingHistory, func(item *core.TranscriptItem) bool {
+		if position.isBefore(item.Position, item.StableID) {
+			return true
+		}
 		if position.HasStableID {
 			return item.StableID == position.StableID
 		}

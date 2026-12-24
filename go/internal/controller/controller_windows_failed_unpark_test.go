@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -85,9 +84,9 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()
-	var logs bytes.Buffer
+	log := core.NewCapturedLog()
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(log))
 	defer slog.SetDefault(previous)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: strings.Repeat("a", 64)}}}})
 	controller := wakingController(t, t.TempDir(), 0)
@@ -104,8 +103,9 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead", launchID: owner.OperationID()}
 	fenced := newFenceFixtureExecutor(t, executor)
 	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), fenced, backend, "worker")
-	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(logs.String(), "could not read the failed wake's worker exit record")) {
-		t.Fatalf("error=%v reads=%d downloads=%d logs=%s", err, executor.reads, downloads.Load(), logs.String())
+	warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(warnings, "could not read the failed wake's worker exit record")) {
+		t.Fatalf("error=%v reads=%d downloads=%d warnings=%s", err, executor.reads, downloads.Load(), warnings)
 	}
 	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 	requireNoError(t, err)

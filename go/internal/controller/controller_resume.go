@@ -166,11 +166,6 @@ func (c *Controller) ensureMirrorSessionOwned(source restoreSource, sessionID st
 	return c.ensureMirrorSessionOwnedBy(source, sessionID)
 }
 
-// The Move record retains its source after destination settings are applied.
-func moveDestinationNotice(target core.TargetTemplate, operation *core.MoveOperation) (l10n.Message, bool) {
-	return moveDestinationNoticeOf(target, operation)
-}
-
 // A small timing scope for the expensive resume phases. Target commands
 // already trace their own durations; this covers controller-side work and
 // lets an operator see where a slow resume spent its wall-clock budget.
