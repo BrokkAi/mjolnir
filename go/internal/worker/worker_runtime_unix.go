@@ -2681,8 +2681,10 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 
 // boundedBlockingPreparationStep runs blocking operation on its own
 // goroutine within the step's budget. ctx is the preparation's cancellation
-// token; operation gets a child of it that is cancelled when the step is
-// cancelled or times out.
+// token; operation gets a child of it that ends when the step is cancelled or
+// its budget is spent. That one context decides both when to stop waiting and
+// whether work may still start: operation always runs, since it may own
+// something to clean up, and must check stepCtx before it does anything else.
 //
 // Synchronous filesystem/socket calls cannot be forcibly interrupted. On
 // timeout or cancellation this stops waiting for the goroutine; the
@@ -2691,7 +2693,14 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 // which ends the goroutine.
 func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(stepCtx context.Context) (T, error)) (T, error) {
 	var zero T
-	stepCtx, stepCancel := context.WithCancel(ctx)
+	var stepCtx context.Context
+	var stepCancel context.CancelFunc
+	if budget.deadline.IsZero() {
+		stepCtx, stepCancel = context.WithCancel(ctx)
+	} else {
+		stepCtx, stepCancel = context.WithDeadline(ctx, budget.deadline)
+	}
+	defer stepCancel()
 	type result struct {
 		value T
 		err   error
@@ -2700,33 +2709,29 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 		value, err := operation(stepCtx)
 		return result{value, err}
 	})
-	cancelled := func() (T, error) {
-		stepCancel()
-		return zero, fmt.Errorf("worker preparation step %s cancelled", budget.step)
-	}
+	cancelled := fmt.Errorf("worker preparation step %s cancelled", budget.step)
 	// Cancellation is checked first, as Rust's biased select does.
 	if ctx.Err() != nil {
-		return cancelled()
-	}
-	var timeout <-chan time.Time
-	if !budget.deadline.IsZero() {
-		timer := time.NewTimer(time.Until(budget.deadline))
-		defer timer.Stop()
-		timeout = timer.C
+		return zero, cancelled
 	}
 	select {
-	case <-ctx.Done():
-		return cancelled()
+	case <-stepCtx.Done():
+		if ctx.Err() != nil {
+			return zero, cancelled
+		}
+		return zero, budget.deadlineError()
 	case <-task.Done():
 		outcome, joinErr := task.Join(context.Background())
-		stepCancel()
 		if joinErr != nil {
 			return zero, fmt.Errorf("worker preparation step %s stopped: %w", budget.step, joinErr)
 		}
+		if outcome.err != nil && ctx.Err() == nil && errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+			// The operation usually failed because its time ran out, and says
+			// so in its own words. Report the limit, as the case above does.
+			slog.Warn("harness preparation step failed after its deadline", "step", budget.step, "error", outcome.err)
+			return zero, budget.deadlineError()
+		}
 		return outcome.value, outcome.err
-	case <-timeout:
-		stepCancel()
-		return zero, budget.deadlineError()
 	}
 }
 

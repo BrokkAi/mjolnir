@@ -794,6 +794,31 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 	}
 }
 
+// A step whose budget is spent before its work starts still runs the operation,
+// which may own something to clean up, but with a context that has already
+// ended. The work therefore cannot begin late and hold the preparation gate
+// after the step was reported as timed out (#2314).
+func TestABlockingPreparationStepStartsNoWorkAfterItsDeadline(t *testing.T) {
+	budget := preparationStepBudget{step: "session-keep", timeout: time.Second, deadline: time.Now().Add(-time.Second)}
+	type seen struct {
+		deadline time.Time
+		err      error
+	}
+	ran := make(chan seen, 1)
+	_, err := boundedBlockingPreparationStep(context.Background(), &budget, func(stepCtx context.Context) (struct{}, error) {
+		deadline, _ := stepCtx.Deadline()
+		ran <- seen{deadline: deadline, err: stepCtx.Err()}
+		return struct{}{}, errors.New("cancelled before the work")
+	})
+	if err == nil || err.Error() != budget.deadlineError().Error() {
+		t.Errorf("error = %v, want %v", err, budget.deadlineError())
+	}
+	got := <-ran
+	if !got.deadline.Equal(budget.deadline) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Errorf("the operation saw deadline %v and %v, want %v and an ended context", got.deadline, got.err, budget.deadline)
+	}
+}
+
 // A step whose thread blocks past its deadline fails the preparation at
 // once: the worker exits, which is the only way to end that thread.
 func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T) {
