@@ -784,7 +784,7 @@ const (
 	// WorkerReplacementOther is an explicit replacement or another operation
 	// that needs idle admission.
 	WorkerReplacementOther
-	// WorkerReplacementIdlePark is the parking of a sub-agent that has gone
+	// WorkerReplacementIdlePark is the parking of a session that has gone
 	// idle. It is decided as WorkerReplacementOther is, except that, like an
 	// automatic upgrade, nobody asked for it (see Unrequested).
 	WorkerReplacementIdlePark

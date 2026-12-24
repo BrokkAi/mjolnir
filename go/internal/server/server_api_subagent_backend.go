@@ -112,11 +112,6 @@ type SubagentBackend interface {
 	// configured bundle selects at most one GitHub App installation. The
 	// error is a *sessionruntime.GithubBundleSelectionError.
 	ValidateGithubBundle(ctx context.Context, bundleID string) error
-	// BundleContainerSize is the configured default container size of a
-	// bundle, read from live config at call time — never from the async
-	// viewer snapshot: bundle resolution may have just consolidated an
-	// alias into this bundle, and the size must be the transferred one.
-	BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error)
 	// GithubToken returns one currently valid token for an owner installation
 	// or a set of repositories (owner, name pairs) that resolve to one
 	// installation.
@@ -217,6 +212,9 @@ type SubagentBackend interface {
 	// in their prompt history. Agent messages, which also use PromptWithID,
 	// are not recorded.
 	RecordUserPrompt(ctx context.Context, sessionID, commandID, text string)
+	// EnsureSessionAwakeForInput starts a parked session and keeps it from being
+	// parked again until release is called, once its worker has the input.
+	EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error)
 	SubmitHumanPromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error)
 	// PromptWithID submits under a producer-owned identity, preserving the
 	// receipt on retries (DefaultPromptWithID).
@@ -316,6 +314,11 @@ func (SubagentBackendDefaults) LiveCheckpointPublishedAt(ctx context.Context, se
 }
 
 func (SubagentBackendDefaults) DashboardBackend() DashboardBackend { return nil }
+
+// EnsureSessionAwakeForInput: a backend without a daemon parks nothing.
+func (SubagentBackendDefaults) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error) {
+	return func() {}, nil
+}
 
 func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
@@ -424,10 +427,6 @@ func (SubagentBackendDefaults) WaitRevision(sessionID string) (*uint64, error) {
 
 func (SubagentBackendDefaults) ValidateGithubBundle(ctx context.Context, bundleID string) error {
 	return nil
-}
-
-func (SubagentBackendDefaults) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
-	return nil, nil
 }
 
 func (SubagentBackendDefaults) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {

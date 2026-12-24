@@ -1,8 +1,7 @@
 // Port of mj-worker/src/acp/operator_away.rs.
 
-// Operator availability: questions the operator-away policy answers, the
-// refusals it remembers, and the tool permission requests a turn withdrawal
-// reaches.
+// Operator availability: questions the operator-away policy answers, and the
+// refusals it remembers.
 
 package worker
 
@@ -12,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -43,50 +41,17 @@ type OperatorAwayState struct {
 	presence core.OperatorPresence
 	// refused: the accepted answers are both the fallback identity and Jev's
 	// evidence.
-	refused    map[awayIdentity][]any
-	nextBridge uint64
-	bridges    map[uint64]struct{}
-	pending    []*PendingElicitation
-	// reviews are the Mjolnir guardian reviews in flight. They are
-	// outstanding tool permission requests like the forms in pending, so the
-	// same lock decides what is outstanding and withdraws both at once.
-	reviews    []PendingReview
-	nextReview uint64
-	// withdrawnTurns are the bridges whose current turn's tool permission
-	// requests were withdrawn. A request that arrives later in that turn is
-	// answered `cancelled` too, until the turn ends.
-	withdrawnTurns map[uint64]struct{}
-	// settling are the approved guardian verdicts whose ACP write is still
-	// in flight, by bridge: they won settlement before any withdrawal, so a
-	// cancel must reach the agent after them, not before.
-	settling           map[uint64]*settlingAnswers
+	refused            map[awayIdentity][]any
+	pending            []*PendingElicitation
 	restartAfterPrompt *string
 	changed            *async.WatchCell[struct{}]
-}
-
-// settlingAnswers counts a bridge's approved guardian verdicts that are
-// being written; done is closed when the count returns to zero.
-type settlingAnswers struct {
-	count int
-	done  chan struct{}
-}
-
-type PendingReview struct {
-	bridge uint64
-	id     uint64
-	// withdrawn is done once the review is withdrawn; withdraw cancels it
-	// (Rust CancellationToken).
-	withdrawn context.Context
-	withdraw  context.CancelFunc
 }
 
 // DefaultOperatorAwayState is OperatorAwayState::default().
 func DefaultOperatorAwayState() OperatorAwayState {
 	return OperatorAwayState{
-		refused:        map[awayIdentity][]any{},
-		bridges:        map[uint64]struct{}{},
-		withdrawnTurns: map[uint64]struct{}{},
-		changed:        async.NewWatchCell(struct{}{}),
+		refused: map[awayIdentity][]any{},
+		changed: async.NewWatchCell(struct{}{}),
 	}
 }
 
@@ -101,16 +66,10 @@ func (o *OperatorAway) lockState() *OperatorAwayState {
 }
 
 func (s *OperatorAwayState) answerAway(entry *PendingElicitation) {
-	// A turn withdrawal marks the turn before sending session/cancel and
-	// removes its forms after. AFK must not slip an answer through that gap.
-	// Leave the form for the withdrawal to remove.
-	if _, withdrawn := s.withdrawnTurns[entry.bridge]; withdrawn && strings.HasPrefix(entry.question.ID, core.ToolPermissionIDPrefix) {
-		s.pending = append(s.pending, entry)
-		return
-	}
 	responder, ok := entry.responder.(PendingResponderAcp)
-	if !ok {
-		// Command-loop recovery choices are never answered by AFK policy.
+	// Command-loop recovery choices are never answered by AFK policy, and a
+	// stopped turn's form is left for its Stop to close.
+	if !ok || (entry.turn != nil && entry.turn.stopped) {
 		s.pending = append(s.pending, entry)
 		return
 	}
@@ -119,7 +78,7 @@ func (s *OperatorAwayState) answerAway(entry *PendingElicitation) {
 	if isQuestion {
 		evidence = questionEvidence(&entry.question)
 	}
-	if responder.answer.send(PendingAnswerOperatorAway{}) {
+	if entry.answer(PendingAnswerOperatorAway{}) {
 		history := s.refused[responder.identity]
 		if isQuestion {
 			history = append(history, evidence)
@@ -212,7 +171,7 @@ func (o *OperatorAway) takeRestartAfterPrompt(requestID string) bool {
 // `Box<dyn Send>`). The question stays live while the caller holds it.
 func (o *OperatorAway) keepFixtureQuestionLive(question core.ElicitationRequest) any {
 	bridge := o.pendingForBridgeWithSource(VerdictSourceDisabled{}, nil)
-	answer := bridge.register(question, "", AwayRequestQuestion{})
+	answer := bridge.register(nil, question, "", AwayRequestQuestion{}, func() {})
 	return []any{bridge, answer}
 }
 
@@ -226,7 +185,7 @@ func (o *OperatorAway) liveQuestions() map[string]core.ElicitationRequest {
 	defer o.mu.Unlock()
 	questions := map[string]core.ElicitationRequest{}
 	for _, entry := range state.pending {
-		if _, live := state.bridges[entry.bridge]; live && entry.responder.isAlive() {
+		if entry.responder.isAlive() {
 			questions[entry.question.ID] = entry.question
 		}
 	}
@@ -263,15 +222,9 @@ func (o *OperatorAway) set(presence core.OperatorPresence) {
 // pendingForBridgeWithSource opens a bridge scope. A nil source is the
 // default classifier source; a nil turnContext is none.
 func (o *OperatorAway) pendingForBridgeWithSource(source VerdictSource, turnContext *transcript.TurnContext) PendingElicitations {
-	state := o.lockState()
-	defer o.mu.Unlock()
-	id := state.nextBridge
-	if id+1 < id {
-		panic("ACP bridge identity exhausted")
-	}
-	state.nextBridge = id + 1
-	state.bridges[id] = struct{}{}
-	return PendingElicitations{bridge: &PendingBridge{owner: o, id: id, source: source, turnContext: turnContext}}
+	bridge := &PendingBridge{owner: o, source: source, turnContext: turnContext}
+	bridge.turn = newApprovalTurn(bridge)
+	return PendingElicitations{bridge: bridge}
 }
 
 // PendingElicitations is a bridge's handle on the presence owner: its live
@@ -283,168 +236,66 @@ type PendingElicitations struct {
 
 type PendingBridge struct {
 	owner  *OperatorAway
-	id     uint64
 	source VerdictSource
 	// turnContext owns the session id and the decision log the AFK check
 	// records into.
 	turnContext *transcript.TurnContext
+	// turn is what an approval request arriving now belongs to. The owner's
+	// lock guards the fields from here on.
+	turn   *approvalTurn
+	closed bool
+	// reviews counts the Mjolnir guardian reviews in flight, which are
+	// outstanding tool permission requests like the forms in pending.
+	reviews int
 }
 
-// Close retires the bridge (Rust Drop of the last handle).
-func (b *PendingBridge) Close() {
+// close retires the bridge (Rust Drop of the last handle).
+func (p PendingElicitations) close() {
+	b := p.bridge
 	state := b.owner.lockState()
 	defer b.owner.mu.Unlock()
-	delete(state.bridges, b.id)
-	state.dropPending(func(entry *PendingElicitation) bool { return entry.bridge == b.id })
-	state.forgetReviews(b.id)
-}
-
-// forgetReviews withdraws a bridge's reviews in flight and forgets its turn.
-func (s *OperatorAwayState) forgetReviews(bridge uint64) {
-	s.reviews = slices.DeleteFunc(s.reviews, func(review PendingReview) bool {
-		if review.bridge == bridge {
-			review.withdraw()
-			return true
-		}
-		return false
-	})
-	delete(s.withdrawnTurns, bridge)
-}
-
-// PendingReviewTicket is a Mjolnir guardian review registered as an
-// outstanding tool permission request. Close it, when the review ends, to
-// unregister it (Rust Drop).
-type PendingReviewTicket struct {
-	owner  *OperatorAway
-	bridge uint64
-	id     uint64
-	// withdrawnCtx is done once the turn's tool permission requests are
-	// withdrawn.
-	withdrawnCtx context.Context
-}
-
-// withdrawn is closed when the turn's tool permission requests are
-// withdrawn.
-func (t *PendingReviewTicket) withdrawn() <-chan struct{} {
-	return t.withdrawnCtx.Done()
-}
-
-// settle answers the request under the lock that withdraws turns: answer
-// learns whether the turn was withdrawn, so no verdict is sent after a
-// cancel the agent has already been told about. answer must not take that
-// lock itself and must not wait on ACP I/O: acp-go's Respond waits for the
-// harness to read, so a caller records the decision in answer and writes the
-// response after settle returns. settle ends the ticket (Rust takes self),
-// so the caller captures any result in answer.
-func (t *PendingReviewTicket) settle(answer func(withdrawn bool)) {
-	state := t.owner.lockState()
-	_, turnWithdrawn := state.withdrawnTurns[t.bridge]
-	withdrawn := t.withdrawnCtx.Err() != nil || turnWithdrawn ||
-		!slices.ContainsFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
-	answer(withdrawn)
-	t.owner.mu.Unlock()
-	t.Close()
-}
-
-// settleAllow settles an approved verdict like settle, but leaves the write
-// to the caller: it reports whether the turn was withdrawn and, when it was
-// not, registers the verdict as being written until finishWrite runs. The
-// caller writes its answer after this returns, outside the lock, because
-// acp-go's Respond waits for the harness to read; a cancel that follows
-// waits in waitSettlingAnswers for finishWrite, so `session/cancel` never
-// overtakes a verdict that won settlement first. finishWrite is idempotent.
-// A withdrawn verdict is answered `cancelled` and needs no such ordering.
-func (t *PendingReviewTicket) settleAllow(ctx context.Context) (withdrawn bool, finishWrite func()) {
-	state := t.owner.lockState()
-	_, turnWithdrawn := state.withdrawnTurns[t.bridge]
-	withdrawn = ctx.Err() != nil || t.withdrawnCtx.Err() != nil || turnWithdrawn ||
-		!slices.ContainsFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
-	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
-	if withdrawn {
-		t.owner.mu.Unlock()
-		return true, func() {}
-	}
-	if state.settling == nil {
-		state.settling = map[uint64]*settlingAnswers{}
-	}
-	entry := state.settling[t.bridge]
-	if entry == nil {
-		entry = &settlingAnswers{done: make(chan struct{})}
-		state.settling[t.bridge] = entry
-	}
-	entry.count++
-	t.owner.mu.Unlock()
-	return false, sync.OnceFunc(func() {
-		state := t.owner.lockState()
-		defer t.owner.mu.Unlock()
-		entry.count--
-		if entry.count == 0 {
-			delete(state.settling, t.bridge)
-			close(entry.done)
-		}
-	})
-}
-
-// Close unregisters the review (Rust Drop).
-func (t *PendingReviewTicket) Close() {
-	state := t.owner.lockState()
-	defer t.owner.mu.Unlock()
-	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
-}
-
-// PendingBridgeLifetime makes the connection, rather than its cloned
-// responder tasks, own bridge life. Closing it when a cancelled driver ends
-// retires responders before terminal teardown (Rust Drop).
-type PendingBridgeLifetime struct {
-	pending PendingElicitations
-}
-
-func (l PendingBridgeLifetime) Close() {
-	l.pending.close()
-}
-
-func (p PendingElicitations) bridgeLifetime() PendingBridgeLifetime {
-	return PendingBridgeLifetime{pending: p}
+	b.closed = true
+	state.dropPending(func(entry *PendingElicitation) bool { return entry.bridge == b })
+	// The last turn is stopped for good: nothing can end it.
+	b.turn.stopped = true
+	b.turn.close()
 }
 
 func (p PendingElicitations) registerCommandLoop(request core.ElicitationRequest) *CommandLoopQuestion {
 	lifetime := &commandLoopLifetime{}
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	if _, live := state.bridges[p.bridge.id]; live {
+	if !p.bridge.closed {
 		state.pending = append(state.pending, &PendingElicitation{
-			bridge:    p.bridge.id,
+			bridge:    p.bridge,
 			question:  request,
 			responder: PendingResponderCommandLoop{lifetime: lifetime},
 		})
 	}
 	return &CommandLoopQuestion{
 		ElicitationRequest: request,
-		owner:              p.bridge.owner,
-		bridge:             p.bridge.id,
+		bridge:             p.bridge,
 		lifetime:           lifetime,
 	}
 }
 
-// register registers a form. Both immediate and later AFK decisions reach
-// the same responder task. It publishes Requested before receiving this
-// answer, so AFK cannot resolve a form before the relay has observed the
-// question.
-func (p PendingElicitations) register(question core.ElicitationRequest, agent string, request AwayRequest) *PendingAnswerReceiver {
-	answer := newPendingAnswerSlot()
-	received := &PendingAnswerReceiver{slot: answer}
+// register registers a form and calls publish, which must not block, before
+// anything can answer or close it. Both immediate and later AFK decisions
+// reach the same responder task. turn is the turn an approval belongs to,
+// whose Stop closes the form; an ordinary question has none. nil, with
+// nothing published, when the turn was stopped or the bridge is gone.
+func (p PendingElicitations) register(turn *approvalTurn, question core.ElicitationRequest, agent string, request AwayRequest, publish func()) *PendingAnswerReceiver {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	_, live := state.bridges[p.bridge.id]
-	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	if !live || (withdrawn && strings.HasPrefix(question.ID, core.ToolPermissionIDPrefix)) {
-		// Dropping the answer channel answers the request `cancelled`.
-		answer.drop()
-		return received
+	if p.bridge.closed || (turn != nil && turn.stopped) {
+		return nil
 	}
+	publish()
+	answer := newPendingAnswerSlot()
 	identity := awayIdentity{agent: agent, request: request}
 	entry := &PendingElicitation{
-		bridge:    p.bridge.id,
+		bridge:    p.bridge,
+		turn:      turn,
 		question:  question,
 		responder: PendingResponderAcp{identity: identity, answer: answer},
 	}
@@ -453,7 +304,7 @@ func (p PendingElicitations) register(question core.ElicitationRequest, agent st
 	} else {
 		state.pending = append(state.pending, entry)
 	}
-	return received
+	return &PendingAnswerReceiver{slot: answer}
 }
 
 // refineQuestion asks the classifier whether question id repeats one already
@@ -479,7 +330,7 @@ func (p PendingElicitations) refineQuestion(ctx context.Context, id string) {
 		var snapshot *afkSnapshot
 		state := owner.lockState()
 		index := slices.IndexFunc(state.pending, func(entry *PendingElicitation) bool {
-			return entry.bridge == p.bridge.id && entry.question.ID == id
+			return entry.bridge == p.bridge && entry.question.ID == id
 		})
 		if index < 0 {
 			owner.mu.Unlock()
@@ -562,10 +413,7 @@ func (p PendingElicitations) refineQuestion(ctx context.Context, id string) {
 				current, known := state.refused[awayIdentity{agent: snapshot.agent, request: AwayRequestQuestion{}}]
 				if state.presence.Away && state.presence.Revision == snapshot.revision && known &&
 					operatorAwayHistoryEqual(current, snapshot.history) {
-					index := slices.IndexFunc(state.pending, func(entry *PendingElicitation) bool {
-						_, acp := entry.responder.acpIdentity()
-						return entry.bridge == p.bridge.id && entry.question.ID == id && acp
-					})
+					index := state.acpEntry(p.bridge, id)
 					if index >= 0 {
 						entry := state.pending[index]
 						state.pending = slices.Delete(state.pending, index, index+1)
@@ -595,10 +443,7 @@ func (p PendingElicitations) refineQuestion(ctx context.Context, id string) {
 func (p PendingElicitations) remove(id string) *PendingElicitation {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	index := slices.IndexFunc(state.pending, func(entry *PendingElicitation) bool {
-		_, acp := entry.responder.acpIdentity()
-		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
-	})
+	index := state.acpEntry(p.bridge, id)
 	if index < 0 {
 		return nil
 	}
@@ -607,115 +452,30 @@ func (p PendingElicitations) remove(id string) *PendingElicitation {
 	return entry
 }
 
-// takeTurnCancel claims Cancel before stopping the turn, so a resolved form
-// cannot stop it. The caller keeps the sender until after sending
-// session/cancel.
-func (p PendingElicitations) takeTurnCancel(id string, response *core.ElicitationResponse) *PendingElicitation {
-	if response.Action != core.ElicitationResponseCancel || !strings.HasPrefix(id, core.ToolPermissionIDPrefix) {
-		return nil
-	}
-	return p.remove(id)
+// isToolPermission is whether form id asks for a tool permission. Its Cancel
+// stops the turn, as an interrupt does.
+func (p PendingElicitations) isToolPermission(id string) bool {
+	state := p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	index := state.acpEntry(p.bridge, id)
+	return index >= 0 && state.pending[index].question.ToolPermission != nil
 }
 
 // beginReview registers a Mjolnir guardian review of a tool permission
-// request, so the turn's withdrawal reaches it as it reaches an open form.
-// nil when the bridge is gone or its turn was already withdrawn: answer
+// request until end is called. nil when the turn was stopped: answer
 // `cancelled`.
-func (p PendingElicitations) beginReview() *PendingReviewTicket {
-	state := p.bridge.owner.lockState()
+func (p PendingElicitations) beginReview(turn *approvalTurn) (end func()) {
+	p.bridge.owner.mu.Lock()
 	defer p.bridge.owner.mu.Unlock()
-	_, live := state.bridges[p.bridge.id]
-	_, withdrawn := state.withdrawnTurns[p.bridge.id]
-	if !live || withdrawn {
+	if turn.stopped {
 		return nil
 	}
-	id := state.nextReview
-	if id+1 < id {
-		panic("guardian review identity exhausted")
+	p.bridge.reviews++
+	return func() {
+		p.bridge.owner.mu.Lock()
+		defer p.bridge.owner.mu.Unlock()
+		p.bridge.reviews--
 	}
-	state.nextReview = id + 1
-	withdrawnCtx, withdraw := context.WithCancel(context.Background())
-	state.reviews = append(state.reviews, PendingReview{
-		bridge:    p.bridge.id,
-		id:        id,
-		withdrawn: withdrawnCtx,
-		withdraw:  withdraw,
-	})
-	return &PendingReviewTicket{
-		owner:        p.bridge.owner,
-		bridge:       p.bridge.id,
-		id:           id,
-		withdrawnCtx: withdrawnCtx,
-	}
-}
-
-// A native turn can change while the guardian writes a verdict. Leave
-// approvals untouched until the caller can recheck that turn.
-func (p PendingElicitations) tryWithdraw() <-chan struct{} {
-	state := p.bridge.owner.lockState()
-	defer p.bridge.owner.mu.Unlock()
-	if writing := state.settling[p.bridge.id]; writing != nil {
-		return writing.done
-	}
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
-	return nil
-}
-
-// beginWithdrawal marks the turn withdrawn before the agent is told of the
-// cancel, so a guardian review that settles in between answers `cancelled`,
-// and no request arriving later in the turn is reviewed or shown.
-func (p PendingElicitations) beginWithdrawal() {
-	state := p.bridge.owner.lockState()
-	defer p.bridge.owner.mu.Unlock()
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
-}
-
-// withdrawToolPermissions withdraws the turn's tool permission requests in
-// one decision: drop the answer channel of every open form (its task answers
-// the agent `cancelled` and closes the form), cancel every guardian review
-// in flight, and answer any that arrives later in this turn `cancelled`.
-func (p PendingElicitations) withdrawToolPermissions() {
-	state := p.bridge.owner.lockState()
-	defer p.bridge.owner.mu.Unlock()
-	state.dropPending(func(entry *PendingElicitation) bool {
-		_, acp := entry.responder.acpIdentity()
-		return entry.bridge == p.bridge.id && acp && strings.HasPrefix(entry.question.ID, core.ToolPermissionIDPrefix)
-	})
-	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool {
-		if review.bridge == p.bridge.id {
-			review.withdraw()
-			return true
-		}
-		return false
-	})
-	state.withdrawnTurns[p.bridge.id] = struct{}{}
-}
-
-// waitSettlingAnswers waits until every approved guardian verdict of this
-// bridge that settled before the turn's withdrawal has finished its write.
-// It never gives up on the caller's context: the cancel that waits here must
-// still follow those verdicts, and a write ends when it completes, fails or
-// the connection closes. It cannot wait forever on newer work: withdrawal
-// began before this runs (beginWithdrawal), so no verdict settles on the
-// bridge after it, and the count can only fall to zero.
-func (p PendingElicitations) waitSettlingAnswers() {
-	for {
-		state := p.bridge.owner.lockState()
-		entry := state.settling[p.bridge.id]
-		p.bridge.owner.mu.Unlock()
-		if entry == nil {
-			return
-		}
-		<-entry.done
-	}
-}
-
-// endWithdrawal: the withdrawn turn is over, its prompt answered, or a new
-// one began.
-func (p PendingElicitations) endWithdrawal() {
-	state := p.bridge.owner.lockState()
-	defer p.bridge.owner.mu.Unlock()
-	delete(state.withdrawnTurns, p.bridge.id)
 }
 
 // onlyReviews reports whether the only outstanding requests are guardian
@@ -723,19 +483,13 @@ func (p PendingElicitations) endWithdrawal() {
 func (p PendingElicitations) onlyReviews() bool {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	return slices.ContainsFunc(state.reviews, func(review PendingReview) bool { return review.bridge == p.bridge.id }) &&
-		!state.hasAcpEntry(p.bridge.id)
+	return p.bridge.reviews > 0 && !state.hasAcpEntry(p.bridge)
 }
 
 func (p PendingElicitations) isEmpty() bool {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	return !state.hasAcpEntry(p.bridge.id) &&
-		!slices.ContainsFunc(state.reviews, func(review PendingReview) bool { return review.bridge == p.bridge.id })
-}
-
-func (p PendingElicitations) close() {
-	p.bridge.Close()
+	return !state.hasAcpEntry(p.bridge) && p.bridge.reviews == 0
 }
 
 // resolve gives the person's answer to form id; the error is the refusal to
@@ -743,34 +497,45 @@ func (p PendingElicitations) close() {
 func (p PendingElicitations) resolve(id string, response core.ElicitationResponse) error {
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
-	index := slices.IndexFunc(state.pending, func(entry *PendingElicitation) bool {
-		_, acp := entry.responder.acpIdentity()
-		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
-	})
+	index := state.acpEntry(p.bridge, id)
 	if index < 0 {
 		return core.ElicitationNotPending{ElicitationID: id}
 	}
-	answer, err := state.pending[index].question.HarnessResponse(response)
+	entry := state.pending[index]
+	if entry.turn != nil && entry.turn.stopped {
+		return core.ElicitationNotPending{ElicitationID: id}
+	}
+	answer, err := entry.question.HarnessResponse(response)
 	if err != nil {
 		return err
 	}
-	entry := state.pending[index]
 	state.pending = slices.Delete(state.pending, index, index+1)
-	switch responder := entry.responder.(type) {
-	case PendingResponderAcp:
-		if !responder.answer.send(PendingAnswerHuman{Value: answer}) {
-			return fmt.Errorf("elicitation %s was cancelled before it was answered", sessionConfigDebugString(id))
-		}
-		return nil
-	default:
-		return fmt.Errorf("elicitation %s belongs to the command loop", sessionConfigDebugString(id))
+	if !entry.answer(PendingAnswerHuman{Value: answer}) {
+		return fmt.Errorf("elicitation %s was cancelled before it was answered", sessionConfigDebugString(id))
 	}
+	return nil
 }
 
 type PendingElicitation struct {
-	bridge    uint64
+	bridge *PendingBridge
+	// turn is the turn an approval belongs to; nil for a question.
+	turn      *approvalTurn
 	question  core.ElicitationRequest
 	responder PendingResponder
+}
+
+// answer gives an ACP form its answer. An approval's answer counts as being
+// written until its handler closes the receiver. The caller holds the
+// owner's lock and has checked that the turn is open.
+func (e *PendingElicitation) answer(answer PendingAnswer) bool {
+	responder, ok := e.responder.(PendingResponderAcp)
+	if !ok || !responder.answer.send(answer, e.turn) {
+		return false
+	}
+	if e.turn != nil {
+		e.turn.beginWrite()
+	}
+	return true
 }
 
 // PendingResponder is who answers a pending form.
@@ -817,16 +582,15 @@ type commandLoopLifetime struct {
 // request (Rust Deref).
 type CommandLoopQuestion struct {
 	core.ElicitationRequest
-	owner    *OperatorAway
-	bridge   uint64
+	bridge   *PendingBridge
 	lifetime *commandLoopLifetime
 }
 
 // Close withdraws the question from the owner (Rust Drop).
 func (q *CommandLoopQuestion) Close() {
 	q.lifetime.closed.Store(true)
-	state := q.owner.lockState()
-	defer q.owner.mu.Unlock()
+	state := q.bridge.owner.lockState()
+	defer q.bridge.owner.mu.Unlock()
 	state.pending = slices.DeleteFunc(state.pending, func(entry *PendingElicitation) bool {
 		responder, ok := entry.responder.(PendingResponderCommandLoop)
 		return entry.bridge == q.bridge && ok && responder.lifetime == q.lifetime
@@ -837,7 +601,7 @@ func (q *CommandLoopQuestion) Close() {
 // conflating it with a dropped bridge.
 func (e *PendingElicitation) cancel() {
 	if responder, ok := e.responder.(PendingResponderAcp); ok {
-		if !responder.answer.send(PendingAnswerHuman{Value: core.ElicitationResponse{Action: core.ElicitationResponseCancel}}) {
+		if !responder.answer.send(PendingAnswerHuman{Value: core.ElicitationResponse{Action: core.ElicitationResponseCancel}}, nil) {
 			slog.Debug("permission responder closed before cancellation was answered", "elicitation_id", e.question.ID)
 		}
 	}
@@ -887,24 +651,27 @@ type pendingAnswerSlot struct {
 	answer chan PendingAnswer
 	// done: the sender has answered or been dropped.
 	done bool
-	// receiverGone is closed once the receiver stops waiting.
-	receiverGone chan struct{}
-	gone         bool
+	// writing is the turn that counts the answer as being written, if any.
+	writing *approvalTurn
+	// gone: the receiver has stopped waiting.
+	gone bool
 }
 
 func newPendingAnswerSlot() *pendingAnswerSlot {
-	return &pendingAnswerSlot{answer: make(chan PendingAnswer, 1), receiverGone: make(chan struct{})}
+	return &pendingAnswerSlot{answer: make(chan PendingAnswer, 1)}
 }
 
 // send delivers answer; false when the receiver is gone or the slot was
-// already answered (Rust Sender::send failing).
-func (s *pendingAnswerSlot) send(answer PendingAnswer) bool {
+// already answered (Rust Sender::send failing). writing is the turn that
+// counts the answer until the receiver closes.
+func (s *pendingAnswerSlot) send(answer PendingAnswer, writing *approvalTurn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done || s.gone {
 		return false
 	}
 	s.done = true
+	s.writing = writing
 	s.answer <- answer
 	close(s.answer)
 	return true
@@ -928,8 +695,9 @@ func (s *pendingAnswerSlot) isClosed() bool {
 }
 
 // PendingAnswerReceiver is the waiting half of one form's answer (Rust's
-// oneshot::Receiver<PendingAnswer>). Close it when the responder stops
-// waiting, so the presence owner sees the question is no longer live.
+// oneshot::Receiver<PendingAnswer>). Close it once the reply is written, or
+// the responder stops waiting: the question is no longer live, and a Stop
+// waits for an approval's reply no longer.
 type PendingAnswerReceiver struct {
 	slot *pendingAnswerSlot
 }
@@ -941,10 +709,12 @@ func (r *PendingAnswerReceiver) C() <-chan PendingAnswer { return r.slot.answer 
 // Close stops waiting (Rust drops the receiver).
 func (r *PendingAnswerReceiver) Close() {
 	r.slot.mu.Lock()
-	defer r.slot.mu.Unlock()
-	if !r.slot.gone {
-		r.slot.gone = true
-		close(r.slot.receiverGone)
+	first := !r.slot.gone
+	r.slot.gone = true
+	writing := r.slot.writing
+	r.slot.mu.Unlock()
+	if first && writing != nil {
+		writing.finishWrite()
 	}
 }
 
@@ -993,9 +763,18 @@ func (s *OperatorAwayState) dropPending(matches func(entry *PendingElicitation) 
 	})
 }
 
+// acpEntry is the index of bridge's ACP form id, or -1. The caller holds the
+// owner's lock.
+func (s *OperatorAwayState) acpEntry(bridge *PendingBridge, id string) int {
+	return slices.IndexFunc(s.pending, func(entry *PendingElicitation) bool {
+		_, acp := entry.responder.acpIdentity()
+		return entry.bridge == bridge && entry.question.ID == id && acp
+	})
+}
+
 // hasAcpEntry reports whether bridge has an ACP form outstanding. The caller
 // holds the owner's lock.
-func (s *OperatorAwayState) hasAcpEntry(bridge uint64) bool {
+func (s *OperatorAwayState) hasAcpEntry(bridge *PendingBridge) bool {
 	return slices.ContainsFunc(s.pending, func(entry *PendingElicitation) bool {
 		_, acp := entry.responder.acpIdentity()
 		return entry.bridge == bridge && acp

@@ -625,3 +625,86 @@ func TestPublishedApplyQueuedCrossesTheApiWithoutRetargetingOrChildActions(t *te
 		t.Fatal("a second action reached the controller")
 	}
 }
+
+// A prompt to a parked session starts it, waits for its worker, and keeps it
+// from being parked again until the prompt is submitted. An interrupt while the
+// session starts withdraws the prompt, and a failed start submits nothing.
+func TestAPromptToAParkedSessionIsSubmittedOnceItRuns(t *testing.T) {
+	for _, outcome := range []string{"runs", "moves first", "interrupted", "fails"} {
+		t.Run(outcome, func(t *testing.T) {
+			woke, start, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			view := liveView(t, "flash", []string{"high"})
+			backend := &FakeBackend{liveView: &view, wakeInput: func(ctx context.Context, _ string) (func(), error) {
+				close(woke)
+				select {
+				case <-start:
+				case <-ctx.Done():
+					close(released)
+					return nil, ctx.Err()
+				}
+				if outcome == "fails" {
+					close(released)
+					return nil, core.RefusalPrecondition("its machine is off")
+				}
+				return func() { close(released) }, nil
+			}}
+			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+				session := firstSession(snapshot)
+				session.State = core.SessionStateParked.AsStr()
+				session.Capabilities.Prompt = true
+				if outcome == "moves first" {
+					session.Operation = &ViewerOperation{ID: "move-1", SessionID: session.ID, Kind: ViewerOperationKindMove}
+				}
+			})
+			wait := func(signal <-chan struct{}, what string) {
+				t.Helper()
+				select {
+				case <-signal:
+				case <-time.After(5 * time.Second):
+					t.Fatal(what)
+				}
+			}
+			response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/prompt", promptHeaders(), `{"text":"wake me","command_id":"wake-id"}`)
+			if outcome == "moves first" {
+				select {
+				case <-woke:
+					t.Fatal("the session was started while it was being moved")
+				case <-time.After(50 * time.Millisecond):
+				}
+				server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).Operation = nil })
+			}
+			wait(woke, "the session was not started")
+			want, submissions := http.StatusAccepted, 1
+			switch outcome {
+			case "runs", "moves first":
+				close(start)
+				select {
+				case <-released:
+					t.Fatal("the session could be parked again before the prompt was submitted")
+				case <-time.After(50 * time.Millisecond):
+				}
+				if got := len(backend.submissions.All()); got != 0 {
+					t.Fatalf("%d prompts were submitted to a parked session", got)
+				}
+				server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).State = core.SessionStateRunning.AsStr() })
+			case "interrupted":
+				interrupt := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/interrupt-turn", apiBearer, "")
+				if got := promptResponseWithin(t, interrupt, 5*time.Second, "the interrupt did not answer"); got.Code >= 300 {
+					t.Fatalf("interrupt: %d %s", got.Code, got.Body.String())
+				}
+				want, submissions = http.StatusConflict, 0
+			case "fails":
+				close(start)
+				want, submissions = http.StatusConflict, 0
+			}
+			result := promptResponseWithin(t, response, 5*time.Second, "the prompt did not answer")
+			if result.Code != want {
+				t.Fatalf("status %d: %s", result.Code, result.Body.String())
+			}
+			wait(released, "the hold on the session was not released")
+			if got := backend.submissions.All(); len(got) != submissions {
+				t.Fatalf("submissions = %#v", got)
+			}
+		})
+	}
+}

@@ -336,14 +336,27 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 	// While the prompt is held it has no turn, so an interrupt withdraws it
 	// instead; see interruptTurn. A hold dropped without being released (every
 	// refusal) gives itself up.
-	var hold *heldPrompt
+	hold := state.heldPrompts.hold(sessionID)
+	defer hold.Close()
+	// The wake starts once the session is known to take the prompt, and keeps
+	// the session from being parked until the prompt is submitted. It also runs
+	// for a session that looks ready, which may be on its way to being parked.
+	// A parked session that an operation holds is woken once that finishes.
+	wakeCtx, cancelWake := context.WithCancel(ctx)
+	var woken chan wakeForPrompt
+	awake := false
 	defer func() {
-		if hold != nil {
-			hold.Close()
+		cancelWake()
+		if woken != nil && !awake {
+			go func() {
+				if late := <-woken; late.release != nil {
+					late.release()
+				}
+			}()
 		}
 	}()
 	for {
-		ready := false
+		ready, wake := false, false
 		{
 			snapshot := snapshotRx.BorrowAndUpdate()
 			if err := validateAction(action, &snapshot); err != nil {
@@ -353,15 +366,17 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			if err != nil {
 				return 0, err
 			}
-			if session.Capabilities.Prompt {
-				ready = true
+			parked := session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+			if session.Capabilities.Prompt && !parked {
+				ready, wake = true, true
 			} else {
+				wake = parked && session.Operation == nil
 				// The lifecycle owner decides the result: Move and Restart can
 				// pass through stopped or failed records before restoring them.
 				// A transition can also precede the operation's publication.
 				// After it finishes, keep waiting for the worker's first report
 				// unless the session stopped or failed.
-				waiting = session.Operation != nil ||
+				waiting = parked || session.Operation != nil ||
 					(session.Transitioning && !session.HasError) ||
 					(waiting && stillLive(session)) ||
 					(!waiting && isComingUp(session))
@@ -370,14 +385,30 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				}
 			}
 		}
-		if ready {
+		if ready && awake {
 			break
 		}
-		if hold == nil {
-			hold = state.heldPrompts.hold(sessionID)
+		if wake && woken == nil {
+			woken = make(chan wakeForPrompt, 1)
+			go func(answer chan<- wakeForPrompt) {
+				release, err := backend.EnsureSessionAwakeForInput(wakeCtx, sessionID)
+				answer <- wakeForPrompt{release: release, err: err}
+			}(woken)
+		}
+		var wakeAnswer <-chan wakeForPrompt
+		if !awake {
+			// Nil, which never answers, until the wake starts.
+			wakeAnswer = woken
 		}
 		waitStarted := time.Now()
 		select {
+		case answer := <-wakeAnswer:
+			RecordRequestWait(ctx, time.Since(waitStarted))
+			awake = true
+			if answer.err != nil {
+				return 0, ApiFailureFromError(ctx, answer.err)
+			}
+			defer answer.release()
 		case <-snapshotRx.ChangedReady():
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			if err := snapshotRx.Changed(ctx); err != nil {
@@ -417,12 +448,9 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			return 0, ApiFailureUnavailable(err.Error())
 		}
 	}
-	// The prompt is held while it is recorded, even for a session that was
-	// ready at once, so an interrupt during the write withdraws it. A
-	// withdrawn prompt stays in the history, as an abandoned draft does.
-	if hold == nil {
-		hold = state.heldPrompts.hold(sessionID)
-	}
+	// The prompt is still held while it is recorded, so an interrupt during the
+	// write withdraws it. A withdrawn prompt stays in the history, as an
+	// abandoned draft does.
 	backend.RecordUserPrompt(ctx, sessionID, historyCommand, text)
 	// Taking the hold back and an interrupt withdrawing it are one decision,
 	// so a prompt is either submitted or withdrawn, never both.
@@ -434,6 +462,12 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 		return 0, ApiFailureFromError(ctx, err)
 	}
 	return turnID, nil
+}
+
+// wakeForPrompt is what EnsureSessionAwakeForInput answered.
+type wakeForPrompt struct {
+	release func()
+	err     error
 }
 
 func withdrawnPrompt() *ApiFailure {

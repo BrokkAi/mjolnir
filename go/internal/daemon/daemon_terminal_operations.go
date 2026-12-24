@@ -42,6 +42,17 @@ func (r *RuntimeState) TerminalSubmitSessionCommand(ctx context.Context, session
 		text := core.MaterializedContentText(values)
 		history = &text
 	}
+	// Any other command changes a worker that runs; it is no reason to start
+	// one.
+	switch command.(type) {
+	case core.RelayCommandPrompt, core.RelayCommandRunUserShell:
+		release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+	default:
+	}
 	// A completed restore is ready before the background target feed
 	// has necessarily installed its new actor. Match local control
 	// surfaces by awaiting that bounded handoff, not losing the first
