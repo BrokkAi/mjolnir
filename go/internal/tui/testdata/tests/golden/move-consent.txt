@@ -1,0 +1,326 @@
+action: None
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
+│       │ resolution.                                                                      │       │
+│       │ ☐ I understand that Git operations in progress across this session will be       │       │
+│       │   aborted.                                                                       │       │
+│       │                                                                                  │       │
+│       │ 11 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 6 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
+│       │   Reviewer                                                                       │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
+│       │ resolution.                                                                      │       │
+│       │ ☐ I understand that Git operations in progress across this session will be       │       │
+│       │   aborted.                                                                       │       │
+│       │                                                                                  │       │
+│       │ 11 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 6 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
+│       │   Reviewer                                                                       │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: Any, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(2), queue: Some(Discard) }
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
+│       │ resolution.                                                                      │       │
+│       │ ☒ I understand that Git operations in progress across this session will be       │       │
+│       │   aborted.                                                                       │       │
+│       │                                                                                  │       │
+│       │ 11 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 6 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
+│       │   Reviewer                                                                       │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │                                                                                  │       │
+│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
+│       │ resolution.                                                                      │       │
+│       │ ☒ I understand that Git operations in progress across this session will be       │       │
+│       │   aborted.                                                                       │       │
+│       │                                                                                  │       │
+│       │ 11 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 6 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │       │
+│       │   Reviewer                                                                       │       │
+│       │ ☐ I understand all untracked files, nested repositories and stashes across this  │       │
+│       │   session (all repositories and linked worktrees), and any keep files this Move  │       │
+│       │   does not carry, including unreadable or newly changed files, will be           │  ─────╯
+│       │   discarded.                                                                     │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: Any, abort_operations: Any, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(3), queue: Some(Discard) }
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │                                                                                  │       │
+│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
+│       │ resolution.                                                                      │       │
+│       │ ☒ I understand that Git operations in progress across this session will be       │       │
+│       │   aborted.                                                                       │       │
+│       │                                                                                  │       │
+│       │ 11 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 6 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │       │
+│       │   Reviewer                                                                       │       │
+│       │ ☒ I understand all untracked files, nested repositories and stashes across this  │       │
+│       │   session (all repositories and linked worktrees), and any keep files this Move  │       │
+│       │   does not carry, including unreadable or newly changed files, will be           │  ─────╯
+│       │   discarded.                                                                     │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+=== move_asks_before_it_discards (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │                                                                                  │       │
+│       │ 14 untracked items will not be kept                                              │       │
+│       │   notes-0.txt                                                                    │       │
+│       │   notes-1.txt                                                                    │       │
+│       │   notes-2.txt                                                                    │       │
+│       │   notes-3.txt                                                                    │       │
+│       │   notes-4.txt                                                                    │       │
+│       │   and 9 more (v to view all)                                                     │       │
+│       │ Keep directory contents to discard (at least 1.9 KB):                            │       │
+│       │   Reviewer                                                                       │       │
+│       │ ☒ I understand all untracked files, nested repositories and stashes across this  │       │
+│       │   session (all repositories and linked worktrees), and any keep files this Move  │       │
+│       │   does not carry, including unreadable or newly changed files, will be           │       │
+│       │   discarded.                                                                     │       │
+│       │                                                                                  │       │
+│       │ Attached directories: 0                                                          │       │
+│       │                                                                                  │       │
+│       │ Sub-agents                                                                       │  ─────╯
+│       │ ☐ Workers                                                                        │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: Any, abort_operations: Any, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: None, queue: Some(Discard) }
+action: None
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+=== move_lists_source_blockers_and_checks_again (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │       │
+│       │                                                                                  │       │
+│       │ Blockers:                                                                        │       │
+│       │ 1. Dirty submodule (1 item)                                                      │       │
+│       │   - vendor/sub                                                                   │       │
+│       │   Fix: commit or stash the submodule's changes                                   │       │
+│       │                                                                                  │       │
+│       │ Press Retry to check the destination again.                                      │       │
+│       │                                                                                  │       │
+│       │ Attached directories: 0                                                          │       │
+│       │                                                                                  │       │
+│       │ Sub-agents                                                                       │       │
+│       │ ☐ Workers                                                                        │       │
+│       │ ☐ Orchestrators                                                                  │       │
+│       │ ☐ Oracle                                                                         │  ─────╯
+│       │ Set up workers in Settings → Sub-agents.                                         │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Retry                                   │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(2), queue: Some(Discard) }

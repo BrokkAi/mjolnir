@@ -72,13 +72,12 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	form.EndFrame(initial)
 }
 
+// invalidateMovePreparation drops the preparation of a changed destination,
+// and with it the answers given for that destination.
 func invalidateMovePreparation(wizard *ResumeWizard) {
 	if wizard.moving {
-		wizard.expireMoveHandoff()
-		wizard.preparation = nil
-		wizard.preparing = false
-		wizard.preparationRequestID = nil
-		wizard.preparationError = nil
+		wizard.dropMovePreparation()
+		wizard.consent = moveConsent{}
 	}
 }
 
