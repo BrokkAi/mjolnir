@@ -10,25 +10,27 @@ import (
 	"syscall"
 )
 
-// acpTermination answers, once, when the process is asked to stop, naming the
-// signal. The signals stay claimed for the life of the process, as tokio's
-// handlers do, so a second one during the exit policy does not end the
-// adapter where it stands.
-func acpTermination() <-chan string {
+// acpTermination names each signal that asks the process to stop, as it
+// arrives. The signals stay claimed until the returned func gives them back
+// their default action, so meanwhile acpServeOn alone decides what each one
+// does.
+func acpTermination() (<-chan string, func()) {
 	signals := make(chan os.Signal, 3)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
-	named := make(chan string, 1)
+	named := make(chan string)
 	go func() {
-		switch <-signals {
-		case syscall.SIGTERM:
-			named <- "terminate"
-		case syscall.SIGHUP:
-			named <- "hangup"
-		default:
-			named <- "interrupt"
+		for received := range signals {
+			switch received {
+			case syscall.SIGTERM:
+				named <- "terminate"
+			case syscall.SIGHUP:
+				named <- "hangup"
+			default:
+				named <- "interrupt"
+			}
 		}
 	}()
-	return named
+	return named, func() { signal.Stop(signals) }
 }
 
 // acpIgnoreBrokenPipe keeps a write to a closed standard output an error the

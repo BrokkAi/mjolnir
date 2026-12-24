@@ -61,6 +61,9 @@ type acpAdapter struct {
 	// so that `initialize` works before the daemon has started.
 	supplied *apiClient
 	timing   acpExitTiming
+	// termination names the signals that ask the process to stop, until its
+	// second result is called (acpTermination; a test supplies its own).
+	termination func() (<-chan string, func())
 	// process is the context of the adapter's own work: the creations it
 	// tracks and the exit policy. It outlives the consumer.
 	process context.Context
@@ -97,15 +100,16 @@ type acpAdapter struct {
 
 func newAcpAdapter(process context.Context, args acpArgs, workspace *string, supplied *apiClient) *acpAdapter {
 	return &acpAdapter{
-		args:       args,
-		workspace:  workspace,
-		supplied:   supplied,
-		timing:     defaultAcpExitTiming(),
-		process:    process,
-		consumer:   process,
-		sessions:   map[string]struct{}{},
-		active:     map[string]struct{}{},
-		cancelling: map[string]struct{}{},
+		args:        args,
+		workspace:   workspace,
+		supplied:    supplied,
+		timing:      defaultAcpExitTiming(),
+		termination: acpTermination,
+		process:     process,
+		consumer:    process,
+		sessions:    map[string]struct{}{},
+		active:      map[string]struct{}{},
+		cancelling:  map[string]struct{}{},
 	}
 }
 
@@ -113,7 +117,8 @@ func newAcpAdapter(process context.Context, args acpArgs, workspace *string, sup
 //
 // Returns when the consumer closes its side of the pipe, the connection
 // fails, or, under a policy other than `keep`, the process is asked to stop;
-// in each case once the exit policy has been applied.
+// in each case once the exit policy has been applied. A signal that is
+// repeated ends the wait for the policy.
 func acpServe(ctx context.Context, args acpArgs, workspace *string) error {
 	// The reader of this process is an editor, not a person at a terminal:
 	// every error below travels in the protocol's error message and ends in
@@ -157,10 +162,15 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 	// normally ends, and the runtime then returns nil once its handlers have.
 	serving, stopServing := context.WithCancel(ctx)
 	defer stopServing()
-	var terminated <-chan string
+	var signals <-chan string
 	if adapter.args.onExit != exitPolicyKeep {
-		terminated = acpTermination()
+		var release func()
+		signals, release = adapter.termination()
+		// Once the policy has been applied, or given up on, a signal has
+		// nothing left to protect.
+		defer release()
 	}
+	received := map[string]bool{}
 	served := make(chan error, 1)
 	go func() {
 		served <- agent.New(adapter).Serve(serving,
@@ -174,17 +184,48 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 	// pipe gets the policy it asked for all the same. With the policy
 	// `keep` there is no channel, and a signal ends the process where it
 	// stands.
-	case signal := <-terminated:
+	case signal := <-signals:
 		slog.Info("stopping on a signal", "signal", signal)
+		received[signal] = true
 		stopServing()
 		consumerGone()
-		<-served //nolint:errcheck // Serve only reports the stop above
 	}
 	// The consumer is gone, so nothing it started can be watched or steered
 	// any more: stop the turns it can no longer see. What happens to the
 	// sessions themselves is the exit policy's decision.
-	adapter.stopActiveTurns(ctx)
-	retired := adapter.applyExitPolicy(ctx)
+	leaving, abandon := context.WithCancel(ctx)
+	defer abandon()
+	signalled := len(received) > 0
+	retiring := core.Spawn(func() error {
+		if signalled {
+			<-served //nolint:errcheck // Serve only reports the stop above
+		}
+		adapter.stopActiveTurns(leaving)
+		return adapter.applyExitPolicy(leaving)
+	})
+	for waiting := true; waiting; {
+		select {
+		case <-retiring.Done():
+			waiting = false
+		case signal := <-signals:
+			// Only the same signal again means "stop waiting". One stop can
+			// deliver two different signals: Ctrl-C in a terminal interrupts
+			// the consumer and this process together, and the consumer then
+			// terminates its agent. That stop must still get its policy.
+			if received[signal] {
+				if serveErr != nil {
+					slog.Warn("the connection had failed before the adapter was told to exit", "error", serveErr)
+				}
+				return adapter.abandonedPolicy(signal)
+			}
+			slog.Info("still applying the exit policy after a signal", "signal", signal)
+			received[signal] = true
+		}
+	}
+	retired, err := retiring.Join(ctx)
+	if err != nil {
+		retired = fmt.Errorf("applying the --on-exit %s policy: %w", adapter.args.onExit.name(), err) //l10n:ignore error text for the editor (see acpServe)
+	}
 	if serveErr != nil {
 		serveErr = fmt.Errorf("serving the Agent Client Protocol on standard input and output: %w", serveErr) //l10n:ignore error text for the editor (see acpServe)
 	}
@@ -570,6 +611,18 @@ func (a *acpAdapter) applyExitPolicy(ctx context.Context) error {
 		return nil
 	}
 	return fmt.Errorf("the --on-exit %s policy did not complete: %s", policy.name(), strings.Join(failures, "; ")) //l10n:ignore error text for the editor (see acpServe)
+}
+
+// abandonedPolicy is how the adapter ends when signal was repeated before the
+// exit policy had been applied.
+func (a *acpAdapter) abandonedPolicy(signal string) error {
+	left := "a session that was still being created may be left running"
+	if sessions := a.ownedSessions(); len(sessions) > 0 {
+		left = "these sessions may still be running: " + strings.Join(sessions, ", ")
+	}
+	slog.Warn("exiting before the exit policy completed", "signal", signal, "policy", a.args.onExit.name())
+	return &forcedExit{message: fmt.Sprintf("a repeated %s signal ended the adapter before the --on-exit %s policy completed; %s",
+		signal, a.args.onExit.name(), left)}
 }
 
 // ownedSessions is the sessions this adapter created, in order.

@@ -807,7 +807,10 @@ func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 		default:
 		}
 	}
+	var forced *forcedExit
 	switch {
+	case errors.As(result, &forced):
+		// What still runs is what the person refused to wait for.
 	case daemon:
 		shutdownDaemonRuntime(runtime)
 	case finishedDashboard:
@@ -2362,6 +2365,12 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 	} else {
 		printNoninteractiveWelcome()
 		result = dashboardExitNormal{}
+	}
+	var forced *forcedExit
+	if errors.As(runErr, &forced) {
+		// Detaching waits for the daemon, which may be what the quit was
+		// stuck on. The daemon drops the attachment once its lease ends.
+		return nil, runErr
 	}
 	dashboardDropFinishedAt := time.Now()
 	// The detach below must run even when the caller's context has ended.

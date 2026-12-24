@@ -1213,28 +1213,22 @@ func TestDashboardDetachRestoresTerminalThenExitsPromptlyWithFinalMessage(t *tes
 	}
 }
 
-// Hard-won: dbb46cc7c: every start opened the first-run welcome until the
-// daemon said it was not needed, and keys typed meanwhile went to that dialog.
-func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
-	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, nil, setupAnswerHeld, nil)
+// holdSetupAnswer waits until the daemon of a setupAnswerHeld fixture is
+// answering whether setup is due, and holds that answer until the returned
+// pipe is written or closed.
+func holdSetupAnswer(t *testing.T, fixture *dashboardPty, output *ptyOutput) *os.File {
+	t.Helper()
 	marker := filepath.Join(fixture.storage.path(), "data/hel/setup-state")
-	output := fixture.takeOutput()
-	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
 	// A pipe opens for writing only once it has a reader, which is the daemon
 	// answering the dashboard. Holding it open keeps the daemon waiting.
 	deadline := time.Now().Add(ptyTimeout)
-	var answer *os.File
-	for answer == nil {
+	for {
 		pipe, err := os.OpenFile(marker, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-		switch {
-		case err == nil:
-			answer = pipe
-		case errors.Is(err, syscall.ENXIO):
-		default:
-			t.Fatalf("open the setup marker pipe: %v", err)
+		if err == nil {
+			return pipe
 		}
-		if answer != nil {
-			break
+		if !errors.Is(err, syscall.ENXIO) {
+			t.Fatalf("open the setup marker pipe: %v", err)
 		}
 		if !time.Now().Before(deadline) {
 			t.Fatal("the dashboard never asked its daemon whether setup is due")
@@ -1242,6 +1236,65 @@ func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
 		answerTerminal(t, fixture.master, output)
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// Hard-won: #2281: a quitting dashboard ignored every key, so an operation
+// that never ended kept it open until it was killed from outside.
+func TestCtrlCEndsAQuitThatIsStuckAndRestoresTheTerminal(t *testing.T) {
+	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, nil, setupAnswerHeld, nil)
+	master, before := fixture.master, fixture.originalTermios
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+	answer := holdSetupAnswer(t, fixture, output)
+	defer answer.Close()
+	write := func(keys string) {
+		t.Helper()
+		if _, err := master.WriteString(keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(quitKey)
+	waitForScreen(t, master, output, "Ctrl-C exits now; this may not be saved. Waiting for first-run setup", time.Now().Add(ptyTimeout))
+	// Any other key may be a stray one, and must not abandon a save.
+	write("q\x1b")
+	time.Sleep(500 * time.Millisecond)
+	drain(t, master, output)
+	if fixture.child.tryWait() != nil {
+		t.Fatal("only Ctrl-C may end the quit early")
+	}
+
+	pressed := time.Now()
+	write("\x03")
+	status := waitForExit(t, fixture.child.child, master, output, "Ctrl-C while quitting")
+	// Well under the shortest wait the ordinary exit would have had here.
+	if took := time.Since(pressed); took > 4*time.Second {
+		t.Fatalf("Ctrl-C took %s to end the dashboard", took)
+	}
+	drain(t, master, output)
+	if status.ExitCode() != 1 {
+		t.Fatalf("PTY child exit: %s, want status 1", status)
+	}
+	after := readTermios(t, master)
+	if after.Iflag != before.Iflag || after.Oflag != before.Oflag ||
+		stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
+		t.Fatalf("restored terminal flags = %#x %#x %#x, want %#x %#x %#x",
+			after.Iflag, after.Oflag, after.Lflag, before.Iflag, before.Oflag, before.Lflag)
+	}
+	text := output.String()
+	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
+	message := strings.Index(text, "Exited without waiting for: first-run setup. Changes may not have been saved.")
+	if disableMouseCapture := lastIndex(t, text, mouseCaptureDisable); disableMouseCapture >= leaveScreen || leaveScreen >= message {
+		t.Fatalf("mouse capture off at %d, alternate screen left at %d, message at %d: %q", disableMouseCapture, leaveScreen, message, text)
+	}
+}
+
+// Hard-won: dbb46cc7c: every start opened the first-run welcome until the
+// daemon said it was not needed, and keys typed meanwhile went to that dialog.
+func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
+	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, nil, setupAnswerHeld, nil)
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	answer := holdSetupAnswer(t, fixture, output)
 	defer answer.Close()
 	output.clear()
 	// As in the test below: Shift-Tab reaches the workspace pane's hamburger

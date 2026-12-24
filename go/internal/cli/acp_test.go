@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -885,6 +886,65 @@ func TestDestroyingWaitsForTheTurnToStopAndThenForTheSessionToGo(t *testing.T) {
 		"look session-1",
 		"look session-1",
 	}, "destruction waits until the turn is no longer running, and keeps the branch")
+}
+
+func TestOnlyARepeatedSignalEndsTheWaitForTheExitPolicy(t *testing.T) {
+	for _, test := range []struct {
+		signals []string
+		forced  bool
+	}{
+		// Ctrl-C reaches the consumer and the adapter together, and the
+		// consumer then terminates its agent.
+		{signals: []string{"interrupt", "terminate"}},
+		{signals: []string{"interrupt", "interrupt"}, forced: true},
+		{signals: []string{"terminate", "terminate"}, forced: true},
+		{signals: []string{"interrupt", "terminate", "interrupt"}, forced: true},
+	} {
+		t.Run(strings.Join(test.signals, " then "), func(t *testing.T) {
+			client, daemon := startAcpFakeDaemon(t, fakeTurn{})
+			// The suspension does not end until the script says so.
+			daemon.script("session-1", lookIdle, lookSuspending)
+			adapter := adapterWith(client, exitPolicySuspend, "session-1")
+			adapter.timing.finish = time.Minute
+			signals := make(chan string)
+			adapter.termination = func() (<-chan string, func()) { return signals, func() {} }
+			consumer := connectAcpConsumer(t, adapter)
+			consumer.initialize()
+
+			signals <- test.signals[0]
+			await(t, "the adapter to ask for the suspension", func() bool { return len(daemon.lifecycleCalls()) == 1 })
+			for _, signal := range test.signals[1:] {
+				select {
+				case signals <- signal:
+				case err := <-consumer.served:
+					t.Fatalf("the adapter left before the %s signal: %v", signal, err)
+				}
+			}
+			if !test.forced {
+				watched := len(daemon.recorded())
+				await(t, "the adapter to go on watching the suspension", func() bool { return len(daemon.recorded()) >= watched+3 })
+				daemon.script("session-1", lookSuspended)
+			}
+
+			var err error
+			select {
+			case err = <-consumer.served:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the adapter did not leave")
+			}
+			if !test.forced {
+				check(t, err)
+				return
+			}
+			var forced *forcedExit
+			if !errors.As(err, &forced) {
+				t.Fatalf("error = %v, want a forced exit", err)
+			}
+			if !strings.Contains(err.Error(), "session-1") {
+				t.Fatalf("the session that was left is named: %v", err)
+			}
+		})
+	}
 }
 
 func TestATurnThatWillNotStopIsNotDestroyed(t *testing.T) {
