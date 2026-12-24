@@ -233,10 +233,17 @@ func parkOutcomeName(outcome core.ParkOutcome) string {
 // `Parked`, or `Error` with `failure`.
 func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, judgedOrdinal *uint64) (core.ParkOutcome, error) {
 	housekeeping := failure == nil
-	work := func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
-		// A park is short and not cancellable: a close that asks for
-		// the child waits for it instead, so it never finds a worker
-		// stopped under a record that still says running.
+	work := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
+		// A park is short and no person can cancel it: a close that asks
+		// for the child waits for it instead, so it never finds a worker
+		// stopped under a record that still says running. Only the
+		// daemon's shutdown stops one, in its commands and its waits. The
+		// record then still says running, so the next daemon reconnects
+		// the child, restarting its worker if the stop got that far, and
+		// parks it again.
+		executor := control.executor()
+		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "sub-agent park")
+		defer func() { finish(&err) }()
 		// The parent may have answered the child while its turn was
 		// ending; the message is in the outbox before the worker has
 		// it, so the park decision, serialized here, sees it. A
@@ -247,7 +254,6 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			// the outbox or the worker yet.
 			undelivered = state.childInputRouting(sessionID)
 			if !undelivered {
-				var err error
 				undelivered, err = blocking(ctx, func() (bool, error) { return store.SessionHasUndeliveredWakingMail(sessionID) })
 				if err != nil {
 					return nil, err
@@ -276,12 +282,12 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		if err != nil {
 			return nil, err
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(parkTimeout)
+		bounded := executor.WithDeadline(parkTimeout)
 		var outcome core.ParkOutcome
 		if failure == nil {
-			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, executor, &state.sessionManager, nil, judgedOrdinal)
+			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, bounded, &state.sessionManager, nil, judgedOrdinal)
 		} else {
-			outcome, err = loaded.FailSubagentStartWorker(ctx, &sessionAdmission, sessionID, *failure, executor, &state.sessionManager)
+			outcome, err = loaded.FailSubagentStartWorker(ctx, &sessionAdmission, sessionID, *failure, bounded, &state.sessionManager)
 		}
 		if err != nil {
 			return nil, err

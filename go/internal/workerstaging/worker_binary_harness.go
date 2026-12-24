@@ -368,16 +368,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		}
 	}
 	if harness == core.HarnessKindMcode {
-		if err := os.WriteFile(pathJoin(destination, "config.yaml"),
-			[]byte("minimax_api:\n  apiKey: '${MINIMAX_API_KEY}'\nminimaxModelSource: minimax_api_key\ndefaultModel: minimax_api/MiniMax-M4\n"), 0o666); err != nil {
-			return rustIOError(err)
-		}
-		preferences := pathJoin(destination, "preferences")
-		if err := os.MkdirAll(preferences, 0o777); err != nil {
-			return rustIOError(err)
-		}
-		if err := os.WriteFile(pathJoin(preferences, "mcode-region.json"),
-			[]byte(`{"version":1,"regions":{"prod":"en"},"updatedAtMs":0}`), 0o666); err != nil {
+		if err := core.WriteMcodeHome(destination, core.McodeProviderConfig); err != nil {
 			return rustIOError(err)
 		}
 	}

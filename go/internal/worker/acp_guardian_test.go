@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,7 @@ while True:
         if params.get('clientInfo', {}).get('title') == 'Mjolnir guardian':
             role = 'reviewer'
             record('reviewer_initialize', params)
+            record('reviewer_directory', os.getcwd())
             if replies and replies[0] == '<start-error>':
                 send({'jsonrpc':'2.0','id':ident,'error':{'code':-32603,'message':'SECRET_DATA'}})
                 continue
@@ -154,6 +156,20 @@ func startScriptedKimiWith(t *testing.T, root string, commands, replies, instruc
 	})
 }
 
+// guardianSupervised gives a scripted bridge the supervisor spec in root that
+// a reviewer's launch is derived from. The script stands in for the supervisor
+// and ignores it.
+func guardianSupervised(t *testing.T, spec *LaunchSpec, root string) {
+	t.Helper()
+	path := filepath.Join(root, "acp-supervisor.json")
+	supervisor := AcpSupervisorSpec{Command: spec.Command, Environment: maps.Clone(spec.Environment), Cwd: root}
+	if err := supervisor.writeSpec(path); err != nil {
+		t.Fatal(err)
+	}
+	spec.BridgeSpecPath = &path
+	spec.Args = append(spec.Args, "--spec", path)
+}
+
 func startScriptedHarness(
 	t *testing.T,
 	root string,
@@ -187,6 +203,7 @@ func startScriptedHarness(
 		return string(encoded)
 	}
 	spec.Args = []string{script, root, encode(commands), encode(replies), mode}
+	guardianSupervised(t, &spec, root)
 	spec.Cwd = root
 	turnContext := spec.TurnContext
 	turnContext.SetAuthorizationContext(guardianPersonWrote(instructions))
@@ -427,6 +444,16 @@ func TestKimiPermissionRequestsAreReviewedByTheMjolnirGuardian(t *testing.T) {
 		if servers, _ := acpFeaturesGet(created, "mcpServers"); !acpFeaturesJSONEqual(servers, []any{}) {
 			t.Fatalf("MCP servers %v", servers)
 		}
+		// Neither the session nor the process works in the workspace, whose
+		// project files the reviewed agent can edit.
+		cwd, _ := acpFeaturesString(created, "cwd")
+		relative, err := filepath.Rel(filepath.Join(temp, reviewerHomesDirectory), cwd)
+		if err != nil || filepath.Base(relative) != "cwd" || strings.HasPrefix(relative, "..") {
+			t.Fatalf("the reviewer's session works in %q", cwd)
+		}
+		if process := guardianRecorded(t, temp, "reviewer_directory")[0].(string); !strings.HasSuffix(process, relative) {
+			t.Fatalf("the reviewer's process works in %q, its session in %q", process, cwd)
+		}
 	}
 	prompts := guardianRecorded(t, temp, "reviewer_prompts")
 	if len(prompts) != len(replies) {
@@ -440,6 +467,10 @@ func TestKimiPermissionRequestsAreReviewedByTheMjolnirGuardian(t *testing.T) {
 		t.Fatal("Codex's policy is inserted")
 	}
 	if !strings.Contains(first, ">>> APPROVAL REQUEST START\n") || !strings.Contains(first, `"command": "ls"`) {
+		t.Fatal(first)
+	}
+	// So the reviewer has to be told where the action's paths lead.
+	if !strings.Contains(first, "The planned action's `cwd` is the agent's working directory.") || !strings.Contains(first, `"cwd": "`+strings.ReplaceAll(temp, `\`, `\\`)+`"`) {
 		t.Fatal(first)
 	}
 	// Only what the person wrote is offered as trusted instructions; the

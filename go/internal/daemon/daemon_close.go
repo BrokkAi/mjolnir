@@ -2007,7 +2007,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
-		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The durable record remains until cleanup succeeds and is retried.
 			archived, err := blocking(ctx, func() (bool, error) {
 				loaded, err := controller.ControllerLoad()
@@ -2019,7 +2019,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
 					return false, nil
 				}
-				executor := controller.FailedLaunchCleanupExecutor()
+				executor := core.NewCleanupTimeout(control.executor(), controller.FailedStartupCleanupTimeout)
 				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, executor); err != nil {
 					return false, err
 				}
