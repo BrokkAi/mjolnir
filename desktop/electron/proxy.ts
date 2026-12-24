@@ -81,34 +81,36 @@ export function isDaemonPath(pathname: string): boolean {
 
 interface ForwardScope {
   current(): boolean;
-  /** Ordinary requests keep local recovery; presence, notification and terminal input actions do not replay uncertain writes. */
-  kind: 'ordinary' | 'notification' | 'presence' | 'terminal';
+  /** An alert's action was checked against one daemon's state, so it is never sent again: a replacement may answer. */
+  notification?: boolean;
 }
 
-export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
+function connectionRefused(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  // Node fetch puts the socket error in cause. Electron net.fetch only
+  // supplies Chromium's net error name as the entire message.
+  const cause = error.cause;
+  return cause instanceof Error && 'code' in cause
+    ? cause.code === 'ECONNREFUSED'
+    : error.message === 'net::ERR_CONNECTION_REFUSED';
+}
+
+export async function forward(request: Request, connections: Connections, fetchImpl: Fetch,
+  scope: ForwardScope = { current: connections.selectionScope() }): Promise<Response> {
   const url = new URL(request.url);
-  if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
-  // A lost response must not replay a presence toggle after a newer one.
-  if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
-    scope = { current: connections.selectionScope(), kind: 'presence' };
-  }
-  // Terminal input becomes non-replayable once transport takes it; a lost
-  // acknowledgement must not type the same bytes twice. Switching away and
-  // back also invalidates the page that typed them.
-  const terminalInput = request.method === 'POST' && /^\/api\/v1\/viewer\/sessions\/[^/]+\/terminal\/[^/]+\/input$/.test(url.pathname);
-  if (terminalInput) {
-    scope = { current: scope?.current ?? connections.selectionScope(), kind: 'terminal' };
-  }
+  if (!scope.current()) return failure(409, t('The selected daemon changed.'));
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
   // The body is read once so a refused request can be sent again unchanged.
-  const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
+  const read = request.method === 'GET' || request.method === 'HEAD';
+  const body = read ? undefined : await request.arrayBuffer();
 
   /** The address and session the last attempt used, to tell whether they were since replaced. */
   let used: Target | null = null;
   const send = async (): Promise<Response | null> => {
     await connections.settled();
-    if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
+    if (!scope.current()) return failure(409, t('The selected daemon changed.'));
+    request.signal.throwIfAborted();
     const target = connections.target();
     used = target;
     const usedLocal = connections.activeIsLocal;
@@ -125,11 +127,11 @@ export async function forward(request: Request, connections: Connections, fetchI
       // tests, would pass the 3xx on.
       redirect: 'error',
     });
-    if (scope?.kind === 'notification' && usedLocal && response.status === 401) {
+    if (scope.notification && usedLocal && response.status === 401) {
       await response.arrayBuffer().catch(() => undefined);
       return failure(409, t('This notification is no longer current.'));
     }
-    if (!scope || scope.current()) await connections.noteCookies(target.origin, response);
+    if (scope.current()) await connections.noteCookies(target.origin, response);
     return response;
   };
   /**
@@ -138,37 +140,27 @@ export async function forward(request: Request, connections: Connections, fetchI
    */
   const recover = async (): Promise<void> => {
     await connections.settled();
-    if ((!scope || scope.current()) && connections.target() === used) await connections.refreshLocal();
+    if (scope.current() && connections.target() === used) await connections.refreshLocal();
   };
 
   let response: Response | null;
-  try {
-    response = await send();
-    // The local daemon refused this app's session: it was signed out, or the
-    // key that signs sessions was replaced. The refusal means the request was
-    // not accepted: sign in again and send the same request once more.
-    if (response?.status === 401 && connections.activeIsLocal && url.pathname !== '/auth/session') {
-      await response.arrayBuffer().catch(() => undefined);
-      await recover();
-      response = await send();
-    }
-  } catch (error) {
-    if (request.signal.aborted) throw error;
-    // The daemon may already have applied a scoped mutation. Only an explicit
-    // refusal (above) authorizes replay, even when setting a boolean.
-    if ((scope && scope.kind !== 'ordinary' && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
-      return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
-    }
-    // Nothing answered at the local address: the daemon stopped, or restarted
-    // on another port. Find (and if needed start) it, then try once more. A
-    // connection that was never made delivered nothing, so this is safe for
-    // any method.
-    await recover();
+  for (let retry = false; ; retry = true) {
     try {
       response = await send();
-    } catch {
-      return unreachable(connections);
+    } catch (error) {
+      if (request.signal.aborted) throw error;
+      // Restore the local connection even when the daemon might already
+      // have applied this write. Only a refused connection proves it didn't.
+      if (connections.activeIsLocal) {
+        await recover();
+        if (!retry && !scope.notification && (read || connectionRefused(error))) continue;
+      }
+      return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }
+    // A 401 explicitly refused admission. Renew the local session once.
+    if (retry || response?.status !== 401 || !connections.activeIsLocal || url.pathname === '/auth/session') break;
+    await response.arrayBuffer().catch(() => undefined);
+    await recover();
   }
   if (!response) return unreachable(connections);
 
