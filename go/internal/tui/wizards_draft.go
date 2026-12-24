@@ -403,7 +403,7 @@ func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (
 			if index < len(w.projectHistory) {
 				w.projectHistoryIndex = index
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[index])
-				w.newRepositoryFolderChanged()
+				w.clearProjectErrors()
 				w.form.Focus(WizardControlProjectDirectory)
 			}
 			return dashboard.keep(w), true
@@ -439,12 +439,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 					w.projectHistoryIndex = (w.projectHistoryIndex + 1) % len(w.projectHistory)
 				}
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[w.projectHistoryIndex])
-				w.newRepositoryFolderChanged()
+				w.clearProjectErrors()
 				return true
 			}
 		}
 		if chat.PathFieldApply(&w.projectDirectory, edit) == chat.EditOutcomeChanged {
-			w.newRepositoryFolderChanged()
+			w.clearProjectErrors()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -457,7 +457,7 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 		return true
 	case WizardControlNewRepositoryName:
 		if chat.PathFieldApply(&w.newRepository.name, edit) == chat.EditOutcomeChanged {
-			w.newRepositoryChanged()
+			w.clearProjectErrors()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -518,7 +518,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 			dashboard.recordEventHandled()
 		case WizardControlNewRepository:
 			w.newRepository.enabled = !w.newRepository.enabled
-			w.newRepositoryChanged()
+			w.clearProjectErrors()
 			dashboard.recordEventHandled()
 		case WizardControlNewRepositoryPublic:
 			w.newRepository.public = !w.newRepository.public
@@ -776,7 +776,7 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 		form.SetFieldUsesVerticalKeys(WizardControlProjectDirectory, len(w.projectHistory) > 0)
 		form.DeclareWithEnabled(WizardControlNewRepository, chat.ControlKindCheckbox{}, !w.creatingProject())
 		if w.newRepository.enabled {
-			w.newRepository.declare(form, !w.creatingProject())
+			w.newRepository.declare(form, w.offersExisting(), !w.creatingProject())
 		}
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)

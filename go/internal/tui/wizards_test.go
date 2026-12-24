@@ -3778,7 +3778,7 @@ func interruptions(reload func(*DashboardState)) map[string]func(dashboard *Dash
 	}
 }
 
-// Hard-won: #2359: a new image or a dialog left the directory editor waiting for good.
+// A new image or a dialog must not leave the directory editor waiting for good.
 func TestAPathCheckOutlivesInterruptions(t *testing.T) {
 	configuration := func(image string) core.Config {
 		configuration := config()
@@ -4339,9 +4339,8 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 	}
 }
 
-// Hard-won: #2390: an answer about a project was lost under a dialog, which
-// left the wizard locked, or was taken by a wizard opened after the one that
-// asked.
+// An answer about a project must unlock its wizard under a dialog, and must not
+// be taken by a wizard opened after the one that asked.
 func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 	create := func(t *testing.T, dashboard *DashboardState, folder string) {
 		wizard := newWizard(dashboard)
@@ -4378,7 +4377,7 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 		"failed folder": {create, func(dashboard *DashboardState, id uint64) {
 			dashboard.FailProjectCreation(id, "no", true)
 		}, func(wizard *NewWizard) bool {
-			return wizard.newRepository.exists && wizard.projectDirectoryError != nil
+			return wizard.offersExisting() && wizard.projectDirectoryError != nil
 		}},
 		"removed project": {remove, func(dashboard *DashboardState, id uint64) {
 			ids := bundleIDsByRecentCreation(dashboard.config.Get(), nil)
@@ -4442,8 +4441,8 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 	}
 }
 
-// Hard-won: #2390: another target or folder withdrew the offer of a repository
-// that was already created, and the next creation could make a second one.
+// Another target or folder must not withdraw the offer of a repository that was
+// already created, or the next creation could make a second one.
 func TestACreatedRepositoryIsStillOfferedForAnotherDestination(t *testing.T) {
 	for name, test := range map[string]struct {
 		typed, cloned string
@@ -4551,6 +4550,114 @@ func TestACreatedRepositoryIsStillOfferedForAnotherDestination(t *testing.T) {
 			use(t, dashboard, core.CreateProjectRequest{Repository: test.renamed})
 		})
 	}
+}
+
+// The offer to use a repository is for the one GitHub reported. Whatever changes
+// the draft, it must not turn into an offer of another repository.
+func TestTheOfferedRepositoryIsTheOneGithubReported(t *testing.T) {
+	const reported = "it is on GitHub, but it could not be cloned"
+	open := func(t *testing.T) *DashboardState {
+		t.Helper()
+		configuration := config()
+		clear(configuration.Bundles)
+		configuration.Targets = map[string]core.TargetTemplate{
+			"local":  core.TargetTemplateLocalBare{},
+			"podman": containerTarget("", "image"),
+			"remote": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}},
+		}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		return dashboard
+	}
+	refuse := func(t *testing.T, dashboard *DashboardState) {
+		t.Helper()
+		if action, ok := dashboard.submitNewRepository(newWizard(dashboard), false).(DashboardActionCreateProject); !ok {
+			t.Fatalf("no creation: %s", wzDebug(action))
+		}
+		dashboard.FailProjectCreation(awaitedProject(dashboard), reported, true)
+	}
+	// inFolder has the repository refused for a folder on the remote target.
+	inFolder := func(t *testing.T, name string) *DashboardState {
+		t.Helper()
+		dashboard := open(t)
+		wizard := newWizard(dashboard)
+		wizard.target, wizard.step = "remote", WizardStepProjectDirectory
+		wizard.projectDirectory = chat.PathInputFromValue("/work/fresh")
+		wizard.newRepository.enabled = true
+		wizard.newRepository.name = chat.PathInputFromValue(name)
+		refuse(t, dashboard)
+		return dashboard
+	}
+	choose := func(dashboard *DashboardState, target string) {
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepTarget
+		dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), target))
+		dashboard.advanceNewWizardStep(newWizard(dashboard))
+	}
+	offered := func(dashboard *DashboardState) bool {
+		return strings.Contains(strings.Join(capturedDrawn(dashboard, 100, 40), "\n"), "Use the existing repository")
+	}
+	use := func(t *testing.T, dashboard *DashboardState, want core.CreateProjectRequest) {
+		t.Helper()
+		if !offered(dashboard) {
+			t.Fatal("the repository is not offered")
+		}
+		want.UseExisting = true
+		action := activateProjectControl(dashboard, WizardControlNewRepositoryUseExisting)
+		wzAction(t, action, DashboardActionCreateProject{Request: want, RequestID: awaitedProject(dashboard)})
+	}
+
+	// `mj go` puts its own folder in the draft when the target is chosen.
+	t.Run("mj go replaces the folder", func(t *testing.T) {
+		for name, offer := range map[string]string{"": "", "acme/tool": "acme/tool"} {
+			dashboard := inFolder(t, name)
+			dashboard.goMode = &GoMode{Directory: "/work/launched"}
+			choose(dashboard, "local")
+			if offer == "" {
+				if offered(dashboard) {
+					t.Fatal("the offer outlived the folder that named it")
+				}
+				continue
+			}
+			use(t, dashboard, core.CreateProjectRequest{Repository: offer, TargetID: "local", Directory: "/work/launched"})
+		}
+	})
+	t.Run("a completion changes the folder", func(t *testing.T) {
+		dashboard := inFolder(t, "")
+		focusProjectControl(dashboard, WizardControlProjectDirectory)
+		if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatal("no completion")
+		}
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/work/fresh", core.PathCompletion{Insert: wzPtr("/work/fresher/")})
+		if offered(dashboard) {
+			t.Fatal("the offer outlived the folder that named it")
+		}
+	})
+	t.Run("from a container to a folder", func(t *testing.T) {
+		dashboard := open(t)
+		choose(dashboard, "podman")
+		newWizard(dashboard).openProjects(dashboard)
+		dashboard.keep(newWizard(dashboard))
+		activateProjectControl(dashboard, WizardControlProjectNew)
+		newWizard(dashboard).newRepository.name = chat.PathInputFromValue("acme/tool")
+		refuse(t, dashboard)
+		choose(dashboard, "remote")
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/fresh")
+		focusProjectControl(dashboard, WizardControlNewRepository)
+		readyKey(dashboard, key(tea.KeySpace))
+		use(t, dashboard, core.CreateProjectRequest{Repository: "acme/tool", TargetID: "remote", Directory: "/work/fresh"})
+	})
+	// A folder that cannot be used sends no request, so it says nothing new
+	// about the repository.
+	t.Run("the folder is refused", func(t *testing.T) {
+		dashboard := inFolder(t, "acme/tool")
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("work")
+		if action := activateProjectControl(dashboard, WizardControlNewRepositoryUseExisting); !wizardActionIsNone(action) {
+			t.Fatalf("asked for %s", wzDebug(action))
+		}
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/fresh")
+		use(t, dashboard, core.CreateProjectRequest{Repository: "acme/tool", TargetID: "remote", Directory: "/work/fresh"})
+	})
 }
 
 func cacheMount() core.AdditionalMount {
@@ -7688,7 +7795,7 @@ func directoryStepCreatesARepositoryInANewFolder(t *testing.T) {
 	dashboard.FailProjectCreation(awaitedProject(dashboard), "fresh already exists on GitHub.", true)
 	focusProjectControl(dashboard, WizardControlProjectDirectory)
 	typeSource(dashboard, "er")
-	if newWizard(dashboard).newRepository.exists {
+	if newWizard(dashboard).offersExisting() {
 		t.Fatal("the offer to use fresh outlived its folder")
 	}
 	newWizard(dashboard).projectDirectory.SetValue(directory)

@@ -591,7 +591,7 @@ func renderNewWizardProjectDirectory(
 	detailsRow := choiceRow + 1
 	if wizard.newRepository.enabled {
 		detailsRow = nameRow + newRepositoryRows
-		if wizard.newRepository.exists {
+		if wizard.offersExisting() {
 			detailsRow = existingRow + 1
 		}
 	}
@@ -703,7 +703,7 @@ func renderNewWizardProjectDirectory(
 			l10n.T("Repository name or owner/name; empty uses the folder's name:"), chat.Muted(),
 		)}), row(nameRow-1))
 		wizard.newRepository.render(frame, layout.Body, row, nameRow, form, ready)
-		if wizard.newRepository.exists {
+		if wizard.offersExisting() {
 			form.RenderActions(frame, row(existingRow), useExistingRepositoryAction(ready))
 		}
 	}

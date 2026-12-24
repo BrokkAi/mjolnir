@@ -163,10 +163,7 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 		picker.request = nil
 	case ProjectTabGithub:
 		picker.load(core.ProjectDiscoveryRequestGithub{Query: strings.TrimSpace(picker.query.Value())})
-	case ProjectTabUrl:
-	case ProjectTabNew:
-		// There is no folder here.
-		w.newRepository.dropUnnamedOffer()
+	case ProjectTabUrl, ProjectTabNew:
 	}
 	if tab == ProjectTabGithub {
 		picker.focusResults = false
@@ -201,7 +198,7 @@ func (w *NewWizard) declareProjectControls(form *chat.Dialog[WizardControl]) {
 	// while several are being collected.
 	form.DeclareWithEnabled(WizardControlProjectNew, chat.ControlKindButton{}, ready && !picker.multiple)
 	if picker.tab == ProjectTabNew {
-		w.newRepository.declare(form, ready)
+		w.newRepository.declare(form, w.offersExisting(), ready)
 	}
 	if picker.tab == ProjectTabGithub {
 		form.DeclareWithEnabled(WizardControlProjectQuery, chat.ControlKindTextField{}, ready)
@@ -490,7 +487,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	}
 	status := chat.WrapLines(statusLines, inner.Dx())
 	statusRow := listRow + listHeight + boolRows(listHeight > 0)
-	offersExisting := picker.tab == ProjectTabNew && wizard.newRepository.exists
+	offersExisting := picker.tab == ProjectTabNew && wizard.offersExisting()
 	if errorText != nil || offersExisting {
 		statusRow = retryRow + 2
 	}

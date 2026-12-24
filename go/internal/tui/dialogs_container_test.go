@@ -69,8 +69,8 @@ func TestContainerPathApplyWaitsForResolutionAndPreservesFailure(t *testing.T) {
 	}
 }
 
-// Hard-won: #2359: the editor said "Resolving attached directory…" for good
-// when its target changed or a dialog covered it during the check.
+// The editor must not say "Resolving attached directory…" for good when its
+// target changes or a dialog covers it during the check.
 func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
 	for name, test := range map[string]struct {
 		target  core.TargetTemplate

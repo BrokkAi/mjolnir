@@ -247,8 +247,8 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	}
 }
 
-// Hard-won: #2390: an answer that did not name its request, or the repository
-// it created, changed another wizard or let a second repository be created.
+// Without its request, or the repository it created, an answer could change
+// another wizard or let a second repository be created.
 func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
 	const asked = 7
 	directory, failed := "/work/fresh", errors.New("no")
