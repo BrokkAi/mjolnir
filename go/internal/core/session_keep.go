@@ -134,33 +134,38 @@ func (k *MoveKeep) Skips(relative string) bool {
 	return false
 }
 
-func (k MoveKeep) MarshalJSON() ([]byte, error) {
-	skipped := k.skipped
-	if skipped == nil {
-		skipped = []string{}
-	}
-	return json.Marshal(struct {
-		Directory string   `json:"directory"`
-		Skipped   []string `json:"skipped"`
-	}{k.directory, skipped})
+// MoveKeepSpec carries the user's exact exclusions to the source, where
+// paths must be interpreted with the same rules as the keep tar writer.
+type MoveKeepSpec struct {
+	Directory string   `json:"directory"`
+	Skipped   []string `json:"skipped"`
 }
 
-func (k *MoveKeep) UnmarshalJSON(data []byte) error {
-	var wire struct {
-		Directory *string  `json:"directory"`
-		Skipped   []string `json:"skipped"`
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
+func (s MoveKeepSpec) MarshalJSON() ([]byte, error) {
+	type plain MoveKeepSpec
+	s.Skipped = workerLaunchNonNilSlice(s.Skipped)
+	return json.Marshal(plain(s))
+}
+
+func (s *MoveKeepSpec) UnmarshalJSON(data []byte) error {
+	type plain MoveKeepSpec
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "directory", "skipped"); err != nil {
 		return err
 	}
-	switch {
-	case wire.Directory == nil:
-		return errors.New("missing field `directory`")
-	case wire.Skipped == nil:
-		return errors.New("missing field `skipped`")
-	}
-	*k = MoveKeep{directory: *wire.Directory, skipped: sortedUniquePaths(wire.Skipped)}
+	*s = MoveKeepSpec(decoded)
 	return nil
+}
+
+func (s *MoveKeepSpec) OnSource() (*MoveKeep, error) {
+	if s == nil {
+		return nil, nil
+	}
+	keep, err := NewMoveKeep(s.Directory, s.Skipped)
+	if err != nil {
+		return nil, err
+	}
+	return &keep, nil
 }
 
 func NormalizeKeepPath(path string) (string, error) {

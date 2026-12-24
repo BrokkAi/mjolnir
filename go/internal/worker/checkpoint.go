@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -139,120 +138,7 @@ func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResul
 			return core.WorkerSuspendPreflightResult{}, fmt.Errorf("decode suspend preflight spec: %w", err)
 		}
 	}
-	return RunSuspendPreflight(&spec, checkpoint.SystemGit{})
-}
-
-// RunSuspendPreflight inventories each repository of spec read-only: its
-// untracked files, nested repositories, untracked stashes, operation in
-// progress, blockers and `.mj/keep/` entries, and, for a dry run, the Git
-// delta a suspend would transfer (or why it cannot be estimated).
-func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.GitCommandRunner) (core.WorkerSuspendPreflightResult, error) {
-	var result core.WorkerSuspendPreflightResult
-	if spec.IncludeOrigins {
-		origins := map[string]*string{}
-		result.AcceptedOrigins = &origins
-	}
-	var gitDeltaTotal *uint64
-	if spec.DryRun {
-		gitDeltaTotal = new(uint64)
-	}
-	var gitDeltaUnavailable *string
-
-	for _, repo := range spec.Repositories {
-		var input checkpoint.RepositoryInput
-		var err error
-		switch {
-		case repo.Raw:
-			input = checkpoint.RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
-		case repo.ExcludeCommits != nil:
-			input, err = checkpoint.CutoffSnapshotInput(repo.ID, repo.Path, &spec.SessionID, slices.Clone(*repo.ExcludeCommits), "")
-		default:
-			input, err = checkpoint.ManagedCloneSnapshotInput(repo.ID, repo.Path, &spec.SessionID, "", repo.OriginOverride)
-		}
-		if err != nil {
-			return core.WorkerSuspendPreflightResult{}, err
-		}
-		input.KeepDir = repo.KeepDir
-
-		inventories, err := checkpoint.SessionInventoryWithAcceptedOrigin(git, []checkpoint.RepositoryInput{input}, repo.AcceptedOriginOverride)
-		if err != nil {
-			return core.WorkerSuspendPreflightResult{}, err
-		}
-		inventory, ok := inventories[input.ID]
-		if !ok {
-			return core.WorkerSuspendPreflightResult{}, errors.New("session inventory returned no repository")
-		}
-		if result.AcceptedOrigins != nil {
-			(*result.AcceptedOrigins)[repo.ID] = inventory.ObservedOrigin
-		}
-
-		if input.KeepDir != nil {
-			entries, size, err := checkpoint.ScanKeepDir(inventory.Checkout, *input.KeepDir)
-			if err != nil {
-				return core.WorkerSuspendPreflightResult{}, err
-			}
-			result.KeepDirEntries = append(result.KeepDirEntries, entries...)
-			result.KeepDirBytes = core.SaturatingAddUint64(result.KeepDirBytes, size)
-		}
-
-		if spec.DryRun && gitDeltaUnavailable == nil {
-			if inventory.Operation != nil {
-				gitDeltaTotal = nil
-				reason := fmt.Sprintf("Git size estimate unavailable during %s", inventory.Operation.Kind)
-				gitDeltaUnavailable = &reason
-			} else if estimate, err := checkpoint.EstimateRepositoryDelta(git, input); err != nil {
-				gitDeltaTotal = nil
-				// anyhow's `{err}`: the outermost message only.
-				reason := "Git size estimate unavailable: " + acpErrorChain(err)[0]
-				gitDeltaUnavailable = &reason
-			} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
-				total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)
-				gitDeltaTotal = &total
-			} else {
-				gitDeltaTotal = nil
-			}
-		}
-
-		result.Untracked = append(result.Untracked, inventory.Untracked...)
-		result.NestedRepositories = append(result.NestedRepositories, inventory.NestedRepositories...)
-		for _, stash := range inventory.UntrackedStashes {
-			result.UntrackedStashes = append(result.UntrackedStashes, core.SuspendUntrackedStash{
-				Checkout: stash.Checkout,
-				Commit:   stash.Value.Commit,
-				Message:  stash.Value.Message,
-			})
-		}
-		if inventory.Operation != nil {
-			result.Operations = append(result.Operations, *inventory.Operation)
-		}
-		result.Raw = result.Raw || inventory.Raw
-		for _, blocker := range inventory.Blockers {
-			paths := make([]string, 0, len(blocker.Paths))
-			for _, path := range blocker.Paths {
-				if !filepath.IsAbs(path.Value) && path.Checkout.CheckoutPath != "" {
-					paths = append(paths, core.Join(path.Checkout.CheckoutPath, path.Value))
-				} else {
-					paths = append(paths, path.Value)
-				}
-			}
-			result.Blockers = append(result.Blockers, core.SuspendBlocker{
-				Kind:   checkpoint.SnapshotRefusedKindCode(blocker.Kind),
-				Paths:  paths,
-				Remedy: blocker.Remedy,
-			})
-		}
-	}
-
-	if spec.DryRun {
-		result.DryRun = &core.DryRunEstimate{
-			GitDeltaBytes:             gitDeltaTotal,
-			GitDeltaUnavailableReason: gitDeltaUnavailable,
-			SessionStateBytes:         nil,
-			KeepDirBytes:              result.KeepDirBytes,
-			TransferRoute:             nil,
-		}
-	}
-	return result, nil
+	return checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 }
 
 func CaptureFromSpecReader(reader io.Reader) (checkpoint.CapturedCheckpoint, error) {
