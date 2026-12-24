@@ -155,7 +155,10 @@ child sessions in the same target and filesystem:
   and review check-ins, consult blind first without pitching a preferred fix
   or candidate menu). The oracle keeps its context between questions, and its
   answer arrives later as a message from Mjolnir. It is also consulted for a
-  second opinion when before-push review pauses at a check-in.
+  second opinion when before-push review pauses at a check-in (repeat pauses on
+  the same chain may skip it when earlier oracle guidance already covers only
+  code-verified false positives, pre-existing/shared limitations, or trivial
+  local fixes).
 
 Finished child reports arrive as messages from Mjolnir. Do independent work
 while children run. When none remains, end your turn with a brief waiting
