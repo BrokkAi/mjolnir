@@ -93,8 +93,9 @@ func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core
 		build, carried := ImageWorkerLabel(inspection)
 		return workerInstallForImage(build, carried, func() (string, error) { return WorkerBinaryFor(source, executor) })
 	}
-	// The first line stays the platform's, even if `uname` prints nothing.
-	output, err := plan.RunInPreparedImage("uname -sm || echo; "+imageWorkerBuildScript, executor)
+	// The first line stays the platform's, even if `uname` prints nothing. Its
+	// absence matters only when a host worker is needed.
+	output, err := plan.RunInPreparedImage(`echo "$(uname -sm 2>/dev/null)"; `+imageWorkerBuildScript, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +105,9 @@ func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core
 		return nil, err
 	}
 	return workerInstallForImage(build, carried, func() (string, error) {
+		if strings.TrimSpace(platformText) == "" {
+			return "", &targets.MissingImageCommands{Image: plan.TargetImage, Commands: []string{"uname"}}
+		}
 		platform, err := targets.TargetPlatformParse(platformText)
 		if err != nil {
 			return "", err

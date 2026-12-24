@@ -18368,6 +18368,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The new image %s has no working copy of these commands: %s. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
+    "The new image %s must contain a working copy of each of these commands: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"

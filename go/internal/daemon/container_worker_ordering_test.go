@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -23,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "committed-image-without-uname"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -60,6 +61,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	data = append(data, core.WorkerBuildStamp()...)
 	must(os.WriteFile(path("source"), data, 0600))
 	must(os.Symlink(path("source"), path("hel")))
+	must(os.Mkdir(path("image"), 0700)) // The commands of the new image: none.
 	var source workerstaging.WorkerBinaryAvailability = workerstaging.WorkerBinaryAvailabilityLocal{Path: path("source")}
 	if mode == "no-host-worker" { // A download that cannot succeed.
 		source = workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/worker", SHA256: strings.Repeat("a", 64), Triple: "x86_64-unknown-linux-musl"}
@@ -156,6 +158,32 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
+	}
+	missing := map[string]string{"no-tools": "tar, flock, mkdir", "no-sh": "sh", "no-uname": "uname", "committed-image-without-uname": "uname"}[mode]
+	if missing != "" {
+		startupTestWaitUntil(t, daemonTestWait, "refusal", func() bool { return !fencedLifecycleRunning(state, id) })
+		guidance := "The new image " + plan.TargetImage + " must contain a working copy of each of these commands: " + missing + ". A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again"
+		if committed {
+			guidance = "The new image " + plan.TargetImage + " has no working copy of these commands: " + missing + ". The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
+		}
+		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
+		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})
+		must(err)
+		want := client.LifecycleCompletionLifecycleFailed{Detail: core.ContainerUpgradeFailurePrefix + ": " + guidance + ". Follow this guidance, then retry the action. Reference " + reference + "."}
+		if completion != want {
+			t.Errorf("got %+v, want %+v", completion, want)
+		}
+		if exists("upload") || exists("stopped") || exists("killed") || exists("replaced") {
+			t.Error("source disturbed")
+		}
+		// The guidance to cancel must be possible exactly when it is given.
+		cancelled := state.CancelContainerUpgrade(ctx, id)
+		saved, err := store.LoadSessionRestart(id)
+		must(err)
+		if (cancelled == nil) == committed || (saved != nil) != committed {
+			t.Errorf("cancel: %v, intent %+v", cancelled, saved)
+		}
+		return
 	}
 	if uploads {
 		checkUpload()

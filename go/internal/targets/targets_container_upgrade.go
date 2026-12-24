@@ -1037,8 +1037,8 @@ func (r *RetainedContainer) CaptureControlState(executor core.CommandExecutor) e
 	if err != nil {
 		return err
 	}
-	if output.Status != 0 {
-		return errors.New("cannot seal worker control-state transfer; source retained")
+	if _, err := CheckOutput(&seal, output); err != nil {
+		return fmt.Errorf("cannot seal worker control-state transfer; source retained: %w", err)
 	}
 	return nil
 }
@@ -1162,21 +1162,57 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 		if user == "" {
 			user = "0"
 		}
-		if _, err := checked(&host, []string{
-			"run",
-			"--rm",
-			"--entrypoint",
-			"sh",
-			"--user",
-			user,
-			*r.PreparedImage,
-			"-c",
-			"command -v tar >/dev/null && command -v flock >/dev/null && mkdir -p /var/lib/hel && test -w /var/lib/hel",
-		}, executor); err != nil {
+		output, err := r.runImageCheck(&host, []string{"--user", user}, controlStateImageCheck, executor)
+		if err != nil {
 			return err
+		}
+		if missing := strings.Fields(preflightLossy(output)); len(missing) != 0 {
+			return &MissingImageCommands{Image: r.TargetImage, Commands: missing}
 		}
 	}
 	return nil
+}
+
+// controlStateImageCheck prints one line with the commands the image lacks for
+// receiving the control state, empty when it has them all. Only a check that
+// could look for them all and then fails exits nonzero.
+const controlStateImageCheck = `missing=
+for name in tar flock mkdir; do command -v "$name" >/dev/null || missing="$missing $name"; done
+echo "$missing"
+[ -z "$missing" ] || exit 0
+mkdir -p /var/lib/hel && test -w /var/lib/hel || { echo "the container's user cannot write to /var/lib/hel" >&2; exit 1; }`
+
+// MissingImageCommands reports commands that the image of a replacement must
+// contain and does not. The caller knows whether the upgrade can still be
+// cancelled, so it writes the guidance for the user.
+type MissingImageCommands struct {
+	Image    string
+	Commands []string
+	cause    error
+}
+
+func (m *MissingImageCommands) Error() string {
+	text := fmt.Sprintf("image %s has no working copy of: %s", m.Image, strings.Join(m.Commands, ", "))
+	if m.cause != nil {
+		text += ": " + m.cause.Error()
+	}
+	return text
+}
+
+// runImageCheck runs a shell script in a temporary container of the pinned
+// image. The script must print a line before anything in it can exit 127: an
+// engine exits 127 when the image has no `sh`, and the output tells the two
+// apart.
+func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, script string, executor core.CommandExecutor) ([]byte, error) {
+	args := append([]string{"run", "--rm", "--entrypoint", "sh"}, options...)
+	output, err := checked(host, append(args, *r.PreparedImage, "-c", script), executor)
+	if err != nil {
+		if output.Status == 127 && len(output.Stdout) == 0 {
+			return nil, &MissingImageCommands{Image: r.TargetImage, Commands: []string{"sh"}, cause: err}
+		}
+		return nil, err
+	}
+	return output.Stdout, nil
 }
 
 // InspectPreparedImage reads the pinned image of a Nitro replacement.
@@ -1195,7 +1231,8 @@ func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) 
 // RunInPreparedImage runs a shell script in a temporary container of the
 // pinned image, with the replacement's user and PATH. It does not have the
 // session's mounts, which its running container still uses, so it cannot find
-// a command that exists only on one of them (#2407).
+// a command that exists only on one of them (#2407). The script follows
+// runImageCheck's rule about its first line.
 func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
@@ -1204,17 +1241,16 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 	if r.PreparedImage == nil {
 		return nil, errors.New("container image has not been prepared")
 	}
-	args := []string{"run", "--rm", "--pull=never", "--entrypoint", "sh"}
+	options := []string{"--pull=never"}
 	if r.user != "" {
-		args = append(args, "--user", r.user)
+		options = append(options, "--user", r.user)
 	}
 	for _, assignment := range r.environment {
 		if strings.HasPrefix(assignment, "PATH=") {
-			args = append(args, "--env", assignment)
+			options = append(options, "--env", assignment)
 		}
 	}
-	out, err := checked(&host, append(args, *r.PreparedImage, "-c", script), executor)
-	return out.Stdout, err
+	return r.runImageCheck(&host, options, script, executor)
 }
 
 // pullTargetImage downloads the target image and records its immutable
@@ -1652,9 +1688,15 @@ func checkedContainerStateChange(host *core.ImageHost, verb string, containerID 
 		}
 		return nil
 	}
-	return fmt.Errorf("container upgrade failed; storage retained: %s", preflightLossy(output.Stderr))
+	detail := CommandErrorDetail(output.Stderr)
+	if detail == "" {
+		detail = fmt.Sprintf("`%s` exited with status %d and did not change the container's state", verb, output.Status)
+	}
+	return fmt.Errorf("container upgrade failed; storage retained: %s", detail)
 }
 
+// checked runs an engine command. A failure also returns the command's output,
+// for a caller that reads its status.
 func checked(host *core.ImageHost, args []string, executor core.CommandExecutor) (core.CommandOutput, error) {
 	args = append([]string{host.Engine()}, args...)
 	command := host.Command(args, "upgrade container while retaining storage")
@@ -1662,8 +1704,8 @@ func checked(host *core.ImageHost, args []string, executor core.CommandExecutor)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	if output.Status != 0 {
-		return core.CommandOutput{}, fmt.Errorf("container upgrade failed; storage retained: %s", preflightLossy(output.Stderr))
+	if _, err := CheckOutput(&command, output); err != nil {
+		return output, fmt.Errorf("container upgrade failed; storage retained: %w", err)
 	}
 	return output, nil
 }
