@@ -682,7 +682,7 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if entry.IncomingMessage == nil || !entry.IncomingMessage.IsDecisionResponse() {
 		t.Fatalf("incoming message %#v", entry.IncomingMessage)
 	}
-	if label := UserLabel(&entry); label != "You · Decision" {
+	if label := UserLabel(&entry).English(); label != "You · Decision" {
 		t.Fatalf("user label %q", label)
 	}
 	if !EntryMatchesTranscriptItem(&entry, decisionItem) {

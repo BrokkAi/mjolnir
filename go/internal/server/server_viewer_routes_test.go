@@ -382,6 +382,52 @@ func TestConversationEndpointWordsToolLabelsInTheLanguageOfTheRequest(t *testing
 	}
 }
 
+// Every other row's label is made by the daemon too, and is worded the same way
+// from the pieces the projection keeps.
+func TestConversationEndpointWordsRoleLabelsInTheLanguageOfTheRequest(t *testing.T) {
+	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 900)
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	transcript := client.BrowserTranscript([]core.ChatEntry{
+		core.ChatEntryPlain(1, core.ChatRoleUser, "prompt"),
+		core.ChatEntryDecisionResponse(2, &decision),
+		core.ChatEntryReceivedMessage(3, &peer),
+		core.ChatEntryPlain(4, core.ChatRoleThought, "thought"),
+		core.ChatEntryPlain(5, core.ChatRolePlanProposal, "proposal"),
+		core.ChatEntryPlain(6, core.ChatRoleAgent, "reply"),
+		core.ChatEntryPlain(7, core.ChatRoleSystem, "notice"),
+	}, 7, 0, nil)
+	app := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": transcript}, nil, nil)
+	header := cookieHeader(loginCookie(t, app.handler))
+	english := []string{"You", "You · Decision", "Message from Peer", "Thinking", "Proposed plan", "Agent", "Mjolnir"}
+	for language, want := range map[string][]string{
+		"en":    english,
+		"fr":    {"Vous", "Vous · Décision", "Message de Peer", "Réflexion", "Plan proposé", "Agent", "Mjolnir"},
+		"es":    {"Tú", "Tú · Decisión", "Mensaje de Peer", "Razonamiento", "Plan propuesto", "Agente", "Mjolnir"},
+		"pt-BR": {"Você", "Você · Decisão", "Mensagem de Peer", "Raciocínio", "Plano proposto", "Agente", "Mjolnir"},
+	} {
+		header["Accept-Language"] = language
+		response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1", header, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.Code)
+		}
+		var got []string
+		for _, entry := range jsonBody(t, response)["entries"].([]any) {
+			got = append(got, entry.(map[string]any)["label"].(string))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s labels = %q, want %q", language, got, want)
+		}
+	}
+	for i, entry := range transcript.Entries {
+		if entry.Label != english[i] {
+			t.Errorf("wording a response changed the projected label to %q: it is shared by every viewer", entry.Label)
+		}
+	}
+}
+
 func TestConversationEndpointRejectsCachedTranscriptDuringTransition(t *testing.T) {
 	transcript := client.WebBrowserTranscript{
 		LatestSeq:       1,

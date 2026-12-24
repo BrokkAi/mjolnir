@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -70,16 +68,27 @@ func ec2PreprovisionStatus(verdict controller.SpotInterruptionVerdict) core.Ec2P
 	}
 }
 
+// Manual destroy records termination too. Only an active host without
+// DestroyRequested can supply durable confirmation of a Spot interruption;
+// matches separately decides whether the target configuration still allows
+// keeping the standby.
+func ec2CheckPreprovisionHost(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (old controller.Ec2Record, matches, terminated bool, err error) {
+	old, matches, err = ec2ProvisionCheckOld(d, row)
+	if err == nil && old.Operation != "" && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive {
+		terminated, err = store.IsEc2OperationTerminated(row.OldOperation)
+	}
+	return
+}
+
 func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.Context, row core.Ec2HostReplacementRecord, d ec2ProvisionDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	confirmed := ec2PreprovisionFenced(row)
 	parked := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionPreprovisionPaused)
 	if !confirmed && !parked && row.CompletedNewOperation == nil && (row.CurrentAttemptOperation != nil || row.CurrentAttemptIndex < len(row.Placements)) {
-		old, matches, err := ec2ProvisionCheckOld(d, row)
+		old, matches, terminated, err := ec2CheckPreprovisionHost(d, row)
 		if err != nil {
 			return row, false, err
 		}
-		confirmed = old.Operation != "" && old.InstanceTerminated && old.ReplacementTombstone
-		if matches && !confirmed {
+		if matches && !terminated {
 			// Check AWS once before launching or continuing speculative work so
 			// restart recovery after a zero-mirror fence notices confirmed loss
 			// immediately without starting another placement step.
@@ -143,11 +152,11 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		return row, false, err
 	}
 	defer lock.Drop()
-	old, matches, err := ec2ProvisionCheckOld(d, row)
+	old, matches, terminated, err := ec2CheckPreprovisionHost(d, row)
 	if err != nil {
 		return row, false, err
 	}
-	confirmed = confirmed || ec2PreprovisionFenced(row) || (old.Operation != "" && old.InstanceTerminated && old.ReplacementTombstone)
+	confirmed = confirmed || ec2PreprovisionFenced(row) || terminated
 	standbyDestroyed := false
 	if op := ec2ReplacementAttempt(row); op != nil {
 		rec, exists, err := controller.LoadEc2Record(d.recordsRoot, *op)
@@ -155,9 +164,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			return row, false, err
 		}
 		standby := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptReady || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred)
-		if exists && (rec.DestroyRequested || rec.State == controller.Ec2RecordStateCleanedUp || (rec.InstanceTerminated && !standby)) {
-			standbyDestroyed = true
-		}
+		standbyDestroyed = !exists || rec.DestroyRequested || rec.State == controller.Ec2RecordStateCleanedUp || (rec.InstanceTerminated && !standby)
 	}
 	cloud := d.cloudFactory(ctx, row)
 	now := d.nowFunc().UTC()
@@ -193,7 +200,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		}
 	}
 	if confirmed {
-		if old.Operation != "" && (!old.InstanceTerminated || !old.ReplacementTombstone) {
+		if old.Operation != "" && !terminated {
 			if err := recordSpotHostTerminatedLocked(&old, d.recordsRoot); err != nil {
 				return row, false, err
 			}
@@ -211,13 +218,9 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 // after monitorSpotLoss has stopped, leaving standby cleanup recoverable until
 // the replacement row drops the attempt.
 func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, dropStandby bool) (core.Ec2HostReplacementRecord, bool, error) {
-	var cleanedDir string
-	cleaned := false
 	cleanupFailed := false
 	if op := ec2ReplacementAttempt(row); op != nil && dropStandby {
-		var err error
-		cleanedDir, err = d.cleanPreprovisionLocked(ctx, cloud, row, *op)
-		if err != nil {
+		if err := d.cleanPreprovisionLocked(ctx, cloud, row, *op); err != nil {
 			if ec2ClaimEIPCancelled(ctx, err) {
 				return row, false, err
 			}
@@ -231,8 +234,6 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 			if phase != core.Ec2ReplacementPhaseFencing {
 				phase = core.Ec2ReplacementPhasePaused
 			}
-		} else {
-			cleaned = true
 		}
 	}
 	if ctx.Err() != nil {
@@ -245,7 +246,7 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 			disp := core.Ec2AttemptDispositionPreprovisionPaused
 			next.CurrentAttemptDisposition = &disp
 			next.LastError = &msg
-		} else if cleaned || phase == core.Ec2ReplacementPhasePreprovisionAborted || phase == core.Ec2ReplacementPhaseCancelled {
+		} else if dropStandby {
 			next.CompletedNewOperation = nil
 			next.CurrentAttemptOperation = nil
 			next.CurrentAttemptDisposition = nil
@@ -261,51 +262,33 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 		}
 		return nil
 	})
-	if changed && cleanedDir != "" {
-		if err := os.RemoveAll(cleanedDir); err != nil {
-			slog.Warn("EC2 standby tombstone removal failed, startup will retry", "path", cleanedDir, "error", err)
-		}
-	}
 	if changed && msg != "" && d.notify != nil {
 		d.notify(msg)
 	}
 	return next, changed && next.Phase == core.Ec2ReplacementPhaseFencing, err
 }
 
-// Keep the cleaned record until the replacement CAS drops its reference.
-// On restart a cleaned tombstone is proof that AWS cleanup succeeded.
-func (d ec2ProvisionDeps) cleanPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, op string) (string, error) {
+// Cleanup removes the directory before the CAS. On retry a missing
+// attempt means cleanup already finished, including a manual destroy.
+func (d ec2ProvisionDeps) cleanPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, op string) error {
 	attempt, found, err := controller.LoadEc2Record(d.recordsRoot, op)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", errors.New("missing EC2 attempt")
-	}
-	dir, err := attempt.Directory(d.recordsRoot)
-	if err != nil {
-		return "", err
+	if err != nil || !found {
+		return err
 	}
 	if attempt.State == controller.Ec2RecordStateCleanedUp {
-		return dir, nil
+		return controller.Ec2RemoveInactiveRecordLocked(d.recordsRoot, attempt)
 	}
 	if attempt.LaunchUncertain || attempt.EipAllocationPending {
-		return "", errors.New("uncertain EC2 attempt")
+		return errors.New("uncertain EC2 attempt")
 	}
 	account, err := cloud.Account(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if account != row.Account {
-		return "", fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
+		return fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
 	}
-	if d.cleanupLocked == nil {
-		d.cleanupLocked = controller.Ec2CleanupReplacedRecordLocked
-	}
-	if err := d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, attempt, true); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return d.cleanupAttempt(ctx, cloud, attempt)
 }
 
 // A failed standby cleanup needs operator attention but does not settle the
@@ -319,11 +302,11 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 		return row, false, err
 	}
 	defer lock.Drop()
-	old, matches, err := ec2ProvisionCheckOld(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
-	if err != nil || (!matches && (old.Operation == "" || !old.InstanceTerminated || !old.ReplacementTombstone)) {
+	old, matches, terminated, err := ec2CheckPreprovisionHost(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
+	if err != nil || (!matches && !terminated) {
 		return row, false, err
 	}
-	if !old.InstanceTerminated || !old.ReplacementTombstone {
+	if !terminated {
 		verdict, err := controller.ConfirmSpotInterruption(ctx, &old, d.cloudFactory(ctx, row.Region, row.AwsProfile))
 		if err != nil {
 			return row, false, err
