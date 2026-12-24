@@ -451,10 +451,10 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 				legacyWorkerNotice = &notice
 			}
 			replacement := core.WorkerReplacementAutomaticUpgrade
-			// One verdict at one instant answers both questions: whether the
+			// One verdict answers both questions: whether the
 			// worker is quiet and, when it is not, why.
 			idleContext := core.NewIdleContext(session.HarnessKind, replacement)
-			verdict := operational.IdleFor(&idleContext, core.EpochMillis())
+			verdict := operational.IdleFor(&idleContext)
 			upgradeQuiet := verdict.IsIdle()
 			// A busy session is not replaced, and that needs no comment.
 			// An idle one that is still not replaceable would otherwise
@@ -496,7 +496,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 			if operationalKnown {
 				operational := snapshot.Operational.Get()
 				idleContext := core.NewIdleContext(session.HarnessKind, core.WorkerReplacementAutomaticUpgrade)
-				quiet = operational.IdleFor(&idleContext, core.EpochMillis()).IsIdle()
+				quiet = operational.IdleFor(&idleContext).IsIdle()
 			}
 			policy := backgroundPolicyState{
 				quiet:       quiet,

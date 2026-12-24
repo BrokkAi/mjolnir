@@ -379,7 +379,11 @@ const (
 	// A handback-enabled child can consult Oracle without spawning workers.
 	RelayChildOracleProtocol uint32 = 127
 	RelayLastReplyIDProtocol uint32 = 128
-	RelayProtocolVersion            = RelayLastReplyIDProtocol
+	// RelayIdleParkProtocol: ReserveIdle takes park terms. The worker then
+	// also looks at its processes and at how long it has been idle, and a
+	// refusal says why.
+	RelayIdleParkProtocol uint32 = 129
+	RelayProtocolVersion         = RelayIdleParkProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

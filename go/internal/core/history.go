@@ -778,7 +778,7 @@ func NewHistoryDaemonUnavailable(tool string, daemonDisconnectedSeconds uint64) 
 }
 
 func (u *HistoryDaemonUnavailable) errorText() string {
-	return fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.",
+	return fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s returned no result and changed nothing. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.",
 		u.DaemonDisconnectedSeconds, u.Tool)
 }
 

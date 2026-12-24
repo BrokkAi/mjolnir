@@ -1370,8 +1370,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayLastReplyIDProtocol || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 127, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayIdleParkProtocol || RelayIdleParkProtocol != 129 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 129, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
@@ -1398,5 +1398,48 @@ func TestFinishedPinPageWireRoundTrip(t *testing.T) {
 	payload, err := UnmarshalRelayResponsePayloadJSON(data)
 	if err != nil || !reflect.DeepEqual(payload, page) {
 		t.Fatalf("page %s => %#v: %v", data, payload, err)
+	}
+}
+
+// Park terms and the reason of a refusal exist from protocol 129. A
+// reservation without them is, byte for byte, what a protocol 128 peer sends
+// and expects.
+func TestIdleParkMembersAreAbsentUnlessTheReservationIsForParking(t *testing.T) {
+	ordinal, reason := uint64(7), "2 process(es) are still running"
+	encode := func(value any) string {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	parked := RelayRequestReserveIdle{CommandID: "c", Unrequested: true, Park: &IdleParkTerms{MinIdleMs: 60_000}}
+	refused := RelayResponsePayloadIdleReservation{Refused: &reason}
+	for _, row := range []struct {
+		value any
+		want  string
+	}{
+		{RelayRequestReserveIdle{CommandID: "c", Unrequested: true}, `{"method":"reserve_idle","params":{"command_id":"c","unrequested":true}}`},
+		{parked, `{"method":"reserve_idle","params":{"command_id":"c","unrequested":true,"park":{"min_idle_ms":60000}}}`},
+		{RelayResponsePayloadIdleReservation{Ordinal: &ordinal}, `{"type":"idle_reservation","data":{"ordinal":7}}`},
+		{RelayResponsePayloadIdleReservation{}, `{"type":"idle_reservation","data":{"ordinal":null}}`},
+		{refused, `{"type":"idle_reservation","data":{"ordinal":null,"refused":"2 process(es) are still running"}}`},
+	} {
+		if got := encode(row.value); got != row.want {
+			t.Errorf("%#v is %s, want %s", row.value, got, row.want)
+		}
+	}
+	request, err := UnmarshalRelayRequestJSON([]byte(encode(parked)))
+	if err != nil || !ValueEqual(request, RelayRequest(parked)) {
+		t.Fatalf("decoded %#v, %v", request, err)
+	}
+	payload, err := UnmarshalRelayResponsePayloadJSON([]byte(encode(refused)))
+	if err != nil || !ValueEqual(payload, RelayResponsePayload(refused)) {
+		t.Fatalf("decoded %#v, %v", payload, err)
+	}
+	if RelayRequestSupportedAt(parked, 128) || !RelayRequestSupportedAt(parked, 129) ||
+		!RelayRequestSupportedAt(RelayRequestReserveIdle{CommandID: "c"}, 128) {
+		t.Fatal("park protocol boundary")
 	}
 }

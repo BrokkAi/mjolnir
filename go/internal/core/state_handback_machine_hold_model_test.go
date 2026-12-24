@@ -175,13 +175,13 @@ func (m holdModel) NextState(s holdState, action holdAction) (holdState, bool) {
 		n.accepted = true
 		n.followupReply = true
 	case holdActionFollowUpReply:
-		if _, ok := ReminderSubmissionOf(true, true, false, false, nil).(ReminderSubmissionFollowUpSent); !ok {
+		if _, ok := ReminderSubmissionOf(true, true, false, false, false).(ReminderSubmissionFollowUpSent); !ok {
 			return holdState{}, false
 		}
 		n.followupReply = false
 		n.sent = true
 	case holdActionLoseFollowUpReply:
-		if _, ok := ReminderSubmissionOf(false, true, true, false, nil).(ReminderSubmissionRetry); !ok {
+		if _, ok := ReminderSubmissionOf(false, true, true, false, false).(ReminderSubmissionRetry); !ok {
 			return holdState{}, false
 		}
 		n.followupReply = false
@@ -262,7 +262,7 @@ func (m holdModel) decision(s holdState) ReminderDecision {
 		CheckedAtMs:      uint64(now),
 	}}
 	state := ReportStateOf(true, &SubagentReport{}, &turn, &liveness, nil, now)
-	return ReminderStep(state, now, nil)
+	return ReminderStep(state, false)
 }
 
 func TestHeldChildIsRecoveredAfterDaemonCrash(t *testing.T) {

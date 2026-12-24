@@ -199,7 +199,7 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 	result, err := withTimeout(ctx, idleWorkerReservationTimeout, "idle worker reservation timed out; worker was left running",
 		func(ctx context.Context) (reservation, error) {
 			idleContext := core.NewIdleContext(harness, replacement)
-			if !connection.OperationalState().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+			if !connection.OperationalState().IdleFor(&idleContext).IsIdle() {
 				return reservation{}, nil
 			}
 			commandID, err := core.NewCommandID("worker-upgrade")
@@ -257,7 +257,7 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 					readyCursor = &cursor
 				}
 				holdingBarrier := idleContext.HoldingBarrier()
-				if !snapshot.Operational.Get().IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle() {
+				if !snapshot.Operational.Get().IdleFor(&holdingBarrier).IsIdle() {
 					// Dropping the connection releases the barrier even if its
 					// acknowledgement was lost. No worker is stopped.
 					return reservation{}, nil
@@ -350,7 +350,7 @@ func reservedBarrierValid(operational *core.RelayOperationalState, harness core.
 		return false, err
 	}
 	holdingBarrier := core.NewIdleContext(harness, replacement).HoldingBarrier()
-	if !operational.IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle() {
+	if !operational.IdleFor(&holdingBarrier).IsIdle() {
 		return false, nil
 	}
 	return true, nil
@@ -396,7 +396,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 				return IdleWorkspaceLease{}, err
 			}
 			idleContext := core.NewIdleContext(harness, core.WorkerReplacementOther)
-			if !snapshot.Operational.Get().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+			if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
 				return IdleWorkspaceLease{}, errors.New("session must be live and idle with no queued or background work")
 			}
 			commandID, err := core.NewCommandID("workspace-write")
@@ -439,7 +439,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 				// not caught up with. The lease already holds the barrier, so
 				// ask whether anything *else* is running.
 				facts := snapshot.Operational.Get().Facts()
-				if core.HasWorkInFlightAt(&facts, core.EpochMillis()) {
+				if core.HasWorkInFlight(&facts) {
 					return IdleWorkspaceLease{}, errors.New("session started work before the file barrier was ready")
 				}
 				if err := sleepWithContext(ctx, 25*time.Millisecond); err != nil {
@@ -465,7 +465,7 @@ func (i *IdleWorkspaceLease) Verify(ctx context.Context) error {
 	// Commands may queue behind this barrier, but cannot begin until it
 	// releases. Their arrival does not invalidate an in-progress write.
 	idleContext := core.NewIdleContext(i.harness, core.WorkerReplacementOther).HoldingBarrier().ToleratingQueuedPrompts()
-	if !snapshot.Operational.Get().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+	if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
 		return errors.New("session is no longer idle for the file write")
 	}
 	return nil

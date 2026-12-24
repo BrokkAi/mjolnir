@@ -529,8 +529,12 @@ func TestAQueuedHandbackRetryStaysWithTheDaemonQueue(t *testing.T) {
 	call.abort()
 	localReportSetReviewOpen(relay, "review-closed-turn", false)
 	// Run the retry through admission until it waits for the daemon. The gate
-	// is held through the local decision and enqueue, so an unlocked gate and
-	// a registered waiter establish that boundary.
+	// is held through the local decision and enqueue, so holding it until the
+	// retry queues for it, then seeing it free again, establishes that boundary.
+	openGate, err := endpoint.handbackGate.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	type retried struct {
 		reply socketReply
 		err   error
@@ -540,20 +544,9 @@ func TestAQueuedHandbackRetryStaysWithTheDaemonQueue(t *testing.T) {
 		reply, err := subagentsExecuteRequest(t.Context(), localReportHandbackRequest("report-1", "done"), endpoint)
 		retry <- retried{reply, err}
 	}()
-	deadline := time.Now().Add(ioTimeout)
-	for {
-		waiting := false
-		endpoint.state.mu.Lock()
-		waiting = endpoint.state.state.liveWaiters["report-1"] == 1
-		endpoint.state.mu.Unlock()
-		if waiting && len(endpoint.handbackGate.slot) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the retry never waited for the daemon")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	colocatedWaitUntil(t, "the retry waits for the gate", func() bool { return endpoint.handbackGate.references.Load() == 2 })
+	openGate()
+	colocatedWaitUntil(t, "the retry is past the gate", func() bool { return endpoint.handbackGate.references.Load() == 0 })
 	select {
 	case outcome := <-retry:
 		t.Fatalf("the retry must wait for the daemon: %#v, %v", outcome.reply, outcome.err)

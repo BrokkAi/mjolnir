@@ -998,8 +998,13 @@ type RelayOperationalState struct {
 	ExpectedContinuation *int64 `json:"expected_continuation,omitempty"`
 	// Process-local Jev inference, never recovered as proof of idle.
 	InferredIdleSinceMs *int64 `json:"inferred_idle_since_ms,omitempty"`
-	// When a background task the harness will follow up on settled, while no
-	// turn has opened since. See ActivityFacts.TaskSettledAtMs.
+	// Whether a settled background task means a harness turn is about to
+	// open, decided on the worker's clock and published only while it holds.
+	// See ActivityFacts.TurnImminent.
+	TurnImminent bool `json:"turn_imminent,omitempty"`
+	// Retired: older workers publish the settle time, on their own clock and
+	// with no end, instead of TurnImminent. Only RelayClient reads it, to
+	// answer TurnImminent for them.
 	TaskSettledAtMs *int64 `json:"task_settled_at_ms,omitempty"`
 	// Process-local Jev judgment of the leftover background processes.
 	// See ActivityFacts.BackgroundNeeded.
@@ -1316,7 +1321,7 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		CapacityRetryArmed:     s.CapacityRetry != nil && !s.CapacityRetry.Submitted,
 		LastAcpActivityAtMs:    s.LastACPActivityAtMs,
 		CurrentStepStartedAtMs: s.CurrentStepStartedAtMs,
-		TaskSettledAtMs:        s.TaskSettledAtMs,
+		TurnImminent:           s.TurnImminent,
 		BackgroundNeeded:       s.BackgroundNeeded,
 		IdleSinceMs:            s.IdleSinceMs,
 	}
@@ -1396,17 +1401,17 @@ func (s *RelayOperationalState) SafeToReplace(harness HarnessKind) bool {
 	return s.SafeToReplaceFor(harness, WorkerReplacementOther)
 }
 
-// SafeToReplaceFor is IdleFor at the current time, for a caller with no
-// instant of its own.
+// SafeToReplaceFor reports whether IdleFor finds the session idle for this
+// replacement.
 func (s *RelayOperationalState) SafeToReplaceFor(harness HarnessKind, replacement WorkerReplacement) bool {
 	context := NewIdleContext(harness, replacement)
-	return s.IdleFor(&context, EpochMillis()).IsIdle()
+	return s.IdleFor(&context).IsIdle()
 }
 
-// IdleFor is the idle verdict for this snapshot at the caller's instant. This
+// IdleFor is the idle verdict for this snapshot. This
 // is the only place the snapshot's terminal-preparation-failure state enters
 // the verdict, so context.PreparationFailed is set here, not by callers.
-func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleVerdict {
+func (s *RelayOperationalState) IdleFor(context *IdleContext) IdleVerdict {
 	adjusted := *context
 	adjusted.PreparationFailed = s.HarnessPreparationFailed()
 	monitors := BackgroundCommandMonitorCount(s.BackgroundCommands)
@@ -1434,24 +1439,20 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleV
 			adjusted.suspendTurn = "a quota recovery is armed"
 		}
 	}
-	return IdleFor(&facts, &adjusted, nowMs)
+	return IdleFor(&facts, &adjusted)
 }
 
 // DashboardIdle combines worker quiescence with the activity interpretation.
-func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) DashboardIdleResult {
+func (s *RelayOperationalState) DashboardIdle(harness HarnessKind) DashboardIdleResult {
 	if s == nil || s.HarnessPreparationFailed() || s.CheckpointOnly || s.Execution == RelayExecutionStateClosed || s.Execution == RelayExecutionStateClosing || (s.ACPReady != nil && !*s.ACPReady) {
 		return DashboardIdleResult{State: DashboardIdleUnknown}
 	}
 	ctx := NewDashboardIdleContext(harness)
-	verdict := s.IdleFor(&ctx, nowMs)
+	verdict := s.IdleFor(&ctx)
 	facts := s.Facts()
 	activity := s.ActivityState()
 	pending := s.Assessment != nil && s.Assessment.Status == StatusPending
 	result := DashboardIdleResult{Blockers: verdict.Reasons()}
-	if TurnImminent(&facts, nowMs) {
-		deadline := SaturatingAddInt64(SaturatingAddInt64(*facts.TaskSettledAtMs, ImminentTurnWindowMs), 1)
-		result.TurnImminentUntilMs = &deadline
-	}
 	if verdict.IsIdle() && activity.IsIdle() && !pending {
 		result.State = DashboardIdleIdle
 		return result
@@ -1481,7 +1482,7 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 		withoutShell := *s
 		withoutShell.ActiveUserShells = nil
 		shellFreeActivity := Classify(&noShell)
-		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && !withoutShell.IdleFor(&ctx, nowMs).hasKnownWork() && shellFreeActivity.IsIdle() {
+		if noShell.ExpectedContinuation == nil && !noShell.GoalActive && (activity.IsIdle() || activity.Kind == ActivityStateBackground) && !withoutShell.IdleFor(&ctx).hasKnownWork() && shellFreeActivity.IsIdle() {
 			result.AgentBusy = false
 		}
 	}
@@ -1504,7 +1505,7 @@ func (s *RelayOperationalState) SafeToMoveIn(ctx IdleContext) bool {
 	default:
 		return false
 	}
-	return s.IdleFor(&ctx, EpochMillis()).IsIdle()
+	return s.IdleFor(&ctx).IsIdle()
 }
 
 // QuotaMoveWorkInFlight decides when to retry the same quota assessment.
@@ -1517,7 +1518,7 @@ func (s *RelayOperationalState) QuotaMoveWorkInFlight() bool {
 	// The harness only adds inventory checks, which cannot signal completion.
 	ctx := NewMoveIdleContext("", MovePurposeQuotaRetry)
 	ctx.IgnoreCheckpointBarrier = true
-	return s.IdleFor(&ctx, EpochMillis()).hasKnownWork()
+	return s.IdleFor(&ctx).hasKnownWork()
 }
 
 // HarnessPreparationFailed: terminal startup failure; this worker cannot
@@ -1531,7 +1532,7 @@ func (s *RelayOperationalState) HarnessPreparationFailed() bool {
 // Quiet is why the session is or is not quiet right now, for a log line.
 func (s *RelayOperationalState) Quiet() Quiet {
 	facts := s.Facts()
-	return QuietAt(&facts, EpochMillis())
+	return QuietOf(&facts)
 }
 
 // SafeForCheckpoint reports whether a routine checkpoint may admit a barrier

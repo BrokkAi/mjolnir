@@ -26,7 +26,7 @@ func TestAChildWithoutTheToolOrWithQueuedWorkIsNotReminded(t *testing.T) {
 		tool     bool
 		inFlight []string
 	}{{false, nil}, {true, []string{"api-next"}}} {
-		nudge, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", spec.tool, &turn, &liveness, spec.inFlight, nil)
+		nudge, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", spec.tool, &turn, &liveness, spec.inFlight, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func TestAChildThatOwesItsReportIsRemindedOnce(t *testing.T) {
 	backend, script := reminderBackend()
 	turn := finishedTurnOutcome("task")
 	liveness := core.Liveness{Known: true}
-	nudge, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, nil)
+	nudge, err := backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestAChildThatOwesItsReportIsRemindedOnce(t *testing.T) {
 	if report.Reminder == nil || report.Reminder.CommandID != sent.commandID || report.Reminder.ForCommandID != "task" {
 		t.Fatalf("report = %#v", report)
 	}
-	nudge, err = backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, nil)
+	nudge, err = backend.RemindSubagentToHandBack(t.Context(), "child-1", true, &turn, &liveness, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

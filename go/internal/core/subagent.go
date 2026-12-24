@@ -720,6 +720,13 @@ type SubagentToolAction interface {
 	// actions before stopping the parent worker; observations can be
 	// interrupted with the old harness.
 	MutatesChildState() bool
+	// SideEffectFree reports whether running this action changes nothing a
+	// caller, a session or the daemon's store can observe, so a request whose
+	// answer was lost can be forgotten and repeated. It is not the opposite of
+	// MutatesChildState: a content fetch replaces a file on the caller's
+	// target, and a handback or a decision card is durable, yet none of them
+	// changes a child.
+	SideEffectFree() bool
 }
 
 type SubagentToolActionFetch struct {
@@ -1012,6 +1019,33 @@ func (SubagentToolActionLegacyAwaitChildren) MutatesChildState() bool     { retu
 func (SubagentToolActionLegacyInterruptAgent) MutatesChildState() bool    { return false }
 func (a SubagentToolActionCloseAgent) MutatesChildState() bool            { return !a.DryRun }
 func (SubagentToolActionHandback) MutatesChildState() bool                { return false }
+
+// The legacy waits answer a fixed text, and list_profiles and the legacy
+// interrupt only ever answer an error.
+func (SubagentToolActionProposeDecision) SideEffectFree() bool         { return false }
+func (SubagentToolActionAppendDecisionContext) SideEffectFree() bool   { return false }
+func (SubagentToolActionWithdrawDecision) SideEffectFree() bool        { return false }
+func (a SubagentToolActionFetch) SideEffectFree() bool                 { return a.Ls }
+func (SubagentToolActionReadRemote) SideEffectFree() bool              { return true }
+func (SubagentToolActionListProfiles) SideEffectFree() bool            { return true }
+func (SubagentToolActionSubscribeGithub) SideEffectFree() bool         { return false }
+func (SubagentToolActionUnsubscribeGithub) SideEffectFree() bool       { return false }
+func (SubagentToolActionListGithubSubscriptions) SideEffectFree() bool { return true }
+func (SubagentToolActionRequestReview) SideEffectFree() bool           { return false }
+func (SubagentToolActionAskOracle) SideEffectFree() bool               { return false }
+func (SubagentToolActionOverrideReview) SideEffectFree() bool          { return false }
+func (SubagentToolActionSetReviewBaseline) SideEffectFree() bool       { return false }
+func (SubagentToolActionSpawn) SideEffectFree() bool                   { return false }
+func (SubagentToolActionSpawnOrchestrator) SideEffectFree() bool       { return false }
+func (SubagentToolActionListAgents) SideEffectFree() bool              { return true }
+func (SubagentToolActionListTargets) SideEffectFree() bool             { return true }
+func (SubagentToolActionSendInput) SideEffectFree() bool               { return false }
+func (SubagentToolActionSendMessage) SideEffectFree() bool             { return false }
+func (SubagentToolActionLegacyWaitAgents) SideEffectFree() bool        { return true }
+func (SubagentToolActionLegacyAwaitChildren) SideEffectFree() bool     { return true }
+func (SubagentToolActionLegacyInterruptAgent) SideEffectFree() bool    { return true }
+func (a SubagentToolActionCloseAgent) SideEffectFree() bool            { return a.DryRun }
+func (SubagentToolActionHandback) SideEffectFree() bool                { return false }
 
 func (a SubagentToolActionFetch) MarshalJSON() ([]byte, error) {
 	type plain SubagentToolActionFetch

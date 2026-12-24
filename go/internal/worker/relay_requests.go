@@ -700,17 +700,12 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 	case core.RelayRequestReserveSuspendIdle:
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
 		var priorCommand core.RelayCommand
-		priorBarrierLive := false
 		if dispatch, ok := r.snapshot.Dispatches[request.CommandID]; ok {
 			if _, isBarrier := dispatch.Command.(core.RelayCommandBeginCheckpoint); isBarrier {
 				priorCommand = dispatch.Command
-				priorBarrierLive = dispatch.State == core.RelayDispatchStateQueued ||
-					dispatch.State == core.RelayDispatchStatePending ||
-					dispatch.State == core.RelayDispatchStateInFlight
 			}
 		}
-		barrierLive := (r.snapshot.CheckpointBarrier != nil && *r.snapshot.CheckpointBarrier == request.CommandID) ||
-			priorBarrierLive ||
+		barrierLive := r.reservationBarrierLive(request.CommandID) ||
 			r.snapshot.Execution == core.RelayExecutionStateClosed
 		var ignoreBarrier *string
 		if alreadyAccepted && barrierLive {
@@ -745,6 +740,12 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			payload = core.RelayResponsePayloadSuspendReservation{Ordinal: &ordinal}
 		}
 	case core.RelayRequestReserveIdle:
+		if request.Park != nil {
+			// reserveIdleForPark takes the park terms out once they are met.
+			// Here nobody has looked at the worker's processes.
+			payload = core.RelayResponsePayloadIdleReservation{Refused: stringPointer("this worker did not look at its processes")}
+			break
+		}
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
 		// Monitors and reviewer work are part of the one idle verdict. A
 		// repeated command id confirms a barrier already accepted without
@@ -1174,6 +1175,22 @@ func (r *DurableRelay) hasNoLiveHarness(preparation core.HarnessPreparation) boo
 	return r.checkpointOnly || failed
 }
 
+// reservationBarrierLive is whether the barrier of an accepted reservation is
+// held or still on its way, and so neither cancelled nor released.
+func (r *DurableRelay) reservationBarrierLive(commandID string) bool {
+	if r.snapshot.CheckpointBarrier != nil && *r.snapshot.CheckpointBarrier == commandID {
+		return true
+	}
+	dispatch, ok := r.snapshot.Dispatches[commandID]
+	if !ok {
+		return false
+	}
+	_, isBarrier := dispatch.Command.(core.RelayCommandBeginCheckpoint)
+	return isBarrier && (dispatch.State == core.RelayDispatchStateQueued ||
+		dispatch.State == core.RelayDispatchStatePending ||
+		dispatch.State == core.RelayDispatchStateInFlight)
+}
+
 func (r *DurableRelay) idleHarness() core.HarnessKind {
 	if r.verdictHarness != nil {
 		return *r.verdictHarness
@@ -1192,7 +1209,7 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 	context = r.workerIdleContext(context, ignoreBarrier)
 	state := r.OperationalState()
 	state.HarnessPreparation = preparation
-	return state.IdleFor(&context, core.EpochMillis())
+	return state.IdleFor(&context)
 }
 
 // Both kinds of Move use the same private worker observations. A source

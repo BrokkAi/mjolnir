@@ -134,6 +134,10 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 		}
 		var activity string
 		switch {
+		case chat.waking || (chat.parked && slices.ContainsFunc(chat.pendingSubmissions, func(p PendingSubmission) bool { return !p.finished && p.status.kind == pendingSending })):
+			activity = l10n.T("Waking…")
+		case chat.parked:
+			activity = l10n.T("Parked")
 		case chat.activityConnection == client.RelayConnecting:
 			activity = l10n.T("Connecting")
 		case chat.activityConnection == client.RelayUnreachable:

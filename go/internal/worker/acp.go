@@ -1572,6 +1572,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 				"session_id", *launch.ResumeSession, "error", err)
 		}
 	}
+	beganMs := core.EpochMillis()
 	child, stdin, stdout, stderr, err := startBridgeProcess(&launch, extraArgs...)
 	if err != nil {
 		return nil, err
@@ -1586,6 +1587,21 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			_ = child.command.Process.Kill()
 		}
 	}()
+	// Recorded before the driver can open a session on this bridge, so the
+	// configuration that follows always finds this start. Only a relay that
+	// is gone fails it, and a bridge without one cannot run a session.
+	if launch.TerminalOwner != nil {
+		err := errors.New("the relay owner is gone; refusing to run a bridge it cannot record")
+		if owner := launch.TerminalOwner.Value(); owner != nil {
+			err = owner.TryWrite(func(relay *DurableRelay) { relay.recordBridgeStart(beganMs, uint32(childPID)) })
+		}
+		if err != nil {
+			for _, stream := range []io.Closer{stdin, stdout, stderr} {
+				stream.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+			}
+			return nil, fmt.Errorf("record the start of the ACP bridge: %w", err)
+		}
+	}
 	type stderrTail struct {
 		tail string
 		err  error

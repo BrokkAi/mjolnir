@@ -100,7 +100,8 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 		replica := async.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
-		if err := mirrorDaemonSessions(ctx, targets, publisher, bootstrap.Projection.Sessions); err != nil {
+		mirror := remoteSessionMirror{}
+		if err := mirror.update(ctx, targets, publisher, &bootstrap.Projection); err != nil {
 			return
 		}
 		// The feed finishes a snapshot's readers before the next poll.
@@ -202,7 +203,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 				switch update := next.value.(type) {
 				case RuntimeFeedUpdateSnapshot:
 					snapshot := update.Value
-					if err := mirrorDaemonSessions(ctx, targets, publisher, snapshot.Sessions); err != nil {
+					if err := mirror.update(ctx, targets, publisher, snapshot); err != nil {
 						return
 					}
 					metadata := &snapshot.Metadata
@@ -311,6 +312,7 @@ func runtimeStateUpdate(snapshot wiretypes.RuntimeProjection, nativeAgents core.
 		Sessions:                 snapshot.Sessions,
 		Verdicts:                 snapshot.Verdicts,
 		Lifecycles:               metadata.Lifecycles,
+		WakingSessions:           metadata.WakingSessions,
 		Moves:                    snapshot.Moves,
 		Subagents:                snapshot.Subagents,
 		EnvironmentOwners:        snapshot.EnvironmentOwners,
@@ -345,6 +347,7 @@ func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
 		a.Records.Equal(b.Records, serdeEqualValues[core.SessionRecord]) &&
 		a.EnvironmentOwners.Equal(b.EnvironmentOwners, func(x, y *string) bool { return *x == *y }) &&
 		a.Sessions.Equal(b.Sessions, wiretypes.RuntimeSessionViewEqual) &&
+		maps.Equal(a.WakingSessions, b.WakingSessions) &&
 		runtimeLifecyclesEqual(a.Lifecycles, b.Lifecycles) &&
 		a.Moves.Equal(b.Moves, serdeEqualValues[core.MoveOperation]) &&
 		a.Subagents.Equal(b.Subagents, serdeEqualValues[core.SubagentMetadata]) &&
@@ -388,35 +391,54 @@ func publishRuntimeState(tx *async.WatchCell[daemonfeed.RuntimeStateUpdate], nex
 	})
 }
 
-// The snapshot owns membership. Give each new actor a connecting handle
-// immediately, without replacing a live view while its next tail loads.
-func mirrorDaemonSessions(ctx context.Context, targets *async.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]) error {
-	held := targets.Borrow()
-	kept := make(map[string]struct{}, len(held))
-	for _, target := range held {
-		if sessions.ContainsKey(target.SessionID) {
-			kept[target.SessionID] = struct{}{}
+// A dashboard handle forwards HTTP commands. A parked root still needs
+// one, including while a send is waiting for the first view after wake.
+// The value distinguishes a live view from an input-only handle.
+type remoteSessionMirror map[string]bool
+
+func (m *remoteSessionMirror) update(ctx context.Context, targets *async.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, p *wiretypes.RuntimeProjection) error {
+	next := make(remoteSessionMirror, p.Sessions.Len())
+	for id := range p.Sessions.Keys() {
+		next[id] = true
+	}
+	for id, record := range p.Records.All() {
+		if next[id] || p.Subagents.ContainsKey(id) {
+			continue
+		}
+		// The first view arrives a moment after the wake is over. A running
+		// session that loses a live view has lost its actor, and its handle
+		// goes with it.
+		wasLive, held := (*m)[id]
+		_, waking := p.Metadata.WakingSessions[id]
+		if record.State == core.SessionStateParked || (record.State == core.SessionStateRunning && (waking || held && !wasLive)) {
+			next[id] = false
 		}
 	}
-	if len(kept) == len(held) && len(held) == sessions.Len() {
+	if maps.Equal(*m, next) {
 		return nil
 	}
-	next := make([]WorkerPollTarget, 0, sessions.Len())
-	for id := range sessions.Keys() {
-		next = append(next, WorkerPollTarget{SessionID: id, Spec: core.NewCommandSpec("daemon-owned", nil)})
+	desired := make([]WorkerPollTarget, 0, len(next))
+	for id := range next {
+		desired = append(desired, WorkerPollTarget{SessionID: id, Spec: core.NewCommandSpec("daemon-owned", nil)})
 	}
-	if err := targets.Send(next); err != nil {
+	if err := targets.Send(desired); err != nil {
 		return err
 	}
-	for _, target := range next {
-		id := target.SessionID
-		if _, exists := kept[id]; !exists {
-			view := client.ManagedSessionView{Attention: sessions.Index(id).Attention}
-			if err := publisher.Publish(ctx, id, view); err != nil {
-				return err
-			}
+	for id, live := range next {
+		if wasLive, held := (*m)[id]; held && (!wasLive || live) {
+			continue
+		}
+		// Drop obsolete worker controls on park without closing the actor
+		// or inventing an operational snapshot.
+		view := client.ManagedSessionView{}
+		if live {
+			view.Attention = p.Sessions.Index(id).Attention
+		}
+		if err := publisher.Publish(ctx, id, view); err != nil {
+			return err
 		}
 	}
+	*m = next
 	return nil
 }
 

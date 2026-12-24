@@ -185,8 +185,8 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 		if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
 			t.Fatalf("background commands remain: %#v", commands)
 		}
-		if settled := relay.ActivityFacts().TaskSettledAtMs; settled != nil {
-			t.Fatalf("a stopped task is not a settled task: %d", *settled)
+		if relay.ActivityFacts().TurnImminent {
+			t.Fatal("a stopped task is not a settled task")
 		}
 		requests.rx.Close()
 		if _, err := driver.wait(t, 5*time.Second, "the runtime ends with its requests"); err != nil {

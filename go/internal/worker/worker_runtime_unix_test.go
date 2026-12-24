@@ -2869,7 +2869,7 @@ func TestDaemonReturnWakeSeparatesRetryableAndUnknownOutcomeTools(t *testing.T) 
 		NeedsHistoryQueue:   false,
 	}
 	text := daemonReturnNoticeText(&both)
-	if !strings.Contains(text, "not queued or executed") || !strings.Contains(text, "can now be retried") {
+	if !strings.Contains(text, "returned no result and changed nothing") || !strings.Contains(text, "can now be retried") {
 		t.Fatal(text)
 	}
 	if !strings.Contains(text, "claimed before collection stopped") || !strings.Contains(text, "outcome is unknown") ||

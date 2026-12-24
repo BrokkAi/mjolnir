@@ -947,8 +947,8 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
     pending_elicitation_ids: _ids,
     ...fields
   } = summary;
-  // Both preferences are omitted when false, even after a true detail row.
-  return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true,
+  // The server omits these flags when false, even after a true detail row.
+  return { ...held, ...fields, waking: summary.waking === true, notifications_ignored: summary.notifications_ignored === true,
     work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
 }
 
