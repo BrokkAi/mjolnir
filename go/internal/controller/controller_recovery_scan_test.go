@@ -1016,7 +1016,8 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 // recoveryHosts answers a scan of several targets: every engine and host holds
 // the same workers, and each listing and marker read is recorded.
 type recoveryHosts struct {
-	// markers is each worker's marker text, by session.
+	// markers is each worker's marker text, by session, empty when the worker
+	// has none.
 	markers  map[string]string
 	instance string
 	// failing makes every listing fail.
@@ -1084,15 +1085,16 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 	type targetMap = map[string]core.TargetTemplate
 	for name, test := range map[string]struct {
 		targets targetMap
-		// markers is the target each session's marker names.
+		// markers is the target each session's marker names, empty when the
+		// worker has no marker to read.
 		markers  map[string]string
 		instance string
 		failing  bool
 		// listings is how many the scan makes. It reads each worker's marker
 		// once for each listing.
 		listings int
-		// rows are "target session" with the Podman storage and whether the
-		// workspace is a guess.
+		// rows are "target session" with the Podman storage whether the
+		// workspace is a guess, and the other targets it could be.
 		rows     []string
 		hidden   int
 		warnings []string
@@ -1110,7 +1112,17 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		"a renamed Podman target": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
 			markers:  map[string]string{first: "old"},
-			listings: 1, rows: []string{"a " + first + " layer"},
+			listings: 1, rows: []string{"a " + first + " layer or b"},
+		},
+		"one renamed Podman target": {
+			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}},
+			markers:  map[string]string{first: "old", second: ""},
+			listings: 1, rows: []string{"a " + first + " layer", "a " + second + " layer"},
+		},
+		"Podman workers with and without a marker": {
+			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}, "c": core.TargetTemplateLocalPodman{ContainerTemplate: layer}},
+			markers:  map[string]string{first: "", second: "b"},
+			listings: 1, rows: []string{"a " + first + " layer or b, c", "b " + second + " volume"},
 		},
 		"SSH Podman": {
 			targets:  targetMap{"a": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: volume}},
@@ -1130,7 +1142,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		"a renamed bare SSH target": {
 			targets:  targetMap{"a": bare, "b": bare},
 			markers:  map[string]string{first: "old"},
-			listings: 1, rows: []string{"a " + first + " derived"},
+			listings: 1, rows: []string{"a " + first + " derived or b"},
 		},
 		"an old name now used on another machine": {
 			targets:  targetMap{"a": bare, "b": core.TargetTemplateLocalBare{}},
@@ -1175,7 +1187,10 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		}
 		hosts := &recoveryHosts{markers: map[string]string{}, instance: instance, failing: test.failing}
 		for sessionID, target := range test.markers {
-			hosts.markers[sessionID] = bareMarker(sessionID, target, instance, "-")
+			hosts.markers[sessionID] = ""
+			if target != "" {
+				hosts.markers[sessionID] = bareMarker(sessionID, target, instance, "-")
+			}
 		}
 
 		scan := controller.ScanOrphanWorkers(hosts.executor(t), false)
@@ -1201,7 +1216,10 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 			if candidate.GuessedWorkspace != "" {
 				row += " derived"
 			}
-			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" {
+			if len(candidate.OtherTargets) != 0 {
+				row += " or " + strings.Join(candidate.OtherTargets, ", ")
+			}
+			if marked := test.markers[candidate.SessionID] != ""; marked != (candidate.Ownership != nil) || marked && candidate.Ownership.ProfileID != "codex" {
 				t.Errorf("%s: adoption would need the profile: %+v", name, candidate)
 			}
 			rows = append(rows, row)
@@ -1226,7 +1244,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		}
 		// A command that names one target finds every worker there through
 		// that target, and through no other.
-		for _, targetID := range []string{"a", "b"} {
+		for targetID := range test.targets {
 			if _, local := test.targets[targetID].(core.TargetTemplateLocalBare); local {
 				continue
 			}
@@ -1237,7 +1255,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 				t.Errorf("%s: a scan of %s lists %+v with %q", name, targetID, named.Candidates, hosts.lists)
 			}
 			for _, candidate := range named.Candidates {
-				if candidate.TargetTemplateID != targetID || candidate.Ownership == nil {
+				if candidate.TargetTemplateID != targetID || (candidate.Ownership == nil) != (test.markers[candidate.SessionID] == "") || len(candidate.OtherTargets) != 0 {
 					t.Errorf("%s: a scan of %s lists %+v", name, targetID, candidate)
 				}
 			}

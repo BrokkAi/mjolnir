@@ -3111,9 +3111,12 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}
 		guessed := false
 		for _, candidate := range scan.Candidates {
-			// Only adopting a worker acts on the guess.
+			// Only adopting a worker acts on the target and the guess.
 			if candidate.TrackedSession != nil {
 				continue
+			}
+			if len(candidate.OtherTargets) != 0 {
+				fmt.Fprintln(os.Stderr, l10n.F("note: %s", chosenTargetNote(&candidate)))
 			}
 			if candidate.GuessedWorkspace != "" {
 				guessed = true
@@ -3183,6 +3186,18 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		return nil
 	}
 	return nil
+}
+
+// chosenTargetNote says that a scan chose the target it lists a worker under,
+// and which others it could be.
+func chosenTargetNote(candidate *core.RecoveryCandidate) string {
+	others := strings.Join(candidate.OtherTargets, ", ")
+	if candidate.Ownership == nil {
+		return l10n.F("Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.",
+			candidate.SessionID, candidate.TargetTemplateID, others)
+	}
+	return l10n.F("worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.",
+		candidate.SessionID, core.SanitizeTerminalText(candidate.Ownership.TargetTemplateID), candidate.TargetTemplateID, others)
 }
 
 // warnGuessedWorkspace says that recovery assumed a worker's workspace, for

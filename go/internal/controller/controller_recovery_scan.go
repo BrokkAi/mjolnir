@@ -1288,9 +1288,8 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	}
 	placed := make([]core.RecoveryCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if marker, ok := readRecoveryOwnership(template, &candidate, executor); ok {
-			applyRecoveryOwnership(&candidate, marker, group)
-		}
+		marker, marked := readRecoveryOwnership(template, &candidate, executor)
+		applyRecoveryOwnership(&candidate, marker, marked, group)
 		if err := placeWorkspaceStorage(&candidate, templates[candidate.TargetTemplateID]); err != nil {
 			slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", candidate.SessionID, "error", err.Error())
 			continue
@@ -1301,13 +1300,20 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 }
 
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
-// and lists the candidate under the target the marker names when that is in
-// group. The marker comes from the worker's own root and names its session, so
-// it is believed whichever target it names: that one may have been renamed or
-// removed, and its name may now belong to a target elsewhere.
-func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership, group []string) {
-	if slices.Contains(group, marker.TargetTemplateID) {
+// when marked says it has one, and lists the candidate under the target the
+// marker names when that is in group. The marker comes from the worker's own
+// root and names its session, so it is believed whichever target it names: that
+// one may have been renamed or removed, and its name may now belong to a target
+// elsewhere. The candidate then stays under the first target of group, and
+// names the others, any of which may be the right one to adopt it through.
+func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership, marked bool, group []string) {
+	if marked && slices.Contains(group, marker.TargetTemplateID) {
 		candidate.TargetTemplateID = marker.TargetTemplateID
+	} else {
+		candidate.OtherTargets = group[1:]
+	}
+	if !marked {
+		return
 	}
 	candidate.Ownership = &marker
 	// The label is authoritative; the marker only fills in when the
@@ -1377,9 +1383,7 @@ func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdo
 			IgnoredWorkspace: ignored,
 			GuessedWorkspace: guessed,
 		}
-		if marked {
-			applyRecoveryOwnership(&candidate, marker, group)
-		}
+		applyRecoveryOwnership(&candidate, marker, marked, group)
 		candidates = append(candidates, candidate)
 	}
 	return candidates

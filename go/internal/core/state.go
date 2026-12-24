@@ -5732,6 +5732,11 @@ type RecoveryCandidate struct {
 	// session was created with, and closing the adopted session removes only
 	// the derived path.
 	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
+	// OtherTargets is the other configured targets that reach the worker, when
+	// a full scan could not list it under the one that created it. Its marker
+	// then names none of them or could not be read, and TargetTemplateID is
+	// only the first.
+	OtherTargets []string `json:"other_targets,omitempty"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {

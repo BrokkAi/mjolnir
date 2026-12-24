@@ -24,26 +24,42 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 }
 
 // A worker whose target was renamed is listed once and adopted without flags,
-// on either of two targets that reach it (#2362, #2377). Where a bare SSH
+// on either of two targets that reach it (#2362, #2377). The scan says that it
+// chose the target, and names the other. Where a bare SSH
 // worker's files are can be a guess. Both commands say so, because `recover
 // adopt` can be run without reading a scan.
 func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 	t.Parallel()
 	const sessionID = core.LatchRelaySession
+	layer := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}}
+	volume := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	const renamed = "note: worker " + sessionID +
+		" was created on target old-name, but it is listed under box-a, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.\n"
 	for name, test := range map[string]struct {
 		first, second core.TargetTemplate
+		// unmarked is a worker without a readable marker. Its adoption has to
+		// be told the profile and the project.
+		unmarked bool
+		// chosen is what the scan says about the target it chose.
+		chosen string
 		// warning is the one that a guess causes, for a target.
 		warning string
 	}{
 		"bare SSH": {
 			first:  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "/srv"},
 			second: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"},
+			chosen: fmt.Sprintf(renamed, "box-b"),
 			warning: "warning: worker " + sessionID + " recorded no usable workspace. Mjolnir assumes /srv/" + sessionID +
 				", from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n",
 		},
 		"Podman": {
-			first:  core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}},
-			second: core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}},
+			// Podman on this computer is also a built-in target.
+			first: layer, second: volume, chosen: fmt.Sprintf(renamed, "box-b, podman"),
+		},
+		"Podman without a marker": {
+			first: layer, second: volume, unmarked: true,
+			chosen: "note: Mjolnir could not tell which target created worker " + sessionID +
+				". It is listed under box-a, the first target that reaches it. Other targets that reach it: box-b, podman. Use --target to adopt it through one of those.\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -55,21 +71,25 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
 				t.Fatal(err)
 			}
-			mark(scan.InstanceID)
+			mark(scan.InstanceID, !test.unmarked)
+			metadata, adopt := "ownership verified", []string{"adopt", "--session", sessionID, "--target", "box-b"}
+			if test.unmarked {
+				metadata, adopt = "v1 resource; profile and bundle unknown", append(adopt, "--profile", "codex", "--bundle", "project")
+			}
 
 			stdout, stderr := recover("scan")
-			if want := sessionID + "\tbox-a\tthis instance\townership verified\n"; stdout != want {
+			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + "\n"; stdout != want {
 				t.Errorf("scan printed %q, want %q", stdout, want)
 			}
-			warned, adopting := "", ""
+			warned, adopting := test.chosen, ""
 			if test.warning != "" {
-				warned = fmt.Sprintf(test.warning, "box-a") + "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker\n"
+				warned += fmt.Sprintf(test.warning, "box-a") + "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker\n"
 				adopting = fmt.Sprintf(test.warning, "box-b")
 			}
 			if stderr != warned {
 				t.Errorf("scan warned %q, want %q", stderr, warned)
 			}
-			stdout, stderr = recover("adopt", "--session", sessionID, "--target", "box-b")
+			stdout, stderr = recover(adopt...)
 			if want := "adopted worker " + sessionID + "\n"; stdout != want {
 				t.Errorf("adopt printed %q, want %q", stdout, want)
 			}
@@ -82,8 +102,9 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 
 // recoverFixture is a configuration with targets, behind an `ssh` and a
 // `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
-// and mark gives the worker the marker of a target named old-name.
-func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string)) {
+// and mark has the engine list the worker, with the marker of a target named
+// old-name when marked is set.
+func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string, marked bool)) {
 	const sessionID = core.LatchRelaySession
 	storage := upgradeStorage(t)
 	tools := filepath.Join(storage.path(), "tools")
@@ -148,12 +169,14 @@ case "$*" in
 		}
 		return string(output.Stdout), string(output.Stderr)
 	}
-	mark = func(instance string) {
+	mark = func(instance string, marked bool) {
 		t.Helper()
-		if err := os.WriteFile(marker, fmt.Appendf(nil,
-			`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
-			sessionID, instance), 0o666); err != nil {
-			t.Fatal(err)
+		if marked {
+			if err := os.WriteFile(marker, fmt.Appendf(nil,
+				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
+				sessionID, instance), 0o666); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// Podman runs the worker only where the test's targets are Podman's.
 		if _, podman := targets["box-a"].(core.TargetTemplateLocalPodman); !podman {
