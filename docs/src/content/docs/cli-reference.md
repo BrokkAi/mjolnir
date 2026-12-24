@@ -813,7 +813,8 @@ On Linux a file name can hold bytes that are not valid UTF-8. The listing then
 shows `�` in the name and, after it, the options that fetch the entry, such as
 `(--encoded --path /tmp/caf%E9)`; with `--json` the entry has that path as
 `encoded_path`. `--encoded` says that `--path` is percent-encoded. In the local
-copy's path, a digest that starts with `mj-fetch-` stands for such a name.
+copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
+for a name that itself starts with `mj-fetch-`.
 
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.

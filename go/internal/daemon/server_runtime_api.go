@@ -4498,6 +4498,10 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 // only inside the export root, the session's sub-agent report root, or the
 // target's temporary directory (#1327): the places a session's evidence lives.
 func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
+	// Resolving a `..` here would hide a link before it from the worker's check.
+	if mode.Keep && core.HasParentDirForSSH(layout.Backend.HostOS(), path) {
+		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))}
+	}
 	root, targetPath, err := fetchTargetPath(layout, path)
 	if err != nil {
 		return nil, err

@@ -464,6 +464,28 @@ func TestSameHostFetchRejectsAShortOrMalformedSpoolBeforeStoring(t *testing.T) {
 	}
 }
 
+// The host's own store would save such a name under another name than the
+// daemon does, where it could replace a sibling's copy.
+func TestSameHostFetchLeavesNamesTheDaemonMapsToTheDaemon(t *testing.T) {
+	scratch := t.TempDir()
+	for _, header := range []string{
+		`{"kind":"file","path":"/w/bad\ufffd","length":0,"encoded_path":"/w/bad%FF"}`,
+		`{"kind":"file","path":"/w/` + checkpoint.FetchComponentDigest("bad\xff") + `","length":0}`,
+	} {
+		output := runSameHostScript(t, "printf '%s\\n' '"+header+"'", sameHostStore, scratch)
+		body, found, err := sameHostOutcome(core.CommandOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr})
+		if body != nil || found || err != nil {
+			t.Fatalf("%s: %q %v %v", header, body, found, err)
+		}
+		if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the store ran", header)
+		}
+		if left := sameHostLeftover(t, scratch); len(left) != 0 {
+			t.Fatalf("%s: leftover %v", header, left)
+		}
+	}
+}
+
 func TestHostWithoutPerlIsRefusedBeforeAnythingIsSpooledAndFallsBack(t *testing.T) {
 	scratch := t.TempDir()
 	noTools := t.TempDir()

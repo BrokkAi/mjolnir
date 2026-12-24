@@ -361,9 +361,10 @@ const FetchDigestPrefix = "mj-fetch-"
 // FetchComponent is the name a fetched copy gives one component of its
 // source's path. A name that is not UTF-8 is replaced by its digest: macOS
 // refuses such a name, and the JSON that reports where the copy landed could
-// not say it.
+// not say it. A name with the digests' prefix is replaced too, so it cannot
+// be another name's digest.
 func FetchComponent(name string) string {
-	if utf8.ValidString(name) {
+	if utf8.ValidString(name) && !strings.HasPrefix(name, FetchDigestPrefix) {
 		return name
 	}
 	return FetchComponentDigest(name)

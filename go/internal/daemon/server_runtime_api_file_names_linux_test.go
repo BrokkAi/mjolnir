@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -42,7 +43,7 @@ func TestListedEntriesOpenWhenTheirNamesAreNotUTF8(t *testing.T) {
 	}
 	api, session, checkout := fileNameSession(t)
 	keep := filepath.Join(checkout, ".mj", "keep")
-	want := map[string]string{"bad\xff": "first", "bad\xfe": "second", "bad\uFFFD": "sibling", "50%FF+ &": "plain", " end ": "spaces"}
+	want := map[string]string{checkpoint.FetchComponentDigest("bad\xff"): "digest", "bad\xff": "first", "bad\xfe": "second", "bad\uFFFD": "sibling", "50%FF+ &": "plain", " end ": "spaces"}
 	for name, inside := range want {
 		requireNoError(t, os.MkdirAll(filepath.Join(keep, name), 0700))
 		requireNoError(t, os.WriteFile(filepath.Join(keep, name, inside), []byte(inside), 0600))
@@ -78,7 +79,7 @@ func TestListedEntriesOpenWhenTheirNamesAreNotUTF8(t *testing.T) {
 		requireNoError(t, err)
 		body, err := os.ReadFile(copied.Path)
 		requireNoError(t, err)
-		local, _ := strings.CutPrefix(copied.Path, filepath.Dir(filepath.Dir(copied.Path)))
+		local := filepath.Base(filepath.Dir(copied.Path))
 		if string(body) != inner.Entries[0].Name || saved[local] {
 			t.Errorf("saved %q to %s", body, copied.Path)
 		}
@@ -155,6 +156,10 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	requireNoError(t, os.Symlink("deep", filepath.Join(link, "keep", "s1", "link")))
 	refused(filepath.Join(link, "keep", "s1", "link"), "link is a symbolic link")
 	refused(filepath.Join(link, "keep", "s1", "link")+"/", "link is a symbolic link")
+	for _, path := range []string{".mj/keep/s1/link/../deep", ".mj/keep/s1/../s1", ".mj/keep/.."} {
+		refused(path, "not in a .mj/keep directory")
+		refused(checkout+"/"+path, "not in a .mj/keep directory")
+	}
 	refused(link+"/keep/../keep", "not in a .mj/keep directory")
 	refused(filepath.Join(checkout, "src"), "not in a .mj/keep directory")
 	for _, path := range []string{"keep", "keep/s1", "keep/s1/deep"} {
@@ -218,5 +223,36 @@ func TestKeepDirectoryPathSurvivesJSON(t *testing.T) {
 	requireNoError(t, json.Unmarshal(encoded, &got))
 	if got != want {
 		t.Fatalf("%q from %s", got.Path, encoded)
+	}
+}
+
+// Whatever mix of machines a fetch crosses, two sources never share a copy,
+// also when one is named like the other's digest.
+func TestFetchedCopiesNeverShareAPath(t *testing.T) {
+	digest := checkpoint.FetchComponentDigest("bad\xff")
+	names := []string{"bad\xff", "bad\xfe", "bad\uFFFD", digest, checkpoint.FetchComponentDigest(digest)}
+	posix, windows := core.SshHostOsPosix, core.SshHostOsWindows
+	for _, route := range []struct {
+		prefix              string
+		source, destination core.SshHostOs
+	}{{"/w/", posix, posix}, {"/w/", posix, windows}, {`C:\w\`, windows, posix}, {`C:\w\`, windows, windows}} {
+		sources, copies := map[string]bool{}, map[string]bool{}
+		for _, name := range names {
+			source, err := fetchSourceForStore(route.prefix+name, route.source, route.destination)
+			requireNoError(t, err)
+			if !utf8.ValidString(source) {
+				t.Errorf("%q is not text", source)
+			}
+			sources[source] = true
+			saved, err := checkpoint.FetchedPathStore(checkpoint.FetchedKindFile, source, t.TempDir(), "child", 0, strings.NewReader(""))
+			requireNoError(t, err)
+			copies[filepath.Base(saved.Path)] = true
+		}
+		if len(sources) != len(names) || len(copies) != len(names) {
+			t.Errorf("%+v: sources %v, copies %v", route, sources, copies)
+		}
+	}
+	if got, err := fetchSourceForStore(`C:\w/a\b.txt`, windows, windows); err != nil || got != `C:\w/a\b.txt` {
+		t.Errorf("an ordinary path changed: %q, %v", got, err)
 	}
 }

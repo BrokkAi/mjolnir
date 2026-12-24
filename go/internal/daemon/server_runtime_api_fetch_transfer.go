@@ -78,8 +78,10 @@ func storeBaseArguments(session string) []string {
 // component; UNC sources remain unsupported by #2046. POSIX-to-Windows passes
 // through only conservatively Windows-safe lowercase components and digests
 // every other component, because a Windows volume treats / and \ alike, folds
-// case, and alters reserved or trailing-dot/space names. The original source
-// stays with the daemon; same-OS paths pass through unchanged.
+// case, and alters reserved or trailing-dot/space names. Every destination gets
+// checkpoint.FetchComponent's names, because its command line must be text. The
+// worker applies that mapping again, which keeps distinct names distinct. The
+// original source stays with the daemon.
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
 	switch {
 	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
@@ -90,7 +92,7 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
 			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
 		}
-		return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+		return fetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
 		parts := strings.Split(source, "/")
 		for index, part := range parts {
@@ -99,15 +101,26 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 			}
 		}
 		return strings.Join(parts, "/"), nil
+	case sourceOS == core.SshHostOsWindows:
+		return fetchComponents(source, `/\`), nil
 	default:
-		if utf8.ValidString(source) {
-			return source, nil
+		return fetchComponents(source, "/"), nil
+	}
+}
+
+// fetchComponents applies checkpoint.FetchComponent to each part of path
+// between separators.
+func fetchComponents(path, separators string) string {
+	var mapped strings.Builder
+	for {
+		end := strings.IndexAny(path, separators)
+		if end < 0 {
+			mapped.WriteString(checkpoint.FetchComponent(path))
+			return mapped.String()
 		}
-		parts := strings.Split(source, "/")
-		for index, part := range parts {
-			parts[index] = checkpoint.FetchComponent(part)
-		}
-		return strings.Join(parts, "/"), nil
+		mapped.WriteString(checkpoint.FetchComponent(path[:end]))
+		mapped.WriteByte(path[end])
+		path = path[end+1:]
 	}
 }
 
@@ -391,7 +404,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if sourceSSH == nil || destinationSSH == nil {
 			return async.Result[sameHostTransfer]{}, nil
 		}
-		// The script hands the header's text path to the destination.
+		// The script cannot stage a worker that takes an encoded path.
 		if !sshTargetsEqual(sourceSSH, destinationSSH) || !utf8.ValidString(path) {
 			return async.Result[sameHostTransfer]{}, nil
 		}
@@ -479,6 +492,10 @@ die "unexpected fetched kind
 " unless defined $kind && ($kind eq 'file' || $kind eq 'directory');
 die "the fetched path header has no path
 " unless defined $header->{path};
+if (defined $header->{encoded_path} || $header->{path} =~ m{(?:^|/)mj-fetch-}) {
+    print STDERR "` + noPerlSentinel + `";
+    exit 71;
+}
 my $offset = tell($fh);
 my $actual = (stat($fh))[7] - $offset;
 die "incomplete fetch transfer: expected $header->{length} bytes, received $actual
@@ -497,17 +514,18 @@ exec { $command[0] } @command or die "exec $command[0]: $!
 `
 
 // Exit status the script reports, with [`NO_PERL_SENTINEL`] on stderr, when
-// the host cannot run [`SPOOL_TO_STORE`].
+// the host cannot run [`SPOOL_TO_STORE`], or when the resolved path has a name
+// that checkpoint.FetchComponent replaces. The daemon maps those names, and one
+// name must land in one place whichever way it was fetched.
 const noPerlExit int32 = 71
 
 const noPerlSentinel = "__mj_fetch_no_perl__"
 
-// The result of the same-host script. A host without perl and `JSON::PP`
-// cannot do the fetch there, which is not a failure: `None` sends the caller
-// down the daemon-routed path, which needs neither.
+// The result of the same-host script. A fetch that the host cannot do itself
+// is not a failure: `None` sends the caller down the daemon-routed path.
 func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
 	if int32(output.Status) == noPerlExit && strings.Contains(string(output.Stderr), noPerlSentinel) {
-		slog.Debug("same-host fetch needs perl with JSON::PP; fetching through the daemon")
+		slog.Debug("the host cannot do this fetch itself; fetching through the daemon")
 		return nil, false, nil
 	}
 	body, err := workerOutput(output, "session same-host file fetch")
