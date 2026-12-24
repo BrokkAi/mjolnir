@@ -931,6 +931,36 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('leaves the size of a session without one to the daemon until one is typed', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const unsized = liveRow('s1', { ...SESSION, bundle_id: 'b1', resource_allocation: undefined, compatible_resume_targets: ['t1', 't2'] });
+    useSessionStore.getState().applySnapshot(snapshot([unsized], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')],
+      bundles: [{ id: 'b1', primary_repository: 'app', repositories: [], default_container_size: { cpus: 6, memory_bytes: 12 * GIB } }],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    // On its own target it may keep its container, whose size is unknown.
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0]).toMatchObject({ target_template_id: 't1', clear_resource_allocation: false, resource_allocation: null });
+
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(6);
+    expect(screen.getByText("This is the project's default size.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '5' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Prepare/ }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(2));
+    expect(prepareBodies[1].resource_allocation).toEqual({ kind: 'container', cpus: 5, memory_bytes: 12 * GIB });
+  });
+
   it('clears a failed detail load once a later refresh of the stopped session succeeds', async () => {
     let calls = 0;
     mockFetch({
@@ -1008,7 +1038,8 @@ describe('move session', () => {
       target_template_id: 't2',
       clear_resource_allocation: false,
       additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
-      resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
+      // The size was not edited, so the session's own is left to the daemon.
+      resource_allocation: null,
     });
 
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();
