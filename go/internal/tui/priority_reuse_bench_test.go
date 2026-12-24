@@ -1,0 +1,96 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// priorityBenchDashboard shows tab with n cards of four paragraphs from 100
+// sessions. Notifications mixes messages, Decision Cards and questions.
+func priorityBenchDashboard(n int, tab PriorityTab) *DashboardState {
+	d := priorityDashboard()
+	for s := range 100 {
+		session := runningSession()
+		session.ID = fmt.Sprintf("b%d", s)
+		session.Title = "Bench " + session.ID
+		session.ACPSessionTitle = nil
+		d.state.Mut().Sessions.Insert(session.ID, session)
+	}
+	para := strings.Repeat("The quick **brown** fox jumps over the `lazy` dog and then keeps on going for a while. ", 6)
+	d.notifications.messages = map[notificationMessageKey]notificationMessage{}
+	var items []core.PriorityItem
+	var cards []core.DecisionCard
+	for i := range n {
+		sid := fmt.Sprintf("b%d", i%100)
+		text := fmt.Sprintf("Card %d\n\n%s\n\n%s\n\n%s\n\n%s", i, para, para, para, para)
+		item := core.PriorityItem{ID: fmt.Sprintf("item-%d", i), SessionID: sid, Kind: core.PriorityKindFollowUp,
+			Reasons: []core.PriorityReason{core.PriorityReasonAnswer}, CreatedAtMs: 1_700_000_000_000 + int64(i),
+			Message: &core.PriorityMessageRef{MessageID: fmt.Sprintf("m%d", i), Revision: 1},
+			Actions: core.PriorityActions{QuickReply: true, Dismiss: true, OpenSession: true, IgnoreFollowUps: true, Skip: true}}
+		if tab == PriorityTabNotifications {
+			switch i % 3 {
+			case 1:
+				card := decisionFixtureCard(fmt.Sprintf("dec%d", i), sid)
+				card.Summary = text
+				cards = append(cards, card)
+				item.ID, item.Kind, item.DecisionID, item.Message = core.PriorityDecisionItemID(card.DecisionID), core.PriorityKindDecision, card.DecisionID, nil
+			case 2:
+				req := question(sid)
+				req.ID = fmt.Sprintf("req%d", i)
+				req.Message = text
+				details := *d.sessionDetails.Mut()
+				if details[sid] == nil {
+					details[sid] = &SessionDetail{}
+				}
+				detail := details[sid]
+				detail.pendingElicitations = append(detail.pendingElicitations, req)
+				item.Kind, item.Message = core.PriorityKindElicitation, nil
+				item.Form = &core.PriorityFormRef{Holder: sid, RequestID: req.ID, Message: req.Message}
+			}
+		}
+		d.notifications.messages[notificationMessageKey{sessionID: sid, item: fmt.Sprintf("m%d", i), ordinal: 1}] = notificationMessage{text: &text}
+		items = append(items, item)
+	}
+	d.SetDecisionCards(cards)
+	if tab == PriorityTabNotifications {
+		setTestPriority(d, items, nil)
+	} else {
+		setTestPriority(d, nil, items)
+	}
+	d.SetPriorityTab(tab)
+	d.ShowPriority()
+	d.focus = FocusNotifications
+	return d
+}
+
+// BenchmarkPriorityFrame draws whole frames: an unchanged one, one after the
+// selection moved, and one at a new width, which lays every card out again.
+func BenchmarkPriorityFrame(b *testing.B) {
+	for tab, name := range []string{"activity", "notifications"} {
+		for _, n := range []int{20, 100, 500} {
+			d := priorityBenchDashboard(n, PriorityTab(tab))
+			run := func(what string, draw func(i int)) {
+				b.Run(fmt.Sprintf("%s/%d/%s", name, n, what), func(b *testing.B) {
+					draw(0)
+					draw(1)
+					b.ReportAllocs()
+					for i := 0; b.Loop(); i++ {
+						draw(i)
+					}
+				})
+			}
+			terminal := newRatatuiTestTerminal(240, 70)
+			run("steady", func(int) { terminal.drawPriority(d, nil) })
+			run("select", func(i int) {
+				deck := d.priorityDeck()
+				d.focusPriorityCard(deck[len(deck)-1-i%2].key())
+				d.notifications.priority.current().reveal = true
+				terminal.drawPriority(d, nil)
+			})
+			run("resize", func(i int) { newRatatuiTestTerminal(240-i%2, 70).drawPriority(d, nil) })
+		}
+	}
+}

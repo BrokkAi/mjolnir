@@ -88,6 +88,9 @@ type priorityTabState struct {
 	// opened is whether the tab has drawn a frame. Its first frame reveals
 	// the stream's last card, the newest.
 	opened bool
+	// layouts are the cards of the tab's last layout. layoutPriorityStream
+	// owns them: it compares each with the card's inputs before it reuses one.
+	layouts map[priorityCardKey]*cardLayout
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream
@@ -102,7 +105,6 @@ type priorityScrollAnchor struct {
 type priorityState struct {
 	tab            PriorityTab
 	tabs           [2]priorityTabState
-	previews       map[priorityPreviewKey]*priorityPreview
 	previewGesture *priorityPreviewGesture
 	previewClick   *priorityPreviewClick
 }
