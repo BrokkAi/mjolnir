@@ -76,13 +76,18 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 	guard.Env = []string{childGuardVariable + "=1"}
 	guard.Stdin, guard.Stdout, guard.Stderr = input, &stdout, &stderr
 	guard.ExtraFiles = []*os.File{reportWrite}
+	// A descendant that left the group can hold the output pipes for as long
+	// as it runs.
+	guard.WaitDelay = ioDrainTimeout
 	// A signal to this process's group must not end the guard early.
 	prepareOwnedGroup(guard)
 	err = SpawnChild(guard)
 	_ = input.Close()
 	_ = reportWrite.Close()
 	if err != nil {
-		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %w", err)
+		// Not wrapped: a caller must not take a missing guard program for a
+		// missing command.
+		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %v", err)
 	}
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(guard) }()

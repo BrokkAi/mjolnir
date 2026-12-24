@@ -434,11 +434,12 @@ type waitResult struct {
 }
 
 // waitForExit waits for command. A nonzero exit or a signal is a status, as
-// Rust's ExitStatus is, not an error.
+// Rust's ExitStatus is, not an error. Nor is it an error that a descendant kept
+// the output open past command.WaitDelay: the command itself has ended.
 func waitForExit(command *exec.Cmd) waitResult {
 	err := command.Wait()
 	var exit *exec.ExitError
-	if err == nil || errors.As(err, &exit) {
+	if err == nil || errors.As(err, &exit) || errors.Is(err, exec.ErrWaitDelay) {
 		return waitResult{state: command.ProcessState}
 	}
 	if command.ProcessState != nil {
