@@ -39,6 +39,10 @@ const TRANSITION_LABELS: Record<string, () => string> = {
   stopping: () => t('Stopping'),
 };
 
+export function transitionLabel(transition: string): string {
+  return TRANSITION_LABELS[transition]?.() ?? transition;
+}
+
 export function formatElapsed(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   if (seconds < 60) return tf('%ds', seconds);
@@ -77,7 +81,7 @@ export function sessionActivityLabel(row: SessionRow, now: number): string {
   if (row.move_recovery?.failure_notice) return row.move_recovery.failure_notice;
   if (row.has_error && row.lifecycle === 'failed') return t('Launch failed');
   const transition = row.verdict?.transition;
-  if (transition) return TRANSITION_LABELS[transition]?.() ?? transition;
+  if (transition) return transitionLabel(transition);
   if (row.lifecycle === 'starting') return t('Starting');
   if (row.lifecycle === 'suspending') return t('Suspending');
   if (row.lifecycle === 'failed') return tc('session state', 'Failed');

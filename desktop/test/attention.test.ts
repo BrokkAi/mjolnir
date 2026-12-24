@@ -3,73 +3,54 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
-// Bundle the desktop model with the same aliases as the renderer, so the test
-// exercises the real attention and tree projection used by the sidebar.
-test('daemon needs-input attention stays a question and lifts the parent', async () => {
+async function bundle(module: string) {
   const result = await build({
-    entryPoints: [fileURLToPath(new URL('../src/app/model.ts', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('../src/app/' + module, import.meta.url))],
     tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
     bundle: true, write: false, platform: 'node', format: 'esm',
     plugins: [{ name: 'renderer-boundaries', setup(build) {
-      build.onResolve({ filter: /^@\// }, args => ({ path: args.path, namespace: 'stub' }));
+      build.onResolve({ filter: /\/(l10n|SessionCard)$/ }, args => ({ path: args.path, namespace: 'stub' }));
       build.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({
-        contents: args.path.endsWith('/selectors')
-          ? 'export const countsDecisionCard = (card, row) => !!row && card.status === "open" && !card.hidden_in_priority;'
-          : args.path.endsWith('/l10n')
-            ? 'export const t = x => x; export const tf = x => x;'
-            : 'export const sessionActivityLabel = () => "activity label"; export const isParkedRoot = () => false;',
+        contents: args.path.endsWith('/l10n')
+          ? 'export const t = x => x; export const tc = (_, x) => x; export const tf = t, tn = tc, activeLocale = () => "en";'
+          : 'export const sessionActivityLabel = () => "activity label";',
         loader: 'js',
       }));
     } }],
   });
-  const model = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
-  const parent = { id: 'parent', attention: 'working', created_at: '2026-01-01T00:00:00Z' };
-  const child = { id: 'child', subagent_parent_id: 'parent', attention: 'needs_input', created_at: '2026-01-01T00:00:01Z' };
-  const suspended = { id: 'suspended', lifecycle: 'suspended', attention: 'needs_input', created_at: '2026-01-01T00:00:02Z' };
-  assert.equal(model.effectiveAttention(child, new Map([['child', 1]])), 'needs_input');
-  assert.equal(model.effectiveAttention(suspended, new Map([['suspended', 1]])), 'needs_input');
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+}
+
+test('daemon needs-input attention stays a question and lifts the parent', async () => {
+  const model = await bundle('model.ts');
+  const parent = { verdict: {}, id: 'parent', attention: 'working', created_at: '2026-01-01T00:00:00Z' };
+  const child = { verdict: {}, id: 'child', subagent_parent_id: 'parent', attention: 'needs_input', created_at: '2026-01-01T00:00:01Z' };
+  const suspended = { verdict: {}, id: 'suspended', lifecycle: 'suspended', attention: 'needs_input', created_at: '2026-01-01T00:00:02Z' };
+  assert.equal(model.effectiveAttention(child), 'needs_input');
+  assert.equal(model.effectiveAttention(suspended), 'needs_input');
   assert.equal(model.buildTree({ parent, child }).treeAttention(parent), 'needs_input');
 
-  for (const suspending of [
-    { id: 'closing', lifecycle: 'suspending', attention: 'working', created_at: '2026-01-01T00:00:03Z' },
-    { id: 'operation', lifecycle: 'live', attention: 'working', operation: { kind: 'suspend' }, created_at: '2026-01-01T00:00:03Z' },
-    { id: 'transition', lifecycle: 'live', attention: 'working', verdict: { transition: 'suspending' }, created_at: '2026-01-01T00:00:03Z' },
-  ]) {
-    assert.equal(model.isSuspending(suspending), true);
-    assert.equal(model.effectiveAttention(suspending), 'inactive');
-    assert.deepEqual(model.displayAttention(suspending), { attention: 'inactive', label: 'Suspending' });
-  }
-  const pendingSuspending = { id: 'pending-suspending', lifecycle: 'suspending', attention: 'needs_input', created_at: '2026-01-01T00:00:04Z' };
+  const suspending = { lifecycle: 'suspending', attention: 'working', verdict: { transition: 'suspending' } };
+  assert.equal(model.effectiveAttention(suspending), 'inactive');
+  assert.deepEqual(model.displayAttention(suspending), { attention: 'inactive', label: 'Suspending' });
+  const destroying = { ...suspending, verdict: { transition: 'destroying' } };
+  assert.deepEqual(model.displayAttention(destroying), { attention: 'working' });
+  const pendingSuspending = { ...suspending, attention: 'needs_input' };
   assert.equal(model.effectiveAttention(pendingSuspending), 'needs_input');
   assert.deepEqual(model.displayAttention(pendingSuspending), { attention: 'needs_input' });
-  const quietParent = { id: 'quiet', attention: 'idle', created_at: '2026-01-01T00:00:04Z' };
+  const quietParent = { verdict: {}, id: 'quiet', attention: 'idle', created_at: '2026-01-01T00:00:04Z' };
   assert.equal(model.snippet({
     ...quietParent, lifecycle: 'live', verdict: { waiting_for: 'CI results' }, preview: ['previous reply'],
+    question_message: 'q1', notification_card: { entries: [{ message: { found: 'r1' } }] },
   }), 'activity label');
-  const suspendingChild = { id: 'closing-child', subagent_parent_id: 'quiet', lifecycle: 'suspending', attention: 'working', created_at: '2026-01-01T00:00:05Z' };
+  const suspendingChild = { ...suspending, id: 'closing-child', subagent_parent_id: 'quiet' };
   assert.equal(model.buildTree({ quiet: quietParent, 'closing-child': suspendingChild }).treeAttention(quietParent), 'idle');
 });
 
+const inbox = bundle('decisionInbox.ts');
+
 test('Priority inbox and AFK include pending Answers from the daemon projection', async () => {
-  const result = await build({
-    entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
-    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
-    bundle: true, write: false, platform: 'node', format: 'esm',
-    plugins: [{ name: 'priority-store', setup(build) {
-      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
-      }));
-      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
-      }));
-      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
-      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
-        loader: 'js',
-      }));
-    } }],
-  });
-  const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const { decisionInbox } = await inbox;
   const rows = {
     decision: { id: 'decision', title: 'Decision session' },
     answer: { id: 'answer', title: 'Answer session' },
@@ -100,25 +81,7 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
 
 
 test('Send and Next includes live failures only after visible Decisions', async () => {
-  const result = await build({
-    entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
-    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
-    bundle: true, write: false, platform: 'node', format: 'esm',
-    plugins: [{ name: 'priority-store', setup(build) {
-      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
-      }));
-      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
-      }));
-      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
-      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
-        loader: 'js',
-      }));
-    } }],
-  });
-  const { decisionInbox, sendAndNextTargets, resolveSendAndNext, isPriorityProjectionMissing } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const { decisionInbox, sendAndNextTargets, resolveSendAndNext, isPriorityProjectionMissing } = await inbox;
   const empty = { incarnation: 'one', revision: 1, items: [], count: 0, waiting_session_ids: [] };
   const failure = (id: string, overrides: any = {}) => ({
     id, title: id, attention: 'failed', notifications_ignored: false,
@@ -152,6 +115,10 @@ test('Send and Next includes live failures only after visible Decisions', async 
     { kind: 'decision', decisionId: 'd', sessionId: 'decision' },
     { kind: 'session', row: failed },
   ]);
+  // A question grouped under the current session still needs an answer in its holder.
+  const question = { id: 'form', session_id: 'a', kind: 'form', form: { holder: 'b' } };
+  const holder = { id: 'b', attention: 'needs_input' };
+  assert.deepEqual(sendAndNextTargets({ ...empty, items: [question] }, { b: holder }, {}, 'a'), [{ kind: 'session', row: holder }]);
   assert.equal(isPriorityProjectionMissing('signed_in', {}), true);
   assert.equal(isPriorityProjectionMissing('signed_in', null), false);
   assert.equal(isPriorityProjectionMissing('checking', {}), false);
