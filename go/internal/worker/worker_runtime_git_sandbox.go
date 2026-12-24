@@ -452,6 +452,32 @@ func gitSandboxAncestors(path string) []string {
 	}
 }
 
+// enclosingDotgit finds the `.git` of the repository enclosing directory, and
+// the directory that holds it. Like Git without GIT_DISCOVERY_ACROSS_FILESYSTEM,
+// it does not look past a mount boundary, where a file system may not answer
+// although the session's own does. identity is fileIdentity; it reports one
+// device for everything on Windows, where the search goes on to the root.
+func enclosingDotgit(directory string, stat func(string) (os.FileInfo, error), identity func(os.FileInfo) (device, inode uint64)) (dotgit, base string, found bool) {
+	var start uint64
+	for index, ancestor := range gitSandboxAncestors(directory) {
+		info, err := stat(ancestor)
+		if err != nil {
+			return "", "", false
+		}
+		device, _ := identity(info)
+		if index == 0 {
+			start = device
+		} else if device != start {
+			return "", "", false
+		}
+		candidate := filepath.Join(ancestor, ".git")
+		if _, err := stat(candidate); err == nil {
+			return candidate, ancestor, true
+		}
+	}
+	return "", "", false
+}
+
 // resolveGitSandboxTargets is findGitSandboxTargets for a sandbox profile: it
 // logs each Git directory the profile leaves out.
 func resolveGitSandboxTargets(roots, approvedRoots []string, reading func(path string)) []gitSandboxTarget {
@@ -489,16 +515,8 @@ func findGitSandboxTargets(roots, approvedRoots []string, reading func(path stri
 		}
 		// A root that is a symlink works where it leads, so walk up from
 		// there.
-		physical := gitSandboxCanonical(root)
-		var dotgit, base string
-		for _, ancestor := range gitSandboxAncestors(physical) {
-			candidate := filepath.Join(ancestor, ".git")
-			if _, err := os.Stat(candidate); err == nil {
-				dotgit, base = candidate, ancestor
-				break
-			}
-		}
-		if dotgit == "" {
+		dotgit, base, found := enclosingDotgit(gitSandboxCanonical(root), os.Stat, fileIdentity)
+		if !found {
 			continue
 		}
 		target, ok, err := resolveDotgit(dotgit, base, approved, reading)

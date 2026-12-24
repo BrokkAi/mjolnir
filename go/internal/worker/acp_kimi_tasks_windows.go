@@ -11,6 +11,7 @@ import "os"
 // same-length rewrite is detected only by its modification time.
 const kimiFileIdentityKnown = false
 
-func kimiFileIdentity(os.FileInfo) (device, inode uint64) {
+// fileIdentity is zero for every file: Windows reads none here.
+func fileIdentity(os.FileInfo) (device, inode uint64) {
 	return 0, 0
 }

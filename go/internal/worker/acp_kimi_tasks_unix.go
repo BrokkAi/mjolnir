@@ -12,8 +12,8 @@ import (
 // kimiFileIdentityKnown: Unix compares a wire stream's device and inode.
 const kimiFileIdentityKnown = true
 
-// kimiFileIdentity is the file's device and inode.
-func kimiFileIdentity(metadata os.FileInfo) (device, inode uint64) {
+// fileIdentity is the file's device and inode.
+func fileIdentity(metadata os.FileInfo) (device, inode uint64) {
 	stat, ok := metadata.Sys().(*syscall.Stat_t)
 	if !ok {
 		return 0, 0
