@@ -160,7 +160,7 @@ func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntr
 	var title, project string
 	if session != nil {
 		title = session.ListedTitle()
-		project = d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get())
+		project = d.sessionProjectName(session.ID)
 	} else {
 		title = card.SessionID
 	}

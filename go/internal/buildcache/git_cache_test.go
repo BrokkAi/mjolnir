@@ -338,13 +338,38 @@ func gitIn(t *testing.T, directory string, args ...string) string {
 	return strings.TrimSpace(string(result.Stdout))
 }
 
-func directoryKib(t *testing.T, path string) uint64 {
+// measureFileSizes makes the cleanup count file sizes instead of allocated
+// blocks. ZFS reports a new file's blocks only once its transaction group is
+// written, so allocated usage can grow between two measurements.
+func measureFileSizes(t *testing.T) {
 	t.Helper()
-	size, err := cacheUsageKib(path)
-	if err != nil {
-		t.Fatal(err)
+	previous := measureCacheUsage
+	t.Cleanup(func() { measureCacheUsage = previous })
+	measureCacheUsage = func(directories ...string) (uint64, error) {
+		var total uint64
+		for _, directory := range directories {
+			err := filepath.WalkDir(directory, func(_ string, entry os.DirEntry, err error) error {
+				var info os.FileInfo
+				if err == nil {
+					info, err = entry.Info()
+				}
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() {
+					total += uint64(info.Size())
+				}
+				return nil
+			})
+			if err != nil {
+				return 0, err
+			}
+		}
+		return (total + 1023) / 1024, nil
 	}
-	return size
 }
 
 // age sets a path's times to long ago.
@@ -356,6 +381,7 @@ func age(t *testing.T, path string) {
 	}
 }
 
+// Hard-won: #2396: ZFS raised a new file's block count between setting the limit and measuring again, so GC evicted the newer mirror too.
 func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
 	root := t.TempDir()
 	cutoff := filepath.Join(root, "cutoffs/old")
@@ -419,7 +445,9 @@ func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(mirror, "last-used"), now.Add(-5*time.Second), now.Add(-5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	limit := directoryKib(t, filepath.Join(root, "mirrors")) + directoryKib(t, filepath.Join(root, "cutoffs")) - 1
+	// Each entry is 32 KiB: either one fits, both together do not.
+	const limit = 63
+	measureFileSizes(t)
 	if err := collectGarbageWithLimit(cacheLocation{}, root, "podman", &[]string{}, limit, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
@@ -459,17 +487,9 @@ func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Disk usage counts allocated blocks, which FUSE or compressed development
-	// mounts can report far below the written bytes, so a fixed offset from
-	// one entry may never exceed the soft cap. Place the cap between "both
-	// mirrors" and "only the newest mirror", measured the way the cleanup
-	// measures.
-	total := directoryKib(t, mirrors)
-	oldest := directoryKib(t, old)
-	if oldest == 0 {
-		t.Fatal("the older mirror must take disk space")
-	}
-	limit := total - (oldest+1)/2
+	// Each mirror is 16 KiB: either one fits, both together do not.
+	const limit = 31
+	measureFileSizes(t)
 
 	if err := collectGarbageWithLimit(cacheLocation{}, cacheRoot, "podman", &[]string{}, limit, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
