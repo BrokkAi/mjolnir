@@ -258,7 +258,7 @@ func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardActio
 func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
 	profileID := wizard.destinationProfile()
 	targetTemplateID := wizard.TargetID(d)
-	mounts := slices.Clone(wizard.mounts.mounts)
+	mounts, _ := d.launchMounts(wizard)
 	if wizard.moving {
 		if !d.ensureMoveAccount(wizard) {
 			return DashboardActionNone{}
@@ -290,11 +290,6 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 			d.notices.Set(archiveRestoreInFlight.T())
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
-		}
-		// Directories attached before a bare target was chosen are not
-		// offered for it, and the daemon would refuse them.
-		if core.IsBareProjectTarget(d.config.Get().Targets[targetTemplateID]) {
-			mounts = nil
 		}
 		restore := DashboardActionRestoreArchivedSession{
 			WorkspaceID:        wizard.workspaceID,

@@ -189,7 +189,15 @@ type WizardDraft interface {
 
 // draftSkipsReview is WizardDraft's default skips_review.
 func draftSkipsReview(wizard WizardDraft) bool {
-	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped()
+	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped() && !draftNeedsReview(wizard)
+}
+
+// draftNeedsReview keeps the review of a new session that has attached
+// directories, from a `mj go` recipe, when the other steps are skipped. The
+// target step is skipped only for a target that cannot attach directories, and
+// the review names the ones left out.
+func draftNeedsReview(wizard WizardDraft) bool {
+	return wizard.StartsNewSession() && len(wizard.Mounts().mounts) != 0
 }
 
 // draftHasBack is WizardDraft's default has_back.
@@ -200,7 +208,7 @@ func draftHasBack(wizard WizardDraft) bool {
 	case WizardStepTarget:
 		return !wizard.ProfileStepSkipped()
 	case WizardStepBundle, WizardStepProjectDirectory:
-		return !wizard.SkipsReview()
+		return !wizard.ProfileStepSkipped() || !wizard.TargetStepSkipped()
 	default:
 		return true
 	}
@@ -932,7 +940,7 @@ func (w *ResumeWizard) LaunchError() (string, bool) {
 }
 
 func (w *ResumeWizard) SkipsReview() bool {
-	return !w.moving && w.profileStepSkipped && w.targetStepSkipped
+	return !w.moving && draftSkipsReview(w)
 }
 
 func (w *ResumeWizard) SizingMut() (*core.SessionResourceAllocation, **string) {
