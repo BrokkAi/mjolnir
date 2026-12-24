@@ -475,7 +475,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.controllerChanged = true
 		c.requestQuotaRefresh()
 		spawnCapacityRefreshRequest(c.dashboardIoTx)
-		c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
+		c.quotaRefresh = c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
 	case tui.DashboardActionLoadWebAccess, tui.DashboardActionRecoverWebViewer, tui.DashboardActionInspectWebListener:
 		spawnWebRequest(c, action)
 	case tui.DashboardActionRestartDaemon:
@@ -867,7 +867,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionPreflightCreateSession:
 		startCreateSessionPreflight(c, action.Launch)
 	case tui.DashboardActionRepairRepositoryRemotes:
-		c.dashboard.SetNotice(l10n.T("Repairing Git tracking…"))
+		notice := c.dashboard.SetNotice(l10n.T("Repairing Git tracking…"))
 		var generation *uint64
 		if _, preflight := action.Retry.(tui.DashboardActionPreflightCreateSession); preflight {
 			current := c.dashboard.SessionPreflightGeneration()
@@ -886,7 +886,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				})
 			},
 			func(_ struct{}, err error) dashboardIoUpdate {
-				return dashboardIoUpdateRepositoryRemotesRepaired{generation: generation, retry: retry, err: err}
+				return dashboardIoUpdateRepositoryRemotesRepaired{notice: notice, generation: generation, retry: retry, err: err}
 			})
 		if generation != nil {
 			c.sessionPreflightCancel = &sessionPreflight{generation: *generation, cancelled: cancelled}
@@ -1447,12 +1447,12 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 	case tui.DashboardActionCreateSession:
 		// Rust debug_asserts that a create launch carries no repository
 		// preflight; only a confirmed raw conversion of a resume has one.
-		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(launch, l10n.T("Preparing session launch…")))
+		notice := c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(launch, l10n.T("Preparing session launch…")))
 		var goSave *goRecipeSave
 		if remembered := c.dashboard.RememberGoLaunch(launch); remembered != nil {
 			goSave = &goRecipeSave{directory: remembered.Directory, recipe: remembered.Recipe, global: remembered.SaveAsDefault}
 		}
-		spawnDashboardCreateSession(launch, goSave, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
+		spawnDashboardCreateSession(launch, goSave, notice, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
 	case tui.DashboardActionResumeSession:
 		c.dashboard.SetNotice(resumeProgressNotice(c.sessionNoticeName(launch.SessionID), launch.ProfileID, launch.TargetTemplateID))
 		// Resume places historical work in the workspace where the explicit

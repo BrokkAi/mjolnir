@@ -140,7 +140,7 @@ type queuedHint struct {
 // records it.
 type shownHint struct {
 	hint     hint
-	text     string
+	notice   chat.NoticeID
 	since    time.Time
 	recorded bool
 }
@@ -185,8 +185,8 @@ func (p *pendingHints) pump(notices *chat.Notices, ready bool, now time.Time) bo
 			p.seen.markShown(showing.hint)
 			showing.recorded = true
 		}
-		current, ok := notices.Current()
-		barHoldsAHint = ok && current == showing.text
+		current, _ := notices.Shown()
+		barHoldsAHint = current == showing.notice
 		// Instant::saturating_duration_since: never negative.
 		shown := max(now.Sub(showing.since), 0)
 		if barHoldsAHint && shown < chat.NoticeMinimumDisplay {
@@ -203,13 +203,12 @@ func (p *pendingHints) pump(notices *chat.Notices, ready bool, now time.Time) bo
 		return false
 	}
 	next := p.queued[0]
-	p.queued = p.queued[1:]
-	notices.Set(next.text)
-	if current, ok := notices.Current(); !ok || current != next.text {
+	notice := notices.Set(next.text)
+	if notice == 0 {
 		// A failure still holds the bar for its minimum display; wait.
-		p.queued = append([]queuedHint{next}, p.queued...)
 		return false
 	}
-	p.showing = &shownHint{hint: next.hint, text: next.text, since: now}
+	p.queued = p.queued[1:]
+	p.showing = &shownHint{hint: next.hint, notice: notice, since: now}
 	return true
 }

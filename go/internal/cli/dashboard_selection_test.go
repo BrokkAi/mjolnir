@@ -185,7 +185,7 @@ func TestPromptPressFocusesBeforeReleaseAndPreservesDragSelection(t *testing.T) 
 		"select this prompt text",
 		notices,
 	)
-	notices.Clear()
+	notices.ClearAny()
 	chats := focusedChats(dashboard, active)
 	terminal := newDashboardTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) {
