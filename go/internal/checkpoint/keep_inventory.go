@@ -108,6 +108,9 @@ func keepFile(child fs.DirEntry, dryRun bool, total *uint64) bool {
 // Move carries root, only what its exclusions leave out is discarded.
 // Close each directory before entering the next, regardless of tree depth.
 func (k *KeepInventory) scanSession(root string, moved, dryRun bool) bool {
+	if moved && !k.move.SkipsBelow("") {
+		return false
+	}
 	found := false
 	pending := []string{""}
 	for len(pending) > 0 && (dryRun || !found) {

@@ -253,6 +253,9 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
 			t.Fatal("accepted without consent")
 		}
+		// A Move without exclusions discards nothing, so it reads nothing here.
+		move := snapMust((&core.MoveKeepSpec{Directory: filepath.Join(keepDir, "session")}).OnSource())
+		snapMustDo(CheckKeepDirConsent(checkout, keepDir, false, move))
 	}
 }
 
