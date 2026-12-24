@@ -1126,7 +1126,8 @@ func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Re
 // finishedReview is a finished review's per-reviewer output. `review` selects
 // one by id; without it the newest finished review answers (`GET
 // /api/v1/sessions/{session_id}/reviews`). Extractors: Path<String>,
-// Query<FinishedReviewQuery> (deny_unknown_fields).
+// Query<FinishedReviewQuery> (deny_unknown_fields). Why a reviewer's turn ended
+// is worded for the client.
 func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	query, err := ExtractQuery[FinishedReviewQuery](r, true)
@@ -1149,6 +1150,17 @@ func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	if review == nil && query.Review != nil {
 		return nil, ApiFailureNotFoundf("no finished review %s for session %s", *query.Review, sessionID)
+	}
+	if review != nil {
+		worded := *review
+		worded.Roles = slices.Clone(review.Roles)
+		for i := range worded.Roles {
+			if turn := worded.Roles[i].Turn; turn != nil {
+				said := turn.In(requestLocalizer(ctx))
+				worded.Roles[i].Turn = &said
+			}
+		}
+		review = &worded
 	}
 	return JSONResponse(http.StatusOK, FinishedReviewResponse{SessionID: sessionID, Review: review}), nil
 }

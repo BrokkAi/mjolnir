@@ -109,6 +109,26 @@ test('an install replaces the one this script used to put in Cargo\'s bin direct
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// The release installer skips its download while this record matches, so it must
+// not outlive the first file that is replaced (#2455).
+test('an install that stops part way leaves no record of the release it replaced', () => {
+  const f = fixture();
+  try {
+    mkdirSync(path.dirname(f.installed('mj')), { recursive: true });
+    for (const name of NAMES) writeFileSync(f.installed(name), `previous ${name}`);
+    const record = path.join(f.root, 'home/.cache/mjolnir-installer/checksums/mj.sha256');
+    mkdirSync(path.dirname(record), { recursive: true });
+    writeFileSync(record, 'the release this replaces\n');
+    // A directory where the new `mj` is copied to makes its rename fail.
+    mkdirSync(`${f.installed('mj')}.next`);
+    const result = f.run('install');
+    assert.notEqual(result.status, 0, result.stderr);
+    assert.equal(readFileSync(f.installed('mj-worker'), 'utf8'), 'worker host/host\n');
+    assert.equal(readFileSync(f.installed('mj'), 'utf8'), 'previous mj');
+    assert.equal(existsSync(record), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('an option of the Cargo scripts is refused by name and nothing is built or installed', () => {
   const f = fixture();
   try {

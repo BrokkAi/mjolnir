@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // checkoutPositionExecutor answers the two Git reads that locate a checkout,
@@ -863,6 +864,10 @@ func worktreeTestsBArchiveInput(repository checkpoint.RepositorySnapshot) checkp
 }
 
 func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	requireNoError(t, os.MkdirAll(origin, 0o777))
@@ -1103,13 +1108,28 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	// Retiring after an OriginDelta checkpoint skips the source_repository
 	// check and removes the managed clone even with source_repository absent.
 	requireNoError(t, retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteForCheckpoint(&originDeltaCheckpoint)))
-	if _, err := os.Stat(worktreeRoot); err == nil {
-		t.Fatal("the managed clone survived its retirement")
+	requireDetachedClone(t, worktreeRoot)
+}
+
+func requireDetachedClone(t *testing.T, clone string) string {
+	t.Helper()
+	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+		t.Fatalf("retired clone at %s: %v", clone, err)
 	}
+	paths, err := store.ListPendingTreeRemovals()
+	requireNoError(t, err)
+	if len(paths) != 1 || !strings.HasPrefix(paths[0], filepath.Join(filepath.Dir(clone), ".removing-"+filepath.Base(clone)+"-")) || !isDirectory(paths[0]) {
+		t.Fatalf("pending removals = %v", paths)
+	}
+	return paths[0]
 }
 
 // Hard-won: 90fc17a2b: managed clone removal left files in owner-read-only directories.
 func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	temp := t.TempDir()
 	clone := filepath.Join(temp, "managed clone")
 	readOnly := filepath.Join(clone, "nested", "read only")
@@ -1140,15 +1160,17 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 		Kind:                   core.ManagedCheckoutKindClone,
 	}
 
-	retired := retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteNone)
+	requireNoError(t, retireCheckoutForTest(core.ProcessExecutor{}, &worktree, cloneRetirementPrerequisiteNone))
+	retired := requireDetachedClone(t, clone)
+	removed, err := targets.RemoveTreeOnManagedTarget(core.ProcessExecutor{}, worktree.Target, retired, "delete retired clone")
+	requireNoError(t, err)
+	if !removed {
+		t.Fatal("missing retired tree")
+	}
 	info, err := os.Stat(outside)
 	requireNoError(t, err)
 	outsideMode := info.Mode().Perm()
 	requireNoError(t, os.Chmod(outside, 0o700))
-	requireNoError(t, retired)
-	if _, err := os.Lstat(clone); err == nil {
-		t.Fatal("the clone survived its retirement")
-	}
 	if outsideMode != before.Mode().Perm() {
 		t.Fatalf("outside mode = %o, want %o: the retirement changed a directory behind a link", outsideMode, before.Mode().Perm())
 	}

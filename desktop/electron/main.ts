@@ -818,7 +818,7 @@ function validFailure(value: unknown): boolean {
 
 function validOffer(value: unknown): value is NotificationOffer & { foregroundRelevant: boolean } {
   if (!isRecord(value) || !validContext(value.context) || !validTarget(value.target)
-    || typeof value.incarnation !== 'string' || !value.incarnation || typeof value.sessionId !== 'string' || !value.sessionId
+    || typeof value.sessionId !== 'string' || !value.sessionId
     || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
     || !['decision', 'ready', 'completed'].includes(String(value.category))
     || (value.canMute !== undefined && typeof value.canMute !== 'boolean')
@@ -902,8 +902,8 @@ function setupSystemIntegration(): void {
       onOpen: (connectionId, target) => {
         void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));
       },
-      onAction: (context, incarnation, intent) => {
-        if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, incarnation, intent });
+      onAction: (context, intent) => {
+        if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, intent });
         else notificationNotice(t('This notification action is no longer available.'));
       },
       onError: reportNotificationFailure,
@@ -953,16 +953,17 @@ function registerAttentionIpc(): void {
   });
   ipcMain.on('mj:notify', (event, input: unknown) => {
     if (!isPrimary(event) || !validOffer(input)) return;
-    const prefs = desktopPrefs.get();
-    if (window?.isFocused() && (input.foregroundRelevant || !prefs.notifyUnfocusedSessions)) return;
-    const offer = { ...input, silent: !prefs.notificationSound };
+    const visible = () => !window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions);
+    const visibleOnArrival = visible();
+    const offer = { ...input, silent: !desktopPrefs.get().notificationSound };
     void notificationsReady?.then(manager => {
       const stillUrgent = currentTrayState?.connected && currentTrayState.urgent.some(item =>
         input.target.kind === 'session'
           ? item.sessionId === input.target.sessionId && item.decisionId === undefined
           : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
-      if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
-        && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
+      if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)) {
+        manager.offer(offer, visibleOnArrival && visible());
+      }
     }).catch(reportNotificationFailure);
   });
 }
