@@ -132,7 +132,6 @@ func (d *DashboardState) submitNewRepository(wizard *NewWizard, useExisting bool
 	// A check of the folder as it was must not move the draft on while the
 	// repository is created.
 	d.invalidateNewRemotePreflight(wizard)
-	wizard.form.SetSubmissionPending(false)
 	return DashboardActionCreateProject{Request: request, RequestID: d.askProject(wizard, false)}
 }
 

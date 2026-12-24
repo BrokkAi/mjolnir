@@ -363,11 +363,11 @@ func (r *RuntimeState) transcribeLocally(ctx context.Context, audio []byte) (str
 	if err != nil {
 		return "", fmt.Errorf("install the local speech engine: %w", err)
 	}
-	directory, err := os.MkdirTemp("", "mj-dictation-")
+	directory, err := core.CreateSecretStaging()
 	if err != nil {
 		return "", err
 	}
-	defer core.RemoveAllLeftover(directory, core.LeftoverScratch)
+	defer core.RemoveAllLeftover(directory, core.LeftoverSecret)
 	recording := filepath.Join(directory, "audio.wav")
 	if err := os.WriteFile(recording, audio, 0o600); err != nil {
 		return "", err

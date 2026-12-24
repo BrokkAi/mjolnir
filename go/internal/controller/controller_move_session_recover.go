@@ -236,7 +236,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 					return errors.New("Move source session is missing")
 				}
 				previous := core.DeepClone(*operation.RecoverySession)
-				if _, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor); err != nil {
+				if _, err := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor); err != nil {
 					return err
 				}
 				return core.OperationCancelled("Move was cancelled; source retained")
@@ -259,14 +259,11 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		if operation.RetainsSourceEnvironment() && c.State.Sessions.Index(id).State == core.SessionStateClosing {
 			previous := *c.State.Sessions.Index(id)
-			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, cleanup)
+			restarted, err := c.restartRetainedMoveSource(ctx, admission, operation, &previous, cleanup)
 			if err != nil {
 				return fmt.Errorf("could not restart retained Move source after stop settled: %w", err)
 			}
 			if restarted {
-				operation.RecoverySession = nil
-				operation.SourceSnapshot = nil
-				operation.SourceCheckpointOnly = false
 				switch core.AfterReconciledSourceStop(
 					operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
 					operation.CancellationRequested,
@@ -381,7 +378,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 	case core.RecoveryContinuationRollBackDestination:
 		c.CleanupMoveGrantedKeys(operation, executor, nil)
 		if operation.RecoverySession == nil {
-			return errors.New("move lacks its stopped recovery identity; retain resources for inspection")
+			return errors.New("the Move was interrupted after its source went back into service; start the Move again")
 		}
 		previous := core.DeepClone(*operation.RecoverySession)
 		cause := errors.New("destination restoration was interrupted before DestinationOwns; source retained for retry")
@@ -438,16 +435,13 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			}
 		}
 		if destinationTeardownConfirmed {
-			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
+			_, err := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor)
 			if err != nil {
 				slog.Warn("could not restart retained Move source after destination rollback",
 					"session_id", id,
 					"operation_id", operation.OperationID,
 					"error", err.Error(),
 				)
-			} else if restarted {
-				operation.RecoverySession = nil
-				operation.SourceSnapshot = nil
 			}
 		} else {
 			slog.Warn("skipping source restart because destination teardown was not confirmed",

@@ -1059,29 +1059,37 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 				}) {
 					continue
 				}
-				statesTx.SendModify(func(states *capacityReadings) {
-					// Publish an edited copy: readers hold the old map.
-					next := maps.Clone(*states)
-					if next == nil {
-						next = capacityReadings{}
-					}
-					entry, known := readingOf(next, &reading.target)
-					if known {
-						entry = entry.clone()
-					} else {
-						entry = defaultCapacityReading()
-						entry.source = reading.target.StableIdentity
-					}
-					entry.apply(reading.target.Kind, reading.Result, reading.SampledAtEpochSeconds, reading.RefreshGeneration)
-					next[reading.target.ID] = entry
-					*states = next
-					if reading.Result.Err == nil && reading.Result.Value != nil {
-						targets.RecordSamples(reading.Result.Value.Storage, reading.SampledAtEpochSeconds)
-					}
-				})
+				recordCapacityUpdate(statesTx, &reading)
 				state.publishRevision()
 			}
 		}
+	})
+}
+
+// recordCapacityUpdate gives the storage owner what the probe measured, and
+// readers the reading of the whole target when there is one.
+func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update *capacityPollUpdate) {
+	if update.Result == nil {
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		return
+	}
+	statesTx.SendModify(func(states *capacityReadings) {
+		// Publish an edited copy: readers hold the old map.
+		next := maps.Clone(*states)
+		if next == nil {
+			next = capacityReadings{}
+		}
+		entry, known := readingOf(next, &update.target)
+		if known {
+			entry = entry.clone()
+		} else {
+			entry = defaultCapacityReading()
+			entry.source = update.target.StableIdentity
+		}
+		entry.apply(update.target.Kind, *update.Result, update.SampledAtEpochSeconds, update.RefreshGeneration)
+		next[update.target.ID] = entry
+		*states = next
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
 	})
 }
 

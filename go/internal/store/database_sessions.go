@@ -1739,7 +1739,7 @@ func persistsCloseKind(state core.SessionState) bool {
 }
 
 // SaveCheckpointRollback publishes a source rollback and releases its final
-// generation atomically.
+// generation, and a Move's hold on that source, atomically.
 func SaveCheckpointRollback(session *core.SessionRecord) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save checkpoint rollback", func(connection *Connection) (unitResult, error) {
@@ -1762,6 +1762,15 @@ func SaveCheckpointRollback(session *core.SessionRecord) error {
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
 			return unitResult{}, err
+		}
+		operation, err := loadMoveOperationWith(tx, sessionCopy.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if operation != nil && operation.HoldsSourceEnvironment() {
+			if err := releaseMoveSource(tx, operation); err != nil {
+				return unitResult{}, err
+			}
 		}
 		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionCopy.ID); err != nil {
 			return unitResult{}, err
