@@ -117,13 +117,13 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	inheritedPath := environment["PATH"]
 	previousBin, hasPreviousBin := environment["MJ_BUILD_TOOL_BIN"]
 	var kept []string
-	for _, entry := range toolCacheSplitPaths(inheritedPath) {
+	for _, entry := range core.SplitPathListForTarget(inheritedPath, core.ThisMachineOS()) {
 		if workerRuntimePathEqual(entry, bin) || (hasPreviousBin && workerRuntimePathEqual(entry, previousBin)) {
 			continue
 		}
 		kept = append(kept, entry)
 	}
-	path, err := toolCacheJoinPaths(kept)
+	path, err := core.JoinPathListForTarget(kept, core.ThisMachineOS())
 	if err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 			}
 		}
 	}
-	path, err = toolCacheJoinPaths(append([]string{bin}, toolCacheSplitPaths(path)...))
+	path, err = core.JoinPathListForTarget(append([]string{bin}, core.SplitPathListForTarget(path, core.ThisMachineOS())...), core.ThisMachineOS())
 	if err != nil {
 		return err
 	}
