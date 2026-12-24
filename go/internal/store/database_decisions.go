@@ -601,6 +601,19 @@ func stampDecisionChange(tx *Transaction, decisionID string) error {
 	return err
 }
 
+// SessionHasOpenDecision reports whether a card of the session waits for its
+// answer.
+func SessionHasOpenDecision(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var open bool
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_cards WHERE session_id=?1 AND status='open')", sessionID).Scan(&open)
+	return open, err
+}
+
 // LoadOpenDecisionCards reads the open cards of visible sessions.
 func LoadOpenDecisionCards() ([]VisibleDecisionCard, error) {
 	path := DatabasePath()
