@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,7 +128,13 @@ func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string)
 	if uploadErr == nil || !core.ReportsNoSpace(uploadErr.Error()) {
 		t.Fatalf("error = %v, want the full disk in English", uploadErr)
 	}
-	view, _ := View("build")
+	view, found := View("build")
+	if !found {
+		t.Fatal("the storage board has no record of the host")
+	}
+	if full != WholeHost && !slices.ContainsFunc(view.Filesystems, func(f core.FilesystemView) bool { return f.Mount == full }) {
+		t.Fatalf("the storage board has no file system %s: %+v", full, view.Filesystems)
+	}
 	if held := view.UnattributedNoSpace != nil; held != (full == WholeHost) {
 		t.Errorf("the whole host is held: %v, want %v", held, full == WholeHost)
 	}
