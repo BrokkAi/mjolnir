@@ -4381,6 +4381,36 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	}
 }
 
+// Canonicalize as much of `path` as exists on disk so missing checkouts under
+// symlinked parents (such as `/var` vs `/private/var`) compare equal.
+func canonicalizeMissingPath(path string) string {
+	existing := path
+	var suffix []string
+	for {
+		if _, err := os.Stat(existing); err == nil {
+			break
+		}
+		name, ok := core.HostPathFileName(existing)
+		if !ok {
+			break
+		}
+		suffix = append(suffix, name)
+		parent, ok := core.HostPathParent(existing)
+		if !ok {
+			break
+		}
+		existing = parent
+	}
+	resolved := existing
+	if canonical, err := core.Canonicalize(existing); err == nil {
+		resolved = canonical
+	}
+	for i := len(suffix) - 1; i >= 0; i-- {
+		resolved = core.Join(resolved, suffix[i])
+	}
+	return resolved
+}
+
 // missingWorktreeRemoval says why a missing worktree's registration is still
 // there. It is empty when nothing is registered anymore.
 type missingWorktreeRemoval struct {
@@ -4415,7 +4445,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 		if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
 			return missingWorktreeRemoval{}, nil
 		}
-		targetRoot := core.CanonicalizeMissingPath(worktree.WorktreeRoot)
+		targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
 		entries, err := os.ReadDir(worktreesDir)
 		if err != nil {
 			return missingWorktreeRemoval{}, fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
@@ -4441,7 +4471,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			if !ok {
 				continue
 			}
-			if !core.HostPathEqual(core.CanonicalizeMissingPath(checkoutRoot), targetRoot) {
+			if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {

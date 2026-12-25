@@ -2363,9 +2363,7 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 				if !ok {
 					return nil, errors.New("worktree registration has no checkout")
 				}
-				// A caller that reads every registration needs every one
-				// to survive the line format.
-				if filterExternal && !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
+				if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
 					(scope == worktreeScopeInCloneOnly || checkpointExists(filepath.Join(commonDirectory, "worktrees", entry.Name(), "locked"))) {
 					continue
 				}
@@ -2418,62 +2416,56 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 	return paths, nil
 }
 
-// RepairRelocatedCheckout reconnects a checkout renamed from `from` to `to`
-// with Git. Git records absolute paths, so every linked worktree that its
-// repository registers inside `from`, at any depth, still names `from`; for a
-// moved clone, each nested worktree's own `.git` file names `from` too. Git's
-// registrations are the one record of which worktrees those are, so this
-// finds them there and never touches a registration outside `from` or a
-// directory Git does not register, such as a submodule. `to` is repaired too
-// when it is itself a linked worktree. Once repaired, nothing is registered
-// under `from` anymore, so a retry after an interruption anywhere repairs
-// what is left and is otherwise a no-op for the nested worktrees. A
-// directory without its own `.git` is left alone.
-func RepairRelocatedCheckout(runner GitCommandRunner, from string, to string) error {
-	// A directory without its own `.git` moved no registrations: it is not a
-	// Git checkout, or it is a subdirectory of one whose repository did not
-	// move with it.
-	gitInfo, err := os.Stat(filepath.Join(to, ".git"))
+// NestedLinkedWorktrees returns the relative paths of the linked worktrees
+// inside checkout, at any depth, parents first: the ones a rename of
+// checkout moves with it. A directory without its own `.git` has none, as
+// its repository does not move with it.
+func NestedLinkedWorktrees(runner GitCommandRunner, checkout string) ([]string, error) {
+	if _, err := os.Lstat(filepath.Join(checkout, ".git")); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	worktrees, err := discoverLinkedWorktrees(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	relative := make([]string, 0, len(worktrees))
+	for _, worktree := range worktrees {
+		relative = append(relative, worktree.relative)
+	}
+	return relative, nil
+}
+
+// RepairRenamedCheckout reconnects a checkout that was renamed to
+// destination with Git, which records absolute paths: destination itself
+// when it is a linked worktree, and the linked worktrees nested in it at the
+// relative paths that NestedLinkedWorktrees found before the rename. For a
+// renamed clone, Git also rewrites each nested worktree's own `.git` file,
+// which still names the old clone.
+func RepairRenamedCheckout(runner GitCommandRunner, destination string, nested []string) error {
+	info, err := os.Lstat(filepath.Join(destination, ".git"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	registered, err := registeredWorktreePathsForNotices(runner, to, worktreeScopeInCloneOnly)
-	if err != nil {
-		return err
-	}
-	canonicalFrom := core.CanonicalizeMissingPath(from)
 	var paths []string
-	if gitInfo.Mode().IsRegular() {
-		paths = append(paths, to)
+	if info.Mode().IsRegular() {
+		paths = append(paths, destination)
 	}
-	for _, path := range registered {
-		relative, ok := gitStripPrefix(path, from)
-		if !ok {
-			relative, ok = gitStripPrefix(path, canonicalFrom)
-		}
-		// The empty relative path is `to` itself, which is already listed.
-		if !ok || relative == "" {
-			continue
-		}
+	for _, relative := range nested {
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return err
 		}
-		directory := gitJoin(to, relative)
-		if info, err := os.Lstat(filepath.Join(directory, ".git")); err != nil || !info.Mode().IsRegular() {
-			slog.Warn("a linked worktree registered in a relocated checkout is not at its new path; its registration is left for Git to prune",
-				"registered", path, "expected", directory)
-			continue
-		}
-		paths = append(paths, directory)
+		paths = append(paths, gitJoin(destination, relative))
 	}
 	if len(paths) == 0 {
 		return nil
 	}
-	_, err = gitSuccess(runner, to, &GitCommand{Arguments: append([]string{"worktree", "repair", "--"}, paths...)},
-		"repair the relocated checkout's linked worktrees")
+	_, err = gitSuccess(runner, destination, &GitCommand{Arguments: append([]string{"worktree", "repair", "--"}, paths...)},
+		"repair the renamed checkout's linked worktrees")
 	return err
 }
 

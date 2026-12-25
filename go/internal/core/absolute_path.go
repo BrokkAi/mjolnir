@@ -6,7 +6,6 @@ package core
 import (
 	"errors"
 	"io/fs"
-	"os"
 	"runtime"
 	"strings"
 	"syscall"
@@ -75,37 +74,6 @@ func Canonicalize(path string) (string, error) {
 		return "", err
 	}
 	return resolveLinks(absolute)
-}
-
-// CanonicalizeMissingPath canonicalizes as much of `path` as exists on disk,
-// so a missing checkout under a symlinked parent (such as `/var` against
-// `/private/var`) compares equal to the path Git recorded for it.
-func CanonicalizeMissingPath(path string) string {
-	existing := path
-	var suffix []string
-	for {
-		if _, err := os.Stat(existing); err == nil {
-			break
-		}
-		name, ok := HostPathFileName(existing)
-		if !ok {
-			break
-		}
-		suffix = append(suffix, name)
-		parent, ok := HostPathParent(existing)
-		if !ok {
-			break
-		}
-		existing = parent
-	}
-	resolved := existing
-	if canonical, err := Canonicalize(existing); err == nil {
-		resolved = canonical
-	}
-	for i := len(suffix) - 1; i >= 0; i-- {
-		resolved = Join(resolved, suffix[i])
-	}
-	return resolved
 }
 
 // EvalSymlinks is filepath.EvalSymlinks with Windows junctions resolved too:
