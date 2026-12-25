@@ -114,6 +114,13 @@ func (s *WatchSource[T]) MarkChanged() { s.reader.MarkChanged() }
 // Borrow is the current value, without marking it seen.
 func (s *WatchSource[T]) Borrow() T { return s.watch.Borrow() }
 
+// BorrowAndUpdate is the current value, marked seen in the same step: Wait
+// and PollNow deliver every later value and never this one again. A surface
+// that opens on a watch reads its opening value here, after creating the
+// source, so no value falls between the read and the feed and none is
+// applied twice.
+func (s *WatchSource[T]) BorrowAndUpdate() T { return s.reader.BorrowAndUpdate() }
+
 // IsClosed reports whether the sending side is gone (watch::Receiver's
 // has_changed erring, which it does once the sender is dropped).
 func (s *WatchSource[T]) IsClosed() bool {
