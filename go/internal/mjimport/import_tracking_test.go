@@ -73,6 +73,9 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// checkout: the selected source's branches, by default origin's.
 		push string
 		live string
+		// github configures the repository by its source URL instead of
+		// the checkout, so the branch's remote does not choose the source.
+		github bool
 	}{
 		{name: "live deleted", live: "delete", base: "origin/main"},
 		{name: "live rewritten", live: "rewrite", base: "origin/main"},
@@ -172,6 +175,237 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/topic", "HEAD")
 			commit(t, app, "local")
 		}},
+		// The upstream and the remote's HEAD below belong to a remote by the
+		// fetch refspecs that write them, not by their path. Offline, the
+		// import records what it picks, and the restore below fails when that
+		// is a commit only the fork has. A branch tracking another remote
+		// needs origin's HEAD to name the checkout's default branch without
+		// a network probe.
+		{name: "upstream from a remote named inside origin", live: "offline", github: true, base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			addNestedRemote(t, app, "origin/fork")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin/fork")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		{name: "upstream a fork fetched into origin's refs", live: "offline", github: true, base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "fork")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// origin's refspec maps the upstream too, so Git cannot tell whose
+		// commit it holds.
+		{name: "upstream on origin that a fork's refspec also writes", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/cache/main")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming another remote's ref", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/fork/main")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming a ref of a remote named inside origin", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			addNestedRemote(t, app, "origin/fork")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming a local branch", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			commit(t, app, "forked")
+			importTestGit(t, app, "branch", "forked")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/forked")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD a fork's refspec writes", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+			commit(t, app, "local")
+		}},
+		// A configured refspec that does not fetch the ref decides over its
+		// name, here a single branch and an excluded pattern.
+		{name: "remote HEAD naming a ref a single-branch refspec does not fetch", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/stale", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stale")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming a ref a negative refspec excludes", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "^refs/heads/excluded/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/excluded/main", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/excluded/main")
+			commit(t, app, "local")
+		}},
+		// Neither remote has a fetch refspec, and both names cover the ref.
+		{name: "remote HEAD naming a ref of a remote named inside origin, neither with a fetch refspec", live: "offline", refusal: "fetch it first with a refspec that maps its branches", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--unset-all", "remote.origin.fetch")
+			importTestGit(t, app, "config", "remote.origin/fork.url", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main")
+			commit(t, app, "local")
+		}},
+		// A clone does not fetch pull requests, whether origin keeps them in a
+		// namespace of their own or among its branches.
+		{name: "upstream on a pull request fetched into its own namespace", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/reviews/*")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/reviews/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/pull/1/head")
+			commit(t, app, "local")
+		}},
+		{name: "upstream on a pull request fetched among origin's branches", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/pr/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/pull/1/head")
+			commit(t, app, "local")
+		}},
+		// A shorthand can name a pull request's ref, which a clone does not
+		// fetch.
+		{name: "upstream on a pull request fetched by a shorthand refspec", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+pull/1/head:refs/remotes/reviews/1")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/reviews/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "pull/1/head")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// Two of origin's refspecs write its HEAD, so the fallback cannot use
+		// it, and the remote's HEAD is taken as before.
+		{name: "remote HEAD fetched by itself beside the default refspec", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// origin's only branch shares no history with HEAD, which descends
+		// from origin's HEAD.
+		{name: "remote HEAD fetched by itself beside an unrelated branch", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/pages", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			commit(t, app, "local")
+		}},
+		// origin's branch pages shares no history with topic, which tracks it.
+		{name: "upstream on an unrelated branch", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/heads/pages:refs/remotes/cache/pages")
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/cache/pages", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/pages")
+			commit(t, app, "local")
+		}},
+		// origin's HEAD names a ref outside refs/remotes/origin/ that origin
+		// fetches by a shorthand refspec, the only ref it fetches.
+		{name: "remote HEAD naming a ref origin fetches into another namespace", live: "offline", base: "refs/remotes/cache/main", push: "refs/remotes/cache/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+main:refs/remotes/cache/main")
+			importTestGit(t, app, "update-ref", "refs/remotes/cache/main", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/cache/main")
+			commit(t, app, "local")
+		}},
+		// The upstream's cached commit shares no history with HEAD and is gone
+		// from the source, whose main the live check finds instead.
+		{name: "upstream whose cached commit is unrelated and gone", base: "main", push: "refs/heads/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/main", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			commit(t, app, "local")
+		}},
+		// A fork's refspec writes the upstream, so origin's HEAD, fetched by
+		// itself, is the base.
+		{name: "remote HEAD fetched by itself beside an upstream a fork writes", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/heads/cache/*:refs/remotes/origin/cache/*")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/cache/main")
+			commit(t, app, "local")
+		}},
+		// The upstream and the remote's HEAD are taken over a closer ref.
+		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			importTestGit(t, app, "branch", "--set-upstream-to", "origin/main")
+			commit(t, app, "local")
+		}},
+		{name: "upstream on a selected remote whose name holds a slash", live: "offline", base: "origin/team/main", push: "refs/remotes/origin/team/*:refs/heads/*", prepare: func(t *testing.T, app string) {
+			// Configured by hand: Git refuses a remote's name inside another's.
+			importTestGit(t, app, "config", "--rename-section", "remote.origin", "remote.origin/team")
+			importTestGit(t, app, "config", "remote.origin/team.fetch", "+refs/heads/*:refs/remotes/origin/team/*")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/team/main", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "config", "branch.main.remote", "origin/team")
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/team/feature", "HEAD")
+			importTestGit(t, app, "branch", "--set-upstream-to", "origin/team/main")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming its own branch", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// With no fetch refspec, origin's refs are origin's by name, as
+		// before.
+		{name: "remote HEAD of a remote without a fetch refspec", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--unset-all", "remote.origin.fetch")
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		{name: "remote HEAD naming a missing ref", live: "offline", base: "origin/feature", prepare: func(t *testing.T, app string) {
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+			commit(t, app, "local")
+		}},
+		{name: "upstream on a local branch", live: "offline", github: true, base: "origin/main", prepare: func(t *testing.T, app string) {
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			importTestGit(t, app, "branch", "--set-upstream-to", "main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
 		// The remote's HEAD, fetched directly, is the only tracking ref.
 		{name: "remote HEAD fetched by itself", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "config", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
@@ -227,7 +461,10 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 			}
 			if test.refusal != "" && test.live == "" {
-				_, err := importDeltaBase(app, "https://github.com/example/app.git")
+				_, unverifiable, err := importDeltaBase(app, "https://github.com/example/app.git")
+				if err == nil {
+					err = unverifiable
+				}
 				importTestErrorContains(t, err, test.refusal, "")
 				return
 			}
@@ -300,6 +537,10 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				PrimaryRepo:  "app",
 				Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 			}}
+			if test.github {
+				source := "https://github.com/example/app.git"
+				config.Bundles["app"].Repositories[0] = core.ProjectRepository{ID: "app", Github: &source, Destination: "app"}
+			}
 			config.Targets = importTestTargets(false)
 			session := filepath.Join(directory, "muse", ".data/muse/sessions/2026/09/08", MuseID, "session.jsonl")
 			importTestMkdir(t, filepath.Dir(session))
@@ -357,8 +598,10 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 				return text
 			}
-			if test.live == "upstream" {
-				importTestGit(t, app, "branch", "--unset-upstream")
+			if _, upstream, err := gitOptionalText(app, "config", "branch.topic.merge"); err != nil {
+				t.Fatal(err)
+			} else if upstream {
+				importTestGit(t, app, "branch", "--unset-upstream", "topic")
 			}
 			importTestEqual(t, look(restored), look(app))
 		})

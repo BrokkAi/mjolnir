@@ -329,8 +329,7 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 	if i.Disposition == nil || !i.Disposition.IsValid() {
 		return d
 	}
-	switch *i.Disposition {
-	case Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning:
+	if *i.Disposition == Ec2AttemptRefusedCleaning || *i.Disposition == Ec2AttemptFailedCleaning {
 		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning {
 			d.Effect = Ec2ProvisionFail
 		} else if i.CleanupSettled {
@@ -340,10 +339,9 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 			d.Effect = Ec2ProvisionCleanAttempt
 		}
 		return d
-	case Ec2AttemptDispositionEipDeferred, Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptReady:
-		if !i.AttemptExists {
-			return d
-		}
+	}
+	if !i.AttemptExists {
+		return d
 	}
 	if *i.Disposition == Ec2AttemptReady && !i.HostReady {
 		return d
