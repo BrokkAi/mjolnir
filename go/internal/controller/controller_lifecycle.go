@@ -781,14 +781,22 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 // back after quiescence. Top-level sessions and borrowing sub-agents
 // keep the older requirement: their pre-114 workers already capture, or
 // borrow, correctly, so they are not sent through an extra restart.
-func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly bool) uint32 {
-	if historyOnly || !c.State.Subagents.ContainsKey(sessionID) {
+//
+// While a Git operation is in progress, a worker before 131 leaves the
+// uncommitted changes to tracked files out of the capture (#2505). The stop
+// always ends a live worker and starts a checkpoint-only one from the current
+// build, so only one that an earlier daemon started can be that old here.
+func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly, operationInProgress bool) uint32 {
+	if historyOnly || repositories != nil && !slices.ContainsFunc(*repositories, func(repository core.SyncRepository) bool { return !repository.Borrowed }) {
+		return core.RelayManagedWorktreeSyncProtocol
+	}
+	if operationInProgress {
+		return core.RelayOperationEditsProtocol
+	}
+	if !c.State.Subagents.ContainsKey(sessionID) {
 		return core.RelayManagedWorktreeSyncProtocol
 	}
 	if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
-		return core.RelayManagedWorktreeSyncProtocol
-	}
-	if repositories != nil && !slices.ContainsFunc(*repositories, func(repository core.SyncRepository) bool { return !repository.Borrowed }) {
 		return core.RelayManagedWorktreeSyncProtocol
 	}
 	return core.RelaySyncRepositoryBorrowedProtocol
@@ -846,6 +854,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	// Select the capture only after writers have drained. The target,
 	// local mirror and any recorded source can all block.
 	var missing string
+	var operationInProgress bool
 	var selection sessionruntime.FinalSyncSelection
 	defer func() { selection.Exclusion.Release() }()
 	err = suspendResumableWork(executor, "prepare final suspend sync", func() error {
@@ -866,9 +875,11 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			if err != nil {
 				return err
 			}
-			if _, err := c.checkPreflightForPolicy(sessionID, consent, preflightCapture{V0: moveKeep, V1: &acceptedOrigins, policy: &policy}, executor); err != nil {
+			preflight, err := c.checkPreflightForPolicy(sessionID, consent, preflightCapture{V0: moveKeep, V1: &acceptedOrigins, policy: &policy}, executor)
+			if err != nil {
 				return err
 			}
+			operationInProgress = len(preflight.Operations) > 0
 		}
 		if repositories != nil {
 			return nil
@@ -931,7 +942,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	}
 	// Recovery may reattach an older checkpoint-only worker. Replace it
 	// with the current build before asking the actor for its final sync.
-	requiredProtocol := c.finalCheckpointWorkerProtocol(sessionID, repositories, historyOnly)
+	requiredProtocol := c.finalCheckpointWorkerProtocol(sessionID, repositories, historyOnly, operationInProgress)
 	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
 		if relay := takeHeldRelay(heldRelay); relay != nil {
 			controllerRelayLeaseRelease(relay)
@@ -1632,13 +1643,14 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	if err != nil {
 		return nil, err
 	}
-	return c.checkPreflightForPolicy(sessionID, consent, preflightCapture{V0: moveKeep, V1: acceptedOrigins, policy: &policy}, executor)
+	preflight, err := c.checkPreflightForPolicy(sessionID, consent, preflightCapture{V0: moveKeep, V1: acceptedOrigins, policy: &policy}, executor)
+	return preflight.AcceptedOrigins, err
 }
 
-func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.SuspendConsent, capture preflightCapture, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
+func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.SuspendConsent, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, error) {
 	preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
 	if err != nil {
-		return nil, err
+		return core.SuspendPreflight{}, err
 	}
 	policy := *capture.policy
 	moveKeep := capture.V0
@@ -1646,21 +1658,21 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		// A Move was accepted without blockers, so one that appeared since
 		// must refuse it before the source stops.
 		if moveKeep != nil && preflight.HasBlockers() {
-			return nil, core.MoveBlockedRefusal(preflight.Blockers)
+			return core.SuspendPreflight{}, core.MoveBlockedRefusal(preflight.Blockers)
 		}
-		return preflight.AcceptedOrigins, nil
+		return preflight, nil
 	}
 	if preflight.HasBlockers() {
 		if moveKeep != nil {
-			return nil, core.MoveBlockedRefusal(preflight.Blockers)
+			return core.SuspendPreflight{}, core.MoveBlockedRefusal(preflight.Blockers)
 		}
-		return nil, core.SuspendBlockedRefusal(preflight.Blockers)
+		return core.SuspendPreflight{}, core.SuspendBlockedRefusal(preflight.Blockers)
 	}
 	if !consent.AbortOperations && len(preflight.Operations) != 0 {
-		return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())
+		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())
 	}
 	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
-		return preflight.AcceptedOrigins, nil
+		return preflight, nil
 	}
 	paths := preflight.UntrackedDisplayPaths()
 	if len(preflight.KeepDirs) > 0 {
@@ -1670,7 +1682,7 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 	if moveKeep != nil {
 		formatRefusal = core.FormatMoveUntrackedRefusal
 	}
-	return nil, core.RefusalPrecondition(formatRefusal(len(paths), paths))
+	return core.SuspendPreflight{}, core.RefusalPrecondition(formatRefusal(len(paths), paths))
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) error {

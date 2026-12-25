@@ -106,6 +106,8 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 	t.Setenv("GITHUB_ROOT", github)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("LC_ALL", "C")
+	// The host's ls quotes names (#2613).
+	t.Setenv("QUOTING_STYLE", "shell-always")
 
 	controller := ConfigOnlyController(core.Config{Targets: map[string]core.TargetTemplate{
 		"here":  core.TargetTemplateLocalBare{},
@@ -166,6 +168,12 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 
 		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: folder}, "already has something in it")
 		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: `C:\work\other`}, "Enter an absolute path")
+		for _, name := range []string{"\n", "*", ".[!.]*"} {
+			odd, err := os.MkdirTemp(projects, "odd")
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(odd, name), nil, 0o644))
+			refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: odd}, "already has something in it")
+		}
 		blocked := filepath.Join(projects, target+"-file")
 		requireNoError(t, os.WriteFile(blocked, nil, 0o644))
 		refusedBefore(core.CreateProjectRequest{Repository: "other", TargetID: target, Directory: filepath.Join(blocked, "new")}, "Could not check")

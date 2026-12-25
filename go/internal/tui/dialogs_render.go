@@ -1815,7 +1815,7 @@ func abortedOperationsLine(operations []core.GitOperation) chat.Line {
 		kinds = append(kinds, operation.DisplayName())
 	}
 	return chat.StyledLine(
-		l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
+		l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")),
 		dialogsWarningStyle(),
 	)
 }

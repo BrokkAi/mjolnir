@@ -27,8 +27,8 @@ const folderFilledStatus = 10
 // prepareFolderScript creates the folder in $1 unless it is there, and prints
 // the staging folder it made inside.
 const prepareFolderScript = `if [ -d "$1" ]; then
-	entries=$(ls -A -- "$1") || exit 1
-	printf '%s\n' "$entries" | LC_ALL=C grep -v '^\` + projectStagingPrefix + `' | LC_ALL=C grep -q . && exit 10
+	entries=$(LC_ALL=C find "$1"/. -mindepth 1 -maxdepth 1 ! -name '` + projectStagingPrefix + `*' -print) || exit 1
+	[ -z "$entries" ] || exit 10
 elif [ -e "$1" ]; then
 	exit 10
 else
