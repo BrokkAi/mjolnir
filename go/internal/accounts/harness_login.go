@@ -99,7 +99,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 		}
 		removed = append(removed, "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 	}
-	command := loginCommand(program, arguments, loginInheritedEnvironment(environment, removed))
+	command := loginCommand(program, arguments, loginInheritedEnvironment(profile.Kind, environment, removed))
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := core.SpawnChild(command); err != nil {
 		return 0, fmt.Errorf("run `%s %s` for profile %s: %w",
@@ -142,13 +142,6 @@ func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string 
 	if environment == nil {
 		environment = map[string]string{}
 	}
-	if profile.Kind == core.HarnessKindClaude {
-		// The sign-in is for sessions that use Claude's own login, which a
-		// cloud provider selected here would replace (#2647).
-		for _, name := range core.ClaudeCloudProviderVariables {
-			core.RemoveEnvironmentForTarget(environment, name, core.ThisMachineOS())
-		}
-	}
 	profile.Kind.ConfigureProfileHomeEnvironment(profile.Home, core.HarnessHostCurrent(), environment)
 	return environment
 }
@@ -172,10 +165,23 @@ func loginEnvironmentList(environment map[string]string) []string {
 }
 
 // loginInheritedEnvironment is this process's environment with environment
-// layered over it and removed taken out (Rust's `envs` and `env_remove` on
-// an inheriting Command).
-func loginInheritedEnvironment(environment map[string]string, removed []string) []string {
+// layered over it, and removed and the variables a sign-in of kind withholds
+// (loginWithheldVariables) taken out (Rust's `envs` and `env_remove` on an
+// inheriting Command).
+func loginInheritedEnvironment(kind core.HarnessKind, environment map[string]string, removed []string) []string {
+	removed = append(slices.Clip(removed), loginWithheldVariables(kind)...)
 	return core.ChildEnvironmentForTarget(os.Environ(), environment, removed, core.ThisMachineOS())
+}
+
+// loginWithheldVariables are the variables a sign-in of kind runs without,
+// whether the profile or this process's environment sets them. Claude Code
+// ignores its own login once one of its cloud provider switches is on, and
+// a sign-in is for the sessions that use that login (#2647).
+func loginWithheldVariables(kind core.HarnessKind) []string {
+	if kind == core.HarnessKindClaude {
+		return core.ClaudeCloudProviderVariables
+	}
+	return nil
 }
 
 // loginCommand is program run with args in exactly the environment list
@@ -271,7 +277,7 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	fmt.Printf("Running `claude setup-token` against %s.\n", profile.Home)
 	program, environment, release := setupTokenProgram(ctx, profile)
 	defer release()
-	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(environment, nil))
+	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(core.HarnessKindClaude, environment, nil))
 	output, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
@@ -297,7 +303,7 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 
 	verifyEnvironment := maps.Clone(environment)
 	core.SetEnvironmentForTarget(verifyEnvironment, core.ClaudeOauthTokenEnv, token, core.ThisMachineOS())
-	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(verifyEnvironment, nil))
+	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(core.HarnessKindClaude, verifyEnvironment, nil))
 	verified, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
 		return fmt.Errorf("run `claude auth status`: %w", err)
