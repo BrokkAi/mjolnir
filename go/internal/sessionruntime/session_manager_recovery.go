@@ -647,10 +647,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if err != nil {
 		return nil, err
 	}
-	executable := plan.LaunchRoot + "/hel"
-	if _, ok := targets.WindowsTargetOf(&plan.LaunchLocator); ok {
-		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
-	}
+	executable := launchfence.InstalledWorker(&plan.LaunchLocator, plan.LaunchRoot)
 	record, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	var needsInstall *launchfence.WorkerInstallRequired
 	preparedControl := false

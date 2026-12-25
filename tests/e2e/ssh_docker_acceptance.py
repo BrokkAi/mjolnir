@@ -614,7 +614,7 @@ class AcceptanceLab:
             result = self.command("doctor", "--json", timeout=60, check=False)
             result_text(self.artifact / "doctor-daemon-stopped.log", result)
             checks = json.loads(result.stdout)
-            check = next(item for item in checks if item["id"] == "runtime.ssh-docker.ssh-docker")
+            check = next(item for item in checks if item["id"] == "runtime.ssh-docker:ssh-docker")
             if check["status"] != "fixable":
                 raise AcceptanceFailure("doctor did not report the stopped remote Docker daemon")
         finally:

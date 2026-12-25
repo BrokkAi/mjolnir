@@ -243,16 +243,25 @@ func fetchWithStager(layout *controller.SessionExportLayout, session string, arg
 	if err != nil {
 		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
 	}
-	if !shouldStageControlWorker(&layout.Backend, first.output) || executor.CancellationRequested() {
+	if executor.CancellationRequested() {
+		return finishFetch(first)
+	}
+	root, err := core.WorkerRoot(&layout.Backend, session)
+	if err != nil {
+		first.spool.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	stage, err := shouldStageControlWorker(executor, &layout.Backend, root, "session file fetch", first.output)
+	if err != nil {
+		first.spool.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
+	}
+	if !stage || executor.CancellationRequested() {
 		return finishFetch(first)
 	}
 	// The first spool holds at most a diagnostic from a command that did not
 	// run; the retry gets its own so an absent `hel` cannot leak into it.
 	first.spool.Close() //nolint:errcheck // anonymous spool discarded for the retry; its contents are not used
-	root, err := core.WorkerRoot(&layout.Backend, session)
-	if err != nil {
-		return checkpoint.FetchedPath{}, server.ExportErrorFailed{Err: err}
-	}
 	if err := stager.StageControlWorker(executor, &layout.Backend, session, root); err != nil {
 		return checkpoint.FetchedPath{}, server.ExportErrorFailed{
 			Err: fmt.Errorf("stage the current worker in %s for the session file fetch: %w", root, err),
@@ -494,8 +503,8 @@ exec { $command[0] } @command or die "exec $command[0]: $!
 `
 
 // Exit status the script reports, with [`NO_PERL_SENTINEL`] on stderr, when
-// the host cannot run [`SPOOL_TO_STORE`], when the source's worker cannot run
-// the fetch, or when the resolved path has a name that
+// the host cannot run [`SPOOL_TO_STORE`], when the source failed other than
+// by refusing, or when the resolved path has a name that
 // checkpoint.FetchComponent replaces. The daemon maps those names, and one
 // name must land in one place whichever way it was fetched.
 const noPerlExit int32 = 71
@@ -534,11 +543,7 @@ if [ "$status" -eq {refused} ]; then
     cat -- "$tmp/spool"
     exit {refused}
 fi
-if [ "$status" -eq {usage} ] || [ "$status" -eq {not_found} ]; then
-    printf '{no_perl}\n' >&2
-    exit {no_perl_exit}
-fi
-[ "$status" -eq 0 ] || exit "$status"
+[ "$status" -eq 0 ] || { printf '{no_perl}\n' >&2; exit {no_perl_exit}; }
 perl -e {program} "$tmp/spool" -- {destination}
 `
 
@@ -546,11 +551,14 @@ perl -e {program} "$tmp/spool" -- {destination}
 // the source's output lands in a private temporary file, then feeds the
 // destination. Both are argv vectors for that host. The payload never leaves
 // the machine. A host without perl and `JSON::PP` is refused up front, before
-// anything is spooled. A source whose worker is missing or too old for the
-// command is handed back the same way before the destination runs, because only
-// the daemon's route can stage a worker (shouldStageControlWorker). A refusal
-// (`EXPORT_REFUSED_EXIT_CODE`) is passed through with its output; any other
-// source failure exits with the source's status. A spool that the host cannot
+// anything is spooled. A refusal (`EXPORT_REFUSED_EXIT_CODE`) is passed through
+// with its output. Any other source failure is handed back the same way before
+// the destination runs: the source's worker may be missing or too old for the
+// command, and only the daemon's route decides that and can stage a worker
+// (shouldStageControlWorker), so a status from this script never stands for
+// it. A failure that persists fails again on that route. A refusal is the
+// worker's own answer: the script runs only on POSIX hosts, where a command
+// that could not start exits 126 or 127, or 125 from an engine. A spool that the host cannot
 // create or write ends with 125, as core.CommandSpec.InContainer asks, and `tee`
 // names it.
 func sameHostFetchScript(source []string, destination []string) string {
@@ -568,7 +576,5 @@ func sameHostFetchScript(source []string, destination []string) string {
 		"{no_perl}", noPerlSentinel,
 		"{no_perl_exit}", strconv.Itoa(int(noPerlExit)),
 		"{refused}", strconv.Itoa(checkpoint.ExportRefusedExitCode),
-		"{usage}", strconv.Itoa(int(clapUsageExitCode)),
-		"{not_found}", strconv.Itoa(int(controlNotFoundExitCode)),
 	).Replace(sameHostFetchTemplate)
 }

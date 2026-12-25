@@ -1,4 +1,4 @@
 [10] tool
-write
+write hello.txt
 
 next after seq 17; latest seq 17

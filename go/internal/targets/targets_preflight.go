@@ -712,7 +712,8 @@ func LocalEngineCommand(template core.TargetTemplate) (string, bool) {
 // That is a fact about this host and stays true until the engine is
 // installed, unlike a host that did not answer its last check. Every place
 // that decides whether to offer a target reads this one answer: the terminal
-// wizards, the web viewer's snapshot, and the launch options.
+// wizards, the web viewer's snapshot, and the launch options. Doctor's
+// free-space check reads it too, to leave out a missing engine's storage.
 func RuntimeMissingOnHost(template core.TargetTemplate, path string, pathOK bool) bool {
 	engine, ok := LocalEngineCommand(template)
 	return ok && !ProgramOnPath(engine, path, pathOK)
