@@ -155,6 +155,75 @@ func TestABrowserPreflightNamesAMissingAttachedDirectory(t *testing.T) {
 	}
 }
 
+// A proposed repair can go stale between selecting the project and confirming the repair.
+func TestABrowserPreflightRejectsInapplicableRemoteRepairs(t *testing.T) {
+	config := bareProjectConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "/home/dev/.codex")
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	repo, _, _ := controller.CheckoutWithNetworkRemote(t)
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "hel",
+		Repositories: []core.ProjectRepository{{ID: "hel", Local: &repo, Destination: "hel"}},
+	}
+	for _, tc := range []struct {
+		name, target, bundle, path string
+		directory                  *string
+	}{
+		{"outside bundle", "podman", "hel", t.TempDir(), nil},
+		{"already repaired", "podman", "hel", repo, nil},
+		{"bare target", "raw", "", repo, &repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{
+				ProfileID: "codex", TargetID: tc.target, BundleID: tc.bundle, ProjectDirectory: tc.directory,
+				RemoteRepairs: []core.LocalRemoteRepair{{Path: tc.path, Branch: "master", ReplacementRemote: "origin"}},
+			}, core.NewCancellableProcessExecutor(new(atomic.Bool)))
+			if _, ok := core.RefusalOf(err); !ok {
+				t.Fatalf("expected repair refusal, got %v", err)
+			}
+			if !server.IsCallerFailure(err) {
+				t.Fatalf("expected caller failure, got %v", err)
+			}
+			if _, failed := newPreflightFailure(err, false, false).(server.PreflightFailureController); failed {
+				t.Errorf("unexpected controller failure for %v", err)
+			}
+		})
+	}
+}
+
+// An absent remote HEAD is different from a failed attempt to read it.
+func TestABrowserPreflightDistinguishesMissingHEADFromUnreachableRemote(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	github := "owner/repo"
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "hel",
+		Repositories: []core.ProjectRepository{{ID: "hel", Github: &github, Destination: "hel"}},
+	}
+	for _, tc := range []struct {
+		status int
+		stderr string
+		caller bool
+	}{
+		{0, "", true},
+		{128, "fatal: unable to access 'https://github.com/owner/repo.git/': Could not resolve host: github.com", false},
+	} {
+		probe := failedProjectProbe{output: core.CommandOutput{Status: tc.status, Stderr: []byte(tc.stderr)}}
+		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
+		if err == nil || server.IsCallerFailure(err) != tc.caller {
+			t.Fatalf("status %d: want caller failure %t, got %v", tc.status, tc.caller, err)
+		}
+		failure := newPreflightFailure(err, false, false)
+		_, controllerFailure := failure.(server.PreflightFailureController)
+		if tc.caller && failure != (server.PreflightFailureInvalidRepository{}) || !tc.caller && !controllerFailure {
+			t.Errorf("status %d: unexpected failure %T for %v", tc.status, failure, err)
+		}
+	}
+	if _, err := core.DefaultBranch(&core.NetworkGitSource{FetchURL: "file:///tmp/not-network"}, failedProjectProbe{}); !server.IsCallerFailure(err) {
+		t.Errorf("invalid fetch URL: expected caller failure, got %v", err)
+	}
+}
+
 func TestGoldenPhoneNewSessionPreflight(t *testing.T) {
 	var out strings.Builder
 

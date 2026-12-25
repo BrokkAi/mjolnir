@@ -834,7 +834,7 @@ func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput
 // host of the given operating system reads it.
 func ValidateBareProjectPath(os SshHostOs, path string) error {
 	if !IsAbsoluteForSSH(os, path) || HasParentDirForSSH(os, path) {
-		return errors.New("bare project directory must be an absolute safe path")
+		return RefusalUnusable("bare project directory must be an absolute safe path") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	return nil
 }

@@ -799,12 +799,16 @@ func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRe
 			}
 		}
 		if !belongs {
-			return errors.New("remote repair repository is not part of the selected bundle")
+			return RefusalUnusable("remote repair repository is not part of the selected bundle") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 		}
+		// A recheck that could not run is not a changed configuration.
 		_, err := ResolveLocalRepository(repair.Path, executor)
 		var current LocalRemoteRepair
-		if err == nil || !errors.As(err, &current) || !current.Equal(repair) {
-			return errors.New("repository configuration changed; check the repository again before repairing tracking")
+		if err != nil && !errors.As(err, &current) {
+			return err
+		}
+		if err == nil || !current.Equal(repair) {
+			return RefusalPrecondition("repository configuration changed; check the repository again before repairing tracking") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 		}
 		if _, err := gitOutput(repair.Path, []string{
 			"config",
@@ -1158,7 +1162,7 @@ func parseLines(output []byte, kind string) ([]string, error) {
 			continue
 		}
 		if strings.IndexFunc(line, unicode.IsSpace) >= 0 {
-			return nil, fmt.Errorf("%s contains an invalid whitespace-bearing entry", kind)
+			return nil, RefusalUnusable(fmt.Sprintf("%s contains an invalid whitespace-bearing entry", kind)) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 		}
 		lines = append(lines, line)
 	}
@@ -1184,7 +1188,7 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 		return "", err
 	}
 	if len(urls) == 0 {
-		return "", fmt.Errorf("Git remote %s has no configured URL", debugString(remote))
+		return "", RefusalUnusable(fmt.Sprintf("Git remote %s has no configured URL", debugString(remote))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	return urls[0], nil
 }
@@ -1205,7 +1209,7 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 		return nil, err
 	}
 	if len(urls) == 0 {
-		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
+		return nil, RefusalUnusable(fmt.Sprintf("Git remote %s has no %s URL", debugString(remote), role)) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	return urls, nil
 }

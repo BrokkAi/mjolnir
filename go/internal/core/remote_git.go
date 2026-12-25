@@ -128,7 +128,7 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // it must make the separate DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	if repository.GitRef != nil {
-		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
+		return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	switch {
 	case repository.Github != nil && repository.Local == nil:
@@ -151,9 +151,9 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		}
 		return source, nil
 	case repository.Github == nil && repository.Local == nil:
-		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
+		return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s has no configured Git source", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
-	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
+	return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 }
 
 // githubCredentialHelper answers Git's credential request for github.com
@@ -168,7 +168,7 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // only makes the command noninteractive and parses its bounded result.
 func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
 	if err := ValidateNetworkURL(source.FetchURL); err != nil {
-		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
+		return "", RefusalUnusable(fmt.Sprintf("invalid Git fetch URL %s: %s", DisplayURL(source.FetchURL), err)).Wrap(err) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
@@ -444,12 +444,12 @@ func ExpandGithubSource(source string) (string, error) {
 	if shorthand {
 		owner, repository, ok := GithubOwnerRepo(source)
 		if !ok {
-			return "", fmt.Errorf("invalid GitHub owner/repository %s", debugString(source))
+			return "", RefusalUnusable(fmt.Sprintf("invalid GitHub owner/repository %s", debugString(source))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 		}
 		expanded = fmt.Sprintf("https://github.com/%s/%s.git", owner, repository)
 	}
 	if err := ValidateNetworkURL(expanded); err != nil {
-		return "", fmt.Errorf("invalid configured GitHub source %s: %w", DisplayURL(expanded), err)
+		return "", RefusalUnusable(fmt.Sprintf("invalid configured GitHub source %s: %s", DisplayURL(expanded), err)).Wrap(err) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	return expanded, nil
 }
@@ -816,13 +816,13 @@ func parseDefaultBranch(output *CommandOutput) (string, error) {
 		return "", err
 	}
 	if branch == nil {
-		return "", errors.New("remote did not advertise a symbolic HEAD branch")
+		return "", RefusalPrecondition("remote did not advertise a symbolic HEAD branch") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	if err := validateBranchName(*branch); err != nil {
 		return "", err
 	}
 	if commit == nil {
-		return "", errors.New("remote did not advertise a commit for HEAD")
+		return "", RefusalPrecondition("remote did not advertise a commit for HEAD") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
 	}
 	if !IsObjectID(*commit) {
 		return "", errors.New("remote advertised an invalid commit id for HEAD")
