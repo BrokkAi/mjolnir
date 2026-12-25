@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -37,13 +38,43 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 	if output, err := probe("missing"); err != nil || output != "absent\n" {
 		t.Errorf("missing: printed %q (%v)", output, err)
 	}
+
+	// Root can read and search every directory, so another user looks at these.
+	for directory, mode := range map[string]os.FileMode{"unreadable": 0o111, "unsearchable": 0o444} {
+		path := filepath.Join(root, directory)
+		if err := os.MkdirAll(filepath.Join(path, "below"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+	for _, directory := range []string{filepath.Dir(root), root} {
+		if err := os.Chmod(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"unreadable", "unreadable/missing", "unsearchable/below"} {
+		path := filepath.Join(root, name)
+		for _, command := range []core.CommandSpec{DirectoryPresenceCommand(locator, path), WorkerRecoveryCommand(locator, path)} {
+			run := exec.Command(command.Program, command.Args...)
+			run.Dir = "/"
+			if os.Geteuid() == 0 {
+				run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+			}
+			if output, err := run.Output(); err == nil || len(output) != 0 {
+				t.Errorf("%s, %s: printed %q (%v), want an error", name, command.Purpose, output, err)
+			}
+		}
+	}
 }
 
 // Mjolnir gives up what it takes for absent, so a path that is there must not
 // be, whatever its name and the target's settings for ls and sh (#2613).
 func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheTargetsSettings(t *testing.T) {
-	for _, setting := range [][2]string{{"QUOTING_STYLE", "literal"}, {"QUOTING_STYLE", "shell-always"}, {"QUOTING_STYLE", "c"}, {"SHELLOPTS", "noglob"}} {
-		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden", "*", ".*"} {
+	for _, setting := range [][2]string{{"QUOTING_STYLE", "literal"}, {"QUOTING_STYLE", "shell-always"}, {"QUOTING_STYLE", "c"}, {"SHELLOPTS", "noglob"}, {"BASHOPTS", "failglob"}, {"BASHOPTS", "nullglob"}, {"CDPATH", "/"}} {
+		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden", "*", ".*", "[a]?", `b\s`} {
 			t.Run(setting[1]+"/"+name, func(t *testing.T) {
 				t.Setenv(setting[0], setting[1])
 				parent := t.TempDir()

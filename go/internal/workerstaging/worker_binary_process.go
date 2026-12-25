@@ -369,18 +369,30 @@ func WorkerRecoveryCommand(locator *core.TargetsTargetLocator, workerRoot string
 }
 
 // DirectoryPresenceCommand: positive directory presence/absence; lookup
-// failures remain errors.
+// failures, and a directory that cannot be read, remain errors.
 func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory string) core.CommandSpec {
 	return directoryProbeCommand(locator, directory, false).WithPurpose("probe retained environment directory")
 }
 
+// entriesNamed is a shell command that prints, as `./name`, the entries of a
+// directory that have one of the names. It fails when the directory cannot be
+// read. The target's settings can change the names that ls prints and what a
+// shell pattern expands to, but not what find finds (#2613). directory is shell
+// text; `/.` after it keeps cd from taking `-` for the previous directory.
+func entriesNamed(directory string, names ...string) string {
+	tests := make([]string, len(names))
+	for i, name := range names {
+		tests[i] = "-name " + core.PosixQuote(findLiteral.Replace(name))
+	}
+	return "CDPATH= cd -- " + directory + "/. && LC_ALL=C find . -mindepth 1 -maxdepth 1 \\( " + strings.Join(tests, " -o ") + " \\) -print"
+}
+
+// findLiteral escapes what `find -name` reads as a pattern.
+var findLiteral = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
 // provePathAbsent: a failed file test is not absence. Climb to a readable
-// ancestor directory (ls also succeeds for a file): if it holds the next
-// component, the failed lookup is Unknown. Only a readable directory without
-// that component proves absence. `ls` tells whether the directory can be read.
-// The shell reads its entries, because `ls` can print a name in another form
-// (#2613). A pattern that matches nothing stays as it is: the component and a
-// `*`, which is never the component. The caller's script turns globbing on.
+// ancestor directory: if it holds the next component, the failed lookup is
+// Unknown. Only a readable directory without that component proves absence.
 func provePathAbsent(path, answer string) string {
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
@@ -392,31 +404,25 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/%[2]s*; do case ${entry##*/} in %[2]s) exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
-			core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(answer))
+		fmt.Fprintf(&missing, "if [ -d %s ] && found=$(%s); then [ -z \"$found\" ] || exit 1; printf '%%s\\n' %s; exit 0; fi; ",
+			core.PosixQuote(parent), entriesNamed(core.PosixQuote(parent), name), core.PosixQuote(answer))
 	}
 	return missing.String()
 }
 
 func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string, relayContents bool) core.CommandSpec {
 	missing := provePathAbsent(directory, "absent")
-	present := "printf 'present\\n';"
+	present := "ls -- \"$root\" >/dev/null || exit 1; printf 'present\\n';"
 	if relayContents {
-		artifacts := make([]string, len(core.RelayRootDurableArtifacts))
-		for i, name := range core.RelayRootDurableArtifacts {
-			artifacts[i] = core.PosixQuote(name)
-		}
-		// One reading of the directory answers for every name.
-		present = "checkout=; parent=; relay=; for entry in \"$root\"/* \"$root\"/.*; do case ${entry##*/} in " +
-			"resume-checkout-recovery.json) checkout=1;; resume-parent-recovery.json) parent=1;; " +
-			strings.Join(artifacts, "|") + ") relay=1;; esac; done; " +
-			"if [ \"$checkout\" ]; then printf 'checkout-partial\\n'; elif [ \"$parent\" ]; then printf 'partial\\n'; " +
-			"elif [ \"$relay\" ]; then printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
+		receipts := []string{"resume-checkout-recovery.json", "resume-parent-recovery.json"}
+		present = "nl='\n'; found=$(" + entriesNamed(`"$root"`, append(receipts, core.RelayRootDurableArtifacts...)...) + ") || exit 1; " +
+			"case \"$nl$found$nl\" in *\"$nl./resume-checkout-recovery.json$nl\"*) printf 'checkout-partial\\n';; " +
+			"*\"$nl./resume-parent-recovery.json$nl\"*) printf 'partial\\n';; " +
+			"\"$nl$nl\") printf 'nothing\\n';; *) printf 'recoverable\\n';; esac;"
 	}
-	// `set +f`: bash takes `noglob` from an exported SHELLOPTS.
-	script := "set +f; root=" + core.PosixQuote(directory) + "; " +
+	script := "root=" + core.PosixQuote(directory) + "; " +
 		"if [ -d \"$root\" ]; then " +
-		"ls -- \"$root\" >/dev/null || exit 1; " + present + " " +
+		present + " " +
 		"else " + missing + " exit 1; fi"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
 }
@@ -496,7 +502,7 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 
 	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
-	script := "set +f; path=" + core.PosixQuote(path) + "; " +
+	script := "path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
