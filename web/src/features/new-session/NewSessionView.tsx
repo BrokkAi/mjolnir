@@ -1397,7 +1397,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             <label className="flex items-center gap-2 text-sm text-fg has-[:disabled]:text-muted">
               <input
                 type="checkbox"
-                checked={noLaterHistory}
+                // Unavailable, it shows what the launch does and keeps the
+                // choice for a target or project that takes it.
+                checked={noLaterHistory && !historyLimitUnavailable}
                 onChange={event => setNoLaterHistory(event.target.checked)}
                 disabled={historyLimitUnavailable}
                 aria-describedby={

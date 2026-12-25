@@ -859,7 +859,8 @@ describe('new session wizard', () => {
       expect(screen.getByLabelText('At (commit)')).toBeDisabled();
       expect(screen.getByLabelText('At (commit)')).toHaveValue(AT);
       expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeDisabled();
-      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeChecked();
+      // It shows that the launch has no history limit.
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).not.toBeChecked();
       expect(atHint()).toBeInTheDocument();
     };
 
@@ -958,6 +959,7 @@ describe('new session wizard', () => {
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
       expect(screen.getByLabelText('At (commit)')).toBeEnabled();
       expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeChecked();
       expect(atHint()).not.toBeInTheDocument();
       expect(hint()).not.toBeInTheDocument();
 
@@ -1024,7 +1026,7 @@ describe('new session wizard', () => {
 
       fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
       await waitFor(() => expect(historyLimit()).toBeDisabled(), { timeout: 3000 });
-      expect(historyLimit()).toBeChecked();
+      expect(historyLimit()).not.toBeChecked();
       expect(singleRepositoryHint()).toBeInTheDocument();
       expect(atHint()).not.toBeInTheDocument();
       expect(screen.getByLabelText('At (commit)')).toBeEnabled();
