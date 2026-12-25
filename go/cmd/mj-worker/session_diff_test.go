@@ -103,3 +103,54 @@ func TestSessionDiffWorkerAcceptsRepeatedLiteralPathsAndExportsAPatch(t *testing
 		t.Fatalf("reason = %q", reason)
 	}
 }
+
+// A folder in no Git repository has no history to compare with, so every
+// export of it is a refusal, which the daemon answers with 409 and its reason.
+// A .git file naming a repository that is gone is a real failure and must
+// still reach the caller as one.
+func TestSessionExportsOfAFolderOutsideGitAreRefusedButABrokenCheckoutFails(t *testing.T) {
+	run := func(args ...string) core.CommandOutput {
+		t.Helper()
+		command := core.NewCommandSpec(workerExecutable, append([]string{"worker"}, args...))
+		result, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	exports := func(folder string) map[string][]string {
+		return map[string][]string{
+			"diff of a launched session": {"diff", "--repository", folder, "--session-id", "session-1"},
+			"diff":                       {"diff", "--repository", folder},
+			"diff --json":                {"diff", "--repository", folder, "--json"},
+			"diff with a base":           {"diff", "--repository", folder, "--base=HEAD"},
+			"patch export":               {"diff", "--repository", folder, "--patch"},
+			"bundle export":              {"bundle", "--repository", folder},
+		}
+	}
+
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plain, "notes.txt"), []byte("notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range exports(plain) {
+		output := run(args...)
+		if output.Status != checkpoint.ExportRefusedExitCode {
+			t.Errorf("%s: status %d, want %d: %s", name, output.Status, checkpoint.ExportRefusedExitCode, core.LossyUTF8(output.Stderr))
+			continue
+		}
+		if reason := string(output.Stdout); !strings.Contains(reason, "not in a Git repository") {
+			t.Errorf("%s: reason = %q", name, reason)
+		}
+	}
+
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(broken, "gone")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range exports(broken) {
+		if output := run(args...); output.Status == 0 || output.Status == checkpoint.ExportRefusedExitCode {
+			t.Errorf("%s of a broken checkout: status %d, want a failure: %s", name, output.Status, core.LossyUTF8(output.Stdout))
+		}
+	}
+}

@@ -663,12 +663,30 @@ type checkoutLocation struct {
 	subdirectory *string
 }
 
+// notInGitRepositoryError is locateCheckout's failure for a directory that
+// Git says is in no repository.
+type notInGitRepositoryError struct{ error }
+
+func (e notInGitRepositoryError) Unwrap() error { return e.error }
+
 func locateCheckout(runner GitCommandRunner, directory string) (checkoutLocation, error) {
-	output, err := gitBytes(runner, directory, []string{"rev-parse", "--show-toplevel", "--show-prefix"}, nil,
-		"locate the Git checkout's top level")
+	// Git translates the message that tells a directory in no repository
+	// apart from one whose repository it cannot read.
+	result, err := runner.Run(directory, &GitCommand{
+		Arguments: []string{"rev-parse", "--show-toplevel", "--show-prefix"},
+		Env:       [][2]string{{"LC_ALL", "C"}},
+	})
 	if err != nil {
 		return checkoutLocation{}, err
 	}
+	if result.Status != 0 {
+		failure := gitFailure("locate the Git checkout's top level", &result)
+		if core.ReadGitRepositoryAbsence(result.Status, result.Stderr) == core.GitRepositoryNone {
+			return checkoutLocation{}, notInGitRepositoryError{failure}
+		}
+		return checkoutLocation{}, failure
+	}
+	output := result.Stdout
 	// One line each; the prefix line is empty at the top level.
 	output = bytes.TrimSuffix(output, []byte("\n"))
 	split := bytes.IndexByte(output, '\n')
@@ -4816,14 +4834,38 @@ func SessionDiffDetails(runner GitCommandRunner, repository string, base *string
 // checkout with no commit has an answer. A base in the checkout's Git
 // configuration is another session's, so it is not a substitute.
 func SessionLaunchBase(runner GitCommandRunner, repository string, sessionID string) (string, SessionExportError) {
-	record, err := ReadLaunchRecord(runner, repository, sessionID)
+	checkout, exportErr := locateSessionCheckout(runner, repository)
+	if exportErr != nil {
+		return "", exportErr
+	}
+	record, err := ReadLaunchRecord(runner, checkout.topLevel, sessionID)
 	if err != nil {
 		return "", SessionExportErrorFailed{Err: err}
 	}
 	if record != nil && record.Base != "" {
 		return record.Base, nil
 	}
-	return unrecordedSessionBase(runner, repository)
+	return unrecordedSessionBase(runner, checkout.topLevel)
+}
+
+// notInGitRepositoryRefusal is why a session export of a folder in no Git
+// repository is refused.
+const notInGitRepositoryRefusal = "this session's folder is not in a Git repository, so it has no Git changes to show or export"
+
+// locateSessionCheckout is locateCheckout for a session export. A folder in
+// no Git repository has no history to compare with, so exporting its changes
+// is refused; any other failure, such as a .git file naming a repository that
+// is gone, is a failure.
+func locateSessionCheckout(runner GitCommandRunner, directory string) (checkoutLocation, SessionExportError) {
+	checkout, err := locateCheckout(runner, directory)
+	var absent notInGitRepositoryError
+	if errors.As(err, &absent) {
+		return checkoutLocation{}, SessionExportErrorRefused(notInGitRepositoryRefusal)
+	}
+	if err != nil {
+		return checkoutLocation{}, SessionExportErrorFailed{Err: err}
+	}
+	return checkout, nil
 }
 
 // unrecordedSessionBase is the empty tree when the checkout has no commit, so
@@ -4860,9 +4902,9 @@ func locateSessionBase(runner GitCommandRunner, repository string, base *string,
 	failed := func(err error) (string, *string, SessionExportError) {
 		return "", nil, SessionExportErrorFailed{Err: err}
 	}
-	checkout, err := locateCheckout(runner, repository)
-	if err != nil {
-		return failed(err)
+	checkout, exportErr := locateSessionCheckout(runner, repository)
+	if exportErr != nil {
+		return "", nil, exportErr
 	}
 	repository = checkout.topLevel
 	if base != nil {
@@ -5374,16 +5416,22 @@ type PushBranchErrorNoRemote struct{}
 // PushBranchErrorInvalidBranch: Git would not accept the name as a branch.
 type PushBranchErrorInvalidBranch string
 
+// PushBranchErrorNotInRepository: the session's folder is in no Git
+// repository, so it has no branch to push.
+type PushBranchErrorNotInRepository struct{}
+
 // PushBranchErrorFailed is any other failure (Rust: From<anyhow::Error>).
 type PushBranchErrorFailed struct {
 	Err error
 }
 
-func (PushBranchErrorNoRemote) isPushBranchError()      {}
-func (PushBranchErrorInvalidBranch) isPushBranchError() {}
-func (PushBranchErrorFailed) isPushBranchError()        {}
+func (PushBranchErrorNoRemote) isPushBranchError()        {}
+func (PushBranchErrorInvalidBranch) isPushBranchError()   {}
+func (PushBranchErrorNotInRepository) isPushBranchError() {}
+func (PushBranchErrorFailed) isPushBranchError()          {}
 
-func (PushBranchErrorNoRemote) Error() string { return "no push remote configured" }
+func (PushBranchErrorNoRemote) Error() string        { return "no push remote configured" }
+func (PushBranchErrorNotInRepository) Error() string { return notInGitRepositoryRefusal }
 func (e PushBranchErrorInvalidBranch) Error() string {
 	return gitRustDebugString(string(e)) + " is not a valid branch name"
 }
@@ -5399,6 +5447,13 @@ func (e PushBranchErrorFailed) Unwrap() error { return e.Err }
 func PushBranch(runner GitCommandRunner, repository string, branch string) (PushedBranch, PushBranchError) {
 	if strings.HasPrefix(branch, "-") {
 		return PushedBranch{}, PushBranchErrorInvalidBranch(branch)
+	}
+	// Before the name check, which fails in a checkout Git cannot read.
+	if _, located := locateSessionCheckout(runner, repository); located != nil {
+		if _, refused := located.(SessionExportErrorRefused); refused {
+			return PushedBranch{}, PushBranchErrorNotInRepository{}
+		}
+		return PushedBranch{}, PushBranchErrorFailed{Err: located}
 	}
 	checked, err := runGit(runner, repository, []string{"check-ref-format", "--branch", branch}, nil)
 	if err != nil {
