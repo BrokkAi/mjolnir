@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -669,6 +670,8 @@ func TestClosingSessionTerminalsWaitsForAWriteThatIsReturningItsAdmission(t *tes
 	t.Setenv("ENV", "")
 	returning := make(chan struct{})
 	proceed := make(chan struct{})
+	var unblocking sync.Once
+	unblock := func() { unblocking.Do(func() { close(proceed) }) }
 	var returned atomic.Bool
 	terminals := NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
 		if op != core.RelaySessionTerminalWrite {
@@ -681,6 +684,8 @@ func TestClosingSessionTerminalsWaitsForAWriteThatIsReturningItsAdmission(t *tes
 		}, nil
 	})
 	defer terminals.Close()
+	// Before Close: a release left waiting holds the terminal's lock.
+	defer unblock()
 	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)
@@ -702,11 +707,11 @@ func TestClosingSessionTerminalsWaitsForAWriteThatIsReturningItsAdmission(t *tes
 	}()
 	select {
 	case <-closed:
-		close(proceed)
+		unblock()
 		t.Fatal("the terminals closed while a write was returning its admission")
 	case <-time.After(200 * time.Millisecond):
 	}
-	close(proceed)
+	unblock()
 	if !acpTestsReceive(t, closed, 60*time.Second, "the terminals to close") {
 		t.Error("Close returned before the write's admission was returned")
 	}
