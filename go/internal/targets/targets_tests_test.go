@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Rust's `mj_core::enable_test_fixtures_on_startup!()` in lib.rs.
@@ -701,14 +702,22 @@ func TestDockerPreflightDistinguishesUnenforceableLimitsFromUnknownCapabilities(
 			t.Fatalf("%s: warnings %v", encoded, preflight.Warnings)
 		}
 		for _, warning := range preflight.Warnings {
-			if !strings.HasPrefix(warning.Detail, "Rootless Docker") {
+			if !strings.HasPrefix(warning.Detail.English(), "Rootless Docker") {
 				t.Fatal(warning.Detail)
 			}
-			if strings.Contains(warning.Remediation, "Enable cgroup v2") != (testCase.version == "1") {
+			if strings.Contains(warning.Remediation.English(), "Enable cgroup v2") != (testCase.version == "1") {
 				t.Fatal(warning.Remediation)
 			}
-			if !strings.Contains(warning.Remediation, "Delegate=pids memory cpu") {
+			if !strings.Contains(warning.Remediation.English(), "Delegate=pids memory cpu") {
 				t.Fatal(warning.Remediation)
+			}
+			// Each surface words the warning for its reader: no English
+			// clause is left in a French one.
+			french := warning.Notice().In(l10n.For("fr"))
+			for _, english := range []string{"Rootless Docker cannot", " and memory", "Enable cgroup v2", "Have systemd delegate", "Restart the user Docker service"} {
+				if strings.Contains(french, english) {
+					t.Fatalf("%q holds English %q", french, english)
+				}
 			}
 		}
 	}
@@ -821,13 +830,13 @@ func TestSSHPodmanPreflightWarnsWhenRemoteUserLingeringIsDisabled(t *testing.T) 
 		t.Fatalf("%v", preflight.Warnings)
 	}
 	warning := preflight.Warnings[0]
-	if !strings.Contains(warning.Detail, "lingering is disabled on dev@example.test") {
+	if !strings.Contains(warning.Detail.English(), "lingering is disabled on dev@example.test") {
 		t.Fatal(warning.Detail)
 	}
-	if !strings.Contains(warning.Detail, "last SSH connection closes") {
+	if !strings.Contains(warning.Detail.English(), "last SSH connection closes") {
 		t.Fatal(warning.Detail)
 	}
-	if !strings.Contains(warning.Remediation, "sudo loginctl enable-linger") {
+	if !strings.Contains(warning.Remediation.English(), "sudo loginctl enable-linger") {
 		t.Fatal(warning.Remediation)
 	}
 }
@@ -846,14 +855,17 @@ func TestSSHPodmanPreflightWarnsWhenLingerCheckIsUnavailable(t *testing.T) {
 	}
 	warning := preflight.Warnings[0]
 	for _, expected := range []string{"durability check is unavailable", "`loginctl` was not found", "may not use systemd", "Mjolnir cannot verify"} {
-		if !strings.Contains(warning.Detail, expected) {
+		if !strings.Contains(warning.Detail.English(), expected) {
 			t.Fatalf("%s lacks %s", warning.Detail, expected)
 		}
 	}
-	if strings.Contains(warning.Detail, "Hel") {
+	if french := warning.Notice().In(l10n.For("fr")); strings.Contains(french, "was not found") || strings.Contains(french, "service manager") {
+		t.Fatalf("%q holds English", french)
+	}
+	if strings.Contains(warning.Detail.English(), "Hel") {
 		t.Fatal(warning.Detail)
 	}
-	if !strings.Contains(warning.Remediation, "service manager") {
+	if !strings.Contains(warning.Remediation.English(), "service manager") {
 		t.Fatal(warning.Remediation)
 	}
 }
@@ -1004,7 +1016,7 @@ func TestSSHPodmanPreflightWarnsWhenTheLingerValueIsUnrecognized(t *testing.T) {
 	if len(preflight.Warnings) != 1 {
 		t.Fatalf("%v", preflight.Warnings)
 	}
-	if !strings.Contains(preflight.Warnings[0].Detail, `unrecognized Linger value "maybe"`) {
+	if !strings.Contains(preflight.Warnings[0].Detail.English(), `unrecognized Linger value "maybe"`) {
 		t.Fatal(preflight.Warnings[0].Detail)
 	}
 
@@ -1016,7 +1028,7 @@ func TestSSHPodmanPreflightWarnsWhenTheLingerValueIsUnrecognized(t *testing.T) {
 	if len(preflight.Warnings) != 1 {
 		t.Fatalf("%v", preflight.Warnings)
 	}
-	if !strings.Contains(preflight.Warnings[0].Detail, "`loginctl` exited with status 1: Failed to connect to bus") {
+	if !strings.Contains(preflight.Warnings[0].Detail.English(), "`loginctl` exited with status 1: Failed to connect to bus") {
 		t.Fatal(preflight.Warnings[0].Detail)
 	}
 
@@ -1032,7 +1044,7 @@ func TestSSHPodmanPreflightWarnsWhenTheLingerValueIsUnrecognized(t *testing.T) {
 	if len(preflight.Warnings) != 1 {
 		t.Fatalf("%v", preflight.Warnings)
 	}
-	if !strings.Contains(preflight.Warnings[0].Detail, "durability check is unavailable") {
+	if !strings.Contains(preflight.Warnings[0].Detail.English(), "durability check is unavailable") {
 		t.Fatal(preflight.Warnings[0].Detail)
 	}
 }
