@@ -958,6 +958,9 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		}))
 	}
 	if err := targets.ValidateResourceAllocation(target.ResourceAllocationKind, allocation); err != nil {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return apiErrorFromRefusal(http.StatusBadRequest, refusal)
+		}
 		return apiErrorBadRequest(err.Error())
 	}
 	if allocation != nil {

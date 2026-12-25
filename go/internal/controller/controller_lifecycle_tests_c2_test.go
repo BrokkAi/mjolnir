@@ -724,6 +724,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		nil,
 		nil,
 		SuspendSettlementSuspend,
+		CheckpointRetryWithoutCheckpoint,
 	)
 	err = lifecycleCError(t, err, "the Move suspend resolved a missing checkout")
 	errorText := lifecycleCLossyChain(err)

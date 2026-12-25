@@ -2534,18 +2534,35 @@ func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
 	return core.AtomicWrite(record, body)
 }
 
-// FinishCheckoutPublication runs after a rename into destination, and again
-// on every retry. When destination holds a publication record, it repairs
-// destination and the recorded worktrees with one `git worktree repair`
-// and then removes the record; for a renamed clone, Git also rewrites each
-// nested worktree's own `.git` file, which still names the old clone.
-// Without a record it repairs destination only when it is a linked
-// worktree, so a publication by an older worker that stopped before its
-// repair is still completed, and leaves any other destination alone.
-func FinishCheckoutPublication(runner GitCommandRunner, destination string) error {
+// FinishCheckoutPublication runs after staged is renamed to destination,
+// and again on every retry. When destination holds a publication record, it
+// repairs destination and the recorded worktrees with one `git worktree
+// repair` and then removes the record; for a renamed clone, Git also
+// rewrites each nested worktree's own `.git` file, which still names the
+// old clone. Without a record it repairs destination only when it is a
+// linked worktree, so a publication by an older worker that stopped before
+// its repair is still completed, and leaves any other destination alone.
+func FinishCheckoutPublication(runner GitCommandRunner, staged string, destination string) error {
+	repairFrom := destination
 	record, ok, err := publicationRecordPath(runner, destination)
-	if err != nil || !ok {
-		return err
+	if err != nil {
+		// A relative `.git` file (worktree.useRelativePaths) names its Git
+		// directory from where it was written, so the rename broke it when
+		// that directory is outside the checkout, as a linked worktree's is.
+		// Read it from staged's old place: a publication record there makes
+		// it this recovery's, and Git repairs the links from that directory,
+		// which the rename did not move. Anything else is Git's error.
+		gitDir, moved, movedErr := movedGitDirectory(staged, destination)
+		if movedErr != nil {
+			return errors.Join(err, movedErr)
+		}
+		if !moved {
+			return err
+		}
+		record, ok, repairFrom = filepath.Join(gitDir, publicationRecordName), true, gitDir
+	}
+	if !ok {
+		return nil
 	}
 	var nested []string
 	recorded := false
@@ -2580,7 +2597,7 @@ func FinishCheckoutPublication(runner GitCommandRunner, destination string) erro
 		paths = append(paths, gitJoin(destination, relative))
 	}
 	if len(paths) > 0 {
-		if _, err := gitSuccess(runner, destination, &GitCommand{Arguments: append([]string{"worktree", "repair", "--"}, paths...)},
+		if _, err := gitSuccess(runner, repairFrom, &GitCommand{Arguments: append([]string{"worktree", "repair", "--"}, paths...)},
 			"repair the published checkout's linked worktrees"); err != nil {
 			return err
 		}
@@ -2589,6 +2606,53 @@ func FinishCheckoutPublication(runner GitCommandRunner, destination string) erro
 		return os.Remove(record)
 	}
 	return nil
+}
+
+// movedGitDirectory is the Git directory that destination's relative `.git`
+// file named when the file was in staged, and whether that directory holds
+// a publication record. False while staged is still there: the rename did
+// not happen, and destination is someone else's.
+func movedGitDirectory(staged string, destination string) (string, bool, error) {
+	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return "", false, err
+	}
+	dotGit := filepath.Join(destination, ".git")
+	if info, err := os.Lstat(dotGit); errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, err
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return "", false, err
+	}
+	// Git reads the rest of the line after this prefix.
+	pointer, ok := bytes.CutPrefix(raw, []byte("gitdir: "))
+	if !ok {
+		return "", false, nil
+	}
+	path, err := core.FromGitBytes(bytes.TrimRight(pointer, "\r\n"))
+	if err != nil {
+		return "", false, err
+	}
+	// A rooted path without a drive is not relative on Windows either.
+	if path == "" || filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
+		return "", false, nil
+	}
+	// Git wrote the path from staged with symbolic links resolved. staged
+	// is gone; its parent, the staging directory, stays until recovery
+	// succeeds.
+	parent, err := core.Canonicalize(filepath.Dir(staged))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, err
+	}
+	gitDir := filepath.Join(parent, filepath.Base(staged), path)
+	if info, err := os.Lstat(filepath.Join(gitDir, publicationRecordName)); err != nil || !info.Mode().IsRegular() {
+		return "", false, nil
+	}
+	return gitDir, true, nil
 }
 
 // worktreeScope scopes discovery to a checkout or includes its unlocked
@@ -4064,14 +4128,11 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 		}
 	}
 	for _, link := range scan.gitlinks {
-		metadata, err := gitWorktreeEntry(checkout, gitJoin(link, ".git"))
-		if errors.Is(err, fs.ErrPermission) {
-			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: scanWarning(scan.Stderr)}
-		}
+		checkedOut, err := submoduleCheckedOut(checkout, link)
 		if err != nil {
 			return false, err
 		}
-		if metadata == nil {
+		if !checkedOut {
 			continue
 		}
 		if dirty, err := statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action); dirty || err != nil {
