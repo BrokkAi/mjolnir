@@ -13355,7 +13355,7 @@
     },
     "Path completion failed: %s": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/tui/wizards_dashboard_paths.go"
       ]
     },
     "Path must not contain '..'.": {

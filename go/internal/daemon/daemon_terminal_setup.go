@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -196,19 +196,12 @@ func (r *RuntimeState) RefreshQuota(ctx context.Context) error {
 // Rust: `SetupOperations::probe_quota_profiles`.
 func (r *RuntimeState) ProbeQuotaProfiles(ctx context.Context, request client.ProbeQuotaProfilesRequest) error {
 	config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "."
-	}
-	requests := []accounts.QuotaRefreshRequest{}
 	for _, id := range request.ProfileIDs {
-		profile, found := config.Profiles[id]
-		if !found {
+		if _, found := config.Profiles[id]; !found {
 			return fmt.Errorf("no profile named %s is configured", core.RustDebugString(id))
 		}
-		requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
 	}
-	return r.probeQuotaProfiles(requests, request.Forced)
+	return r.probeQuotaProfiles(slices.Clone(request.ProfileIDs), request.Forced)
 }
 
 // Rust: `SetupOperations::subagent_options`.

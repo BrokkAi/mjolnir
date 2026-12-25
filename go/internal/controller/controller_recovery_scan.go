@@ -593,6 +593,11 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 	var admission *AdoptionInstall
 	var failureOwner *core.SessionRecord
 	result := c.adoptOrphanWorkerInner(ctx, request, executor, &control, &admission, &failureOwner)
+	if settled, ok := errors.AsType[adoptionSettled](result); ok {
+		// The answer scans the target, so it waits until nothing is held.
+		admission.Release()
+		return AdoptionOutcome{Result: async.Result[struct{}]{Err: c.refuseTrackedAdoption(&settled.record, request, executor)}}
+	}
 	stopped := control.Cancelled != nil && control.Cancelled.Err() != nil
 	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
 		expected := failureOwner
@@ -1199,18 +1204,7 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		return errors.New("adoption has no worker locator")
 	}
 	for current := range state.Sessions.Values() {
-		if current.Target == nil || !sameResource(current.Target, expected.Target) {
-			continue
-		}
-		unfinished, err := false, error(nil)
-		if current.ID == expected.ID {
-			unfinished, err = adoptionUnfinished(current, expected.TargetTemplateID)
-			if err != nil {
-				return err
-			}
-		}
-		if !(current.ID == expected.ID && unfinished && reflect.DeepEqual(current.Target, expected.Target) &&
-			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
+		if current.ID != expected.ID && current.Target != nil && sameResource(current.Target, expected.Target) {
 			return fmt.Errorf("worker is already named by session %s in state %s; adoption cut discarded", current.ID, current.State.AsStr())
 		}
 	}
@@ -1219,12 +1213,27 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		if err != nil {
 			return err
 		}
-		if !(unfinished && reflect.DeepEqual(current.Target, expected.Target)) {
+		if !unfinished {
+			c.State = state
+			return adoptionSettled{record: *current}
+		}
+		if !(reflect.DeepEqual(current.Target, expected.Target) &&
+			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
 			return fmt.Errorf("session %s changed before adoption; cut discarded", expected.ID)
 		}
 	}
 	c.State = state
 	return nil
+}
+
+// adoptionSettled is what revalidateAdoptionResource finds when its session is
+// no longer an unfinished adoption, most often because an earlier run of the
+// same adoption finished first. Nothing was written, and the adoption gives the
+// answer for a session that Mjolnir already has once it holds no admission.
+type adoptionSettled struct{ record core.SessionRecord }
+
+func (e adoptionSettled) Error() string {
+	return fmt.Sprintf("session %s is no longer an unfinished adoption", e.record.ID)
 }
 
 func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorArg error) error {

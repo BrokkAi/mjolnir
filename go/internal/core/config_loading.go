@@ -397,7 +397,7 @@ func ApplyInstanceFlag(value *string) error {
 	// The data directory is settled by now, which is what the session index
 	// location follows.
 	existing, hasExisting := os.LookupEnv(SessionIndexEnv)
-	override, hasOverride := EnvOverride("DATA_DIR")
+	override, hasOverride := dataDirOverride()
 	instance, _ := InstanceName()
 	if directory, ok := sessionIndexDirFor(optional(existing, hasExisting), optional(override, hasOverride),
 		withInstanceDir(defaultDataDir(), instance)); ok {
@@ -446,13 +446,13 @@ func samePath(a, b string) bool {
 // migrating its directory.
 func SessionIndexDBPath() (string, error) {
 	explicit, hasExplicit := os.LookupEnv(SessionIndexEnv)
-	override, hasOverride := EnvOverride("DATA_DIR")
+	override, hasOverride := dataDirOverride()
 	instance, _ := InstanceName()
 	defaultDir := withInstanceDir(defaultDataDir(), instance)
 	directory := ""
 	switch {
 	case hasExplicit:
-		directory = explicit
+		directory = resolveParentSteps(explicit)
 	default:
 		if dir, ok := sessionIndexDirFor(nil, optional(override, hasOverride), defaultDir); ok {
 			directory = dir
@@ -505,13 +505,13 @@ func configDir() string {
 // an explicit MJ_CONFIG_DIR still wins.
 func configDirFor(instance string) string {
 	if path, ok := EnvOverride("CONFIG_DIR"); ok {
-		return path
+		return resolveParentSteps(path)
 	}
 	root, err := os.UserConfigDir()
 	if err != nil {
 		root = ".config"
 	}
-	return withInstanceDir(filepath.Join(root, ProductDir), instance)
+	return withInstanceDir(filepath.Join(resolveParentSteps(root), ProductDir), instance)
 }
 
 // ConfigPathForInstance is the path of config.toml of the named instance, as
@@ -527,11 +527,22 @@ func ConfigPath() string { return CurrentConfigLayout().ConfigTOML() }
 // dataDir is the directory holding the database, sessions and logs. Only
 // CurrentDataLayout calls it; every path under it is built by DataLayout.
 func dataDir() string {
-	if path, ok := EnvOverride("DATA_DIR"); ok {
+	if path, ok := dataDirOverride(); ok {
 		return path
 	}
 	instance, _ := InstanceName()
 	return withInstanceDir(defaultDataDir(), instance)
+}
+
+// dataDirOverride is MJ_DATA_DIR, with its `..` resolved as the system
+// resolves it (resolveParentSteps), so the paths built under it name the
+// directory the system reaches.
+func dataDirOverride() (string, bool) {
+	path, ok := EnvOverride("DATA_DIR")
+	if !ok {
+		return "", false
+	}
+	return resolveParentSteps(path), true
 }
 
 // defaultDataDir is the default instance's data directory: no instance, no override.
@@ -557,16 +568,16 @@ func userDataLocalDir() (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		return filepath.Join(home, "Library", "Application Support"), true
+		return filepath.Join(resolveParentSteps(home), "Library", "Application Support"), true
 	default:
 		if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
-			return dir, true
+			return resolveParentSteps(dir), true
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", false
 		}
-		return filepath.Join(home, ".local", "share"), true
+		return filepath.Join(resolveParentSteps(home), ".local", "share"), true
 	}
 }
 

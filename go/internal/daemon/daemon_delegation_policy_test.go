@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -325,7 +326,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentReconcileSources{})
-	if started := quotaSourceScanStart(&scan, old, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
+	if started := quotaSourceScanStart(&scan, old, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
 		t.Fatalf("start = %#v, want ReconcileSources", started)
 	}
 	const taskID = 1
@@ -342,7 +343,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, current, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, current, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 }
@@ -351,7 +352,7 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	config := core.DefaultConfig()
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentForce{})
-	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 	const taskID = 1
@@ -367,7 +368,7 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 }
@@ -388,7 +389,7 @@ func TestAFailedQuotaSourceScanRunsAgainAfterABackoff(t *testing.T) {
 	var scan quotaSourceScan
 	start := func(config core.Config, at time.Time, want quotaRefreshIntent) {
 		t.Helper()
-		started := quotaSourceScanStart(&scan, config, at)
+		started := quotaSourceScanStart(&scan, config, nil, at)
 		if !reflect.DeepEqual(started, want) {
 			t.Fatalf("start = %#v, want %#v", started, want)
 		}
@@ -509,7 +510,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 
 	writeProvider("ZAI_API_KEY_TWO")
 	after := QuotaRefreshProfiles(&controllerArg)
-	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(after)) {
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, false) {
 		t.Fatal("a native provider edit did not republish the requests")
 	}
 
@@ -536,7 +537,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	}
 
 	firstGeneration := published.Generation
-	if replaceSourceRequests(&batch, profilesTx, slices.Clone(after)) {
+	if replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, false) {
 		t.Fatal("unchanged requests were republished")
 	}
 	if got := profilesRx.Borrow().Generation; got != firstGeneration {
@@ -547,7 +548,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	controllerArg.Config.Profiles = maps.Clone(controllerArg.Config.Profiles)
 	controllerArg.Config.Profiles["added"] = core.NewHarnessProfile(core.HarnessKindClaude, addedHome)
 	grown := QuotaRefreshProfiles(&controllerArg)
-	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(grown)) {
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(grown), nil, false) {
 		t.Fatal("a new profile did not republish the requests")
 	}
 	ids := []string{}
@@ -602,7 +603,7 @@ func TestARequestedQuotaRefreshSurvivesALaterBatchPublication(t *testing.T) {
 		}
 	}
 
-	p.applySourceScan(quotaRefreshIntentForce{}, []accounts.QuotaRefreshRequest{probelessRequest("a")})
+	p.applySourceScan(quotaRefreshIntentForce{}, quotaSources{profiles: []accounts.QuotaRefreshRequest{probelessRequest("a")}}, nil)
 	liveSessionsOn("first")
 
 	stored := storedReport("a", 60)
@@ -938,5 +939,497 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	}
 	if got := snapshot.Reports["gemini"].Windows; !reflect.DeepEqual(got, want) {
 		t.Fatalf("published gemini windows = %+v, want %+v", got, want)
+	}
+}
+
+// quotaExtraTestPolicy is a policy whose poller is stopped, so the test
+// plays the poller's part, with profile "x" configured by setProfile.
+func quotaExtraTestPolicy(t *testing.T) (*policy, func(home string, enabled bool, deleted bool) accounts.QuotaRefreshRequest) {
+	t.Helper()
+	state := testRuntimeState(t)
+	stop, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	built := newPolicy(state, &state.sessionManager, stop, func(controller.Controller) []accounts.QuotaRefreshRequest {
+		return nil
+	})
+	p := &built
+	p.profilesTx.Close()
+	<-p.Services.quotaRefresherStopped
+	p.profilesTx, _ = async.NewWatch(QuotaRefreshBatch{})
+	setProfile := func(home string, enabled bool, deleted bool) accounts.QuotaRefreshRequest {
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+		profile.Enabled = enabled
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			config := owner.controller().Config
+			config.Profiles = maps.Clone(config.Profiles)
+			if deleted {
+				delete(config.Profiles, "x")
+			} else {
+				config.Profiles["x"] = profile
+			}
+			owner.installConfig(config)
+			return struct{}{}
+		})
+		p.Sync(false)
+		return accounts.QuotaRefreshRequestForProfile("x", &profile, ".")
+	}
+	return p, setProfile
+}
+
+// quotaExtraScan runs the source scan the policy owes, as the delegation
+// loop's job does.
+func quotaExtraScan(t *testing.T, p *policy) {
+	t.Helper()
+	quotaExtraStartScan(t, p)()
+}
+
+// quotaExtraStartScan starts the source scan the policy owes and returns
+// what finishes it.
+func quotaExtraStartScan(t *testing.T, p *policy) func() {
+	t.Helper()
+	config, probed, started := p.StartQuotaSourceScan()
+	if !started {
+		t.Fatal("no source scan is owed")
+	}
+	held := controller.Controller{Config: config, State: core.NewStateState()}
+	task := p.nextForcedProbe + 1000
+	p.QuotaSourceTaskStarted(task)
+	sources := quotaSources{profiles: QuotaRefreshProfiles(&held), extra: QuotaProbeRequests(&config, probed)}
+	return func() {
+		p.QuotaSourcesFinished(task, async.Result[quotaSources]{Value: sources})
+	}
+}
+
+// quotaExtraAnswer delivers the poller's report for x's request.
+func quotaExtraAnswer(p *policy, request accounts.QuotaRefreshRequest) {
+	p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+		CacheIdentity: request.CacheIdentity(),
+		Report:        wiretypes.ProfileQuota{ProfileID: "x", Harness: request.Harness, Windows: []wiretypes.QuotaWindow{}, RefreshedAtEpochSeconds: core.EpochSeconds()},
+	}})
+}
+
+func quotaExtraPublished(p *policy) (string, bool) {
+	publication, found := p.quotasTx.Borrow()["x"]
+	return publication.CacheIdentity, found
+}
+
+func quotaExtraHeld(p *policy) (accounts.QuotaRefreshRequest, bool) {
+	index := slices.IndexFunc(p.batch.Extra, func(request accounts.QuotaRefreshRequest) bool {
+		return request.ProfileID == "x"
+	})
+	if index < 0 {
+		return accounts.QuotaRefreshRequest{}, false
+	}
+	return p.batch.Extra[index], true
+}
+
+// A profile probed once while disabled and then enabled with another home is
+// published, checked and read with its current identity, and a later disable
+// does not bring the probe's old request back.
+func TestAOneOffProbeNeverOverridesTheScannedRequest(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	requestA := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	if identity, _ := quotaExtraPublished(p); identity != requestA.CacheIdentity() {
+		t.Fatal("the probed disabled profile is not published")
+	}
+	requestB := setProfile(t.TempDir(), true, false)
+	identityB := requestB.CacheIdentity()
+	if requestA.CacheIdentity() == identityB {
+		t.Fatal("a changed home did not change the identity")
+	}
+	quotaExtraScan(t, p)
+	if identity, _ := quotaExtraPublished(p); identity != identityB {
+		t.Fatalf("published identity is the probe's (%v), not the scan's", identity == requestA.CacheIdentity())
+	}
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("an enabled profile is still a one-off probe")
+	}
+	p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+		CacheIdentity: identityB,
+		Report:        wiretypes.ProfileQuota{ProfileID: "x", Harness: core.HarnessKindClaude, Windows: []wiretypes.QuotaWindow{}, RefreshedAtEpochSeconds: core.EpochSeconds()},
+	}})
+	if publication := p.quotasTx.Borrow()["x"]; publication.Report == nil {
+		t.Fatal("the check of the current identity was discarded")
+	}
+	// Quota recovery reads the current identity and finds it without asking
+	// for another scan.
+	for {
+		if _, ok, _ := p.RefreshRx.TryRecv(); !ok {
+			break
+		}
+	}
+	read, err := p.Services.Backend.quotaReport("x", identityB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ready := read.(quotaReadReady); !ready {
+		t.Fatalf("quota recovery read = %T, want a ready report", read)
+	}
+	if intent, asked, _ := p.RefreshRx.TryRecv(); asked {
+		t.Fatalf("quota recovery asked for %T", intent)
+	}
+
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	if identity, found := quotaExtraPublished(p); found {
+		t.Fatalf("a disabled profile nobody asked about again is published (old probe: %v)", identity == requestA.CacheIdentity())
+	}
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("the old probe's request is still in the batch")
+	}
+}
+
+// A one-off probe follows its profile through edits, answered or not, with
+// a new probe for each new identity, including a forced refresh that races
+// an edit; it leaves when the profile is enabled or deleted.
+func TestAOneOffProbeFollowsItsProfileUntilEnabledOrDeleted(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	homeA := t.TempDir()
+	requestA := setProfile(homeA, false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	quotaExtraAnswer(p, requestA)
+	stamp := p.batch.ForcedProbes["x"]
+	requireHeld := func(request accounts.QuotaRefreshRequest, probed bool, why string) {
+		t.Helper()
+		if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+			t.Fatalf("%s: the probe does not hold the current request", why)
+		}
+		if identity, _ := quotaExtraPublished(p); identity != request.CacheIdentity() {
+			t.Fatalf("%s: the published identity is not the current one", why)
+		}
+		if got := p.batch.ForcedProbes["x"]; probed != (got > stamp) {
+			t.Fatalf("%s: probed again = %v, want %v", why, got > stamp, probed)
+		}
+		stamp = p.batch.ForcedProbes["x"]
+	}
+
+	// Another configuration change keeps the probe it does not touch.
+	withOwner(p.state, func(owner *runtimeStateOwner) struct{} {
+		config := owner.controller().Config
+		config.Profiles = maps.Clone(config.Profiles)
+		config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	p.Sync(false)
+	quotaExtraScan(t, p)
+	requireHeld(requestA, false, "an unrelated edit")
+	// A plain ask for the held identity does not probe it again; a forced
+	// one does.
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	requireHeld(requestA, false, "a plain ask")
+	p.probeProfiles(map[string]bool{"x": true})
+	quotaExtraScan(t, p)
+	requireHeld(requestA, true, "a forced ask")
+
+	// The profile is edited before the forced probe is answered: the new
+	// identity is probed although an older report exists.
+	requestB := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	requireHeld(requestB, true, "an edit racing a forced probe")
+
+	// An edit back to an identity the poller once answered probes it again.
+	setProfile(homeA, false, false)
+	quotaExtraScan(t, p)
+	requireHeld(requestA, true, "an edit back to the first identity")
+
+	setProfile(homeA, true, false)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("the enabled profile is still a one-off probe")
+	}
+	setProfile(homeA, false, false)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("a profile disabled again is probed without an ask")
+	}
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	requireHeld(requestA, true, "asking again")
+
+	setProfile("", false, true)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("the deleted profile is still probed")
+	}
+	if _, found := quotaExtraPublished(p); found {
+		t.Fatal("the deleted profile is still published")
+	}
+}
+
+// A forced refresh of a profile that was disabled before the scan that
+// drops it from the schedule reaches the profile as a one-off probe.
+func TestAForcedRefreshOfAProfileBeingDisabledProbesItsDisabledRequest(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	home := t.TempDir()
+	setProfile(home, true, false)
+	quotaExtraScan(t, p)
+	disabled := setProfile(home, false, false)
+	p.probeProfiles(map[string]bool{"x": true})
+	before := p.batch.ForcedProbes["x"]
+	quotaExtraScan(t, p)
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != disabled.CacheIdentity() {
+		t.Fatal("the refreshed profile is not probed once disabled")
+	}
+	if p.batch.ForcedProbes["x"] <= before {
+		t.Fatal("the disabled profile is not probed")
+	}
+}
+
+// An ask taken before a scan started is answered by it; an ask that arrives
+// while it runs does not discard it and gets the next scan, which reads the
+// profile after it.
+func TestALateProbeAskGetsTheNextScan(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	request := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	finish := quotaExtraStartScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	p.probeProfiles(map[string]bool{"x": true})
+	finish()
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+		t.Fatal("the scan did not answer the ask taken before it started")
+	}
+	first := p.batch.ForcedProbes["x"]
+	if first == 0 {
+		t.Fatal("the admitted profile has no probe sequence")
+	}
+	quotaExtraScan(t, p)
+	if p.batch.ForcedProbes["x"] <= first {
+		t.Fatal("the late forced ask was not answered")
+	}
+	if _, _, owed := p.StartQuotaSourceScan(); owed {
+		t.Fatal("a scan is owed with no ask left")
+	}
+}
+
+// A forced refresh that arrives after a running scan read a disabled Codex
+// profile's provider file, and after that file changed, is answered by the
+// next scan with the new provider, not by the old read.
+func TestAForcedProbeAfterANativeProviderEditReadsTheNewProvider(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, _ := quotaExtraTestPolicy(t)
+	home := t.TempDir()
+	writeProvider := func(envKey string) {
+		text := "model_provider = \"custom\"\n" +
+			"[model_providers.custom]\n" +
+			"base_url = \"https://api.invalid/v1\"\n" +
+			"env_key = \"" + envKey + "\"\n" +
+			"wire_api = \"responses\"\n"
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProvider("ZAI_API_KEY")
+	codex := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	codex.Enabled = false
+	codex.Environment = core.EnvironmentFromMap(map[string]string{
+		"ZAI_API_KEY":     "first-provider-key",
+		"ZAI_API_KEY_TWO": "second-provider-key",
+	})
+	withOwner(p.state, func(owner *runtimeStateOwner) struct{} {
+		config := owner.controller().Config
+		config.Profiles = maps.Clone(config.Profiles)
+		config.Profiles["x"] = codex
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	p.Sync(false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	old, found := quotaExtraHeld(p)
+	if !found {
+		t.Fatal("the asked profile is not probed")
+	}
+	first := p.batch.ForcedProbes["x"]
+
+	// A quota read asks for a scan; it reads the first provider.
+	quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
+	finish := quotaExtraStartScan(t, p)
+	writeProvider("ZAI_API_KEY_TWO")
+	p.probeProfiles(map[string]bool{"x": true})
+	finish()
+	if held, _ := quotaExtraHeld(p); held.CacheIdentity() != old.CacheIdentity() || p.batch.ForcedProbes["x"] != first {
+		t.Fatal("a scan that read the provider before the ask answered it")
+	}
+	quotaExtraScan(t, p)
+	held, found := quotaExtraHeld(p)
+	if !found || held.CacheIdentity() == old.CacheIdentity() {
+		t.Fatal("the forced ask did not read the new provider")
+	}
+	if p.batch.ForcedProbes["x"] <= first {
+		t.Fatal("the new provider is not probed")
+	}
+	if identity, _ := quotaExtraPublished(p); identity != held.CacheIdentity() {
+		t.Fatal("the published identity is not the new provider's")
+	}
+	if _, _, owed := p.StartQuotaSourceScan(); owed {
+		t.Fatal("a scan is owed with no ask left")
+	}
+}
+
+// A scan that is discarded or fails leaves its asks to the next scan, and
+// a forced ask stays forced when a plain ask for the same profile follows.
+func TestAnUnappliedScanKeepsItsProbeAsks(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	p.sourceRetryBase = time.Millisecond
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	stamp := p.batch.ForcedProbes["x"]
+
+	// Discarded: the configuration changes while the scan runs.
+	p.probeProfiles(map[string]bool{"x": true})
+	finish := quotaExtraStartScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	withOwner(p.state, func(owner *runtimeStateOwner) struct{} {
+		config := owner.controller().Config
+		config.Profiles = maps.Clone(config.Profiles)
+		config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	p.Sync(false)
+	finish()
+	if p.batch.ForcedProbes["x"] != stamp {
+		t.Fatal("a discarded scan answered an ask")
+	}
+	quotaExtraScan(t, p)
+	if p.batch.ForcedProbes["x"] <= stamp {
+		t.Fatal("the forced ask did not survive the discarded scan")
+	}
+	stamp = p.batch.ForcedProbes["x"]
+
+	// Failed: the retry answers the asks of the failed scan and those that
+	// arrived while it ran, whichever of them was forced.
+	failScan := func(before, during bool) {
+		t.Helper()
+		p.probeProfiles(map[string]bool{"x": before})
+		if _, _, started := p.StartQuotaSourceScan(); !started {
+			t.Fatal("no source scan is owed")
+		}
+		task := p.nextForcedProbe + 2000
+		p.QuotaSourceTaskStarted(task)
+		p.probeProfiles(map[string]bool{"x": during})
+		p.QuotaSourcesFinished(task, async.Result[quotaSources]{Err: errors.New("scan failed")})
+		time.Sleep(10 * time.Millisecond)
+		quotaExtraScan(t, p)
+		if p.batch.ForcedProbes["x"] <= stamp {
+			t.Fatalf("the forced ask (before %v, during %v) did not survive the failed scan", before, during)
+		}
+		stamp = p.batch.ForcedProbes["x"]
+	}
+	failScan(true, false)
+	failScan(false, true)
+}
+
+// A probe follows its profile to a new identity whether or not it was
+// answered, so the asker gets a report for the current identity.
+func TestAnUnansweredProbeFollowsItsProfileToANewIdentity(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	stamp := p.batch.ForcedProbes["x"]
+	follows := func(why string) accounts.QuotaRefreshRequest {
+		t.Helper()
+		request := setProfile(t.TempDir(), false, false)
+		quotaExtraScan(t, p)
+		if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+			t.Fatalf("%s: the probe did not follow the new identity", why)
+		}
+		if p.batch.ForcedProbes["x"] <= stamp {
+			t.Fatalf("%s: the new identity is not probed", why)
+		}
+		stamp = p.batch.ForcedProbes["x"]
+		if identity, _ := quotaExtraPublished(p); identity != request.CacheIdentity() {
+			t.Fatalf("%s: the published identity is not the new one", why)
+		}
+		return request
+	}
+	requestB := follows("unanswered")
+	quotaExtraAnswer(p, requestB)
+	follows("answered")
+}
+
+// A probe asked about with a configuration that changes before the scan
+// carries the configuration the scan read, not the one the ask saw.
+func TestAOneOffProbeTakesTheRequestOfTheScan(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": true})
+	requestB := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != requestB.CacheIdentity() {
+		t.Fatal("the probe does not carry the scanned configuration")
+	}
+	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
+		t.Fatal("the published identity is not the scanned one")
+	}
+}
+
+// A disabled Claude profile with live session copies is renewed with its
+// grant request and published with the request the poller checks.
+func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	p.state.credentialTargets.SendReplace([]core.CredentialSyncTarget{{ProfileID: "x", Harness: core.HarnessKindClaude}})
+	requestA := setProfile(t.TempDir(), false, false)
+	p.syncGrantOnlyProfiles()
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	quotaExtraAnswer(p, requestA)
+	requestB := setProfile(t.TempDir(), false, false)
+	p.syncGrantOnlyProfiles()
+	if len(p.batch.Grants) != 1 || p.batch.Grants[0].CacheIdentity() != requestB.CacheIdentity() {
+		t.Fatal("the grant request did not follow the edit")
+	}
+	stamp := p.batch.ForcedProbes["x"]
+	quotaExtraScan(t, p)
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != requestB.CacheIdentity() {
+		t.Fatal("the probe does not follow the edit")
+	}
+	if p.batch.ForcedProbes["x"] <= stamp {
+		t.Fatal("the edited profile is not probed")
+	}
+	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
+		t.Fatal("published identity is not the scanned one")
 	}
 }

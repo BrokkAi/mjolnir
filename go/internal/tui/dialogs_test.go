@@ -2393,7 +2393,7 @@ func TestRepositoryOriginCompletesLocalPaths(t *testing.T) {
 	context := dashboard.PathInputContext()
 	dashboard.ApplyPathCompletions(context, "/srv/b", core.PathCompletion{
 		Candidates: []string{"/srv/bifrost/", "/srv/bridge/"},
-	})
+	}, nil)
 	if !dialogsRepositoryOrigin(t, dashboard).replacement.IsCompleting() {
 		t.Fatal("the completions open")
 	}

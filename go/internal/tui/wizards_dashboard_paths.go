@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // CompletesPaths is a screen that owns path fields the shared completion
@@ -117,14 +118,14 @@ func (w *ResumeWizard) dismissUnfocusedCompletions() {
 	dismissUnfocusedWizardCompletions(w)
 }
 
-// ApplyPathCompletions applies a completion reply to the field that asked
-// for it. A reply for a draft the screen has moved on from is dropped: typed
-// input always outranks a suggestion.
-func (d *DashboardState) ApplyPathCompletions(context string, prefix string, completion core.PathCompletion) {
-	d.underConfirmations(func() { d.applyPathCompletions(context, prefix, completion) })
+// ApplyPathCompletions applies a completion reply, or err when the request
+// failed, to the field that asked for it. A reply for a draft the screen has
+// moved on from is dropped: typed input always outranks a suggestion.
+func (d *DashboardState) ApplyPathCompletions(context string, prefix string, completion core.PathCompletion, err error) {
+	d.underConfirmations(func() { d.applyPathCompletions(context, prefix, completion, err) })
 }
 
-func (d *DashboardState) applyPathCompletions(context string, prefix string, completion core.PathCompletion) {
+func (d *DashboardState) applyPathCompletions(context string, prefix string, completion core.PathCompletion, err error) {
 	if d.PathInputContext() != context {
 		return
 	}
@@ -134,22 +135,22 @@ func (d *DashboardState) applyPathCompletions(context string, prefix string, com
 	d.mode = ModeDashboard{}
 	switch screen := mode.(type) {
 	case ModeNew:
-		applyFocusedCompletion(screen.NewWizard, d, prefix, completion)
+		applyFocusedCompletion(screen.NewWizard, d, prefix, completion, err)
 	case ModeResume:
-		applyFocusedCompletion(screen.ResumeWizard, d, prefix, completion)
+		applyFocusedCompletion(screen.ResumeWizard, d, prefix, completion, err)
 	case ModeEditContainer:
-		if applyFocusedCompletion(screen.ContainerEditor, d, prefix, completion) {
+		if applyFocusedCompletion(screen.ContainerEditor, d, prefix, completion, err) {
 			// The user may have scrolled the field away while waiting.
 			screen.form.RevealFocused()
 			screen.prepare()
 			screen.settlePathCheck()
 		}
 	case ModeSetup:
-		if applyFocusedCompletion(screen.SetupDialog, d, prefix, completion) {
+		if applyFocusedCompletion(screen.SetupDialog, d, prefix, completion, err) {
 			screen.prepare()
 		}
 	case ModeRepositoryOrigin:
-		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion)
+		applyFocusedCompletion(screen.RepositoryOriginDialog, d, prefix, completion, err)
 	default:
 	}
 	d.mode = mode
@@ -458,10 +459,17 @@ func (d *DashboardState) ApplyProjectDirectoryValidation(directory string, err e
 }
 
 // applyFocusedCompletion applies a reply to whichever field of screen is
-// focused, answering whether the field took it.
-func applyFocusedCompletion(screen CompletesPaths, dashboard *DashboardState, prefix string, completion core.PathCompletion) bool {
+// focused, answering whether the field took it. A failure is reported only
+// while the field still holds the text it asked about.
+func applyFocusedCompletion(screen CompletesPaths, dashboard *DashboardState, prefix string, completion core.PathCompletion, err error) bool {
 	input, _, _, ok := screen.focusedPathInput(dashboard)
 	if !ok {
+		return false
+	}
+	if err != nil {
+		if input.EndCompletion(prefix) {
+			dashboard.SetNotice(l10n.F("Path completion failed: %s", err.Error()))
+		}
 		return false
 	}
 	return input.ApplyCompletion(prefix, completion)
