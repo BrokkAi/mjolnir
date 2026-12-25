@@ -19,19 +19,22 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// withoutGitConfig is environment without the variables through which Git
-// reads configuration, which can name files only this user can read (#2884).
-func withoutGitConfig(environment []string) []string {
-	return slices.DeleteFunc(slices.Clone(environment), func(variable string) bool {
+// otherUserGitEnvironment is environment for Git run as another user: none
+// of the variables through which Git reads configuration, which can name
+// files only this user can read (#2884), and no global or system file.
+func otherUserGitEnvironment(environment []string) []string {
+	environment = slices.DeleteFunc(slices.Clone(environment), func(variable string) bool {
 		return strings.HasPrefix(variable, "GIT_CONFIG=") || strings.HasPrefix(variable, "GIT_CONFIG_")
 	})
+	return append(environment, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 }
 
 func TestTheOtherUserGetsNoGitConfigurationFromTheEnvironment(t *testing.T) {
 	kept := []string{"XDG_CONFIG_HOME=/x", "HOME=/home/me", "PATH=/bin", "GIT_CONFIGURATOR=1"}
 	environment := append([]string{"GIT_CONFIG=/f", "GIT_CONFIG_GLOBAL=/f", "GIT_CONFIG_SYSTEM=/f", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='include.path=/f'", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/f"}, kept...)
-	if got := withoutGitConfig(environment); !slices.Equal(got, kept) {
-		t.Errorf("got %q, want %q", got, kept)
+	want := append(slices.Clone(kept), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if got := otherUserGitEnvironment(environment); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -51,7 +54,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		cmd := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Dir = dir
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-		cmd.Env = append(withoutGitConfig(os.Environ()), "MJ_TEST_UNPRIVILEGED=1", "HOME="+home, "TMPDIR="+tmp, "GIT_CONFIG_GLOBAL=/dev/null", "XDG_CONFIG_HOME=/dev/null/none")
+		cmd.Env = append(otherUserGitEnvironment(os.Environ()), "MJ_TEST_UNPRIVILEGED=1", "HOME="+home, "TMPDIR="+tmp, "XDG_CONFIG_HOME=/dev/null/none")
 		output := snapMust(core.RunWithInput(cmd, nil))
 		t.Logf("%s%s", output.Stdout, output.Stderr)
 		if !output.Status.Success() {
