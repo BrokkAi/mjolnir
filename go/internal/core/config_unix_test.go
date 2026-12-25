@@ -105,24 +105,48 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	}
 
 	// An override naming the default data directory through a different
-	// spelling still shares the user's one session index.
+	// spelling still shares the user's one session index, before that
+	// directory is made and after.
 	if runtime.GOOS != "darwin" {
-		t.Setenv("XDG_DATA_HOME", link+"/..")
-		t.Setenv("MJ_DATA_DIR", filepath.Join(b, ProductDir))
-		index, err := SessionIndexDBPath()
-		if err != nil {
+		alias := filepath.Join(root, "alias")
+		if err := os.MkdirAll(filepath.Join(root, "real", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if want := filepath.Join(b, "sessionwiki", "index.db"); index != want {
-			t.Errorf("an override naming the default data directory: session index = %q, want %q", index, want)
-		}
-		if err := ApplyInstanceFlag(nil); err != nil {
+		if err := os.Symlink(filepath.Join(root, "real"), alias); err != nil {
 			t.Fatal(err)
 		}
-		if value, ok := os.LookupEnv(SessionIndexEnv); ok {
-			t.Errorf("an override naming the default data directory set %s=%q", SessionIndexEnv, value)
+		spellings := []struct{ name, dataHome, override, made, index string }{
+			{"parent step in the data home", link + "/..", filepath.Join(b, ProductDir),
+				filepath.Join(b, ProductDir), filepath.Join(b, "sessionwiki", "index.db")},
+			{"link in the data home", alias, alias + "/sub/../" + ProductDir,
+				filepath.Join(root, "real", ProductDir), filepath.Join(alias, "sessionwiki", "index.db")},
 		}
-		unset("MJ_DATA_DIR")
+		for _, spelling := range spellings {
+			for _, stage := range []string{"before it is made", "after it is made"} {
+				if stage == "after it is made" {
+					if err := os.MkdirAll(spelling.made, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("XDG_DATA_HOME", spelling.dataHome)
+				t.Setenv("MJ_DATA_DIR", spelling.override)
+				index, err := SessionIndexDBPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if index != spelling.index {
+					t.Errorf("%s, %s: session index = %q, want %q", spelling.name, stage, index, spelling.index)
+				}
+				if err := ApplyInstanceFlag(nil); err != nil {
+					t.Fatal(err)
+				}
+				if value, ok := os.LookupEnv(SessionIndexEnv); ok {
+					t.Errorf("%s, %s: set %s=%q", spelling.name, stage, SessionIndexEnv, value)
+				}
+				unset(SessionIndexEnv)
+				unset("MJ_DATA_DIR")
+			}
+		}
 	}
 
 	// What the system cannot resolve either is left as written rather than

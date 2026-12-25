@@ -430,7 +430,7 @@ func sessionIndexDirFor(existing, dataDirOverride *string, defaultDataDir string
 	if existing != nil || dataDirOverride == nil {
 		return "", false
 	}
-	if samePath(*dataDirOverride, defaultDataDir) {
+	if sameDirectory(*dataDirOverride, defaultDataDir) {
 		return "", false
 	}
 	return DataLayoutAt(*dataDirOverride).SessionwikiDir(), true
@@ -440,6 +440,46 @@ func sessionIndexDirFor(existing, dataDirOverride *string, defaultDataDir string
 // trailing separator or repeated separators do not make two paths differ.
 func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b) && filepath.IsAbs(a) == filepath.IsAbs(b)
+}
+
+// sameDirectory reports whether a and b name the same directory on this
+// machine, whether it exists yet or not: equal as text, the same file when
+// both exist, or equal once each is resolved through its nearest existing
+// ancestor, so two spellings through a link agree before the directory is
+// made. A `..` in either is first resolved as the system resolves it.
+func sameDirectory(a, b string) bool {
+	a, b = resolveParentSteps(a), resolveParentSteps(b)
+	if samePath(a, b) {
+		return true
+	}
+	if infoA, err := os.Stat(a); err == nil {
+		if infoB, err := os.Stat(b); err == nil {
+			return os.SameFile(infoA, infoB)
+		}
+	}
+	resolvedA, okA := canonicalizeThroughMissing(a)
+	resolvedB, okB := canonicalizeThroughMissing(b)
+	return okA && okB && resolvedA == resolvedB
+}
+
+// canonicalizeThroughMissing is path with its nearest existing ancestor
+// canonicalized and the parts below it, which do not exist yet, joined on.
+// path has had its `..` resolved (resolveParentSteps), so cleaning it as
+// text names the same directory.
+func canonicalizeThroughMissing(path string) (string, bool) {
+	existing := filepath.Clean(path)
+	var missing []string
+	for {
+		if canonical, err := Canonicalize(existing); err == nil {
+			return filepath.Join(append([]string{canonical}, missing...)...), true
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", false
+		}
+		missing = append([]string{filepath.Base(existing)}, missing...)
+		existing = parent
+	}
 }
 
 // SessionIndexDBPath resolves the SessionWiki database without creating or
@@ -609,15 +649,7 @@ func EnsureMayControlStore(store, action string) error {
 // EnsureMayControlStore: the development build directory holding executable,
 // when store is the default instance's data directory.
 func developmentBuildControllingDefaultStore(executable, store, defaultStore string) (string, bool) {
-	same := false
-	canonicalStore, errStore := Canonicalize(store)
-	canonicalDefault, errDefault := Canonicalize(defaultStore)
-	if errStore == nil && errDefault == nil {
-		same = canonicalStore == canonicalDefault
-	} else {
-		same = samePath(store, defaultStore)
-	}
-	if !same {
+	if !sameDirectory(store, defaultStore) {
 		return "", false
 	}
 	return developmentBuildDir(executable)
