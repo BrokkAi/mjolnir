@@ -43,7 +43,7 @@ func TestStageClaudeProfileFollowsSymlinkedEntries(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,7 +95,7 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {
@@ -139,7 +139,7 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(outside), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(outside), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,7 +157,7 @@ func TestDanglingCodexRulesLinkNeverEnablesInheritedApprovals(t *testing.T) {
 	writeFixture(t, filepath.Join(defaultHome, "rules/default.rules"), []byte("prefix_rule(pattern=[\"example\"], decision=\"allow\")\n"))
 	makeFixtureLink(t, filepath.Join(defaultHome, "missing"), filepath.Join(profile.Home, "rules"))
 	staged := t.TempDir()
-	if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(defaultHome), staged); err != nil {
 		t.Fatal(err)
 	}
 	if fixtureExists(filepath.Join(staged, "rules")) {
@@ -194,7 +194,7 @@ func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
 	}
 	staged := t.TempDir()
 	sources := core.SkillSourcesForHome(defaultHome)
-	if err := StageProfile(&profile, sources, staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 		t.Fatal(err)
 	}
 	synced, err := core.SessionSkillsFromSources(profile.Kind, sources.ForProfile(profile.Home), core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
@@ -207,5 +207,28 @@ func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
 	}
 	if len(synced.Entries()) != len(names) || !reflect.DeepEqual(installed.Entries(), synced.Entries()) {
 		t.Fatalf("want all default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
+	}
+}
+
+func TestBedrockStagingIgnoresUnreadableClaudeLogin(t *testing.T) {
+	home, staged := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(home, ".claude.json"), []byte("{}"))
+	// A loop inside the entry fails even a privileged copy, while the
+	// initial Stat of the entry itself succeeds.
+	login := filepath.Join(home, ".credentials.json")
+	if err := os.Mkdir(login, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeFixtureLink(t, "loop", filepath.Join(login, "loop"))
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, ".claude.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(filepath.Join(staged, ".credentials.json")); !os.IsNotExist(err) {
+		t.Errorf("expected no staged login, got %v", err)
 	}
 }

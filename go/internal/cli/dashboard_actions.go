@@ -730,8 +730,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:
-		progress := progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))}
-		spawnQuotaProbeRequest(progress, action.ProfileID, c.dashboardIoTx)
+		c.requestQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
 	case tui.DashboardActionChangeWorkspace:
 		c.dashboard.SetNotice(l10n.T("Moving session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
@@ -764,21 +763,21 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			func(discovery core.ProjectDiscovery, err error) dashboardIoUpdate {
 				return dashboardIoUpdateProjectDiscovery{context: pickerContext, discovery: discovery, err: err}
 			})
-		c.trackCompletion(cancelled)
+		c.trackCompletion(&pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: cancelled})
 	case tui.DashboardActionCompletePath:
-		inputContext := c.dashboard.PathInputContext()
+		job := &pathInputJob{draft: c.dashboard.PathInputContext()}
 		host, kind, prefix := action.Host, action.Kind, action.Prefix
 		prefixForWork := prefix
-		cancelled := spawnCancellableHTTP(c.criticalOperations, l10n.T("completing path"), c.dashboardIoTx,
+		job.cancelled = spawnCancellableHTTP(c.criticalOperations, l10n.T("completing path"), c.dashboardIoTx,
 			func(ctx context.Context) (core.PathCompletion, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.PathCompletion, error) {
 					return api.CompletePath(ctx, host, prefixForWork, kind)
 				})
 			},
 			func(completion core.PathCompletion, err error) dashboardIoUpdate {
-				return dashboardIoUpdatePathCompletions{context: inputContext, prefix: prefix, completion: completion, err: err}
+				return dashboardIoUpdatePathCompletions{job: job, prefix: prefix, completion: completion, err: err}
 			})
-		c.trackCompletion(cancelled)
+		c.trackCompletion(job)
 	case tui.DashboardActionValidateMountSource:
 		inputContext := c.dashboard.PathInputContext()
 		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking attached directory…"))}

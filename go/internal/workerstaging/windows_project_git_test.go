@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,5 +191,61 @@ func testProjectInspectionFailure(t *testing.T, missingPin bool) {
 	}
 	if missingPin && !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		t.Fatalf("pin failure was not preserved: %v", err)
+	}
+}
+
+func TestWindowsProjectGitSensitiveOutput(t *testing.T) {
+	const marker = "MJ_TEST_SENSITIVE_WINDOWS_GIT"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
+	targets.InstallNoSpaceObserver()
+	var logs strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	const start = "hel-run-start\n"
+	const refused = "ssh: connect to host win port 22: Connection refused\n"
+	const path = `C:\clone`
+	for _, tc := range []struct {
+		name, stderr, wantError string
+		status                  int
+		sensitive               bool
+	}{
+		{"full", start + "fatal: https://user:SECRET@github.com/repo: No space left on device\n\nhel-run-exit: 128\n", "", 128, true},
+		{"incomplete", refused + start + "SECRET", "Windows worker started but did not report completion: " + refused, 255, true},
+		{"incomplete without diagnostics", start + "SECRET", "Windows worker started but did not report completion", 255, true},
+		{"invalid", start + "\nhel-run-exit: SECRET\n", "Windows worker reported an invalid exit status", 128, true},
+		{"transport", refused, "Windows worker transport failed with status 255: " + refused, 255, true},
+		{"ordinary", start + "SECRET", "Windows worker started but did not report completion: SECRET", 255, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Args[len(command.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+					return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+				}
+				return core.FinishedCommand(command, time.Now(), tc.status, nil, []byte(tc.stderr)), nil
+			}}
+			ssh := core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}
+			git := core.NewCommandSpec("git", []string{"clone", "repo", path}).WithPurpose("clone project").WithWritesPath(path)
+			git.SensitiveOutput = tc.sensitive
+			out, err := NewProjectGit(host, &ssh).Executor().Execute(&git)
+			if tc.wantError != "" {
+				if err == nil || err.Error() != tc.wantError {
+					t.Errorf("got %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || out.Status != 128 || !strings.Contains(string(out.Stderr), "SECRET") {
+				t.Fatalf("Git output %v, %v", out, err)
+			}
+			view, ok := targets.View("win")
+			if !ok || view.UnattributedNoSpace == nil || *view.UnattributedNoSpace != "No space left on device" {
+				t.Errorf("storage board: %+v", view)
+			}
+			if strings.Contains(logs.String(), "SECRET") || !strings.Contains(logs.String(), "clone project") || !strings.Contains(logs.String(), path) {
+				t.Errorf("log: %s", logs.String())
+			}
+		})
 	}
 }

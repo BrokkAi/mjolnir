@@ -544,10 +544,14 @@ type dashboardContext struct {
 	// manualQuotaRefresh is the request that serves the person's refresh, until
 	// it fails or a later cycle ends (advanceQuotaRefresh).
 	manualQuotaRefresh *manualQuotaRequest
-	targetTestCancel   *targetTestHandle
-	pathInputJob       *pathInputJob
+	// quotaProbes is the latest request to probe each profile's quota alone,
+	// until a daemon accepts or refuses it (advanceQuotaProbes).
+	quotaProbes      map[string]*quotaProbeRequest
+	targetTestCancel *targetTestHandle
+	pathInputJob     *pathInputJob
 	// completionJob is the completion request in flight, with the draft it
-	// was asked for. A newer request or a changed draft cancels it.
+	// was asked for. A newer request or a changed draft cancels it; only its
+	// own answer is applied, and that answer ends it.
 	completionJob *pathInputJob
 	// sessionPreflightCancel is the cancellable worker resolving an isolated
 	// session's network clone plan, keyed by the TUI generation that

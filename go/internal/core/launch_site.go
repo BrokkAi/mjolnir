@@ -13,7 +13,7 @@ type LaunchSite struct {
 
 // ProfileOnlySite is the profile's own environment on os. Use it for
 // questions that must not see a target's environment: AWS credential
-// forwarding, credential custody, sync and fingerprints, and commands that run
+// forwarding, credential custody and fingerprints, and commands that run
 // on this machine.
 func ProfileOnlySite(os SshHostOs) LaunchSite { return LaunchSite{OS: os} }
 

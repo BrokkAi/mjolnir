@@ -331,9 +331,11 @@ func TestLocalInstallCopiesAtomicallyRunsSetupAndVerifiesTheVersion(t *testing.T
 // shell, as the remote host would, decompressing gzip-wrapped stdin first.
 type shellSSHExecutor struct {
 	funcExecutor
-	home     string
-	mu       sync.Mutex
-	commands []core.CommandSpec
+	home string
+	// xdgDataHome is the login's XDG_DATA_HOME, or "$HOME/data" when empty.
+	xdgDataHome string
+	mu          sync.Mutex
+	commands    []core.CommandSpec
 }
 
 func (e *shellSSHExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -362,7 +364,11 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 		return core.CommandOutput{}, err
 	}
 	local.Program = shell
-	const login = `export PATH="$HOME/bin:/usr/bin:/bin" XDG_DATA_HOME="$HOME/data" SHELL=/bin/sh; `
+	xdgDataHome := `"$HOME/data"`
+	if e.xdgDataHome != "" {
+		xdgDataHome = shellQuote(e.xdgDataHome)
+	}
+	login := `export PATH="$HOME/bin:/usr/bin:/bin" XDG_DATA_HOME=` + xdgDataHome + ` SHELL=/bin/sh; `
 	// The script reaches the shell in the environment, not on its command
 	// line: Git's MSYS shell parses a Windows command line itself and
 	// mangles POSIX quoting such as '\'' (the home holds a quote).
@@ -1048,6 +1054,76 @@ func TestPosixProfileMovesShimAndBinaryDirectoriesAheadOfExistingPathEntries(t *
 	result := mustRun(t, command)
 	if got, want := string(result.Stdout), shimDir+":"+binaryDir+":/usr/bin:/bin"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// The profile blocks compare PATH entries as text, so the profile preview and
+// SSH discovery must both spell the shim directory with single slashes.
+func TestShimDirectoryCollapsesRepeatedSlashesInXdgDataHome(t *testing.T) {
+	temp := t.TempDir()
+	home := filepath.Join(temp, "home")
+	tools := filepath.Join(home, "bin")
+	mkdirAll(t, tools)
+	core.InstallFakeCommand(tools, "uname",
+		"#!/bin/sh\ncase $1 in -sm) echo 'Linux x86_64';; -m) echo x86_64;; *) exit 1;; esac\n")
+	// No passwd entry, so the preview takes the login shell from SHELL.
+	core.InstallFakeCommand(tools, "getent", "#!/bin/sh\nexit 2\n")
+	hostHome := installShellPath(t, home)
+	binaryDir := hostHome + "/.local/bin"
+	shell, err := core.POSIXShellKeepingPATH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, ok := CacheHostForMachine(sshMachine())
+	if !ok {
+		t.Fatal("no SSH cache host")
+	}
+	for _, check := range []struct{ xdgDataHome, shimDir string }{
+		{"/", "/mbx/bin"},
+		{"/x//", "/x/mbx/bin"},
+		{"/a//b", "/a/b/mbx/bin"},
+		{"///a///b///", "/a/b/mbx/bin"},
+		{"/sp ace//*[g]'q/", "/sp ace/*[g]'q/mbx/bin"},
+	} {
+		// The fish profile path follows the same rule for XDG_CONFIG_HOME.
+		preview := profileHostCommand(t, installShellPath(t, tools)+":/usr/bin:/bin", map[string]string{
+			"HOME":            hostHome,
+			"SHELL":           "/usr/bin/fish",
+			"XDG_CONFIG_HOME": check.xdgDataHome,
+			"XDG_DATA_HOME":   check.xdgDataHome,
+		}, "preview", binaryDir)
+		result := mustRun(t, preview)
+		selection, err := parseProfileSelection(result.Stdout)
+		if err != nil {
+			t.Fatalf("%q: %v (%s)", check.xdgDataHome, err, result.Stderr)
+		}
+		if selection.shimDir != check.shimDir {
+			t.Fatalf("%q: preview shim directory %q, want %q", check.xdgDataHome, selection.shimDir, check.shimDir)
+		}
+		if want := strings.TrimSuffix(check.shimDir, "mbx/bin") + "fish/conf.d/mbx.fish"; selection.shellKind != "fish" || selection.file != want {
+			t.Fatalf("%q: preview %s profile %q, want fish profile %q", check.xdgDataHome, selection.shellKind, selection.file, want)
+		}
+
+		discovered, err := discoverSSHMbxHost(host, &shellSSHExecutor{home: home, xdgDataHome: check.xdgDataHome}, nil)
+		if err != nil {
+			t.Fatalf("%q: %v", check.xdgDataHome, err)
+		}
+		if discovered.shimDir != check.shimDir {
+			t.Fatalf("%q: discovered shim directory %q, want %q", check.xdgDataHome, discovered.shimDir, check.shimDir)
+		}
+
+		// PATH already holds the directory; the block moves it, adding no
+		// second spelling.
+		profile := filepath.Join(temp, "profile")
+		if err := os.WriteFile(profile, []byte(posixProfileBlock(binaryDir, selection.shimDir)), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		command := core.NewCommandSpec(shell, []string{"-c", `. "$1"; printf '%s' "$PATH"`, "mj-profile", installShellPath(t, profile)})
+		command.Env = map[string]string{"PATH": "/usr/bin:" + check.shimDir + ":/bin"}
+		path := mustRun(t, command)
+		if got, want := string(path.Stdout), check.shimDir+":"+binaryDir+":/usr/bin:/bin"; got != want {
+			t.Fatalf("%q: PATH %q, want %q", check.xdgDataHome, got, want)
+		}
 	}
 }
 

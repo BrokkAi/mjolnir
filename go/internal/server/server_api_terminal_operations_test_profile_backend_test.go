@@ -314,7 +314,7 @@ func (b *profileBackend) PrepareDestroyRecovery(ctx context.Context, request cli
 	return nil
 }
 
-func (b *profileBackend) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
+func (b *profileBackend) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
 	panic("not implemented")
 }
 

@@ -387,10 +387,12 @@ type dashboardIoUpdateQuotaRefreshRequested struct {
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 
 // dashboardIoUpdateQuotaProbeRequested is the daemon's answer to a single
-// profile's Refresh: it accepted the probe, or it could not be reached.
+// profile's Refresh: it accepted the probe, refused it, or could not be
+// reached (daemonAnswered).
 type dashboardIoUpdateQuotaProbeRequested struct {
 	progressNotice
 	profileID string
+	request   *quotaProbeRequest
 	err       error
 }
 
@@ -696,7 +698,8 @@ type dashboardIoUpdateProjectDiscovery struct {
 }
 
 type dashboardIoUpdatePathCompletions struct {
-	context    string
+	// job is the request that answers, and holds the draft it was asked for.
+	job        *pathInputJob
 	prefix     string
 	completion core.PathCompletion
 	err        error
@@ -1660,8 +1663,25 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.advanceQuotaRefresh()
 		}
 	case dashboardIoUpdateQuotaProbeRequested:
-		if update.err != nil {
+		switch {
+		case update.request != c.quotaProbes[update.profileID]:
+			// A later request for the profile replaced this one. The answer
+			// to that one decides.
+			slog.Debug("ignored the answer to a replaced quota probe request", "profile_id", update.profileID, "error", update.err)
+		case update.err == nil:
+			delete(c.quotaProbes, update.profileID)
+		default:
+			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))
+			if daemonAnswered(update.err) {
+				delete(c.quotaProbes, update.profileID)
+				break
+			}
+			// The daemon that was asked is gone or going. The request stays
+			// for the daemon that takes over, also when it has already
+			// published.
+			update.request.unanswered = true
+			c.advanceQuotaProbes()
 		}
 	case dashboardIoUpdateWebAccess:
 		if update.generation == c.webRequestGeneration {
@@ -1986,11 +2006,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateProjectDiscovery:
 		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
-		if update.err != nil {
-			c.dashboard.SetNotice(l10n.F("Path completion failed: %s", update.err.Error()))
+		if update.job == nil || update.job != c.completionJob {
+			// A newer request or a changed draft cancelled this one, perhaps
+			// after its answer was queued.
+			slog.Debug("ignored the answer to a cancelled path completion", "error", update.err)
 			return
 		}
-		c.dashboard.ApplyPathCompletions(update.context, update.prefix, update.completion)
+		c.completionJob = nil
+		c.dashboard.ApplyPathCompletions(update.job.draft, update.prefix, update.completion, update.err)
 	case dashboardIoUpdateMountValidation:
 		action := c.dashboard.ApplyResolvedMountSource(update.context, update.source, update.resolved, update.forced, update.err)
 		startMovePreparation(c, action)

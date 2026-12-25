@@ -32,7 +32,7 @@ func TestIsolatedProfileStagingRemovesTheHostCliSkillAndMatchesSync(t *testing.T
 		profile := zaiProfile(t, home)
 		profile.Kind = kind
 		stage := t.TempDir()
-		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), stage); err != nil {
 			t.Fatal(err)
 		}
 		if err := StageManagedSkills(kind, stage, core.SkillsScopeIsolated); err != nil {
@@ -98,7 +98,7 @@ func TestStagingLeavesHarnessOwnedSkillsToTheHarness(t *testing.T) {
 		staged := t.TempDir()
 		profile := core.NewHarnessProfile(kind, home)
 
-		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 			t.Fatal(err)
 		}
 		if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {

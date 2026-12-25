@@ -47,12 +47,14 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 
 	var golden strings.Builder
 	for _, tc := range []struct {
-		name    string
-		given   core.SuspendConsent
-		finds   []*core.SuspendPreflight // one for each preparation
-		answers string
-		fails   bool
-		lost    bool // the last preparation finds the source gone
+		name             string
+		given            core.SuspendConsent
+		detail           string
+		yes, unavailable bool
+		finds            []*core.SuspendPreflight // one for each preparation
+		answers          string
+		fails            bool
+		lost             bool // the last preparation finds the source gone
 		// converts is the local checkout the Move turns into a container workspace.
 		converts *core.RawConversionPreview
 		// subagents is how many sub-agents the Move stops that have not
@@ -76,6 +78,9 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 			name: "a raw checkout moves into a container; the sub-agents' verdict cannot be read", finds: []*core.SuspendPreflight{&idle}, converts: &kept,
 			subagents: workingSubagents{unreadable: errors.New("connection refused")},
 		},
+		{name: "inventory failed", detail: "source offline", finds: []*core.SuspendPreflight{nil}},
+		{name: "inventory failed --yes", detail: "source offline", yes: true, finds: []*core.SuspendPreflight{nil}},
+		{name: "source unavailable", detail: "source offline", unavailable: true, finds: []*core.SuspendPreflight{nil}},
 		{name: "in place", finds: []*core.SuspendPreflight{nil}},
 	} {
 		fmt.Fprintf(&golden, "=== %s ===\n", tc.name)
@@ -93,8 +98,12 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 				Selection:              core.MoveSelection{SessionID: "session-1", Consent: consent},
 				SourceTargetTemplateID: "podman",
 				SuspendPreflight:       found,
+				SourceUnavailable:      tc.unavailable,
 				Conversion:             tc.converts,
 				StopsSubagents:         tc.subagents != workingSubagents{},
+			}
+			if tc.detail != "" {
+				preparation.SuspendPreflightFailure = &core.SuspendPreflightFailure{Detail: tc.detail}
 			}
 			if tc.lost && len(finds) == 0 {
 				preparation.SourceUnavailable = true
@@ -106,7 +115,10 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		settled, refusal, err := consentToMove(first, prepare, func(question string) (bool, error) {
+		if tc.detail != "" && !tc.yes && !tc.unavailable {
+			golden.WriteString("dry run:\n" + formatMoveDryRun(&first, tc.subagents) + "interactive:\n")
+		}
+		ask := func(question string) (bool, error) {
 			if answers == "" {
 				t.Fatalf("%s: unexpected question: %s", tc.name, question)
 			}
@@ -114,7 +126,11 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 			answers = answers[1:]
 			golden.WriteString(question + answer + "\n")
 			return answer == "y", nil
-		})
+		}
+		if tc.yes {
+			ask = nil
+		}
+		settled, refusal, err := consentToMove(first, prepare, ask)
 		if len(finds) != 0 || answers != "" {
 			t.Errorf("%s: %d preparations and answers %q left over", tc.name, len(finds), answers)
 		}

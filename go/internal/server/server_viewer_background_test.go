@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -205,5 +206,29 @@ func TestTerminalRecoveryDestroyRefusesDuringDrainBeforeDispatch(t *testing.T) {
 	}
 	if labels := gate.ActiveLabels(); len(labels) != 0 {
 		t.Fatalf("active labels = %v, want none", labels)
+	}
+}
+
+type recoveryDestroyBackend struct{ *profileBackend }
+
+func (*recoveryDestroyBackend) DestroyRecovery(context.Context, client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
+	return core.RecoveryDestroyOutcome{Retained: &core.RetainedRecoveryEnvironment{ContainerID: "leftover", WorkerRoot: "/worker"}}, nil
+}
+
+func TestTerminalRecoveryDestroyReportsRetainedContainer(t *testing.T) {
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: &recoveryDestroyBackend{&profileBackend{}}}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	listener := httptest.NewServer(serve(server.options))
+	defer listener.Close()
+	daemon, err := client.NewHttpDaemonClient(listener.URL, "terminal-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := daemon.DestroyRecovery(t.Context(), "orphan", "local", nil, "orphan", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Retained == nil || outcome.Retained.ContainerID != "leftover" || outcome.Retained.WorkerRoot != "/worker" {
+		t.Fatalf("retained = %+v", outcome.Retained)
 	}
 }
