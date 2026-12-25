@@ -77,11 +77,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		return scan
 	}
 	scan.InstanceID = identity.String()
-	moves, err := store.LoadMoveOperations()
-	if err != nil {
-		scan.Warnings = append(scan.Warnings, fmt.Sprintf("cannot read Move resource ownership: %s", err))
-		return scan
-	}
+	var found []core.RecoveryCandidate
 	for _, group := range recoveryScanGroups(&c.Config) {
 		candidates, err := scanTargetWorkers(group, c.Config.Targets, executor)
 		if err != nil {
@@ -92,7 +88,11 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("%s %s: %s", label, strings.Join(group, ", "), err))
 			continue
 		}
-		scan.Candidates = append(scan.Candidates, c.filterOrphanCandidates(candidates, moves)...)
+		found = append(found, candidates...)
+	}
+	if err := c.filterOrphanCandidates(&scan, found); err != nil {
+		scan.Warnings = append(scan.Warnings, err.Error())
+		return scan
 	}
 	c.finishOrphanScan(&scan, allInstances)
 	return scan
@@ -159,44 +159,77 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 		return scan, fmt.Errorf("cannot resolve this daemon's ownership identity: %w", err)
 	}
 	scan.InstanceID = identity.String()
-	moves, err := store.LoadMoveOperations()
-	if err != nil {
-		return scan, fmt.Errorf("cannot read Move resource ownership: %w", err)
-	}
 	candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor)
 	if err != nil {
 		return scan, fmt.Errorf("target %s: %w", targetID, err)
 	}
-	scan.Candidates = c.filterOrphanCandidates(candidates, moves)
+	if err := c.filterOrphanCandidates(&scan, candidates); err != nil {
+		return scan, err
+	}
 	c.finishOrphanScan(&scan, allInstances)
 	return scan, nil
 }
 
-func (c *Controller) filterOrphanCandidates(candidates []core.RecoveryCandidate, moves []core.MoveOperation) []core.RecoveryCandidate {
-	filtered := make([]core.RecoveryCandidate, 0, len(candidates))
+// filterOrphanCandidates puts the workers that nothing owns into the scan. It is
+// the one decision about that: a listing offers only what it keeps, and a
+// destroy or an adoption scans again under the session's admission, which no
+// Move of that session can hold at the same time.
+//
+// The Move ownership is read after the engines answered, so a Move that started
+// during a slow scan already counts.
+func (c *Controller) filterOrphanCandidates(scan *core.RecoveryScan, candidates []core.RecoveryCandidate) error {
+	moves, err := store.LoadMoveOperations()
+	if err != nil {
+		return fmt.Errorf("cannot read Move resource ownership: %w", err)
+	}
+	held, err := store.MoveHeldEnvironments()
+	if err != nil {
+		return fmt.Errorf("cannot read Move resource ownership: %w", err)
+	}
 	for _, candidate := range candidates {
-		moveOwned := slices.ContainsFunc(moves, func(operation core.MoveOperation) bool {
-			destination := operation.PreparedDestination
-			if operation.Selection.SessionID != candidate.SessionID || destination == nil || !destination.OwnsResource() {
-				return false
-			}
-			ec2, isEc2 := candidate.Locator.(core.TargetLocatorAwsEc2)
-			if !isEc2 {
-				return false
-			}
-			owned, known := destination.InstanceID()
-			return !known || owned == ec2.InstanceID
-		})
-		if moveOwned || c.stateRepresents(&candidate) {
+		if ownsPreparedDestination(moves, &candidate) || c.stateRepresents(&candidate) {
+			continue
+		}
+		if index := slices.IndexFunc(held, func(held store.MoveHeldEnvironment) bool {
+			return held.Target.SameResource(candidate.Locator)
+		}); index >= 0 {
+			scan.Warnings = append(scan.Warnings, moveHeldNote(&candidate, &held[index]))
 			continue
 		}
 		if record := c.State.Sessions.GetShared(candidate.SessionID); record != nil {
 			state := record.State
 			candidate.TrackedSession = &state
 		}
-		filtered = append(filtered, candidate)
+		scan.Candidates = append(scan.Candidates, candidate)
 	}
-	return filtered
+	return nil
+}
+
+// ownsPreparedDestination reports whether a Move launched this EC2 instance as
+// its destination. The instance may not have a known ID yet, so no environment
+// names it.
+func ownsPreparedDestination(moves []core.MoveOperation, candidate *core.RecoveryCandidate) bool {
+	ec2, isEC2 := candidate.Locator.(core.TargetLocatorAwsEc2)
+	return isEC2 && slices.ContainsFunc(moves, func(operation core.MoveOperation) bool {
+		destination := operation.PreparedDestination
+		if operation.Selection.SessionID != candidate.SessionID || destination == nil || !destination.OwnsResource() {
+			return false
+		}
+		owned, known := destination.InstanceID()
+		return !known || owned == ec2.InstanceID
+	})
+}
+
+// moveHeldNote says why a worker that no session names is not offered, and what
+// ends the Move's hold on it.
+func moveHeldNote(candidate *core.RecoveryCandidate, held *store.MoveHeldEnvironment) string {
+	worker := cmp.Or(candidate.Resource(), "the worker")
+	if held.Retained {
+		return fmt.Sprintf("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s",
+			candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
+	}
+	return fmt.Sprintf("target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it. To give up the session and everything it keeps, run: %s destroy --session %s",
+		candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
 }
 
 func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool) {
@@ -570,13 +603,21 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}{
 			{"profile", profileOverride, existing.LastProfile},
 			{"bundle", bundleOverride, existing.BundleID},
-			{"resource", request.Resource, core.RecoveryResource(existing.Target)},
 		} {
 			if check.requested != nil && *check.requested != check.adopted {
 				return fmt.Errorf("session %s was already adopted with %s %q; retry without --%s", sessionID, check.flag, check.adopted, check.flag)
 			}
 		}
-		// Only a request that passed the target/profile/bundle checks
+		if adopted := core.RecoveryResource(existing.Target); request.Resource != nil && *request.Resource != adopted {
+			if adopted == "" {
+				return noManagedOrphan(&core.RecoveryScan{}, sessionID, targetID, request.Resource)
+			}
+			return core.RefusalPreconditionf(
+				"Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s",
+				sessionID, adopted, *request.Resource, adopted, *request.Resource,
+				RecoveryDestroyCommand(sessionID, targetID, request.Resource, allInstances))
+		}
+		// Only a request that passed the target/profile/bundle/resource checks
 		// can publish a diagnostic on this provisional resource owner.
 		owner := existing
 		*failureOwner = &owner

@@ -342,6 +342,7 @@ mj recover destroy --session <id> --target <id> [--resource <name>] --confirm <i
 - `adopt` probes a worker and adds it back to state. `--profile` and `--bundle` are needed only for older current-v1 workers created before ownership markers were recorded. Adopting a worker from another or an unknown instance requires `--all-instances`.
 - `destroy` deletes an untracked managed resource. `--confirm` must repeat the exact session ID to make accidental deletion harder, and a worker from another or an unknown instance is refused without `--all-instances`.
 - `--resource` takes the name in the last column of `scan`. `adopt` and `destroy` need it only when a session has more than one container or EC2 instance on the target, for example after a move was interrupted. Without it they then stop, list the names, and change nothing. It also lets you act on a worker through another target than the one that `scan` lists it under.
+- `scan` leaves out the containers and instances that an unfinished move still needs, and says so. `adopt` and `destroy` do not act on them. Let the move finish, retry it, or remove the whole session with `mj destroy`.
 
 Inspect `scan` output before adopting or destroying anything. See [session recovery](/sessions/#recover-an-orphaned-worker) and [durability](/durability/) for the surrounding guarantees.
 

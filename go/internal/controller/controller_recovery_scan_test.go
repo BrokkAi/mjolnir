@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -854,6 +855,168 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 				t.Errorf("%s: chose %q, want %q: %v", name, chosen.Resource(), test.chosen, err)
 			}
 		}
+	}
+}
+
+// After a Move whose destination could not be removed, the session's record names
+// the destination, and only the Move knows that its retry needs the source.
+// Recovery must neither offer nor delete either of them, and must offer both
+// what is left over and the source once the Move gives it up (#2556).
+func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	locator := func(name string) core.TargetLocator {
+		return core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	}
+	moved := func(operationID string) string {
+		name, err := core.MoveResourceName(sessionID, operationID)
+		requireNoError(t, err)
+		return name
+	}
+	source, destination, leftover := moved("earlier"), moved("move-source-recovery"), resourceName(sessionID)
+
+	session := erroredPodmanSession(t, sessionID)
+	session.State, session.Target = core.SessionStateRunning, locator(source)
+	controller, listing := podmanScanController(session)
+	requireNoError(t, store.SaveSession(&session))
+	operation := SourceRecoveryOperation(&session)
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	sealed := session
+	operation.RecoverySession, operation.Phase = &sealed, core.MovePhaseRestoring
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	session.State, session.Target = core.SessionStateProvisioning, locator(destination)
+	requireNoError(t, store.SaveLifecycleSession(&session))
+
+	listed, err := json.Marshal([]any{listedContainer(sessionID, source), listedContainer(sessionID, destination), listedContainer(sessionID, leftover)})
+	requireNoError(t, err)
+	listing.listing, listing.teardown = string(listed), &recoveryContainerTeardown{allowRemove: true}
+	executor := listing.executor(t)
+	scanned := func(what string, notes []string, want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		full := controller.ScanOrphanWorkers(executor, true)
+		one, err := controller.ScanOrphanWorkersOnTarget("local", executor, true)
+		requireNoError(t, err)
+		for _, scan := range []core.RecoveryScan{full, one} {
+			var rows []string
+			for _, candidate := range scan.Candidates {
+				rows = append(rows, candidate.Resource())
+			}
+			if !slices.Equal(rows, want) {
+				t.Errorf("%s: offered %q, want %q", what, rows, want)
+			}
+			warnings := strings.Join(scan.Warnings, "\n")
+			for _, note := range notes {
+				if !strings.Contains(warnings, note) {
+					t.Errorf("%s: the scan does not say %q: %q", what, note, warnings)
+				}
+			}
+			if len(notes) == 0 && warnings != "" {
+				t.Errorf("%s: %q", what, warnings)
+			}
+		}
+	}
+	destroy := func(name string) error {
+		return store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			return controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+		})
+	}
+	refused := func(what, name string, words ...string) {
+		t.Helper()
+		err := destroy(name)
+		if err == nil || listing.teardown.removed.Load() {
+			t.Fatalf("%s: destroyed %s: %v", what, name, err)
+		}
+		for _, word := range words {
+			if !strings.Contains(err.Error(), word) {
+				t.Errorf("%s: the refusal does not say %q: %v", what, word, err)
+			}
+		}
+		environment, err := store.MoveSourceEnvironment(operation.OperationID)
+		requireNoError(t, err)
+		if environment == nil || environment.Phase != store.EnvironmentPhaseActive || !environment.Placement.Target.SameResource(locator(source)) {
+			t.Fatalf("%s: source environment = %+v", what, environment)
+		}
+	}
+
+	// The controller read the session before the Move reserved its destination,
+	// as when an engine answers a full scan slowly.
+	scanned("a scan older than the Move", []string{destination}, leftover)
+
+	operation.Phase = core.MovePhaseFailed
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	session.State = core.SessionStateError
+	requireNoError(t, store.SaveLifecycleSession(&session))
+	controller.State.Sessions.Insert(sessionID, session)
+	unfinished := []string{source, "unfinished Move", "destroy --session " + sessionID}
+	scanned("a failed Move", unfinished, leftover)
+	refused("a failed Move", source, unfinished...)
+	refused("a failed Move", destination)
+
+	// The ledger still binds the destination when the record lost its locator.
+	unnamed := session
+	unnamed.Target = nil
+	controller.State.Sessions.Insert(sessionID, unnamed)
+	scanned("a failed Move without a locator", []string{source, destination}, leftover)
+	refused("a failed Move without a locator", destination, "unfinished Move")
+	controller.State.Sessions.Insert(sessionID, session)
+
+	// Earlier releases kept a source after the Move completed.
+	environment, err := store.MoveSourceEnvironment(operation.OperationID)
+	requireNoError(t, err)
+	body, err := json.Marshal(sealed)
+	requireNoError(t, err)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('earlier',?1,?2,'[]','now',?3)", sessionID, string(body), environment.ID)
+	requireNoError(t, err)
+	operation.RecoverySession = nil
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	scanned("a kept source", []string{source, "move-sources --session " + sessionID}, leftover)
+	refused("a kept source", source, "move-sources")
+
+	requireNoError(t, store.ForgetRetainedMoveSource("earlier"))
+	scanned("a source that the Move gave up", nil, source, leftover)
+	requireNoError(t, destroy(source))
+	if !listing.teardown.removed.Load() {
+		t.Fatal("the container was not removed")
+	}
+}
+
+// Adoption saves its session before it attaches, so a retry can name another
+// container than the first attempt chose (#2556).
+func TestAdoptionRetryWithAnotherContainerNamesBoth(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	adopted, other := resourceName(sessionID), "mj-other"
+	record := erroredPodmanSession(t, sessionID)
+	record.State = core.SessionStateDisconnected
+	record.Target = core.TargetLocatorLocalPodman{ContainerID: adopted, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	requireNoError(t, store.SaveSession(&record))
+	controller, listing := podmanScanController(record)
+	request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local", Resource: &other}
+	outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, listing.executor(t), AdoptionControl{
+		Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(),
+	})
+	outcome.Admission.Release()
+	err := outcome.Result.Err
+	if err == nil {
+		t.Fatal("the retry adopted another container")
+	}
+	for _, words := range []string{"--resource " + adopted, RecoveryDestroyCommand(sessionID, "local", &other, false)} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("the refusal does not say %q: %v", words, err)
+		}
+	}
+	if strings.Contains(err.Error(), "without --resource") {
+		t.Errorf("the refusal gives up the caller's choice: %v", err)
 	}
 }
 

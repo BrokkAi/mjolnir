@@ -1097,6 +1097,69 @@ func RetainedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 	return environmentByID(connection, id)
 }
 
+// MoveHeldEnvironment is a placement that a Move owns, which may not be the one
+// its session's record names.
+type MoveHeldEnvironment struct {
+	SessionID string
+	Target    core.TargetLocator
+	// Retained is a source that a Move of an earlier release kept after it
+	// completed; `mj move-sources` deletes it.
+	Retained bool
+}
+
+// MoveHeldEnvironments is every placement a Move owns. A Move that runs, or
+// that keeps its source for a retry, owns the source it accepted and the
+// placement its session is bound to now, which is the destination once one is
+// reserved. A Move that failed after its destination took over does not need
+// its source any more.
+func MoveHeldEnvironments() ([]MoveHeldEnvironment, error) {
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	var held []MoveHeldEnvironment
+	hold := func(sessionID string, retained bool, query, key string) error {
+		id, err := environmentOptionalString(connection, query, key)
+		if err != nil {
+			return err
+		}
+		environment, err := environmentByID(connection, id)
+		if err != nil || environment == nil || environment.Phase == EnvironmentPhaseReclaimed || environment.Placement.Target == nil {
+			return err
+		}
+		held = append(held, MoveHeldEnvironment{SessionID: sessionID, Target: environment.Placement.Target, Retained: retained})
+		return nil
+	}
+	operations, err := loadMoveOperationsWith(connection)
+	if err != nil {
+		return nil, err
+	}
+	for index := range operations {
+		operation := &operations[index]
+		if !operation.IsActive() && !operation.HoldsSourceEnvironment() {
+			continue
+		}
+		sessionID := operation.Selection.SessionID
+		if err := hold(sessionID, false, "SELECT source_environment_id FROM session_moves WHERE operation_id=?1", operation.OperationID); err != nil {
+			return nil, err
+		}
+		if err := hold(sessionID, false, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", sessionID); err != nil {
+			return nil, err
+		}
+	}
+	retained, err := environmentTextRows(connection, 2, "SELECT operation_id, session_id FROM retained_move_sources")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range retained {
+		if err := hold(row[1], true, "SELECT environment_id FROM retained_move_sources WHERE operation_id=?1", row[0]); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
+}
+
 // RecordPendingRetiredLogin records immutable source ownership before
 // asking a worker to retire it.
 func RecordPendingRetiredLogin(sessionID string, authorization *core.PendingRetiredLogin) error {
