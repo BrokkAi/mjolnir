@@ -123,7 +123,7 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	if answersItself {
 		admissionReply = reply
 	} else {
-		replies.accept(actionID, action, reply)
+		replies.accept(actionID, action, reply, work)
 	}
 	spawnPhoneAction(ctx, phoneActionSpawn{action: action, actionID: actionID, control: phoneActionControlForAction(action), sessionID: &session, upgradeWork: work, admissionReply: admissionReply, sessions: channels.Control, daemonRuntime: state, done: done})
 	for !exists("waking") {
@@ -152,10 +152,28 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 		write("resume", "")
 		write("continue", "")
 	}
+	// As the control loop does, answer the client once the action ends; the
+	// reply it owes holds the handoff until it is sent.
+	var d phoneActionDone
+	finished := false
+	finish := func() {
+		if finished {
+			return
+		}
+		got, received, _ := done.TryRecv()
+		if !received {
+			return
+		}
+		d, finished = got, true
+		if !answersItself {
+			replies.resolve(actionID, d.failure.outcome(actionReference(actionID)))
+		}
+	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for i := 1; i <= 60 && !closed; i++ {
 		<-tick.C
+		finish()
 		closed = g.TryClose()
 		if !closed && i%20 == 0 {
 			t.Logf("retry %d blockers %+v", i, g.Blockers())
@@ -170,9 +188,15 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 		}
 		t.Fatalf("handoff blocked after 15s of retries, blockers %+v", g.Blockers())
 	}
-	d, ok := done.Recv(ctx)
-	if !ok {
-		t.Fatal("phone action never finished")
+	if !finished {
+		if !answersItself {
+			t.Fatal("the gate closed before the control loop answered the client")
+		}
+		got, ok := done.Recv(ctx)
+		if !ok {
+			t.Fatal("phone action never finished")
+		}
+		d = got
 	}
 	t.Logf("gate closed; action failure=%+v", d.failure)
 	if d.failure == nil || d.failure.refusal == nil {
@@ -180,10 +204,6 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	}
 	if code, _ := d.failure.refusal.Code(); code != core.HandoffRefusalCode {
 		t.Fatalf("action refusal is not the handoff refusal: %+v", d.failure.refusal)
-	}
-	if !answersItself {
-		// As the control loop does when the action ends.
-		replies.resolve(actionID, d.failure.outcome(actionReference(actionID)))
 	}
 	requireHandoffRefusalReply(t, ctx, answer)
 	// The wake was refused at launch, so no worker ever took the input.
@@ -306,7 +326,7 @@ func TestAWebPromptToARunningSessionIsAcceptedDuringADrain(t *testing.T) {
 	spawn := runningPhoneAction(t, state, server.ControllerActionPrompt{SessionID: core.LatchRelaySession, CommandID: &commandID, Text: "hi"})
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
 	var replies pendingActionReplies
-	replies.accept(spawn.actionID, spawn.action, reply)
+	replies.accept(spawn.actionID, spawn.action, reply, spawn.upgradeWork)
 	spawnPhoneAction(ctx, spawn)
 	d, ok := spawn.done.Recv(ctx)
 	if !ok || d.failure != nil {
@@ -349,5 +369,62 @@ func TestAWebRestartRefusedByADrainIsNotAcknowledged(t *testing.T) {
 	requireHandoffRefusalReply(t, ctx, answer)
 	if _, ok := spawn.done.Recv(ctx); !ok {
 		t.Fatal("Restart never finished")
+	}
+}
+
+// A web action releases its own admission once it has queued its outcome, but
+// the control loop answers the client later. The reply it still owes keeps the
+// handoff waiting until it is sent, or until the loop exits and drops it.
+func TestAHandoffWaitsUntilAWebActionsReplyIsSent(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	g := core.UpgradeGate()
+	defer g.ExpireDrainForTest()
+	commandID := "reply-hold"
+	action := server.ControllerActionPrompt{SessionID: core.LatchRelaySession, CommandID: &commandID, Text: "hi"}
+	var replies pendingActionReplies
+	defer replies.releaseAll()
+
+	work, err := phoneActionAdmission(action)
+	parkedMust(t, err)
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	replies.accept(1, action, reply, work)
+	// What spawnPhoneAction does after it queues the action's outcome.
+	work.Release()
+	if g.TryClose() {
+		t.Fatal("the gate closed while the client still waited for its reply")
+	}
+	if _, pending, err := answer.TryRecv(); !pending || err != nil {
+		t.Fatalf("reply sent before the loop answered: pending = %v, err = %v", pending, err)
+	}
+	id := core.LatchRelaySession
+	replies.resolve(1, server.ActionOutcomeAccepted{ID: &id})
+	outcome, err := answer.Recv(ctx)
+	parkedMust(t, err)
+	if got := outcome.SessionID(); got == nil || *got != id {
+		t.Fatalf("prompt reply = %+v", outcome)
+	}
+	if blockers := g.Blockers(); len(blockers) != 0 {
+		t.Fatalf("the reply's hold outlived the reply: %+v", blockers)
+	}
+
+	// A loop that exits with a reply still owed drops it and its hold.
+	work, err = phoneActionAdmission(action)
+	parkedMust(t, err)
+	reply, answer = async.NewOneshot[server.ActionOutcome]()
+	replies.accept(2, action, reply, work)
+	work.Release()
+	if g.TryClose() {
+		t.Fatal("the gate closed while the client still waited for its reply")
+	}
+	replies.releaseAll()
+	if _, err := answer.Recv(ctx); err == nil {
+		t.Fatal("a dropped reply was answered")
+	}
+	if !g.TryClose() {
+		t.Fatalf("the handoff could not close after the loop exited: %+v", g.Blockers())
 	}
 }

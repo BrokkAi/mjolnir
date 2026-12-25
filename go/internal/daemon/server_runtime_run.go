@@ -259,6 +259,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionCancellations := map[uint64]phoneActionControl{}
 		actionSessions := map[uint64]string{}
 		actionReplies := pendingActionReplies{}
+		defer actionReplies.releaseAll()
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
 		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
@@ -641,7 +642,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if phoneActionAnswersItself(action) {
 					admissionReply = reply
 				} else {
-					actionReplies.accept(actionID, action, reply)
+					actionReplies.accept(actionID, action, reply, upgradeWork)
 				}
 				noticeAction := phoneNoticeNone
 				switch action.(type) {

@@ -70,7 +70,7 @@ func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 	var replies pendingActionReplies
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
 
-	replies.accept(7, newAction(), reply)
+	replies.accept(7, newAction(), reply, nil)
 	if _, pending, err := answer.TryRecv(); !pending || err != nil {
 		t.Fatalf("a new session has no id to report before it is published: pending = %v, err = %v", pending, err)
 	}
@@ -90,7 +90,7 @@ func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 func TestANewActionThatNeverPublishesStillAnswersItsPhone(t *testing.T) {
 	var replies pendingActionReplies
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
-	replies.accept(7, newAction(), reply)
+	replies.accept(7, newAction(), reply, nil)
 
 	// Registration failed before the session reached the loop, which is
 	// the completion path rather than the publication path.
@@ -304,7 +304,7 @@ func TestPromptReplyWaitsForRelaySubmissionWithOrWithoutACommandID(t *testing.T)
 	} {
 		var replies pendingActionReplies
 		tx, rx := async.NewOneshot[server.ActionOutcome]()
-		replies.accept(7, action, tx)
+		replies.accept(7, action, tx, nil)
 		if _, pending, err := rx.TryRecv(); !pending || err != nil {
 			t.Fatalf("%s answered at admission: pending = %v, err = %v", name, pending, err)
 		}

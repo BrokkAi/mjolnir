@@ -162,12 +162,22 @@ type phoneActionStarted struct {
 // has opened (or the resolution applied) and 409 with the reason otherwise.
 // Their callers show pending content immediately while awaiting this reply.
 //
+// Each pending reply keeps a handle on its action's handoff admission until it
+// is sent: the action releases its own when it ends, before this loop answers,
+// and a handoff that closed in between would stop the loop with the client
+// still waiting (#2560).
+//
 // Rust derives: Default
 type pendingActionReplies struct {
-	value map[uint64]*async.OneshotSender[server.ActionOutcome]
+	value map[uint64]pendingActionReply
 }
 
-func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *async.OneshotSender[server.ActionOutcome]) {
+type pendingActionReply struct {
+	reply     *async.OneshotSender[server.ActionOutcome]
+	admission *core.UpgradeWork
+}
+
+func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *async.OneshotSender[server.ActionOutcome], admission *core.UpgradeWork) {
 	waits := false
 	switch action.(type) {
 	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview,
@@ -177,9 +187,9 @@ func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerA
 	}
 	if waits {
 		if p.value == nil {
-			p.value = map[uint64]*async.OneshotSender[server.ActionOutcome]{}
+			p.value = map[uint64]pendingActionReply{}
 		}
-		p.value[actionID] = reply
+		p.value[actionID] = pendingActionReply{reply: reply, admission: cloneUpgradeWork(admission)}
 		return
 	}
 	if !reply.Send(server.AcceptedOutcome()) {
@@ -188,13 +198,24 @@ func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerA
 }
 
 func (p *pendingActionReplies) resolve(actionID uint64, outcome server.ActionOutcome) {
-	reply, ok := p.value[actionID]
+	pending, ok := p.value[actionID]
 	if !ok {
 		return
 	}
 	delete(p.value, actionID)
-	if !reply.Send(outcome) {
+	if !pending.reply.Send(outcome) {
 		slog.Debug("phone action completion reply dropped after client disconnect", "action_id", actionID)
+	}
+	pending.admission.Release()
+}
+
+// releaseAll gives up the replies the loop still owes when it stops, and the
+// admission each held.
+func (p *pendingActionReplies) releaseAll() {
+	for actionID, pending := range p.value {
+		delete(p.value, actionID)
+		pending.reply.Drop()
+		pending.admission.Release()
 	}
 }
 
