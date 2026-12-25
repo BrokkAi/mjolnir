@@ -307,18 +307,23 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 	if resource == nil && len(found) == 1 && c.mayBelongElsewhere(&found[0], targetID) {
 		found, elsewhere = nil, append(elsewhere, found[0])
 	}
+	// destroyCommands names each worker through targetID: its scan listed them
+	// and read their markers, while the target that a marker names may not
+	// reach them at all, as EC2 targets of one region with other accounts.
+	destroyCommands := func(workers []core.RecoveryCandidate) string {
+		commands := make([]string, len(workers))
+		for index := range workers {
+			commands[index] = RecoveryDestroyCommand(sessionID, targetID, adviceResource(workers[index].Locator), allInstances)
+		}
+		return strings.Join(commands, "\n")
+	}
 	switch {
 	// A target's workers are all of one kind, so the first one says whether
 	// they have names.
 	case removes && resource == nil && len(found) != 0 && found[0].Resource() != "":
-		commands := make([]string, len(found))
-		for index := range found {
-			name := found[index].Resource()
-			commands[index] = RecoveryDestroyCommand(sessionID, targetID, &name, allInstances)
-		}
 		return none, core.RefusalPreconditionf(
 			"`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s",
-			sessionID, targetID, strings.Join(commands, "\n"))
+			sessionID, targetID, destroyCommands(found))
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
@@ -331,17 +336,11 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 			sessionID, targetID, strings.Join(names, ", "))
 	case len(elsewhere) != 0:
 		var workers any
-		commands := make([]string, len(elsewhere))
 		for index := range elsewhere {
-			name, target := elsewhere[index].Resource(), targetID
-			worker := l10n.Msg("%s (target unknown)", name)
+			worker := l10n.Msg("%s (target unknown)", elsewhere[index].Resource())
 			if owner := elsewhere[index].Ownership; owner != nil {
-				worker = l10n.Msg("%s (target %s)", name, owner.TargetTemplateID)
+				worker = l10n.Msg("%s (target %s)", elsewhere[index].Resource(), owner.TargetTemplateID)
 			}
-			if c.listedElsewhere(&elsewhere[index], targetID) {
-				target = elsewhere[index].Ownership.TargetTemplateID
-			}
-			commands[index] = RecoveryDestroyCommand(sessionID, target, &name, allInstances)
 			if index == 0 {
 				workers = worker
 			} else {
@@ -353,7 +352,7 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 		if removes {
 			return none, core.RefusalPreconditionf(
 				"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s",
-				sessionID, targetID, workers, strings.Join(commands, "\n"))
+				sessionID, targetID, workers, destroyCommands(elsewhere))
 		}
 		return none, core.RefusalPreconditionf(
 			"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",

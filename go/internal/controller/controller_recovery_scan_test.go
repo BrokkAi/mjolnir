@@ -895,7 +895,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		// the target of a destroy that names no container, "a" when empty.
 		gone      []string
 		destroyOn string
-		// destroys are the "target container" commands that a destroy for
+		// destroys are the containers whose commands a destroy for target "a"
 		// target "a" without a resource gives when it acts on none.
 		destroys []string
 	}{
@@ -912,9 +912,9 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		"a tracked session's":   {containers: []container{{moved, "a", mine}, {original + "-upgrade-1", "a", mine}}, tracked: moved},
 		// The scan that the caller read listed a worker under "a" too.
 		"another target's, after its own is gone": {containers: []container{{moved, "b", mine}}, rows: []string{"b " + moved},
-			refusal: []string{moved + " (target b)", "--target", "--resource"}, destroys: []string{"b " + moved}},
+			refusal: []string{moved + " (target b)", "--target", "--resource"}, destroys: []string{moved}},
 		"two other targets'": {containers: []container{{moved, "b", mine}, {original, "c", mine}}, rows: []string{"b " + moved, "c " + original},
-			refusal: []string{original + " (target c), " + moved + " (target b)", "--target", "--resource"}, destroys: []string{"c " + original, "b " + moved}},
+			refusal: []string{original + " (target c), " + moved + " (target b)", "--target", "--resource"}, destroys: []string{original, moved}},
 		"another target's, named":              {containers: []container{{moved, "b", mine}}, resource: moved, rows: []string{"b " + moved}, chosen: moved},
 		"two of another instance's":            {containers: []container{{moved, "a", "other"}, {original, "a", "other"}}, refusal: []string{"--all-instances"}},
 		"another target's of another instance": {containers: []container{{moved, "b", "other"}}, refusal: []string{"--all-instances"}},
@@ -1013,14 +1013,14 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		}
 		// A destroy that names no container refuses, and gives the command
 		// that names each one it would choose between, or that another
-		// target lists.
+		// target lists, through the target it was asked for.
 		destroyOn, destroys := cmp.Or(test.destroyOn, "a"), test.destroys
 		switch test.chosen {
 		case "":
 		case ambiguous:
-			destroys = []string{destroyOn + " " + original, destroyOn + " " + moved}
+			destroys = []string{original, moved}
 		default:
-			destroys = []string{destroyOn + " " + test.chosen}
+			destroys = []string{test.chosen}
 		}
 		if len(destroys) == 0 || test.resource != "" {
 			continue
@@ -1038,10 +1038,14 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 				t.Errorf("%s: the destroy refusal does not say %q: %v", name, words, err)
 			}
 		}
-		for _, destroy := range destroys {
-			target, container, _ := strings.Cut(destroy, " ")
-			if command := RecoveryDestroyCommand(sessionID, target, &container, false); !strings.Contains(err.Error(), command) {
+		again, scanErr := controller.ScanOrphanWorkersOnTarget(destroyOn, engine, true)
+		requireNoError(t, scanErr)
+		for _, container := range destroys {
+			if command := RecoveryDestroyCommand(sessionID, destroyOn, &container, false); !strings.Contains(err.Error(), command) {
 				t.Errorf("%s: the refusal does not give %q: %v", name, command, err)
+			}
+			if chosen, err := controller.chooseOrphan(&again, sessionID, destroyOn, &container, false, true); err != nil || chosen.Resource() != container {
+				t.Errorf("%s: the suggested command for %q chooses %q: %v", name, container, chosen.Resource(), err)
 			}
 		}
 	}
@@ -2202,19 +2206,19 @@ aws_secret_access_key = fixture
 					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)
 				}
 				// A destroy removes the instance only when the caller names it,
-				// through the target that a full scan lists it under when that
-				// is known, and through this one otherwise (#2659).
-				if destroyOn, known := strings.CutPrefix(test.refusal, "(target "); test.refusal == "" || known {
-					destroyOn = strings.TrimSuffix(destroyOn, ")")
-					if destroyOn == "" || destroyOn == "unknown" {
-						destroyOn = "a"
-					}
+				// and gives the command through this target, which reached it:
+				// the one its marker names can have another account or lack
+				// access (#2659).
+				if test.refusal == "" || strings.HasPrefix(test.refusal, "(target ") {
 					err := store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
 						_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
 						return err
 					})
-					if command := RecoveryDestroyCommand(sessionID, destroyOn, &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), test.refusal) {
+					if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), test.refusal) {
 						t.Errorf("a destroy without --resource did not say %q and give %q: %v", test.refusal, command, err)
+					}
+					if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, true); err != nil || chosen.Resource() != resource {
+						t.Errorf("the suggested destroy of %q chooses %+v: %v", resource, chosen, err)
 					}
 				}
 			}
