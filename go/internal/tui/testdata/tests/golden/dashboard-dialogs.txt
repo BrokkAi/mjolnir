@@ -782,7 +782,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load t
+12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load…
 action: None
 
 === recent messages (100x28) ===
@@ -813,7 +813,7 @@ action: None
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load t
+12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load…
 
 === recent messages after paging down (100x28) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
@@ -843,7 +843,7 @@ action: None
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load t
+12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load…
 action: None
 
 === command palette search for CPU by session (120x36) ===

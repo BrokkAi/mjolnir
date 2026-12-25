@@ -1899,6 +1899,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Choose another account, or change the project or mounts above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose where the session runs.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -4277,6 +4282,16 @@
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Mute": {

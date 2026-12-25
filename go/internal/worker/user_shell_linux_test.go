@@ -3,7 +3,6 @@
 package worker
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,18 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// processIsGone reports a process that no longer exists or is a zombie.
-func processIsGone(pid int) bool {
-	state, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return true
-	}
-	end := strings.LastIndex(string(state), ") ")
-	return end >= 0 && strings.HasPrefix(string(state)[end+2:], "Z")
-}
 
 // B-2: a backgrounded descendant holds stdout and stderr open.
 // Hard-won: c86b2123: descendants holding pipes kept completed commands running.
@@ -60,7 +50,7 @@ func TestUserShellCompletesAtLeaderExitAndStopsADescendantHoldingThePipes(t *tes
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for !processIsGone(pid) {
+	for client.ProcessIsAlive(uint32(pid)) {
 		if !time.Now().Before(deadline) {
 			// Cleans up this test's own fixture.
 			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {

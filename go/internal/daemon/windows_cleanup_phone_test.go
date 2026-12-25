@@ -231,13 +231,7 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	defer started.dropDestroyAdmission()
 	<-ready
 	baseline := accepted.ReceiverCount()
-	hold, err := core.UpgradeDestroyActivity(parent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	action := server.ControllerActionDestroy{SessionID: parent.ID}
-	done := async.NewUnbounded[phoneActionDone]()
-	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: phoneActionControlForAction(action), sessionID: &parent.ID, upgradeWork: hold, lifecycleFailureKind: core.SessionFailureDestruction, sessions: state.sessionManager, daemonRuntime: state, done: done})
+	done := startPhoneDestroy(t, state, parent.ID)
 	pollDaemonTest(t, daemonTestWait, "phone destroy joins child", func() bool { return accepted.ReceiverCount() > baseline })
 	close(release)
 	waitCtx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
@@ -433,4 +427,16 @@ esac
 	if err != nil || snapshot.State == nil || *snapshot.State != core.SessionStateClosing || !snapshot.AutoSuspended || !reflect.DeepEqual(before.CloseKind, snapshot.CloseKind) {
 		t.Fatalf("durable intent changed: %+v, %v", snapshot, err)
 	}
+}
+
+func startPhoneDestroy(t *testing.T, state *RuntimeState, id string) *async.Unbounded[phoneActionDone] {
+	t.Helper()
+	hold, err := core.UpgradeDestroyActivity(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := server.ControllerActionDestroy{SessionID: id}
+	done := async.NewUnbounded[phoneActionDone]()
+	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: phoneActionControlForAction(action), sessionID: &id, upgradeWork: hold, sessions: state.sessionManager, daemonRuntime: state, done: done})
+	return done
 }

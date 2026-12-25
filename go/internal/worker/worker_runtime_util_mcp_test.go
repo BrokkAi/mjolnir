@@ -24,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -330,15 +331,9 @@ func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 		}
 		guard.Shutdown()
 		for deadline := time.Now().Add(3 * time.Second); ; {
-			dead := syscall.Kill(pid, 0) != nil
 			// Linux may retain an orphan zombie until PID 1 reaps it: it is
 			// no longer running.
-			zombie := false
-			if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-				fields := strings.Fields(string(stat))
-				zombie = len(fields) > 2 && fields[2] == "Z"
-			}
-			if dead || zombie {
+			if !client.ProcessIsAlive(uint32(pid)) {
 				break
 			}
 			if time.Now().After(deadline) {

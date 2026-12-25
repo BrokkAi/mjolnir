@@ -68,6 +68,7 @@ listed() {
 refuse() { echo "Error: $1" >&2; exit "${2:-125}"; }
 case $verb in
     'image exists') [ -z "${FAKE_NO_IMAGE:-}" ] ;;
+    'image inspect') echo 'image not known' >&2; exit 125 ;;
     'volume create') labels "$@"; printf '%s' "$managed|$session" >"$state/volume-$last" ;;
     'volume inspect')
         [ -f "$state/volume-$last" ] || { echo "no such volume $last" >&2; exit 125; }
@@ -448,12 +449,12 @@ func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
 		refused                string
 	}{
 		{"finish the upgrade", upgrade.BackupName, "removing", func() error { return upgrade.Finish(testSession, core.ProcessExecutor{}) }, ""},
-		{"destroy after the upgrade", upgrade.BackupName, "removing", func() error { return upgrade.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, ""},
+		{"destroy after the upgrade", upgrade.BackupName, "removing", func() error { return upgrade.RetireForDestroy(testSession, core.ProcessExecutor{}) }, ""},
 		{"resume", upgrade.Name, "removing", func() error { return resume(true) }, ""},
 		{"finish beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.Finish(testSession, core.ProcessExecutor{}) }, "running source"},
-		{"destroy beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "running backup"},
+		{"destroy beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.RetireForDestroy(testSession, core.ProcessExecutor{}) }, "running backup"},
 		{"finish beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.Finish(testSession, core.ProcessExecutor{}) }, "layer not known"},
-		{"destroy beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "layer not known"},
+		{"destroy beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.RetireForDestroy(testSession, core.ProcessExecutor{}) }, "layer not known"},
 		{"resume over a container that is stopping", upgrade.Name, "stopping", func() error { return resume(true) }, "already exists"},
 		// The startup repair of a shipped recreation has no request by the user.
 		{"repair without the user", upgrade.Name, "removing", func() error { return resume(false) }, "layer not known"},
@@ -791,5 +792,19 @@ func TestPodmanCleanupRemovesTheWholeCacheSnapshotAndOnlyThat(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
 		t.Fatalf("cleanup removed a file outside the snapshot: %v", err)
+	}
+}
+
+func TestDestroyLeavesNitroUpgradeToVMDeletion(t *testing.T) {
+	plan := ContainerUpgradeTestPlan(testSession)
+	plan.ImagePinReserved = true
+	plan.Locator.Kind = core.TargetsTargetLocatorSshNitro
+	plan.Locator.SSH = &core.SshTarget{Destination: "nitro.example.test"}
+	executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		t.Fatalf("unexpected Nitro command: %s", cmd.Program)
+		return core.CommandOutput{}, nil
+	}}
+	if err := plan.RetireForDestroy(testSession, executor); err != nil {
+		t.Fatal(err)
 	}
 }
