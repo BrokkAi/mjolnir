@@ -2903,11 +2903,6 @@
         "internal/cli/daemon_container.go"
       ]
     },
-    "%s could not start %s (%s): %s": {
-      "in": [
-        "internal/cli/daemon_container.go"
-      ]
-    },
     "%s could not start mj daemon-run in %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -7264,6 +7259,7 @@
     },
     "Could not save: %s": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/setup_results.go"
       ]
     },
@@ -9136,6 +9132,11 @@
     "Findings": {
       "in": [
         "internal/wiretypes/review.go"
+      ]
+    },
+    "Finish or close this dialog first, then open Settings.": {
+      "in": [
+        "internal/tui/dialogs.go"
       ]
     },
     "Finished": {
@@ -15906,7 +15907,8 @@
     },
     "Saving container size and mounts…": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Saving imported session…": {
@@ -18463,6 +18465,16 @@
         "internal/cli/main.go"
       ]
     },
+    "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
+    "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18704,6 +18716,11 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
       "in": [
         "internal/setup/doctor.go"
@@ -18788,6 +18805,11 @@
     "The reply was withdrawn": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The restart of %s needs your confirmation. Choose Restart agent again.": {
+      "in": [
+        "internal/tui/dialogs.go"
       ]
     },
     "The retained suspend target is missing. Resume the session to recover its runtime.": {
@@ -22270,6 +22292,11 @@
       ]
     },
     "daemon container %s disappeared before launch": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "daemon container %s is paused; run `%s unpause %s` to resume it": {
       "in": [
         "internal/cli/daemon_container.go"
       ]

@@ -76,7 +76,7 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	target := command.Environ()
 	// The command's variables, such as GODEBUG, must not change what this
 	// program does or prints, so they go through a pipe.
-	command.Env = []string{}
+	command.Env = reexecHelperEnv()
 	command.Args = append([]string{enterDirectoryName, strconv.Itoa(3 + len(files)), directory, path}, argv...)
 	command.Path, command.Dir = spawnDetachedProgram(), ""
 	command.ExtraFiles = append(slices.Clip(files), reportWrite, environmentRead)

@@ -57,7 +57,12 @@ case "$1" in
     case "$*" in
       *--format={{.Names}}*) if [ "$state" = "inspect-error" ]; then echo predecessor; fi ;;
       *id=old-container-id*) ;;
-      *id="$id"*) echo "$id" ;;
+      *id="$id"*'--format {{.State}}'*)
+        case "$state" in
+          inspect-error) echo 'simulated engine failure' >&2; exit 125 ;;
+          stopped) echo exited ;;
+          *) echo running ;;
+        esac ;;
       *'name=^/?'*)
         # Podman matches names without a leading slash; require ` + "`^/?`" + ` so a
         # Docker-only ` + "`^/`" + ` filter fails the suite.
@@ -70,8 +75,6 @@ case "$1" in
     [ "$3" = "$id" ] || exit 64
     case "$2 $state" in
       *' inspect-error') echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
-      '--format={{.State.Running}} stopped') echo false ;;
-      '--format={{.State.Running}} '*) echo true ;;
       '--format={{.HostConfig.Init}} legacy-'*) echo false ;;
       '--format={{.HostConfig.Init}} '*) echo true ;;
       *) exit 64 ;;

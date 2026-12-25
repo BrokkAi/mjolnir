@@ -635,6 +635,7 @@ func TestContainerEditorEditsAListedMountInPlace(t *testing.T) {
 		dashboard.HandleKey(key(tea.KeyTab))
 	}
 	want := DashboardActionSaveContainerSettings{
+		SaveID:    1,
 		SessionID: "session-1",
 		AdditionalMounts: []core.AdditionalMount{
 			{Source: "/srv/data", Destination: "/mnt/data", Access: core.MountAccessRw},
@@ -716,6 +717,7 @@ func dialogsImportBundleFocused(dashboard *DashboardState, control DialogControl
 
 func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		[]string{"/work/repo — 1 tracked change · 222561 untracked paths"},
 		nil,
@@ -746,6 +748,7 @@ func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *tes
 		t.Fatalf("Enter: %#v", action)
 	}
 
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		nil,
 		nil,
@@ -2155,6 +2158,7 @@ func TestGoldenTuiContainerEditorDetails(t *testing.T) {
 
 func TestGoldenTuiImportConfirmation(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		[]string{"/work/repo — 1 tracked change · 2 untracked paths"},
 		nil,
@@ -3056,6 +3060,32 @@ func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
 	next := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
 	if next.Offset != 3 || next.Limit != 100 {
 		t.Fatalf("wrong page after duplicate: %#v", next)
+	}
+	d.CancelModal()
+}
+
+func TestSuspendKeepOpensNamesThatAreNotUTF8(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	total := uint64(3)
+	entry := func(encoded string) wiretypes.ListedEntry {
+		return wiretypes.ListedEntry{Name: "bad\uFFFD", EncodedPath: first.Path + "/bad" + encoded, Kind: wiretypes.ListedKindDirectory}
+	}
+	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{entry("%FE"), entry("%FF"), entry("%")}, Total: &total}, nil)
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); strings.Count(lines, "bad\uFFFD/") != 3 {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyEnd))
+	// A path that does not decode never opens the directory that reads the same.
+	if opened, ok := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); ok {
+		t.Fatalf("%q", opened.Path)
+	}
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "invalid URL escape") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyUp))
+	if opened := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); opened.Path != first.Path+"/bad\xff" {
+		t.Fatalf("%q", opened.Path)
 	}
 	d.CancelModal()
 }

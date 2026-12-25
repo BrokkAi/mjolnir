@@ -338,6 +338,7 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 // metadata otherwise.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
+	saveID         uint64
 	sessionID      string
 	metadata       dashboardMetadata
 	upgradePreview *core.ContainerUpgradePreview
@@ -1547,13 +1548,16 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateContainerSettings:
 		switch {
 		case update.err != nil:
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings failed for %s: %s",
-				c.sessionNoticeName(update.sessionID), update.err.Error(),
-			))
+			if !c.dashboard.ContainerSettingsFailed(update.saveID, update.err) {
+				c.dashboard.SetNotice(l10n.F(
+					"Container settings failed for %s: %s",
+					c.sessionNoticeName(update.sessionID), update.err.Error(),
+				))
+			}
 		case update.upgradePreview != nil:
-			c.dashboard.ShowContainerUpgradePreview(*update.upgradePreview, true)
+			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
+			c.dashboard.ContainerSettingsSaved(update.saveID)
 			c.applyControllerMetadata(update.metadata)
 			c.dashboard.SetConfig(c.controller.Config)
 			c.dashboard.SetState(c.controller.State)
@@ -1646,9 +1650,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRecord:
 		action := c.dashboard.ApplyResumeRecord(update.sessionID, update.record, update.err)
-		if _, none := action.(tui.DashboardActionNone); !none {
-			slog.Warn("the resume wizard asked for an action its record loader cannot run", "action", fmt.Sprintf("%T", action))
-		}
+		c.uiRequestActions = append(c.uiRequestActions, action)
 	case dashboardIoUpdateWikiSync:
 		if c.shutdownRequestedAt != nil || !c.dashboard.ApplyWikiSync(update.dialog, update.episode, update.status, update.err) {
 			return
@@ -1863,7 +1865,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.
 		if c.sessionInActiveWorkspace(sessionID) {
-			c.dashboard.BeginResumeFor(sessionID)
+			c.uiRequestActions = append(c.uiRequestActions, c.dashboard.BeginResumeImported(sessionID))
 		}
 	case dashboardIoUpdateLifecycleReloaded:
 		c.applyLifecycleReloaded(update.reloaded)

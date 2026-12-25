@@ -753,6 +753,7 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 		workspace,
 		root,
 		referenced,
+		session.State == core.SessionStateParked,
 		executor,
 	)
 	if err != nil {
