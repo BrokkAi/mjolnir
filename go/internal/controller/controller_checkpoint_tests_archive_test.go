@@ -145,7 +145,7 @@ func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
 		slot := gate.ProjectMemorySyncSlot(core.LatchRelaySession)
 		guard, err := slot.Checkpoint(ctx)
 		requireNoError(t, err)
-		prepared, prepareErr = controller.prepareMirrorArchive(record, &selected, false, nil, guard)
+		prepared, prepareErr = controller.prepareMirrorArchive(record, &selected, false, nil, guard, false)
 		return struct{}{}
 	})
 	requireNoError(t, prepareErr)

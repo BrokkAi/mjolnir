@@ -124,9 +124,11 @@ func archiveEvidence(manifest *core.ArchiveManifest, repo *core.RepositoryManife
 		return publicationEvidence{}, errors.New("checkpoint lacks committed history")
 	}
 	e := publicationEvidence{
-		origin: meta.Origin, pushURLs: meta.PushURLs,
-		heads: []string{meta.HeadCommit}, refs: meta.WorkRefs(),
+		origin: meta.Origin, pushURLs: meta.PushURLs, refs: meta.WorkRefs(),
 		dirty: checkpointHasFileChanges(manifest, repo), stashed: len(meta.StashStack) != 0,
+	}
+	if meta.HeadCommit != "" {
+		e.heads = append(e.heads, meta.HeadCommit)
 	}
 	for _, tree := range repo.LinkedWorktrees {
 		e.heads = append(e.heads, tree.Metadata.HeadCommit)

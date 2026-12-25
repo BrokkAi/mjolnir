@@ -172,6 +172,21 @@ func reportRootLayout(root string) (string, []string) {
 	return filepath.Dir(filepath.Dir(root)), []string{".mj", "agents"}
 }
 
+// SubagentReportRootAnchor splits the name of a report root into the directory
+// that holds it and the names Mjolnir makes below that. Any other directory is
+// returned as it is, without names.
+func SubagentReportRootAnchor(root string) (string, []string) {
+	targetOS := SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		targetOS = SshHostOsWindows
+	}
+	absolute, err := AbsolutePath(root)
+	if err != nil || ValidateSubagentReportRoot(targetOS, absolute) != nil {
+		return root, nil
+	}
+	return reportRootLayout(filepath.Clean(absolute))
+}
+
 // checkedReportDirectory binds a non-link directory's name to its opened handle.
 func checkedReportDirectory(parent *os.Root, name string) (*os.Root, error) {
 	info, err := parent.Lstat(name)

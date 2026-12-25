@@ -620,7 +620,7 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	slot := gate.ProjectMemorySyncSlot(exportSession)
 	guard, err := slot.Checkpoint(ctx)
 	requireNoError(t, err)
-	prepared, err := controller.prepareMirrorArchive(&record, &selected, false, nil, guard)
+	prepared, err := controller.prepareMirrorArchive(&record, &selected, false, nil, guard, false)
 	requireNoError(t, err)
 	defer prepared.Archive.Close()
 	workspace := filepath.Join(fixture.temp, "partial-restore")

@@ -199,14 +199,19 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 	if err != nil {
 		return controller.ConfirmedTargetLoss{}, false, err
 	}
+	var outage error
 	// A relay can still publish Connected after AWS confirmed termination.
 	if !terminatedEc2 {
 		handle, err := r.sessionManager.FindSession(ctx, session.ID)
 		if err != nil {
 			return controller.ConfirmedTargetLoss{}, false, err
 		}
-		if handle != nil && handle.CurrentView().Connected {
-			return controller.ConfirmedTargetLoss{}, false, nil
+		if handle != nil {
+			view := handle.CurrentView()
+			if view.Connected {
+				return controller.ConfirmedTargetLoss{}, false, nil
+			}
+			outage = sessionruntime.StoreOutage(view.Error)
 		}
 		attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
 		if err != nil {
@@ -240,6 +245,9 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 		return controller.ConfirmedTargetLoss{}, false, nil
 	case controller.TargetLossClassificationReachable:
 		if session.State != core.SessionStateError && session.State != core.SessionStateDisconnected && session.State != core.SessionStateStopped {
+			if outage != nil {
+				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("%w; run the command again once the database works", outage)
+			}
 			return controller.ConfirmedTargetLoss{}, false, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
 		}
 		return controller.ConfirmedTargetLoss{}, false, nil
@@ -432,6 +440,17 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 		if !errors.Is(err, errWindowsCreateDestinationChanged) {
 			return started, err
 		}
+	}
+}
+
+func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *string, replacement *hostReplacementResume) store.SessionResumeOptions {
+	return store.SessionResumeOptions{
+		RequireVerifiedMirror: replacement != nil,
+		FromHostReplacement:   replacement != nil,
+		AdditionalMounts:      request.AdditionalMounts,
+		ResourceAllocation:    request.ResourceAllocation,
+		DiscardQueue:          request.DiscardQueue,
+		RebindWorkspaceID:     rebindWorkspaceID,
 	}
 }
 
@@ -743,13 +762,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				sessionID,
 				request.ProfileID,
 				request.TargetTemplateID,
-				store.SessionResumeOptions{
-					RequireVerifiedMirror: replacement != nil,
-					AdditionalMounts:      request.AdditionalMounts,
-					ResourceAllocation:    request.ResourceAllocation,
-					DiscardQueue:          request.DiscardQueue,
-					RebindWorkspaceID:     rebindWorkspaceID,
-				},
+				resumeOptions(request, rebindWorkspaceID, replacement),
 				request.RepositoryPreflight,
 				loss,
 				&executor,
