@@ -672,6 +672,8 @@ func (e notInGitRepositoryError) Unwrap() error { return e.error }
 // localGitRunner is a runner whose Git runs on this computer, so the
 // directory it ran in can be inspected here. runsHere also gives the context
 // that ends the runner's commands.
+//
+//sumtype:decl
 type localGitRunner interface {
 	runsHere() (context.Context, bool)
 }
