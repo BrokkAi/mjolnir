@@ -216,27 +216,24 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: tokens}, true
 }
 
-// ClaudeCredentialsAheadOfSetupToken are the variables of environment that
+// ClaudeCredentialsBlockingSetupToken are the variables of environment that
 // keep Claude Code on target off a stored setup token
-// (workerstaging.ApplyClaudeSetupToken): the cloud provider switch or the
-// gateway token that ClaudeEnvironmentAuthFromForTarget finds, or else every
-// token variable set. Claude Code sends ANTHROPIC_API_KEY and
-// ANTHROPIC_AUTH_TOKEN ahead of the stored token, and the launch keeps the
-// environment's own CLAUDE_CODE_OAUTH_TOKEN in its place, so each one keeps
-// sessions off it (#2864). Empty when sessions use the stored token.
-func ClaudeCredentialsAheadOfSetupToken(environment map[string]string, target SshHostOs) []string {
-	auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, target)
-	switch {
-	case !ok:
-		return nil
-	case auth.Kind != ClaudeEnvironmentAuthToken:
-		return []string{auth.Switch}
-	case auth.Switch != "":
-		// Gateway mode sends its token and no other.
-		return auth.Tokens
-	default:
-		return ClaudeTokenVariablesSetForTarget(environment, target)
+// (workerstaging.ApplyClaudeSetupToken): every cloud provider switch that is
+// on and every token variable set. ClaudeEnvironmentAuthFromForTarget says
+// which of them wins now; this is what must go for sessions to use the
+// stored token. With all of them removed it finds nothing, gateway mode
+// included, since that needs ANTHROPIC_AUTH_TOKEN; any one left keeps
+// sessions off the stored token, because the launch keeps the environment's
+// own CLAUDE_CODE_OAUTH_TOKEN in its place (#2864). Empty when sessions use
+// the stored token.
+func ClaudeCredentialsBlockingSetupToken(environment map[string]string, target SshHostOs) []string {
+	var names []string
+	for _, provider := range claudeCloudProviders {
+		if claudeSwitchOn(environment, provider.Switch, target) {
+			names = append(names, provider.Switch)
+		}
 	}
+	return append(names, ClaudeTokenVariablesSetForTarget(environment, target)...)
 }
 
 // claudeSwitchOn is whether Claude Code reads the switch name as on: its

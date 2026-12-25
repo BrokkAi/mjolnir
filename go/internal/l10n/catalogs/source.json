@@ -16885,7 +16885,7 @@
         "internal/tui/setup_results.go"
       ]
     },
-    "Sessions of this profile have %s set, which goes ahead of the stored setup token, so they do not use it.": {
+    "Sessions of this profile have %s set, which keeps them from using the stored setup token.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -16895,7 +16895,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Sessions on %s have %s set, which goes ahead of the stored setup token, so they do not use it.": {
+    "Sessions on %s have %s set, which keeps them from using the stored setup token.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

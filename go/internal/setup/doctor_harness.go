@@ -178,9 +178,9 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 
 // setupTokenChecks warns when a Claude profile has a stored setup token
 // (`mj login --setup-token`) and the launch environment at some of sites has
-// a credential that goes ahead of it (core.ClaudeCredentialsAheadOfSetupToken).
-// `mj login` names those it finds when it stores the token; this check names
-// those added later (#2866). One check covers the profile and names each
+// a credential that keeps sessions off it
+// (core.ClaudeCredentialsBlockingSetupToken). `mj login` names those it finds
+// when it stores the token; this check names those added later (#2866). One check covers the profile and names each
 // credential with the targets whose sessions have it set.
 func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.SessionSite) []DoctorCheck {
 	if profile.Kind != core.HarnessKindClaude || !core.ClaudeSetupTokenStored(id) {
@@ -189,7 +189,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 	var credentials []string
 	where := map[string][]string{}
 	for _, site := range sites {
-		for _, credential := range core.ClaudeCredentialsAheadOfSetupToken(profile.EnvironmentAt(site.LaunchSite), site.OS) {
+		for _, credential := range core.ClaudeCredentialsBlockingSetupToken(profile.EnvironmentAt(site.LaunchSite), site.OS) {
 			if _, seen := where[credential]; !seen {
 				credentials = append(credentials, credential)
 			}
@@ -205,11 +205,11 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 		// session names no target, and it is then the only site.
 		names := where[credential]
 		if len(names) == 0 {
-			details = append(details, l10n.F("Sessions of this profile have %s set, which goes ahead of the stored setup token, so they do not use it.", credential))
+			details = append(details, l10n.F("Sessions of this profile have %s set, which keeps them from using the stored setup token.", credential))
 			continue
 		}
 		slices.Sort(names)
-		details = append(details, l10n.F("Sessions on %s have %s set, which goes ahead of the stored setup token, so they do not use it.", strings.Join(names, ", "), credential))
+		details = append(details, l10n.F("Sessions on %s have %s set, which keeps them from using the stored setup token.", strings.Join(names, ", "), credential))
 	}
 	return []DoctorCheck{doctorCheckWarning(
 		fmt.Sprintf("harness.%s.setup-token", id),

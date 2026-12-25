@@ -867,9 +867,10 @@ func TestDoctorJudgesAProfileWhereSessionsStartWhenNoRuntimeIsUsable(t *testing.
 }
 
 // A credential added to a profile or a target after `mj login --setup-token`
-// keeps that target's sessions off the stored token, by the rules the login
-// reports at the time (#2864); doctor names those sites (#2866).
-func TestGoldenDoctorNamesWhereAConfiguredCredentialGoesAheadOfTheStoredSetupToken(t *testing.T) {
+// keeps that target's sessions off the stored token; doctor names those
+// sites, and every variable there that must go for sessions to use the
+// stored token, not only the one that wins now (#2866).
+func TestGoldenDoctorNamesWhereAConfiguredCredentialKeepsSessionsOffTheStoredSetupToken(t *testing.T) {
 	box := func(environment map[string]string) core.TargetTemplate {
 		template := container("example.test/dev:1")
 		template.Environment = core.EnvironmentFromMap(environment)
@@ -896,9 +897,16 @@ func TestGoldenDoctorNamesWhereAConfiguredCredentialGoesAheadOfTheStoredSetupTok
 		{name: "a key and Bedrock on different targets", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{
 			"keyed": box(key), "bedrock": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}), "plain": plain,
 		}},
-		// Gateway mode sends ANTHROPIC_AUTH_TOKEN and no other token.
+		// Gateway mode sends ANTHROPIC_AUTH_TOKEN alone, but removing it turns
+		// gateway mode off and leaves the key ahead of the stored token.
 		{name: "a gateway beside a key", profile: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "sk-ant-api03-configured"}, stored: "sk-ant-oat01-stored",
 			targets: map[string]core.TargetTemplate{"gateway": box(map[string]string{"ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"})}},
+		// Removing the provider switch alone leaves the key ahead of the
+		// stored token, and removing one of two switches leaves the other.
+		{name: "Bedrock beside a key", profile: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "sk-ant-api03-configured"}, stored: "sk-ant-oat01-stored",
+			targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "two cloud providers", stored: "sk-ant-oat01-stored",
+			targets: map[string]core.TargetTemplate{"clouds": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_VERTEX": "1"}), "plain": plain}},
 		{name: "several tokens", profile: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-configured"}, stored: "sk-ant-oat01-stored",
 			targets: map[string]core.TargetTemplate{"keyed": box(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-target", "ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"})}},
 		// Sites with different environments name one profile credential once.
