@@ -729,6 +729,12 @@
       ],
       "other": "%d working"
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
+    },
     "%d%% share": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -3756,11 +3762,6 @@
     "Lifecycle": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
-      ]
-    },
-    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Load earlier": {

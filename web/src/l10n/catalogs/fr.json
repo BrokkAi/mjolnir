@@ -322,6 +322,10 @@
       "one": "%d au travail",
       "other": "%d au travail"
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "one": "%d sous-agent au travail sera arrêté ; la session saura lequel à sa reprise.",
+      "other": "%d sous-agents au travail seront arrêtés ; la session saura lesquels à sa reprise."
+    },
     "%d%% share": "%d %% de part",
     "%dd": "%d j",
     "%dd %dh": "%d j %d h",
@@ -946,7 +950,6 @@
     "Launch failures": "Échecs de lancement",
     "Leave a page": "Quitter une page",
     "Lifecycle": "Cycle de vie",
-    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Les sous-agents actifs sont arrêtés avant la fermeture de la source. La session apprend lesquels à sa reprise.",
     "Load earlier": "Charger les précédents",
     "Load earlier messages": "Charger les messages précédents",
     "Load more": "Charger plus",

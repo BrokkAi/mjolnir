@@ -1405,7 +1405,6 @@ describe('move session', () => {
 
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();
     expect(screen.getByText(/different harness or model service/)).toBeInTheDocument();
-    expect(screen.getByText(/Live sub-agents are stopped/)).toBeInTheDocument();
     expect(screen.getByText(/interrupts the active turn/)).toBeInTheDocument();
     expect(screen.getByText(/1 queued command/)).toBeInTheDocument();
     expect(screen.getByText(/do the thing/)).toBeInTheDocument();
@@ -1451,7 +1450,31 @@ describe('move session', () => {
     expect(body.request.preparation.selection).not.toHaveProperty('oracle_choice');
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1' });
   });
+  it.each([
+    { working: 0, stops: true, warning: null },
+    { working: 1, stops: true, warning: '1 working sub-agent will be stopped; the session is told which when it resumes.' },
+    { working: 3, stops: true, warning: '3 working sub-agents will be stopped; the session is told which when it resumes.' },
+    { working: 2, stops: false, warning: null },
+  ])('warns of the working sub-agents a Move stops ($working working, stops: $stops)', async ({ working, stops, warning }) => {
+    const row = liveRow('s1', { ...SESSION, verdict: { ...SESSION.verdict, unfinished_children: working } });
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), stops_subagents: stops }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+    if (warning) expect(screen.getByText(warning)).toBeInTheDocument();
+    else expect(screen.queryByText(/sub-agents? (are|will be) stopped/)).not.toBeInTheDocument();
+  });
   it('confirms a container settings replacement with the upgrade action instead of a Move', async () => {
+    // A working sub-agent, so the hidden Move warning below is hidden by the replacement, not by the count.
+    const row = liveRow('s1', { ...SESSION, verdict: { ...SESSION.verdict, unfinished_children: 2 } });
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
     const prepareBodies: MoveSelection[] = [];
     const actionBodies: Record<string, unknown>[] = [];
     mockFetch({
@@ -1478,7 +1501,7 @@ describe('move session', () => {
     expect(screen.queryByRole('checkbox', { name: /active turn is interrupted/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
     expect(screen.queryByText('Keep-directory transfer')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Live sub-agents are stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/working sub-agents will be stopped/)).not.toBeInTheDocument();
 
     const upgrade = screen.getByRole('button', { name: 'Upgrade container' });
     expect(upgrade).toBeDisabled();

@@ -322,6 +322,10 @@
       "one": "%d trabajando",
       "other": "%d trabajando"
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "one": "Se detendrá %d subagente en ejecución; la sesión sabrá cuál al reanudarse.",
+      "other": "Se detendrán %d subagentes en ejecución; la sesión sabrá cuáles al reanudarse."
+    },
     "%d%% share": "%d %% de proporción",
     "%dd": "%d d",
     "%dd %dh": "%d d %d h",
@@ -946,7 +950,6 @@
     "Launch failures": "Errores de inicio",
     "Leave a page": "Salir de una página",
     "Lifecycle": "Ciclo de vida",
-    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Los subagentes activos se detienen antes de que se cierre el origen. La sesión sabrá cuáles al reanudarse.",
     "Load earlier": "Cargar anteriores",
     "Load earlier messages": "Cargar mensajes anteriores",
     "Load more": "Cargar más",

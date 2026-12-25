@@ -800,9 +800,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                 </p>
               )}
-              {preparation.stops_subagents && !upgrade && (
+              {/* Idle sub-agents are stopped without a word, as a suspend stops them; the count is the verdict's,
+                  as in the terminal and `mj move` (core.MovePreparation.StoppedSubagentsWarning). */}
+              {preparation.stops_subagents && !upgrade && detail.verdict.unfinished_children > 0 && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  {t('Live sub-agents are stopped before the source closes. The session is told which when it resumes.')}
+                  {tn(
+                    detail.verdict.unfinished_children,
+                    '%d working sub-agent will be stopped; the session is told which when it resumes.',
+                    '%d working sub-agents will be stopped; the session is told which when it resumes.',
+                    detail.verdict.unfinished_children,
+                  )}
                 </p>
               )}
               {preparation.source_unavailable && (
