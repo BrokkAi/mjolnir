@@ -56,8 +56,8 @@ func isLocalWindows(locator *core.TargetsTargetLocator) bool {
 	return ok && windows.Local()
 }
 
-// workerFile is a file of the worker root as the host spells it.
-func (w WindowsTarget) workerFile(workerRoot, name string) string {
+// WorkerFile is a file of the worker root as the host spells it.
+func (w WindowsTarget) WorkerFile(workerRoot, name string) string {
 	if w.Local() {
 		return filepath.Join(workerRoot, name)
 	}
@@ -66,7 +66,7 @@ func (w WindowsTarget) workerFile(workerRoot, name string) string {
 
 // WorkerBinary is `<worker-root>\hel.exe`.
 func (w WindowsTarget) WorkerBinary(workerRoot string) string {
-	return w.workerFile(workerRoot, "hel.exe")
+	return w.WorkerFile(workerRoot, "hel.exe")
 }
 
 // WorkerCommand is `hel.exe worker <arguments>`, run directly: over SSH from

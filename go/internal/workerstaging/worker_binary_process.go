@@ -591,7 +591,8 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 		if session == nil {
 			return errors.New("session disappeared before installing its GitHub token")
 		}
-		if ControllerWritesSessionGithubToken(session, locator) {
+		// A credential-free session never holds a token.
+		if !session.NoGithubCredentials {
 			if err := InstallConfiguredSessionGithubToken(github, executor, locator, workerRoot); err != nil {
 				return err
 			}
