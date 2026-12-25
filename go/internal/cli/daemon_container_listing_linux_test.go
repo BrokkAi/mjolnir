@@ -18,34 +18,57 @@ import (
 // may hold a newline, and neither a live process nor a zombie may be misread
 // for it.
 func TestContainerListingScriptTellsAnEndedProcessFromOneWhoseLeaderExited(t *testing.T) {
-	// start runs a fixture and returns the PID its first output line names.
-	start := func(name string, args ...string) (*exec.Cmd, int) {
+	// start runs a Python fixture and returns the PID its first output line
+	// names. Each fixture runs until its input closes, and a fixture that
+	// made a zombie reaps it then, so none outlives the test even where PID 1
+	// reaps nothing.
+	start := func(script string) int {
 		t.Helper()
-		command := exec.Command(name, args...)
+		command := exec.Command("python3", "-I", "-c",
+			"import ctypes, os, sys, threading\n"+
+				"name = lambda text: ctypes.CDLL(None).prctl(15, text, 0, 0, 0)\n"+script)
 		command.Stderr = os.Stderr
+		input, err := command.StdinPipe()
+		check(t, err)
 		output, err := command.StdoutPipe()
 		check(t, err)
 		check(t, command.Start())
-		t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+		t.Cleanup(func() {
+			_ = input.Close()
+			exited := make(chan error, 1)
+			go func() { exited <- command.Wait() }()
+			select {
+			case err := <-exited:
+				if err != nil {
+					t.Errorf("fixture %d: %v", command.Process.Pid, err)
+				}
+			// Far longer than a fixture needs to reap its child and exit.
+			case <-time.After(10 * time.Second):
+				_ = command.Process.Kill()
+				t.Errorf("fixture %d did not exit when its input closed (killed: %v)", command.Process.Pid, <-exited)
+			}
+		})
 		line, err := bufio.NewReader(output).ReadString('\n')
 		check(t, err)
 		pid, err := strconv.Atoi(strings.TrimSpace(line))
 		check(t, err)
-		return command, pid
+		return pid
 	}
-	const setName = "import ctypes, os, sys, threading, time; name = lambda text: ctypes.CDLL(None).prctl(15, text, 0, 0, 0); "
-	// The shell's child ends, and the sleep that replaces the shell never
-	// reaps it.
-	_, zombie := start("sh", "-c", "sleep 0 & echo $!; exec sleep 30")
-	// The same, for a child whose name holds a newline.
-	_, namedZombie := start("python3", "-I", "-c", setName+
-		"pid = os.fork()\nif pid == 0:\n    name(b'z\\n1 S 2'); os._exit(0)\nprint(pid, flush=True); os.execvp('sleep', ['sleep', '30'])")
-	// The main thread exits alone; ctypes releases the GIL around the call.
-	_, leaderExited := start("python3", "-I", "-c", setName+
-		"threading.Thread(target=time.sleep, args=(30,)).start(); print(os.getpid(), flush=True); ctypes.CDLL(None).pthread_exit(None)")
+	// zombieOf forks a child that renames itself to name and ends; the parent
+	// reaps it only once its input closes.
+	zombieOf := func(name string) int {
+		return start("pid = os.fork()\n" +
+			"if pid == 0:\n    name(" + name + "); os._exit(0)\n" +
+			"print(pid, flush=True); sys.stdin.read(); os.waitpid(pid, 0)")
+	}
+	zombie := zombieOf("b'zombie'")
+	namedZombie := zombieOf("b'z\\n1 S 2'")
+	// The main thread exits alone, and the other ends the process once its
+	// input closes. ctypes releases the GIL around the call.
+	leaderExited := start("threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0))).start()\n" +
+		"print(os.getpid(), flush=True); ctypes.CDLL(None).pthread_exit(None)")
 	// A live process whose name reads, cut at its newline, as a dead one.
-	_, namedLive := start("python3", "-I", "-c", setName+
-		"name(b'a\\n) X'); print(os.getpid(), flush=True); time.sleep(30)")
+	namedLive := start("name(b'a\\n) X'); print(os.getpid(), flush=True); sys.stdin.read()")
 
 	stateOf := func(pid int) core.ProcStat {
 		stat, running, err := core.ReadProcStat(uint32(pid))
