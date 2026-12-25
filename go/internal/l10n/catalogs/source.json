@@ -15350,7 +15350,7 @@
         "internal/worker/acp_goal.go"
       ]
     },
-    "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session.": {
+    "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session.": {
       "in": [
         "internal/sessiontypes/lib.go"
       ]
@@ -19340,7 +19340,7 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
-    "The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
+    "The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -23406,6 +23406,11 @@
     "in container %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "in-progress %s requires `--abort-operation` consent before moving": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "in-progress %s requires `--abort-operation` consent before suspending": {

@@ -1671,7 +1671,11 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		return core.SuspendPreflight{}, core.SuspendBlockedRefusal(preflight.Blockers)
 	}
 	if !consent.AbortOperations && len(preflight.Operations) != 0 {
-		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())
+		operation := preflight.Operations[0].DisplayName()
+		if moveKeep != nil {
+			return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before moving", operation)
+		}
+		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation)
 	}
 	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
 		return preflight, nil
@@ -2328,7 +2332,7 @@ func (c *Controller) missingCheckoutRefusal(sessionID, path string, attached boo
 	if !attached {
 		return c.missingManagedCheckoutRefusal(sessionID, path)
 	}
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path)
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path)
 }
 
 // missingMoveSource is the failure of a Move whose retained source cannot
