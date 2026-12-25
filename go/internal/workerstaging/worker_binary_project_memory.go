@@ -129,7 +129,8 @@ const seedCompleteMarker = core.ProjectMemorySeedCompleteMarker
 // seedLockPrelude is the start of every target script: it derives `parent`
 // from the destination (`$1`) and takes the exclusive lock on
 // `.memory-seed.lock` (fd 9, held until the shell exits).
-const seedLockPrelude = `set -e
+const seedLockPrelude = `export LC_ALL=C
+set -e
 umask 077
 case "$1" in
     */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
@@ -295,7 +296,7 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	// even after SIGKILL. Never unlink the lock file: a new inode would no
 	// longer exclude an overlapping holder.
 	command := func(class core.SshTrafficClass, script, purpose string) (core.CommandSpec, error) {
-		return core.CommandOnLocator(class, locator, sessionID, []string{
+		spec, err := core.CommandOnLocator(class, locator, sessionID, []string{
 			"sh",
 			"-c",
 			script,
@@ -305,6 +306,8 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 			boot,
 			strconv.FormatUint(sequence, 10),
 		}, purpose)
+		// The scripts write only beside the destination.
+		return spec.WithWritesPathAt(locator, destination), err
 	}
 	// The stream crosses SSH gzipped: the SSH host's `gzip -d` runs outside
 	// the target script and its status joins the command's.

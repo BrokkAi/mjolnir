@@ -913,6 +913,7 @@ func TestTheDetachChordQuitsWithoutMutatingAnyDashboardModal(t *testing.T) {
 	importing.ShowImportProgress("Chosen session")
 
 	confirmImport := dashboardWithSession(stoppedSession())
+	confirmImport.ShowImportProgress("Chosen session")
 	confirmImport.ShowImportBundleConfirmation(nil, nil, nil, core.ManagedWorktreeOptions{}, "/work/repo")
 
 	confirm := dashboardWithSession(stoppedSession())

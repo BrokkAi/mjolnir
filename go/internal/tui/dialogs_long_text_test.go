@@ -31,6 +31,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	for index := range 10 {
 		checkouts = append(checkouts, fmt.Sprintf("/work/repo-%02d — 1 tracked change", index+1))
 	}
+	importing.ShowImportProgress("Chosen session")
 	importing.ShowImportBundleConfirmation(checkouts, nil, nil, core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
 	state("import: every checkout fits", importing, 80, 24)
 	state("import: the first checkouts on a short terminal", importing, 60, 12)
@@ -490,6 +491,7 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	}
 
 	importing := dashboardWithSession(stoppedSession())
+	importing.ShowImportProgress("Chosen session")
 	importing.ShowImportBundleConfirmation([]string{"/work/dirty"}, []string{"/work/omitted"}, []string{"/work/scratch"},
 		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
 	for _, path := range []string{"/work/dirty", "/work/omitted", "/work/scratch"} {

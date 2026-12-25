@@ -545,17 +545,68 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 // leaves the confirmation on screen. A reload must reach a wizard there too:
 // it is shown again without another reload.
 func (d *DashboardState) underConfirmations(run func()) {
+	d.inMode(func(mode Mode) bool { return !isMode[ModeConfirm](mode) }, run)
+}
+
+// inMode runs run on the topmost mode that match accepts, on screen or beneath
+// confirmations, and leaves the confirmations over it in place. It reports
+// whether there was one. A background result that closes or replaces the dialog
+// that waits for it goes through here.
+func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) {
+	if match(d.mode) {
+		run()
+		return true
+	}
 	confirm, ok := d.mode.(ModeConfirm)
 	if !ok {
-		run()
-		return
+		return false
 	}
 	confirm.updatePrevious(func(previous Mode) Mode {
 		d.mode = previous
-		d.underConfirmations(run)
+		found = d.inMode(match, run)
 		return d.mode
 	})
 	d.mode = confirm
+	return found
+}
+
+// openMode is the dialog of type M that mode shows, or that the confirmations
+// it shows return to. A background result that only changes its dialog finds it
+// here.
+func openMode[M Mode](mode Mode) (M, bool) {
+	for {
+		if found, ok := mode.(M); ok {
+			return found, true
+		}
+		confirm, ok := mode.(ModeConfirm)
+		if !ok {
+			var none M
+			return none, false
+		}
+		mode = nil
+		confirm.updatePrevious(func(previous Mode) Mode {
+			mode = previous
+			return previous
+		})
+	}
+}
+
+func isMode[M Mode](mode Mode) bool {
+	_, ok := mode.(M)
+	return ok
+}
+
+// openLate runs open, which opens a dialog or wizard that a background result
+// asks for, when the dashboard is on screen. When the person has anything else
+// open it does nothing and reports false: the result must not replace their
+// work, nor appear later when they no longer expect it. Beneath a confirmation
+// it could also be lost unseen, because some buttons lead elsewhere.
+func (d *DashboardState) openLate(open func()) (opened bool) {
+	if !isMode[ModeDashboard](d.mode) {
+		return false
+	}
+	open()
+	return true
 }
 
 // openWizard is the session wizard on screen, nil for none.
