@@ -13523,6 +13523,11 @@
         "internal/cli/history_commands.go"
       ]
     },
+    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "Per-turn review was removed. Use `--review push`, or omit `--review` to review before push when reviewers are configured.": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18875,6 +18880,11 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -19956,6 +19966,16 @@
     "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -21800,6 +21820,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "a container size needs a CPU count and a memory size above zero": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "a daemon upgrade handoff is waiting": {
       "in": [
         "internal/core/upgrade.go"
@@ -22018,6 +22043,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "an EC2 resource allocation needs an instance type, a CPU count and a memory size": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "an MCP server environment entry needs a name": {
       "in": [
         "internal/cli/mcp.go"
@@ -22197,6 +22227,7 @@
     },
     "bare project directory must be an absolute safe path": {
       "in": [
+        "internal/core/session_host.go",
         "internal/core/targets_ssh.go"
       ]
     },
@@ -27903,6 +27934,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "the process listing lacks the listing shell or PID 1": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -28208,6 +28244,11 @@
     "this prompt was withdrawn: its turn was interrupted before the session could take it": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "this resource allocation does not match the selected runtime; give a container size only to a container runtime, or leave the size out": {
+      "in": [
+        "internal/targets/targets_resources.go"
       ]
     },
     "this server has no subagent backend installed": {
@@ -28621,9 +28662,19 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown profile %s; choose another profile, or add it in Settings › Profiles": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "unknown profile %s; configured profiles: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "unknown runtime %s; choose another runtime, or add it in Settings › Runtimes": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "unknown session": {

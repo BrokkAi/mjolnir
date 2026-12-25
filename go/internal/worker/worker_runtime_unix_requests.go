@@ -83,12 +83,12 @@ func prepareLiveSyncRequest(ctx context.Context, relay *RelayCell, request core.
 		root     string
 		nativeID *string
 	}
-	captured, err := RelayReadResult(relay, func(observer *DurableRelay) (capture, error) {
-		fields, err := observer.liveSyncFields()
+	captured, err := RelayWriteResult(relay, func(guard *DurableRelay) (capture, error) {
+		fields, err := guard.liveSyncFields()
 		if err != nil {
 			return capture{}, err
 		}
-		return capture{fields, observer.Root(), observer.OperationalState().NativeSessionID}, nil
+		return capture{fields, guard.Root(), guard.OperationalState().NativeSessionID}, nil
 	})
 	if err != nil {
 		permit.release()

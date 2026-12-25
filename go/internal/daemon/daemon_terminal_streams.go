@@ -122,7 +122,7 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	profile, err := config.NamedProfile(request.ProfileID)
 	if err != nil {
-		return "", nil, server.ApiFailureBadRequest(errorChainText(err))
+		return "", nil, err
 	}
 	executable, err := os.Executable()
 	if err != nil {

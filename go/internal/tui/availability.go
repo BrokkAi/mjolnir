@@ -107,7 +107,7 @@ func (d *DashboardState) missingTargetLines() []wiretypes.AvailabilityNote {
 func (d *DashboardState) targetUnavailable(id string) (string, bool) {
 	if target, ok := d.config.Get().Targets[id]; ok && target != nil {
 		if notice, refused := target.LaunchRefusal(); refused {
-			return notice, true
+			return notice.In(l10n.Current()), true
 		}
 	}
 	if d.targetOffered(id) {

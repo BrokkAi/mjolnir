@@ -1003,7 +1003,7 @@ func TestAggregateSubagentOptionsScopesHarness(t *testing.T) {
 		t.Fatalf("options = %+v", options)
 	}
 	response = getWith(app, "/api/v1/profiles/ghost/subagent-options?harness=antigravity", apiBearer)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "unknown profile") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "unknown profile") {
 		t.Fatalf("unknown profile: %d %s", response.Code, response.Body.String())
 	}
 }

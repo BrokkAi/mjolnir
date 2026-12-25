@@ -366,6 +366,65 @@ func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPu
 	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
 }
 
+// With `worktree.useRelativePaths`, a linked worktree's `.git` file names
+// its Git directory in the source repository relative to itself. Recovery
+// restores a managed linked worktree, and the worktrees nested in it, one
+// directory deeper than the path it publishes them at, so the rename breaks
+// those links and Git cannot find the repository from the published path.
+// Between the rename and the repair, another `git worktree repair` in the
+// repository, such as another session's recovery, rewrites the links of
+// every worktree it can still find, and a retry after an interruption there
+// must still register everything at the published path (#2804).
+func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterruptedPublication(t *testing.T) {
+	temp := t.TempDir()
+	source := filepath.Join(temp, "source")
+	checkpointTestsMust(t, os.Mkdir(source, 0o755))
+	testSupportGit(source, "init", "--quiet")
+	// Git 2.48 and newer then write relative links both ways; older Git
+	// ignores the setting, and the `.git` files are written below.
+	testSupportGit(source, "config", "worktree.useRelativePaths", "true")
+	testSupportGit(source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "base")
+	stage := filepath.Join(source, ".mj/worktrees", ".mj-resume-"+checkpointTestsSession+"-operation")
+	staged := filepath.Join(stage, checkpointTestsSession)
+	testSupportGit(source, "worktree", "add", "--quiet", "--detach", "--", staged)
+	nested := []string{".mj/lanes/a", ".mj/lanes/a/.mj/lanes/-b c"}
+	for _, relative := range append([]string{""}, nested...) {
+		directory := filepath.Join(staged, relative)
+		if relative != "" {
+			testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", directory)
+		}
+		resolved, err := filepath.EvalSymlinks(directory)
+		checkpointTestsMust(t, err)
+		pointer, err := filepath.Rel(resolved, testSupportGit(directory, "rev-parse", "--absolute-git-dir"))
+		checkpointTestsMust(t, err)
+		checkpointTestsMust(t, os.WriteFile(filepath.Join(directory, ".git"), []byte("gitdir: "+filepath.ToSlash(pointer)+"\n"), 0o644))
+	}
+	destination := filepath.Join(source, ".mj/worktrees", checkpointTestsSession)
+	identity := strings.Repeat("a", 64)
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkouts-restored"), []byte(identity), 0o644))
+	checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, staged))
+	testSupportGit(source, "worktree", "repair")
+	checkpointTestsMust(t, os.Rename(staged, destination))
+	testSupportGit(source, "worktree", "repair")
+	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+		Version:             1,
+		CheckpointSha256:    identity,
+		StagingRoot:         stage,
+		StagedCheckout:      staged,
+		DestinationCheckout: destination,
+		Restore: checkpoint.CheckpointRestoreSpec{
+			ArchivePath:         filepath.Join(temp, "gone.hel.zip"),
+			WorkspaceRoot:       stage,
+			RelayRoot:           filepath.Join(temp, "relay"),
+			HarnessHome:         filepath.Join(temp, "native"),
+			RestoreRepositories: true,
+			QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+		},
+	})
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+}
+
 // Recovery publishes the missing checkouts of a bundle and leaves a
 // destination that was already there alone, even one Git cannot read, such
 // as a broken checkout or one that `safe.directory` refuses.
@@ -418,17 +477,17 @@ func TestCheckoutRecoveryLeavesAnExistingDestinationItCannotReadAlone(t *testing
 func TestFinishCheckoutPublicationLeavesADirectoryWithoutItsOwnGitAlone(t *testing.T) {
 	plain := filepath.Join(t.TempDir(), "plain")
 	checkpointTestsMust(t, os.Mkdir(plain, 0o755))
-	checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, plain))
+	checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, filepath.Join(filepath.Dir(plain), "staged"), plain))
 }
 
-// A published linked worktree whose `.git` file Git cannot follow, such as
-// a relative pointer that the rename broke, must fail recovery visibly
-// rather than finish without its repair.
+// A published linked worktree whose `.git` file Git cannot follow, and
+// whose Git directory holds no publication record from this recovery, must
+// fail recovery visibly rather than finish without its repair.
 func TestFinishCheckoutPublicationReportsALinkedWorktreeGitCannotRead(t *testing.T) {
 	checkout := filepath.Join(t.TempDir(), "checkout")
 	checkpointTestsMust(t, os.Mkdir(checkout, 0o755))
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(checkout, ".git"), []byte("gitdir: ../gone/.git/worktrees/checkout\n"), 0o644))
-	if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, checkout); err == nil {
+	if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, filepath.Join(filepath.Dir(checkout), "staged"), checkout); err == nil {
 		t.Fatal("finishing a linked worktree Git cannot read succeeded")
 	}
 }

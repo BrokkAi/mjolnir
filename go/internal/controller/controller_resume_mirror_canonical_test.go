@@ -350,6 +350,56 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 	}
 
+	// The projection still queues a restart recovery the worker finished
+	// cancelling before the capture. Restore follows the captured queue and
+	// neither restores nor recreates the recovery, with or without Spot
+	// replacement.
+	for _, replacement := range []bool{false, true} {
+		id := "cancelled-recovery"
+		if replacement {
+			id += "-replacement"
+		}
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		original, later := "original-turn", "later-prompt"
+		recovery := core.RestartContinuationID(original)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: original, CreatedAtMs: 100,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("first task")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: original, StartedAtMs: 101})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: later, CreatedAtMs: 102,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("second task")}},
+		})
+		reason := core.OutcomeReasonWorkerRestarted
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandInterrupted{
+			CommandID: original, Command: core.RelayCommandKindPrompt, Reason: &reason, ContinuationID: &recovery, Message: "restart",
+		})
+		if len(projection.QueuedPrompts) != 2 || projection.QueuedPrompts[0].CommandID != recovery {
+			t.Fatalf("%s: projected queue %+v", id, projection.QueuedPrompts)
+		}
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		frozen := "frozen handoff"
+		queue := []core.CanonicalQueuedPrompt{{
+			CommandID: later, QueuedAtMs: 102,
+			Kind:    core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+			Content: []json.RawMessage{rawBlock("second task")},
+		}}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal + 2, QueuedPrompts: &queue, PendingPromptContext: &frozen}
+		result, err := prepareMirrorCanonicalWithFields(id, fields, replacement)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		got := result.Canonical.QueuedPrompts
+		pending := result.Canonical.PendingPromptContext
+		if result.ContinuationID != "" || len(got) != 1 || got[0].CommandID != later ||
+			pending == nil || strings.Count(*pending, frozen) != 1 {
+			t.Fatalf("%s: continuation=%q queue=%+v pending=%v", id, result.ContinuationID, got, pending)
+		}
+	}
+
 	// Case 1: exact #2133 active-turn prompt_contexts + all four maps across
 	// active, still-queued, completed/stale, and set_config entries, plus retry.
 	{
