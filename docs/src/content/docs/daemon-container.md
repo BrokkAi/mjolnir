@@ -14,6 +14,14 @@ directories unless you ask for them in `[daemon] mounts`. Everything Mjolnir
 owns — the session database, configuration, harness homes, caches,
 checkpoints, and history index — lives in that volume.
 
+Other containers cannot connect to the daemon. On Docker, the container has a
+network of its own, named `mj-<id>-network`, which Mjolnir creates and keeps
+like the volume. If Docker has no room for another network, Mjolnir says so and
+uses Docker's default network, where other containers can connect to the daemon.
+Rootless Podman already keeps containers apart on its default network. To reach
+a service in another container from a session, use a port that the container
+publishes on the host.
+
 ## Enable it
 
 ```toml
