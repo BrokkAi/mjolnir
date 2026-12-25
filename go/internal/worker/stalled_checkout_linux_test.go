@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -465,5 +466,55 @@ func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("a stopped terminal left a process")
 		}
+	}
+}
+
+// Close ends and reaps a shell that it finds in the middle of its start, so
+// nothing of it can write in a checkout that is then reported quiet. The caller
+// that asked for the shell is refused (#2650).
+func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
+	if !inAProcessOfItsOwn(t) {
+		return
+	}
+	// The thread that starts a process keeps its processor until the process
+	// runs its program. The test needs others, and no collection meanwhile.
+	runtime.GOMAXPROCS(max(4, runtime.GOMAXPROCS(0)))
+	debug.SetGCPercent(-1)
+	home := t.TempDir()
+	shell := filepath.Join(home, "shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\ntrap '' HUP\nsleep 600\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	var released atomic.Bool
+	terminals := NewSessionTerminals(home, func(core.RelaySessionTerminalOperation) (func(), error) {
+		return func() { released.Store(true) }, nil
+	})
+	next, letGo := holdCalls(t, unix.SYS_EXECVE)
+	started := make(chan error, 1)
+	go func() {
+		_, err := terminals.ensure(80, 24)
+		started <- err
+	}()
+	held := next()
+	closed := make(chan struct{})
+	closeSessionTerminalsDuringAStart(t, terminals, closed)
+	go func() {
+		for ; ; held = next() {
+			letGo(held)
+		}
+	}()
+	acpTestsReceive(t, closed, 10*time.Second, "the terminals do not close")
+	if none, err := suspendNoChildren(); err != nil || !none {
+		t.Errorf("the closed terminals left a process: %v", err)
+	}
+	if !released.Load() {
+		t.Error("the shell kept its admission")
+	}
+	if err := acpTestsReceive(t, started, 10*time.Second, "the start does not end"); err == nil {
+		t.Error("the start that Close overtook answered a shell")
 	}
 }

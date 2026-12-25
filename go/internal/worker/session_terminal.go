@@ -65,6 +65,7 @@ type SessionTerminals struct {
 	// apart from mu because starting a shell asks the relay writer for an
 	// admission, and the relay writer asks this registry about its shells
 	// (ForegroundJobs): a lock held across the first would stop the second.
+	// Close takes it too, so it never misses a shell that is starting.
 	starting sync.Mutex
 
 	mu        sync.Mutex
@@ -404,6 +405,12 @@ func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
 		release()
 		return nil, err
 	}
+	// Close may have begun during the admission. It waits for this ensure, and
+	// would only end the shell again.
+	if _, err := s.live(); err != nil {
+		release()
+		return nil, err
+	}
 	pty, err := core.StartOnPTY(command, cols, rows)
 	if err != nil {
 		release()
@@ -417,18 +424,15 @@ func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
 		ending:  make(chan struct{}),
 	}
 	s.mu.Lock()
-	if s.closed {
-		// Close ran while this shell was starting; it is ended at once.
-		s.mu.Unlock()
-		s.lifetimes.Add(1)
-		go terminal.run(release, s.lifetimes.Done)
-		terminal.end()
-		return nil, errors.New("the session's worker is stopping")
-	}
+	closed := s.closed
 	s.terminals[terminal.id] = terminal
 	s.lifetimes.Add(1)
 	s.mu.Unlock()
 	go terminal.run(release, s.lifetimes.Done)
+	if closed {
+		// Close waits for this ensure, and then ends the shell.
+		return nil, errors.New("the session's worker is stopping")
+	}
 	return terminal, nil
 }
 
@@ -528,14 +532,22 @@ func (s *SessionTerminals) Live() int {
 	return live
 }
 
-// Close ends every shell and waits until each is reaped: the worker is
-// stopping, or its session is suspended. No shell starts afterwards.
+// Close ends every shell, including one that is starting, and waits until each
+// is reaped: the worker is stopping, or its session is suspended. No shell
+// starts afterwards. It must not be called on the relay writer, which an
+// ensure in progress may be waiting for.
 func (s *SessionTerminals) Close() {
 	s.mu.Lock()
 	s.closed = true
+	s.mu.Unlock()
+	// Once an ensure in progress lets go of starting, its shell is registered
+	// or was never started. Every later ensure finds closed set.
+	s.starting.Lock()
+	s.mu.Lock()
 	terminals := s.terminals
 	s.terminals = map[string]*sessionTerminal{}
 	s.mu.Unlock()
+	s.starting.Unlock()
 	for _, terminal := range terminals {
 		terminal.end()
 	}
