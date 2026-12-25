@@ -528,3 +528,55 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 		t.Fatalf("relay state = %v, want unreachable", session.RelayState)
 	}
 }
+
+// The relay state the API publishes for a session is the client's reading of
+// the same view: a worker the daemon has not attached to yet is connecting,
+// and only a recorded failure, or a connection lost after a relay snapshot,
+// is unreachable.
+func TestViewerRelayStateTellsConnectingFromUnreachable(t *testing.T) {
+	const id = "session-1"
+	controllerArg := controllerWithProfiles("codex")
+	record := phoneSessionS1(id, 0)
+	record.State = core.SessionStateRunning
+	insertSessionFixtureS1(&controllerArg, record, nil)
+	sessions := fixtureRuntimeSessionsS1(nil, map[string]wiretypes.RuntimeMaterializedSession{
+		id: {Execution: core.MaterializedExecutionStateIdle{}},
+	})
+	relayState := func() server.RelayState {
+		t.Helper()
+		views := viewerTestViews()
+		views.sessions = sessions
+		session := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
+		if session.RelayState == nil {
+			t.Fatal("no relay state for a session with a live view")
+		}
+		return *session.RelayState
+	}
+	view := sessions.GetMut(id)
+	for _, c := range []struct {
+		name        string
+		operational bool
+		connected   bool
+		err         *wiretypes.ViewError
+		want        server.RelayState
+	}{
+		{"before the first attach", false, false, nil, server.RelayStateConnecting},
+		{"the daemon's store failed", false, false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}, server.RelayStateConnecting},
+		{"attached", true, true, nil, server.RelayStateConnected},
+		{"lost after attaching", true, false, nil, server.RelayStateUnreachable},
+		{"worker refused", false, false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "connection refused"}, server.RelayStateUnreachable},
+		{"target gone", true, false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"}, server.RelayStateTargetMissing},
+	} {
+		view.Operational = nil
+		if c.operational {
+			snapshot := core.NewRelaySnapshot(id)
+			operational := core.NewSharedSnapshot(snapshot.OperationalState())
+			view.Operational = &operational
+		}
+		view.Connected = c.connected
+		view.Error = c.err
+		if got := relayState(); got != c.want {
+			t.Errorf("%s: relay state = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

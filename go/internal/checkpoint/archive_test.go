@@ -65,7 +65,7 @@ func newCollectionGit(deltaCount uint64, concurrentPayloads bool) *collectionGit
 }
 
 func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, error) {
-	arguments := command.Arguments
+	arguments := gitSubcommand(command)
 	has := func(value string) bool { return slices.Contains(arguments, value) }
 	first := ""
 	if len(arguments) > 0 {

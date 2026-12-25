@@ -216,19 +216,21 @@ func LocalCompletions(prefix string, kind CompletionKind) []string {
 // SSHCompletions completes a path through the configured SSH target.
 //
 // The SSH connection timeout and noninteractive mode keep a completion
-// request from blocking a screen when a host is unavailable. The quoted
-// prefix remains literal while the trailing glob is expanded only by the
-// remote shell.
+// request from blocking a screen when a host is unavailable. The login shell
+// only starts sh, which gets the prefix as arguments.
 func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor CommandExecutor) ([]string, error) {
 	if prefix == "" {
 		return []string{}, nil
 	}
-	// `-p` marks directories with a trailing separator, which is how a
-	// candidate says it has children.
-	remoteCommand := fmt.Sprintf(ListNames+" -dp -- %s* 2>/dev/null", PosixQuote(prefix))
-	if kind == CompletionKindDirectories {
-		remoteCommand = fmt.Sprintf(ListNames+" -d -- %s*/ 2>/dev/null", PosixQuote(prefix))
+	directory, fragment := "", prefix
+	if end := strings.LastIndexByte(prefix, '/'); end >= 0 {
+		directory, fragment = prefix[:end+1], prefix[end+1:]
 	}
+	lookup := directory
+	if lookup == "" {
+		lookup = "."
+	}
+	remoteCommand := RemoteCommandLine([]string{"sh", "-c", sshCompletionScript, "mj-complete", lookup, FindLiteral.Replace(fragment) + "*"})
 	args := slices.Clone(ssh.SSHArgs)
 	args = append(args,
 		"-o", "BatchMode=yes",
@@ -250,33 +252,26 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 		return []string{}, nil
 	}
 	matches := []string{}
-	for _, path := range rustLines(fromUTF8Lossy(output.Stdout)) {
-		if extendsPrefixByOneComponent(path, prefix, kind) {
-			matches = append(matches, path)
+	for name := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
+		name, ended := strings.CutSuffix(name, "\x00")
+		if !ended || !utf8.ValidString(name) || !strings.HasPrefix(name, fragment) ||
+			kind == CompletionKindDirectories && !strings.HasSuffix(name, "/") {
+			continue
 		}
+		matches = append(matches, directory+name)
 	}
 	slices.Sort(matches)
 	return slices.Compact(matches), nil
 }
 
-// extendsPrefixByOneComponent is whether a remote line is a candidate: it
-// extends the prefix by exactly one component, and the remote encoding
-// survived the round trip.
-func extendsPrefixByOneComponent(path string, prefix string, kind CompletionKind) bool {
-	remainder, ok := strings.CutPrefix(path, prefix)
-	if !ok || remainder == "" || strings.ContainsRune(path, '�') {
-		return false
-	}
-	directory := strings.HasSuffix(path, "/")
-	if kind == CompletionKindDirectories && !directory {
-		return false
-	}
-	body := remainder
-	if directory {
-		body = remainder[:len(remainder)-1]
-	}
-	return !strings.Contains(body, "/")
-}
+// sshCompletionScript prints the names in directory $1 that match the find
+// pattern $2, each ending with a NUL, with `/` after a directory or a link to
+// one. find reads the names as they are, whatever ls would print (#2697). As in
+// LocalCompletions, `*` also matches a name that starts with a dot. One line,
+// which csh accepts in quotes.
+const sshCompletionScript = `CDPATH= cd -P -- "$1" 2>/dev/null || exit 0; ` +
+	`export LC_ALL=C; exec find . -mindepth 1 -maxdepth 1 -name "$2" -exec sh -c 'for path do ` +
+	`if [ -d "$path" ]; then printf "%s/\0" "${path#./}"; else printf "%s\0" "${path#./}"; fi; done' sh {} +`
 
 // CommonInsert returns the single match or the extra shared path prefix
 // that a client can insert without choosing between candidates.

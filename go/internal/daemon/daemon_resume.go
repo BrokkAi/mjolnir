@@ -250,7 +250,7 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 	case controller.TargetLossClassificationReachable:
 		if session.State != core.SessionStateError && session.State != core.SessionStateDisconnected && session.State != core.SessionStateStopped {
 			if outage != nil {
-				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("%w; run the command again once the database works", outage)
+				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("Mjolnir cannot use its database: %w; run the command again once the database works", outage)
 			}
 			if connecting {
 				return controller.ConfirmedTargetLoss{}, false, errors.New("Mjolnir is still connecting to the session's worker; run the command again once it has connected")

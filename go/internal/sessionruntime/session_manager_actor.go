@@ -609,11 +609,13 @@ func storeEndedSync(err error) bool {
 // before the failure, but nothing is wrong with the worker that anyone knows
 // of. So a reader asks this before it says that the worker is not connected, or
 // that resuming the session helps, and before it decides on the snapshot.
+// Its text is the store's own failure, as a direct failure of the store reads;
+// the reader that reports it says that Mjolnir cannot use its database.
 func StoreOutage(viewError *wiretypes.ViewError) error {
 	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
 		return nil
 	}
-	return &store.LocalFailure{Cause: fmt.Errorf("Mjolnir cannot use its database: %s", viewError.Detail())}
+	return &store.LocalFailure{Cause: errors.New(viewError.Detail())}
 }
 
 // dropStandalone drops a connection a caller holds by reference.

@@ -123,8 +123,7 @@ fi
 
 // ListPathOnManagedTarget is the names in the directory at path, the path
 // itself when something else is there, such as a file or a link, or nothing when
-// nothing is there. It fails when that cannot be read. A name that holds a
-// newline comes back in parts from an SSH host.
+// nothing is there. It fails when that cannot be read.
 func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
 	var names []string
 	if isLocalManagedTarget(target) {
@@ -151,18 +150,23 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.Lines(string(output.Stdout)) {
-		names = append(names, strings.TrimSuffix(name, "\n"))
+	for name := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
+		if name, ended := strings.CutSuffix(name, "\x00"); ended {
+			names = append(names, name)
+		}
 	}
 	return names, nil
 }
 
+// A name can hold a newline, so each one ends with a NUL. find reads the names
+// as they are, whatever ls would print (#2613, #2697).
 const listPathScript = failWhenHiddenScript + `if [ -L "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 elif [ -d "$1" ]; then
-	exec ` + core.ListNames + ` -A -- "$1"
+	CDPATH= cd -P -- "$1" || exit
+	exec find . -mindepth 1 -maxdepth 1 -exec sh -c 'for path do printf "%s\0" "${path#./}"; done' sh {} +
 elif [ -e "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 fi`
 
 // GitDirsOnManagedTarget is every Git directory at or below root, relative to
