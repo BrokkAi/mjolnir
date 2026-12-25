@@ -559,7 +559,7 @@ func TestAConversionPreviewRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *
 		t.Fatal("a dirty submodule did not block the preview")
 	}
 
-	if !strings.Contains(err.Error(), "submodule sub has uncommitted changes") {
+	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "submodules before moving this session: sub.") || strings.Contains(refusal.Message(), checkout) {
 		t.Fatalf("%v", err)
 	}
 	store.TestGit(filepath.Join(checkout, "sub"), []string{"checkout", "--", "nested/file.txt"})

@@ -1543,7 +1543,12 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	if !result.Failed {
-		return JSONResponse(http.StatusOK, result.Value), nil
+		answer := result.Value
+		if unavailable, ok := answer.(PreflightResumeUnavailable); ok && !unavailable.Words.IsZero() {
+			unavailable.Detail = unavailable.Words.In(requestLocalizer(ctx))
+			answer = unavailable
+		}
+		return JSONResponse(http.StatusOK, answer), nil
 	}
 	if _, controller := result.Err.(PreflightFailureController); controller {
 		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this checkout")
