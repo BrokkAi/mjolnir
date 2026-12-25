@@ -360,7 +360,7 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	mixedCase := profile(nil)
 	mixedCase.Environment = core.EnvironmentFromMap(map[string]string{"claude_code_use_bedrock": "1", "aws_profile": "mixed"})
 	identity := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
-	if check := harnessProfileCheck("mixed-case", mixedCase, core.SshHostOsWindows, identity); check.Status != CheckStatusReady {
+	if check := harnessProfileCheck("mixed-case", mixedCase, core.SessionSite{LaunchSite: core.ProfileOnlySite(core.SshHostOsWindows)}, identity); check.Status != CheckStatusReady {
 		t.Fatalf("%+v", check)
 	}
 	if got := identity.seen()[0].Env["AWS_PROFILE"]; got != "mixed" {
@@ -431,6 +431,88 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 	}
 }
 
+// A launch gives the harness the target's environment with the profile's over
+// it, so doctor asks about both: a target can supply what a profile needs,
+// select a Claude cloud provider the profile does not, or hold AWS credentials
+// of its own that Mjolnir neither forwards nor can check (#2649).
+func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MINIMAX_API_KEY", "")
+	claude := func(environment map[string]string) core.HarnessProfile {
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+		profile.Environment = core.EnvironmentFromMap(environment)
+		return profile
+	}
+	box := func(environment map[string]string) core.TargetTemplate {
+		template := container("example.test/dev:1")
+		template.Environment = core.EnvironmentFromMap(environment)
+		return core.TargetTemplateLocalPodman{ContainerTemplate: template}
+	}
+	plain := core.TargetTemplateLocalPodman{ContainerTemplate: container("example.test/dev:1")}
+	token := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}
+	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+	awsWorks := func() core.CommandExecutor {
+		return newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
+	}
+	for _, tc := range []struct {
+		name     string
+		profile  core.HarnessProfile
+		targets  map[string]core.TargetTemplate
+		executor func() core.CommandExecutor
+		want     []string
+		detail   string
+	}{
+		{"a target selects Bedrock", claude(token), map[string]core.TargetTemplate{"box": box(bedrock)}, alwaysFailingExecutor,
+			[]string{"warning harness.agent"}, "environment of target box selects Amazon Bedrock"},
+		{"a target selects Bedrock with an API key", claude(token),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent"}, "an API key for it is available"},
+		{"a target selects Bedrock over the profile's Vertex", claude(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}),
+			map[string]core.TargetTemplate{"box": box(bedrock)}, awsWorks,
+			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
+		{"another target does not", claude(token), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+		{"a target selects Bedrock where another needs a login", claude(nil), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
+			[]string{"fixable harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+		{"a target supplies the key", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent"}, "authentication is available"},
+		{"another target does not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on plain cannot use this profile"},
+		{"a target that spells the key differently", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on other cannot use this profile"},
+		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent"}, "An Amazon Bedrock API key is available"},
+		{"a target holds its own AWS credentials", claude(bedrock),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id"})}, awsWorks,
+			[]string{"warning harness.agent"}, "sets AWS variables, so Mjolnir forwards no AWS credentials there"},
+		{"a target without them", claude(bedrock), map[string]core.TargetTemplate{"box": plain}, awsWorks,
+			[]string{"ready harness.agent"}, "AWS credential chain is available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"agent": tc.profile}
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
+			config.Targets = tc.targets
+			var got, details []string
+			for _, check := range harnessProfileChecks("agent", &tc.profile, &config, tc.executor()) {
+				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
+				details = append(details, check.Detail)
+				// A refusal names both tables a launch reads, never one alone.
+				if check.ID == "harness.agent.targets" && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
+					t.Fatalf("refusal remediation %v", check.Remediation)
+				}
+			}
+			if !slices.Equal(got, tc.want) || !strings.Contains(strings.Join(details, "\n"), tc.detail) {
+				t.Fatalf("got %q with details %q, want %q containing %q", got, details, tc.want, tc.detail)
+			}
+		})
+	}
+}
+
 // A profile is judged by the runtimes a session can use, and a standard
 // container runtime whose engine is not installed is not one (#2532).
 func TestDoctorJudgesAProfileOnlyByRuntimesThatCanBeUsed(t *testing.T) {
@@ -475,7 +557,7 @@ func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 	fixture := func() *fakeExecutor {
 		return newFakeExecutor(respondErr(fmt.Errorf("helper: %w", targets.ErrAWSProfileMFA)))
 	}
-	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ThisMachineOS(), fixture())}
+	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ProfileOnlySite(core.ThisMachineOS()), fixture())}
 	checks = append(checks, awsScopeCheck("bedrock", &profile, map[string]core.TargetTemplate{
 		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
 	}, fixture())...)

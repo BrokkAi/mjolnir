@@ -149,7 +149,7 @@ func openAIAPIKey(profile core.HarnessProfile) (string, bool) {
 	if host, ok := provider.Host(); !ok || host != openAIHost {
 		return "", false
 	}
-	key, ok := profile.CodexProviderAPIKey(core.ThisMachineOS())
+	key, ok := profile.CodexProviderAPIKey(core.ProfileOnlySite(core.ThisMachineOS()))
 	key = strings.TrimSpace(key)
 	return key, ok && key != ""
 }

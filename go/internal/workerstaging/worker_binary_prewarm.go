@@ -93,7 +93,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	refuseFetch := func(string, string) ([]byte, error) {
 		return nil, errors.New("prewarm does not fetch model catalogs")
 	}
-	if err := StageCodexCatalog(profileID, &profile, stage, backend.HostOS(), refuseFetch, SharedCatalogCache{}); err != nil {
+	if err := StageCodexCatalog(profileID, &profile, stage, core.ProfileOnlySite(backend.HostOS()), refuseFetch, SharedCatalogCache{}); err != nil {
 		slog.Debug("prewarm skips the model catalog", "profile_id", profileID, "error", err.Error())
 		// A failed catalog step may have left a partial change in the stage;
 		// stage the plain profile again rather than offer it.

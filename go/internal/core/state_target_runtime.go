@@ -87,6 +87,16 @@ func (s *TargetRuntimeSettings) LaunchEnvironment() (map[string]string, error) {
 	return environment, nil
 }
 
+// LaunchSite is where a harness launched from these settings runs: this
+// target's system and its LaunchEnvironment. It fails as LaunchEnvironment does.
+func (s *TargetRuntimeSettings) LaunchSite() (LaunchSite, error) {
+	environment, err := s.LaunchEnvironment()
+	if err != nil {
+		return LaunchSite{}, err
+	}
+	return LaunchSite{OS: s.HostOS(), Environment: environment}, nil
+}
+
 // IsYolo reports whether the harness runs without approvals here: the
 // recorded execution policy the worker launch enforces, so containers and
 // SSH bare targets with permissions = "yolo" both qualify. The recorded

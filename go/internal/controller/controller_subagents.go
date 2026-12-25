@@ -438,7 +438,11 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		session.BuildCache = nil
 		session.NoGithubEvents = true
 	}
-	if err := profile.EnsureReadyForTarget(request.ProfileID, session.TargetRuntime.HostOS()); err != nil {
+	site, err := session.TargetRuntime.LaunchSite()
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if err := profile.EnsureReadyAt(request.ProfileID, site); err != nil {
 		return core.SubagentRecord{}, err
 	}
 	startup, err := initialStartupDeliveries(&relation, request.FastMode)

@@ -2512,7 +2512,7 @@ type passLoginReader interface {
 // changed since, so during a renewal it can lag but never invent one.
 func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) *string {
 	if profile.Kind != core.HarnessKindClaude ||
-		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, target))).HoldsPullableCopy() {
+		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(target)))).HoldsPullableCopy() {
 		return nil
 	}
 	store := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home)
@@ -3323,7 +3323,7 @@ func (j *CredentialSyncJob) Refuse(err error) {
 // as ordinary sync. target is the system of the host the copy comes from: its
 // name rules decide whether a session there signs in with the login at all.
 func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs, data []byte) (bool, error) {
-	if !core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, target))).HoldsPullableCopy() {
+	if !core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(target)))).HoldsPullableCopy() {
 		return false, errors.New("profile no longer uses a native login")
 	}
 	harvestable, err := core.HarvestableLoginBytes(profile.Kind, data)

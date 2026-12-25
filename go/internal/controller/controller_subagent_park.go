@@ -570,7 +570,7 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	custody := core.CustodyNotALogin
 	profileState := core.ProfileStateMissing
 	if hasProfile {
-		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, backend.HostOS())))
+		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS()))))
 		profileState = core.ProfileStatePresent
 	}
 	_, hostBare := session.Target.(core.TargetLocatorSshHostBare)
