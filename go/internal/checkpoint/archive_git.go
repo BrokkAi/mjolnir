@@ -3696,7 +3696,8 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	}
 	folders := map[string]bool{}
 	for _, path := range candidates {
-		if _, err := os.Lstat(gitJoin(checkout, path)); !errors.Is(err, fs.ErrPermission) {
+		// Git finds nothing below a file or a link, wherever the link leads.
+		if _, err := worktreeEntry(checkout, path); !errors.Is(err, fs.ErrPermission) {
 			continue
 		}
 		// Walk up until the folder itself is visible.
@@ -3749,29 +3750,50 @@ func (l untrackedListing) paths() ([]string, error) {
 
 // An untracked folder can hide descendants, while a tracked directory
 // that allows search but not listing can hide additional untracked files.
-func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, scope func(string) bool) (untrackedListing, error) {
+// With roots, only those folders are checked, instead of the untracked
+// folders Git lists, whose shape need not match them.
+func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, roots []string) (untrackedListing, error) {
 	list := []string{"ls-files", "--others", "--exclude-standard", "-z"}
 	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: list, Env: env}, "list untracked files")
 	result := untrackedListing{files: output.Stdout, warning: scanWarning(output.Stderr)}
 	if err != nil || result.warning == "" {
 		return result, err
 	}
-	dirs, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: append(list, "--directory"), Env: env}, "list untracked directories")
-	if err != nil {
-		return result, err
+	inScope := func(path string) bool {
+		return roots == nil || slices.ContainsFunc(roots, func(root string) bool { return checkpointPathStartsWith(path, root) })
 	}
-	paths, err := scanPaths(dirs.Stdout)
-	if err != nil {
-		return result, err
-	}
-	for _, path := range paths {
-		dir, ok := strings.CutSuffix(path, "/")
-		if !ok || (scope != nil && !scope(dir)) {
-			continue
+	// Git listed its own folders, so it does not ignore them.
+	listed := roots == nil
+	folders := roots
+	if listed {
+		dirs, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: append(list, "--directory"), Env: env}, "list untracked directories")
+		if err != nil {
+			return result, err
 		}
+		paths, err := scanPaths(dirs.Stdout)
+		if err != nil {
+			return result, err
+		}
+		for _, path := range paths {
+			if dir, ok := strings.CutSuffix(path, "/"); ok {
+				folders = append(folders, dir)
+			}
+		}
+	}
+	for _, dir := range folders {
 		root := gitJoin(checkout, dir)
+		if !listed {
+			// Git finds nothing below a file or a link, wherever it leads.
+			entry, err := worktreeEntry(checkout, dir)
+			if err != nil && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errThroughJunction) {
+				return result, err
+			}
+			if err == nil && (entry == nil || !entry.IsDir()) {
+				continue
+			}
+		}
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if errors.Is(err, fs.ErrPermission) && path != root {
+			if errors.Is(err, fs.ErrPermission) && (path != root || !listed) {
 				// Git does not open a folder it ignores, so only it can say
 				// whether this one hides anything.
 				ignored, ignoreErr := gitIgnores(runner, checkout, env, path)
@@ -3791,7 +3813,7 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, sc
 			return nil
 		})
 		if errors.Is(err, fs.ErrPermission) {
-			result.folders = append(result.folders, path)
+			result.folders = append(result.folders, dir+"/")
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
@@ -3804,7 +3826,7 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, sc
 	for _, path := range tracked {
 		for dir, ok := checkpointParent(path); ok && dir != "" && !seen[dir]; dir, ok = checkpointParent(dir) {
 			seen[dir] = true
-			if scope != nil && !scope(dir) {
+			if !inScope(dir) {
 				continue
 			}
 			// A tracked directory can have been replaced by a link or FIFO.

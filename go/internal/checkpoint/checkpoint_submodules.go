@@ -638,12 +638,18 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	var directories []string
 	for _, path := range paths {
 		location := gitJoin(checkout, path)
-		metadata, err := os.Lstat(location)
-		if errors.Is(err, fs.ErrNotExist) {
+		// Git finds nothing below a file or a link, wherever it leads. A
+		// folder that cannot be searched may hide files, so it is listed.
+		metadata, err := worktreeEntry(checkout, path)
+		if errors.Is(err, fs.ErrPermission) {
+			directories = append(directories, path)
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("inspect uninitialized module directory: %w", err)
+		}
+		if metadata == nil {
+			continue
 		}
 		if !metadata.IsDir() {
 			directories = append(directories, path)
@@ -691,7 +697,7 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	selected := func(path string) bool {
 		return slices.ContainsFunc(directories, func(dir string) bool { return checkpointPathStartsWith(path, dir) })
 	}
-	listed, err := scanUntracked(runner, checkout, env, selected)
+	listed, err := scanUntracked(runner, checkout, env, directories)
 	if err != nil {
 		return err
 	}
