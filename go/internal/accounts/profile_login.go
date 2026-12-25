@@ -66,6 +66,8 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 		return core.LoginStatusNotRequired{Detail: "inline API key"}
 	case core.AuthSchemeAwsCredentialChain:
 		return core.LoginStatusNotRequired{Detail: "AWS credentials"}
+	case core.AuthSchemeCloudProvider:
+		return core.LoginStatusNotRequired{Detail: scheme.Provider + " credentials, not checked"}
 	case core.AuthSchemeNoAuthentication:
 		return core.LoginStatusNotRequired{Detail: "no login required"}
 	case core.AuthSchemeNativeLoginStore:

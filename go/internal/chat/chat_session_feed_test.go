@@ -270,7 +270,8 @@ func TestAFailedConversionKeepsTheTranscriptAndTheReadPosition(t *testing.T) {
 	session := longMaterializedSession(20)
 	fixture, active := feedTestChat(t, session)
 	broken := cloneMaterializedSession(session)
-	broken.Transcript = append(broken.Transcript, nil)
+	// A message row whose event is no message: its conversion panics.
+	broken.Transcript = append(broken.Transcript, &core.TranscriptItem{Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{}}})
 	broken.AppliedEventOrdinal++
 	view := managedView(*session)
 	view.Snapshot.Materialized = *broken

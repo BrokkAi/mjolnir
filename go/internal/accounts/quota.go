@@ -199,8 +199,7 @@ func (r *QuotaRefreshRequest) RunsHostHarness() bool {
 	}
 	switch r.Harness {
 	case core.HarnessKindClaude:
-		_, aws := r.AuthScheme.(core.AuthSchemeAwsCredentialChain)
-		return !aws && runsCLI(r.SourceHome)
+		return r.AuthScheme.UsesNativeLoginFile() && runsCLI(r.SourceHome)
 	case core.HarnessKindCodex:
 		_, chatGPT := r.CodexSource.(core.CodexQuotaSourceChatGptLogin)
 		return chatGPT
@@ -904,8 +903,9 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			}
 		}
 	case core.HarnessKindClaude:
-		// Bedrock bills through AWS and has no Claude subscription allowance.
-		if _, aws := request.AuthScheme.(core.AuthSchemeAwsCredentialChain); aws {
+		// Bedrock, Vertex AI and Foundry bill through the cloud account and
+		// have no Claude subscription allowance.
+		if !request.AuthScheme.UsesNativeLoginFile() {
 			report = usagePriced()
 			break
 		}

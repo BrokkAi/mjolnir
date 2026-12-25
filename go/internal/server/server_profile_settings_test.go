@@ -105,6 +105,13 @@ home = `+jsonString(filepath.Join(directory, "dsh-home"))+`
 [profiles.dsh.environment]
 DEEPSEEK_API_KEY = "sk-dsh-literal"
 
+[profiles.vertex]
+kind = "claude"
+home = `+jsonString(filepath.Join(directory, "claude-home"))+`
+
+[profiles.vertex.environment]
+CLAUDE_CODE_USE_VERTEX = "1"
+
 [profiles.off]
 kind = "codex"
 enabled = false
@@ -213,8 +220,10 @@ home = `+jsonString(filepath.Join(directory, "off-home"))+`
 	if reason := valueMember(action(valueMember(page("profiles", "off"), "page"), client.ProfileLoginAction), "disabled_reason"); reason != "Enable the profile before signing in." {
 		t.Fatalf("disabled profile Sign in reason = %v", reason)
 	}
-	if reason := valueMember(action(valueMember(page("profiles", "dsh"), "page"), client.ProfileLoginAction), "disabled_reason"); reason != "This profile needs no interactive sign-in." {
-		t.Fatalf("DSH profile Sign in reason = %v", reason)
+	for _, id := range []string{"dsh", "vertex"} {
+		if reason := valueMember(action(valueMember(page("profiles", id), "page"), client.ProfileLoginAction), "disabled_reason"); reason != "This profile needs no interactive sign-in." {
+			t.Fatalf("%s profile Sign in reason = %v", id, reason)
+		}
 	}
 }
 

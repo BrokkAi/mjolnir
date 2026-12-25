@@ -1064,3 +1064,32 @@ func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvi
 	requireNoError(t, err)
 	return &Controller{Config: config, State: state}, childID
 }
+
+// Claude Code uses a cloud provider the environment selects ahead of any
+// login, and the session's host decides which spelling of the switch counts.
+func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
+	const signIn = "mj login"
+	for _, tc := range []struct {
+		environment map[string]string
+		os          core.SshHostOs
+		want        string
+	}{
+		{map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, core.SshHostOsPosix, "Refresh the Google Vertex AI credentials used by the profile"},
+		{map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, core.SshHostOsPosix, "Refresh the Microsoft Foundry credentials used by the profile"},
+		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsWindows, "Refresh the Google Vertex AI credentials used by the profile"},
+		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsPosix, signIn},
+	} {
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+		profile.Environment = core.EnvironmentFromMap(tc.environment)
+		config := core.DefaultConfig()
+		config.Profiles = map[string]core.HarnessProfile{"cloud": profile}
+		config.Targets = map[string]core.TargetTemplate{
+			"host": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: tc.os}},
+		}
+		session := &core.SessionRecord{LastProfile: "cloud", HarnessKind: profile.Kind, TargetTemplateID: "host"}
+		got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+		if !strings.Contains(got, tc.want) || strings.Contains(got, signIn) != (tc.want == signIn) {
+			t.Fatalf("%v on %v: %s", tc.environment, tc.os, got)
+		}
+	}
+}

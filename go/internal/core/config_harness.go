@@ -2812,7 +2812,8 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 // ApiKey means the key is supplied through the named environment variable
 // from the profile's `environment` map, so there is no interactive login and
 // no credential file to sync or expire. Bedrock uses the AWS credential
-// chain; local built-in providers need no login. InlineApiKey is a custom
+// chain, and Claude on Vertex AI or Foundry uses that provider's own
+// credentials; local built-in providers need no login. InlineApiKey is a custom
 // provider that writes its key into its own `config.toml`; that file is
 // copied into the staged home, so the profile is just as set up as an
 // `env_key` one and needs no interactive login.
@@ -2834,8 +2835,15 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(target), target); ok && auth.Kind == ClaudeEnvironmentAuthBedrock {
-			return AuthSchemeAwsCredentialChain{}
+		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(target), target); ok {
+			switch auth.Kind {
+			case ClaudeEnvironmentAuthBedrock:
+				return AuthSchemeAwsCredentialChain{}
+			case ClaudeEnvironmentAuthExternalProvider:
+				return AuthSchemeCloudProvider{Provider: auth.Provider}
+			case ClaudeEnvironmentAuthToken:
+				// A token stands in for the login (accounts.ClaudeTokenSupplied).
+			}
 		}
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
@@ -2945,7 +2953,9 @@ func (h HarnessProfile) AuthenticationMarkerForTarget(resolver *CodexProviderRes
 		return filepath.Join(h.Home, "config.toml")
 	case AuthSchemeInlineApiKey, AuthSchemeAwsCredentialChain, AuthSchemeNoAuthentication:
 		return filepath.Join(h.Home, "config.toml")
-	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
+	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore, AuthSchemeCloudProvider:
+		// No file proves a cloud provider's credentials; this names where
+		// the harness's own login would be.
 		return HarnessAuthenticationMarker(h.Kind, h.Home)
 	}
 	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
@@ -3494,6 +3504,12 @@ type AuthSchemeInlineApiKey struct{}
 // configured AWS provider chain.
 type AuthSchemeAwsCredentialChain struct{}
 
+// AuthSchemeCloudProvider: Claude Code uses the credentials of Provider
+// ("Google Vertex AI"), which the profile's environment selects ahead of any
+// Claude login or token. Mjolnir has no check for those credentials, so a
+// reader must not report them as present or missing.
+type AuthSchemeCloudProvider struct{ Provider string }
+
 // AuthSchemeNoAuthentication: a built-in local provider does not require
 // credentials.
 type AuthSchemeNoAuthentication struct{}
@@ -3503,6 +3519,7 @@ func (AuthSchemeNativeLoginStore) isAuthScheme()   {}
 func (AuthSchemeApiKey) isAuthScheme()             {}
 func (AuthSchemeInlineApiKey) isAuthScheme()       {}
 func (AuthSchemeAwsCredentialChain) isAuthScheme() {}
+func (AuthSchemeCloudProvider) isAuthScheme()      {}
 func (AuthSchemeNoAuthentication) isAuthScheme()   {}
 
 func (AuthSchemeNativeLogin) IsAPIKey() bool        { return false }
@@ -3510,6 +3527,7 @@ func (AuthSchemeNativeLoginStore) IsAPIKey() bool   { return false }
 func (AuthSchemeApiKey) IsAPIKey() bool             { return true }
 func (AuthSchemeInlineApiKey) IsAPIKey() bool       { return true }
 func (AuthSchemeAwsCredentialChain) IsAPIKey() bool { return false }
+func (AuthSchemeCloudProvider) IsAPIKey() bool      { return false }
 func (AuthSchemeNoAuthentication) IsAPIKey() bool   { return false }
 
 func (AuthSchemeNativeLogin) UsesNativeLoginFile() bool        { return true }
@@ -3517,6 +3535,7 @@ func (AuthSchemeNativeLoginStore) UsesNativeLoginFile() bool   { return false }
 func (AuthSchemeApiKey) UsesNativeLoginFile() bool             { return false }
 func (AuthSchemeInlineApiKey) UsesNativeLoginFile() bool       { return false }
 func (AuthSchemeAwsCredentialChain) UsesNativeLoginFile() bool { return false }
+func (AuthSchemeCloudProvider) UsesNativeLoginFile() bool      { return false }
 func (AuthSchemeNoAuthentication) UsesNativeLoginFile() bool   { return false }
 
 func (AuthSchemeNativeLogin) SyncsLogin() bool        { return true }
@@ -3524,6 +3543,7 @@ func (AuthSchemeNativeLoginStore) SyncsLogin() bool   { return true }
 func (AuthSchemeApiKey) SyncsLogin() bool             { return false }
 func (AuthSchemeInlineApiKey) SyncsLogin() bool       { return false }
 func (AuthSchemeAwsCredentialChain) SyncsLogin() bool { return false }
+func (AuthSchemeCloudProvider) SyncsLogin() bool      { return false }
 func (AuthSchemeNoAuthentication) SyncsLogin() bool   { return false }
 
 // opencodeProviderEnvironment is the provider key variables the pinned

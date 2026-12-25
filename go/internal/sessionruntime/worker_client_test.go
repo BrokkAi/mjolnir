@@ -5371,29 +5371,6 @@ func TestCheckpointPreemptsTurnSnapshotStartAndClosesTransfer(t *testing.T) {
 	checkpoint.Release()
 }
 
-// requireSessionActors skips the test while the session actor cannot run a
-// relay connection job (session_manager/actor.rs and handle.rs are not
-// ported); the skip ends by itself once they are. The probe's own panics
-// other than the stub's are no verdict: it has no real session.
-func requireSessionActors(t *testing.T) {
-	t.Helper()
-	unported := ""
-	func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				if text, ok := recovered.(string); ok && strings.HasPrefix(text, "unported:") {
-					unported = text
-				}
-			}
-		}()
-		var handle ManagedSessionHandle
-		handle.RunOnConnection(context.Background(), nil)
-	}()
-	if unported != "" {
-		t.Skipf("needs a module not yet ported: %s", unported)
-	}
-}
-
 // runIsolatedChild runs a test alone in a child process.
 func runIsolatedChild(t *testing.T, test string, environment map[string]string) {
 	t.Helper()
@@ -5410,7 +5387,6 @@ func runIsolatedChild(t *testing.T, test string, environment map[string]string) 
 // A job the actor refuses while its connection is leased makes the actor wake
 // the coordinator when the lease returns, without retaining the job.
 func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
-	requireSessionActors(t)
 	const child = "MJ_TEST_CREDENTIAL_ACTOR_CHILD"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, "TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns", map[string]string{
@@ -5543,7 +5519,6 @@ func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
 //
 // Hard-won: #1600: a review or worker-upgrade hold kept a renewed login from reaching the session
 func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T) {
-	requireSessionActors(t)
 	const child = "MJ_TEST_RENEWED_LOGIN_CHILD"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, "TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt", map[string]string{

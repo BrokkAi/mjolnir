@@ -87,6 +87,9 @@ type ClaudeEnvironmentAuth struct {
 	// Token is the environment variable holding the token, for
 	// ClaudeEnvironmentAuthToken.
 	Token string
+	// Provider is the cloud provider's name as a person reads it, for
+	// ClaudeEnvironmentAuthExternalProvider.
+	Provider string
 }
 
 // ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
@@ -127,8 +130,11 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	if enabled("CLAUDE_CODE_USE_BEDROCK") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
 	}
-	if enabled("CLAUDE_CODE_USE_VERTEX") || enabled("CLAUDE_CODE_USE_FOUNDRY") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider}, true
+	if enabled("CLAUDE_CODE_USE_VERTEX") {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Google Vertex AI"}, true
+	}
+	if enabled("CLAUDE_CODE_USE_FOUNDRY") {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Microsoft Foundry"}, true
 	}
 	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
@@ -1250,6 +1256,8 @@ func LoginCommand(profile *HarnessProfile) (string, []string, error) {
 		return "", nil, errors.New("this profile inlines its provider API key in its Codex `config.toml`, so it has no interactive login")
 	case AuthSchemeAwsCredentialChain:
 		return "", nil, errors.New("this profile authenticates with the AWS credential chain, so it has no interactive login")
+	case AuthSchemeCloudProvider:
+		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeNoAuthentication:
 		return "", nil, errors.New("this profile's built-in provider does not require an interactive login")
 	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
