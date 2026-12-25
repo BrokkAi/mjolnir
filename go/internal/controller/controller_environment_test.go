@@ -607,6 +607,15 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
 		t.Fatalf("a running instance answered %v", err)
 	}
+	// A running instance does not show that a probe which failed on this side
+	// would have found the host unreachable.
+	probeFails := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("injected probe failure")
+	}}
+	_, err = ClassifyTargetLoss(controller, session.ID, probeFails)
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("a failed probe of a running instance answered %v", err)
+	}
 	// A record that cannot be decoded may still name a running instance, so
 	// it is no reason the person can act on.
 	resources := filepath.Join(operation, "resources.json")

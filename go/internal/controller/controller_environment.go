@@ -1740,6 +1740,9 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			host, instance.Region, profile, err)
 	}
 	if !gone {
+		if availabilityErr != nil {
+			return nil, fmt.Errorf("SSH host %s could not be checked: %w", host, availabilityErr)
+		}
 		source, err := ResumeMoveRecoverySource(controller, sessionID)
 		// Restoring access or terminating the instance lets the same request
 		// succeed, so these refusals are not final.
