@@ -5606,6 +5606,46 @@ func TestSessionFailureFactsForwardMigration(t *testing.T) {
 	}
 }
 
+// A revision-229 store told the archive refusal by how its sentence began. The
+// migration gives those rows their kind, replacing a fact left from an earlier
+// text but not one that belongs to the current text, and leaves other rows
+// alone: the compatibility floor stays where it was.
+func TestArchiveRecoveryFailureForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	ids := []string{"legacy-archive", "legacy-archive-stale", "legacy-kinded", "legacy-raw"}
+	for _, id := range ids {
+		record := session(id, "project")
+		schemaTestMust(t, SaveSessionTo(path, &record))
+	}
+	stampSchemaVersion(t, path, archiveRecoveryFailureRevision-1)
+	const refusal = "Archive kept this session and its recovery data because the recovery check failed: exit status 128"
+	schemaTestExec(t, connection, `UPDATE sessions SET last_error=?1 WHERE session_id IN ('legacy-archive', 'legacy-archive-stale');
+         UPDATE sessions SET last_error=?2 WHERE session_id='legacy-kinded';
+         UPDATE sessions SET last_error='ssh: connect to host build-7 port 22: Connection refused' WHERE session_id='legacy-raw';
+         INSERT INTO session_failure_facts(session_id, kind, text) VALUES
+             ('legacy-archive-stale', 'move', 'the move did not finish'),
+             ('legacy-kinded', 'deferred_cleanup', ?2)`,
+		refusal, "Archive kept this session and its recovery data because of a cleanup that failed")
+	connection.Close()
+
+	migrated := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	state, err := LoadStateFrom(path)
+	schemaTestMust(t, err)
+	want := map[string]core.SessionFailureKind{
+		"legacy-archive":       core.SessionFailureArchiveRecovery,
+		"legacy-archive-stale": core.SessionFailureArchiveRecovery,
+		"legacy-kinded":        core.SessionFailureDeferredCleanup,
+		"legacy-raw":           "",
+	}
+	for _, id := range ids {
+		if got := state.Sessions.Index(id).FailureKind(); got != want[id] {
+			t.Fatalf("session %s has kind %q after the migration, want %q", id, got, want[id])
+		}
+	}
+}
+
 // A failure sentence made in pieces is stored in pieces, so a reader words it
 // in their own language; when anything replaces last_error alone, the pieces
 // of the sentence it replaced stop counting with its kind.
@@ -6000,7 +6040,7 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 	stampSchemaVersion(t, path, 228)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), 229, mirrorManifestRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}

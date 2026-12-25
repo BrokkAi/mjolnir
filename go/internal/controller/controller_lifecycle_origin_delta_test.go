@@ -678,6 +678,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			false,
 			false,
 			SuspendSettlementSuspend,
+			CheckpointRetryWithoutCheckpoint,
 			false,
 			true,
 			core.MovePurposeQuotaRetry,

@@ -108,7 +108,7 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 			t.Fatalf("selection = %v, want [%s]", got, id)
 		}
 		refusal := "Archive kept this session and its recovery data because test"
-		session.LastError = &refusal
+		session.SetLastFailure(core.SessionFailureArchiveRecovery, refusal)
 		if err := store.SaveLifecycleSession(&session); err != nil {
 			t.Fatal(err)
 		}
@@ -118,6 +118,19 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 		}
 		if held.ReclaimableSessions != 0 {
 			t.Fatalf("an archive-kept session is reclaimable: %+v", held)
+		}
+		// Words alone are not the refusal: an unrelated failure that begins
+		// with them does not hold the session.
+		session.SetLastFailure("", refusal+" unrelated failure")
+		if err := store.SaveLifecycleSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		lookalike, err := state.ArchiveSpacePreview(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lookalike.ReclaimableSessions != 1 {
+			t.Fatalf("a failure worded like the archive refusal holds the session: %+v", lookalike)
 		}
 		if got := selection(); !slices.Equal(got, []string{id}) {
 			t.Fatalf("selection = %v, want [%s]", got, id)

@@ -2475,6 +2475,7 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -3712,6 +3713,7 @@
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -11492,6 +11494,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Mjolnir cannot store a Mistral key for profile %[1]s, so Mistral sign-in did not start (%[2]s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
@@ -11882,6 +11889,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Move failed before destination delivery: %s": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "Move failed for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12010,6 +12022,11 @@
     "Move was cancelled at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move was cancelled before destination delivery": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -18858,6 +18875,11 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -19939,6 +19961,16 @@
     "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -27114,6 +27146,11 @@
         "internal/review/driver.go"
       ]
     },
+    "startup configuration %s=%s for session %s (%s) failed": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup delivery gave up after %d attempts: %s": {
       "in": [
         "internal/daemon/daemon_state.go"
@@ -27282,6 +27319,11 @@
       ],
       "other": "targets %[1]s: %[2]s"
     },
+    "target %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27310,6 +27352,11 @@
     "target %s needs a kind: one of %s": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "target %s on %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target %s sets `permissions`, which only applies to a bare runtime": {
@@ -27396,6 +27443,11 @@
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "target no longer registered": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
@@ -27877,6 +27929,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "the process listing lacks the listing shell or PID 1": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -28055,6 +28112,11 @@
     "this Mjolnir can read config.toml": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "this agent does not offer %s as a %s": {
+      "in": [
+        "internal/daemon/daemon_startup_followup.go"
       ]
     },
     "this agent does not offer that model; check profile %s's models and third_party_models settings": {
@@ -28980,6 +29042,11 @@
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "worker acceptance is still unknown; it will keep reconciling with its original command ID: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

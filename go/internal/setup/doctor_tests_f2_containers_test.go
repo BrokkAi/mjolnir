@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -31,6 +33,30 @@ func f2CheckStatuses(checks []DoctorCheck) []f2CheckStatus {
 		statuses = append(statuses, f2CheckStatus{check.ID, check.Status})
 	}
 	return statuses
+}
+
+func f2CheckIDs(checks []DoctorCheck) []string {
+	ids := make([]string, 0, len(checks))
+	for _, check := range checks {
+		ids = append(ids, check.ID)
+	}
+	return ids
+}
+
+// f2LoadConfig loads a config.toml holding targetBlocks, as the daemon reads
+// one, so `enabled = false` arrives the way a user writes it.
+func f2LoadConfig(t *testing.T, targetBlocks string) core.Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := fmt.Sprintf("version = %d\n\n%s", core.ConfigVersion, targetBlocks)
+	if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
 }
 
 func f2Remediation(check DoctorCheck) (string, bool) {
@@ -174,6 +200,52 @@ func TestATargetBlockIdenticalToABuiltInIsStillTreatedAsBuiltIn(t *testing.T) {
 	}
 }
 
+// A runtime the user switched off with `enabled = false` is not one a
+// session can use, so doctor neither counts it as configured nor checks its
+// image: a missing engine stays the built-in target's unavailability, as the
+// dashboard shows it, and does not fail doctor (#2901). A runtime of the same
+// engine that is still on keeps the engine a fault to fix.
+func TestASwitchedOffRuntimeDoesNotMakeItsEngineAFaultToFix(t *testing.T) {
+	// One switched-off runtime takes the standard name and replaces the
+	// built-in target; the other has a name of its own beside it.
+	switchedOff := f2LoadConfig(t,
+		"[targets.podman]\nkind = \"podman\"\nimage = \"ghcr.io/example/off:1\"\nenabled = false\n\n"+
+			"[targets.docker-off]\nkind = \"docker\"\nimage = \"ghcr.io/example/off:1\"\nenabled = false\n",
+	)
+	platform := targets.ApplePlatform{Kind: targets.ApplePlatformLinux}
+	if runtime.GOOS == "darwin" {
+		platform = targets.ApplePlatform{Kind: targets.ApplePlatformMacos, Architecture: "aarch64", MajorVersion: 26}
+	}
+	for _, checks := range [][]DoctorCheck{
+		dockerChecks(f2StatusOf(switchedOff), alwaysFailingExecutor(), false),
+		podmanChecks(f2StatusOf(switchedOff), alwaysFailingExecutor(), false, &platform),
+	} {
+		if len(checks) != 1 || checks[0].Status != CheckStatusUnsupported || !AllReady(checks) {
+			t.Fatalf("a switched-off runtime is not a fault to fix: %+v", checks)
+		}
+	}
+
+	// With Docker running, only the built-in target's image is checked.
+	running := newFakeExecutor(
+		respond(output(`{"ServerVersion":"29.0.1","OSType":"linux"}`)),
+		respond(failed("")),
+		respond(output("image metadata\n")),
+	)
+	checks := dockerChecks(f2StatusOf(switchedOff), running, false)
+	if got, want := f2CheckIDs(checks), []string{"runtime.docker", "runtime.docker.image.docker"}; !slices.Equal(got, want) || !AllReady(checks) {
+		t.Fatalf("%q, want %q: %+v", got, want, checks)
+	}
+
+	stillOn := f2LoadConfig(t,
+		"[targets.docker-off]\nkind = \"docker\"\nimage = \"ghcr.io/example/off:1\"\nenabled = false\n\n"+
+			"[targets.docker-on]\nkind = \"docker\"\nimage = \"ghcr.io/example/on:1\"\n",
+	)
+	checks = dockerChecks(f2StatusOf(stillOn), alwaysFailingExecutor(), false)
+	if len(checks) != 1 || checks[0].Status != CheckStatusFixable {
+		t.Fatalf("a runtime that is still on keeps a missing engine a fault to fix: %+v", checks)
+	}
+}
+
 // Hard-won: ecc10219: doctor omitted the built-in Podman target that the dashboard already listed and checked.
 func TestPodmanChecksCoverTheBuiltInPodmanTarget(t *testing.T) {
 	if runtime.GOOS == "darwin" {
@@ -254,10 +326,10 @@ func TestFailedSmokeTestOfABuiltinTargetStaysFixable(t *testing.T) {
 		"Disposable run/exec/remove smoke test failed",
 		"Fix the configured image or Docker runtime",
 	)
-	config := core.DefaultConfig().WithLocalTargets()
+	builtin := core.DefaultConfig().WithLocalTargets().IsDefaultTarget("docker")
 
-	smoke := builtinImageCheck(f2StatusOf(config), "docker", failedCheck, true)
-	presence := builtinImageCheck(f2StatusOf(config), "docker", failedCheck, false)
+	smoke := builtinImageCheck(builtin, "docker", failedCheck, true)
+	presence := builtinImageCheck(builtin, "docker", failedCheck, false)
 
 	if smoke.Status != CheckStatusFixable {
 		t.Fatalf("smoke %v", smoke.Status)
@@ -386,8 +458,8 @@ func TestMissingPodmanNamesItsFixOnceAndLinksThePublishedGuide(t *testing.T) {
 // Doctor judges a profile by the runtimes the daemon does
 // (core.Config.OfferedTargets): a standard Docker runtime whose engine is
 // installed but stopped, or not installed, does not count, and neither does a
-// block that repeats it word for word, as Settings writes when it detects
-// Docker; one the user changed counts while its engine is down (#2837). When
+// block that repeats it word for word, as Settings' runtime detection builds
+// it; one the user changed counts while its engine is down (#2837). When
 // no runtime can take a session, the profile is judged where sessions start
 // once one can, Docker among them (#2796). The daemon's side is TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes in
 // internal/daemon.

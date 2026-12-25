@@ -853,7 +853,7 @@ func TestAContainerDaemonThatDoesNotAnswerIsNotReplaced(t *testing.T) {
 	core.InstallFakeCommand(tools, "podman", `
 case "$*" in
   'ps --all --no-trunc --filter id=busy-container-id --format {{.State}}'*) printf 'running\tbusy-container\n' ;;
-  'top busy-container-id pid state args') printf 'PID STATE COMMAND\n1 S sleep infinity\n2 S /opt/mjolnir/mj daemon-run\n' ;;
+  'top busy-container-id pid args') printf 'PID COMMAND\n1 sleep infinity\n2 /opt/mjolnir/mj daemon-run\n' ;;
   *) exit 64 ;;
 esac
 `)

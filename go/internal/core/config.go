@@ -1812,11 +1812,12 @@ type Config struct {
 	// is absent.
 	Machines map[MachineID]Machine
 	Targets  map[string]TargetTemplate
-	// DefaultTargets is the ids in Targets that Config.WithLocalTargets
-	// inserted because the file names no target of that id. They are
-	// candidates, not choices the user made, and they are never written to
-	// the file. The file is the only source of an origin: this set is not
-	// serialized.
+	// DefaultTargets is the ids in Targets that hold a standard local
+	// target, as Config.WithLocalTargets decides: either the file names no
+	// target of that id, or its entry repeats the standard one word for
+	// word. They are candidates, not choices the user made. Whether one is
+	// switched off is DisabledTargets' question, not this set's. The set is
+	// derived from the file and not serialized.
 	DefaultTargets map[string]struct{}
 	// DisabledTargets is the ids in Targets the user switched off with
 	// `enabled = false`. A disabled runtime stays configured, so detection
@@ -2971,7 +2972,9 @@ func ConfigLoadLocked() (Config, *ConfigReadGuard, error) {
 // WithLocalTargets supplies standard local choices without requiring setup or
 // writing a file. These are candidates: callers must check availability
 // before offering launch. Explicit entries with the same name override the
-// standard defaults.
+// standard defaults. It is the one owner of which targets are standard
+// (DefaultTargets): an entry that repeats a standard target word for word
+// adds nothing the user chose, so it counts as standard too (#2865).
 func (c Config) WithLocalTargets() Config {
 	container := ContainerTemplate{
 		Image:            DefaultSessionImage,
@@ -2995,57 +2998,47 @@ func (c Config) WithLocalTargets() Config {
 	for id, target := range c.Targets {
 		targets[id] = target
 	}
-	defaultTargets := make(map[string]struct{}, len(c.DefaultTargets)+len(defaults))
-	for id := range c.DefaultTargets {
-		defaultTargets[id] = struct{}{}
-	}
+	// The set is derived afresh, so a target edited since the last call is
+	// judged by what it holds now.
+	defaultTargets := make(map[string]struct{}, len(defaults))
 	for _, entry := range defaults {
-		if _, taken := targets[entry.id]; !taken {
+		existing, taken := targets[entry.id]
+		if !taken {
 			targets[entry.id] = entry.template
-			defaultTargets[entry.id] = struct{}{}
+		} else if !serdeEqual(existing, entry.template) {
+			continue
 		}
+		defaultTargets[entry.id] = struct{}{}
 	}
 	c.Targets = targets
 	c.DefaultTargets = defaultTargets
 	return c
 }
 
-// IsDefaultTarget reports whether target id is a default candidate that
-// WithLocalTargets supplied, rather than an entry the user wrote in the config
-// file. Read this, do not compare names: a user who writes [targets.docker]
-// configured it.
+// IsDefaultTarget reports whether target id holds a standard local target
+// (DefaultTargets) rather than one the user configured. Read this, do not
+// compare names: a [targets.docker] with its own settings is the user's. Ask
+// it of a config WithLocalTargets returned, or of one a client installed from
+// the daemon; a config read straight from the file has no such set.
 func (c Config) IsDefaultTarget(id string) bool {
 	_, ok := c.DefaultTargets[id]
 	return ok
 }
 
-// ConfiguresTarget reports whether the user configured target id: the file
-// names it and the entry differs from the standard local target of the same
-// name that WithLocalTargets supplies. An entry that repeats a standard target
-// word for word adds nothing the user chose, so callers that treat built-in
-// targets gently treat it as built-in too.
-func (c Config) ConfiguresTarget(id string) bool {
-	target, ok := c.Targets[id]
-	if !ok {
-		return false
-	}
-	standard, isStandard := DefaultConfig().WithLocalTargets().Targets[id]
-	return !isStandard || !serdeEqual(standard, target)
-}
-
 // OfferedTargets is the configuration with the runtimes a new session can
 // use, as far as is known, which is what a profile is judged by before a
 // session's target is chosen (SessionSites): every runtime the user
-// configured (ConfiguresTarget), and each standard local one
+// configured, and each standard local one (IsDefaultTarget)
 // (WithLocalTargets) unless unusable reports that its engine is known not to
 // work, for example installed but stopped. Doctor and the daemon's
 // availability both ask this, each with its own evidence, and then
 // ProfileSites, so they judge a profile by the same runtimes.
 func (c Config) OfferedTargets(unusable func(id string) bool) Config {
 	offered := c.WithLocalTargets()
-	for id := range offered.Targets {
-		if !offered.ConfiguresTarget(id) && unusable(id) {
+	for id := range offered.DefaultTargets {
+		if unusable(id) {
 			delete(offered.Targets, id)
+			delete(offered.DefaultTargets, id)
 		}
 	}
 	return offered
@@ -3250,7 +3243,6 @@ func ConfigUpdateLocked[T any](guard *ConfigReadGuard, edit func(*Config) (T, er
 				delete(runtime.Targets, id)
 			}
 		}
-		runtime.DefaultTargets = map[string]struct{}{}
 		*config = runtime
 		return value, nil
 	})

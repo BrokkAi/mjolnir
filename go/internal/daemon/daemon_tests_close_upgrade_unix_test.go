@@ -16,23 +16,13 @@ func TestOldCheckpointWorkerUpgradeRefusalDuringClose(t *testing.T) {
 	if !inIsolatedLiveParentTest(t, "old_checkpoint_worker_upgrade_refusal_during_close") {
 		return
 	}
-	installIsolatedWriter(t)
-	live := liveParentWithAWorkingSubAgent(t, parentRecoveryMissing)
-	const parentID = "0123456789abcdef0123456789abcdef"
-	child, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
-	liveMust(t, err)
-	parent := runtimeTestSession(parentID, child.WorkspaceID, core.SessionStateRunning)
-	liveMust(t, store.SaveSession(&parent))
-	relation := runtimeTestSubagent(child.ID, parentID)
-	relation.Orchestrator = true
-	resumeRegisterSubagent(t, child, relation, true)
-
+	live, child := liveEnvironmentOwningChildOnAnOldWorker(t)
 	backend := NewApiBackend(live.channels.Control.Client(), noSessionStates, delegationExports{live.state})
 	request := core.SubagentToolRequest{
 		RequestID: "close-old-worker",
 		Action:    core.SubagentToolActionCloseAgent{ChildSessionID: child.ID},
 	}
-	result, err := backend.executeSubagentToolPreparedOutcome(liveTimeout(t, 60*time.Second), parentID, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	result, err := backend.executeSubagentToolPreparedOutcome(liveTimeout(t, 60*time.Second), oldWorkerParentID, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again."
 	if !result.IsError {
 		t.Fatalf("close succeeded: %s", result.Message)
@@ -41,4 +31,40 @@ func TestOldCheckpointWorkerUpgradeRefusalDuringClose(t *testing.T) {
 		t.Fatalf("close failure = %q", errorChainText(err))
 	}
 	liveMust(t, live.channels.Shutdown.Shutdown(t.Context()))
+}
+
+// A person's Suspend of an environment-owning child closes it for good, as
+// the parent's close does, but `mj suspend` accepts --without-checkpoint for
+// it, so the refusal offers it. The old worker cannot refuse a busy
+// session atomically, so this Suspend interrupts, as the close does.
+func TestOldCheckpointWorkerUpgradeRefusalDuringChildSuspend(t *testing.T) {
+	if !inIsolatedLiveParentTest(t, "old_checkpoint_worker_upgrade_refusal_during_child_suspend") {
+		return
+	}
+	live, child := liveEnvironmentOwningChildOnAnOldWorker(t)
+	err := live.state.SuspendSessionWithConsent(liveTimeout(t, 60*time.Second), child.ID, core.SuspendConsent{Interrupt: true})
+	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint."
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() != want {
+		t.Fatalf("suspend refusal = %q\nwant %q\nfailure = %v", refusal.Message(), want, err)
+	}
+	liveMust(t, live.channels.Shutdown.Shutdown(t.Context()))
+}
+
+const oldWorkerParentID = "0123456789abcdef0123456789abcdef"
+
+// liveEnvironmentOwningChildOnAnOldWorker makes the stand-in relay's session
+// an orchestrator child that owns its environment, under a running parent.
+// Its worker cannot be upgraded for live sync.
+func liveEnvironmentOwningChildOnAnOldWorker(t *testing.T) (*liveParent, *core.SessionRecord) {
+	t.Helper()
+	installIsolatedWriter(t)
+	live := liveParentWithAWorkingSubAgent(t, parentRecoveryMissing)
+	child, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	liveMust(t, err)
+	parent := runtimeTestSession(oldWorkerParentID, child.WorkspaceID, core.SessionStateRunning)
+	liveMust(t, store.SaveSession(&parent))
+	relation := runtimeTestSubagent(child.ID, oldWorkerParentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, child, relation, true)
+	return live, child
 }
