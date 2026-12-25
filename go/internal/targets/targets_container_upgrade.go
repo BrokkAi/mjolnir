@@ -1584,6 +1584,10 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 // RetireBackupForDestroy removes the stopped source a destroy no longer
 // needs.
 func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor core.CommandExecutor) error {
+	// As in Release: an unreserved plan never reached the host.
+	if !r.ImagePinReserved {
+		return nil
+	}
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
 		return err
