@@ -3027,16 +3027,17 @@ func (c Config) IsDefaultTarget(id string) bool {
 
 // OfferedTargets is the configuration with the runtimes a new session can
 // use, as far as is known, which is what a profile is judged by before a
-// session's target is chosen (SessionSites): every runtime the user
-// configured, and each standard local one (IsDefaultTarget)
+// session's target is chosen (SessionSites): every enabled runtime the user
+// configured, and each enabled standard local one (IsDefaultTarget)
 // (WithLocalTargets) unless unusable reports that its engine is known not to
 // work, for example installed but stopped. Doctor and the daemon's
 // availability both ask this, each with its own evidence, and then
 // ProfileSites, so they judge a profile by the same runtimes.
 func (c Config) OfferedTargets(unusable func(id string) bool) Config {
 	offered := c.WithLocalTargets()
-	for id := range offered.DefaultTargets {
-		if unusable(id) {
+	for id := range offered.Targets {
+		_, enabled := offered.EnabledTarget(id)
+		if !enabled || (offered.IsDefaultTarget(id) && unusable(id)) {
 			delete(offered.Targets, id)
 			delete(offered.DefaultTargets, id)
 		}
