@@ -105,13 +105,19 @@ func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core
 // prepareRelayEvent builds the next event of the journal without committing
 // it.
 func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.RelayObservation, ack leaseAck) (core.RelayEvent, error) {
-	if err := core.ValidateRelayDigest(r.snapshot.LatestDigest, "relay latest digest"); err != nil {
+	return r.prepareRelayEventOn(&r.snapshot, commandID, observation, ack)
+}
+
+// prepareRelayEventOn builds the event that follows base, which is the
+// relay's snapshot or one a batch staged after it.
+func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *string, observation core.RelayObservation, ack leaseAck) (core.RelayEvent, error) {
+	if err := core.ValidateRelayDigest(base.LatestDigest, "relay latest digest"); err != nil {
 		return core.RelayEvent{}, err
 	}
-	if r.snapshot.LatestOrdinal == math.MaxUint64 {
+	if base.LatestOrdinal == math.MaxUint64 {
 		return core.RelayEvent{}, errors.New("relay event ordinal exhausted")
 	}
-	ordinal := r.snapshot.LatestOrdinal + 1
+	ordinal := base.LatestOrdinal + 1
 	var pinKeys []string
 	switch value := observation.(type) {
 	case core.RelayObservationMailboxEventsDelivered:
@@ -165,18 +171,18 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 		observation = value
 	case core.RelayObservationCommandCompleted:
 		if prompt, ok := value.Outcome.(core.RelayCommandOutcomePrompt); ok && commandID != nil &&
-			core.IsParkQuestion(*commandID) && r.snapshot.QuietParkQuestion() {
+			core.IsParkQuestion(*commandID) && base.QuietParkQuestion() {
 			prompt.Quiet = true
 			value.Outcome = prompt
 			observation = value
 		}
 	case core.RelayObservationSessionUpdate:
-		if r.snapshot.QuietParkQuestion() {
+		if base.QuietParkQuestion() {
 			value = r.annotateParkQuestion(value)
 			observation = value
 		}
 		if !value.Quiet && r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns() {
-			value.RatingItem = r.snapshot.MessageRatingItem(&value.Update, ordinal)
+			value.RatingItem = base.MessageRatingItem(&value.Update, ordinal)
 			observation = value
 		}
 	default:
@@ -201,7 +207,7 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	if commandID != nil {
 		id := *commandID
 		event.CommandID = &id
-	} else if question := r.snapshot.ParkQuestionTurn(); question != "" {
+	} else if question := base.ParkQuestionTurn(); question != "" {
 		// Whatever happens in the question's turn is the question's, so a
 		// reader need not work out which turn an event belongs to. A notice
 		// is a line for the person, and is keyed by its own command.
@@ -230,13 +236,12 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack leaseAck) (uint64, error) {
 	ordinal := event.Ordinal
 	var nextSnapshot *core.RelaySnapshot
-	if stateful, isStateful := core.RelayObservationStateful(event.Observation); isStateful {
+	if _, isStateful := core.RelayObservationStateful(event.Observation); isStateful {
 		started := time.Now()
-		next := r.snapshot.Clone()
-		if err := next.ApplyStatefulObservation(stateful, event.Ordinal, event.RecordedAtMs, event.Digest); err != nil {
+		next, err := stageRelayEvent(&r.snapshot, &event)
+		if err != nil {
 			return 0, err
 		}
-		next.AdvanceFrontier(event.Ordinal, event.Digest)
 		r.timing.stageCloneUs += uint64(time.Since(started).Microseconds())
 		started = time.Now()
 		if err := core.EnsureSerializedBudget(next.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
@@ -244,15 +249,12 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 		}
 		r.timing.budgetSerializeUs += uint64(time.Since(started).Microseconds())
 		started = time.Now()
-		err := r.commitImage(&next, []core.RelayEvent{event})
+		err = r.commitImage(&next, []core.RelayEvent{event})
 		r.timing.journalSyncUs += uint64(time.Since(started).Microseconds())
 		if err != nil {
 			return 0, err
 		}
-		r.timing.journalAppends++
-		if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
-			r.timing.agentMessageChunkAppends++
-		}
+		r.countJournalAppend(&event)
 		if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
 			return 0, err
 		}
@@ -274,7 +276,106 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 			return 0, err
 		}
 	}
+	r.publishCommittedEvent(event, nextSnapshot, ack)
+	if err := r.settleCommittedEvents(event.RecordedAtMs); err != nil {
+		return 0, err
+	}
+	return ordinal, nil
+}
 
+// stageRelayEvent is the snapshot event leaves when it follows base.
+func stageRelayEvent(base *core.RelaySnapshot, event *core.RelayEvent) (core.RelaySnapshot, error) {
+	next := base.Clone()
+	if stateful, isStateful := core.RelayObservationStateful(event.Observation); isStateful {
+		if err := next.ApplyStatefulObservation(stateful, event.Ordinal, event.RecordedAtMs, event.Digest); err != nil {
+			return core.RelaySnapshot{}, err
+		}
+	}
+	next.AdvanceFrontier(event.Ordinal, event.Digest)
+	return next, nil
+}
+
+func (r *DurableRelay) countJournalAppend(event *core.RelayEvent) {
+	r.timing.journalAppends++
+	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && update.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk {
+		r.timing.agentMessageChunkAppends++
+	}
+}
+
+// relayEventBatch stages events that commit in one transaction, so neither
+// a live reader nor a reopened relay can hold some of them without the rest.
+type relayEventBatch struct {
+	// staged is the snapshot after the last staged event, or the relay's own
+	// before the first.
+	staged core.RelaySnapshot
+	events []core.RelayEvent
+	// after holds the snapshot each event leaves, for publication.
+	after []core.RelaySnapshot
+	// releasesHistory collects the ledger an acknowledgement released in the
+	// same commit.
+	releasesHistory bool
+}
+
+func (r *DurableRelay) newRelayEventBatch() relayEventBatch {
+	return relayEventBatch{staged: r.snapshot.Clone()}
+}
+
+// stageRelayEvent adds an event to the batch and returns its ordinal.
+func (r *DurableRelay) stageRelayEvent(batch *relayEventBatch, commandID *string, observation core.RelayObservation) (uint64, error) {
+	event, err := r.prepareRelayEventOn(&batch.staged, commandID, observation, leaseAckNone)
+	if err != nil {
+		return 0, err
+	}
+	next, err := stageRelayEvent(&batch.staged, &event)
+	if err != nil {
+		return 0, err
+	}
+	batch.events = append(batch.events, event)
+	batch.after = append(batch.after, next)
+	batch.staged = next
+	return event.Ordinal, nil
+}
+
+// commitRelayEventBatch makes the staged events durable in one transaction,
+// then publishes them in order as single appends do. A failure writes
+// nothing and leaves the relay as it was.
+func (r *DurableRelay) commitRelayEventBatch(batch *relayEventBatch) error {
+	if len(batch.events) == 0 {
+		return nil
+	}
+	relayDebugAssert(batch.events[0].Ordinal == r.snapshot.LatestOrdinal+1, "the relay journaled an event while a batch was staged")
+	final := &batch.after[len(batch.after)-1]
+	if err := core.EnsureSerializedBudget(final.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
+		return err
+	}
+	previousGC := r.acknowledgementGCPending
+	if batch.releasesHistory && len(prunableCommandIDs(final, final.RetainedThrough())) != 0 {
+		r.acknowledgementGCPending = true
+	}
+	started := time.Now()
+	err := r.commitImage(final, batch.events)
+	r.timing.journalSyncUs += uint64(time.Since(started).Microseconds())
+	if err != nil {
+		// A batch that failed leaves the relay as it was.
+		r.acknowledgementGCPending = previousGC
+		return err
+	}
+	for index := range batch.events {
+		r.countJournalAppend(&batch.events[index])
+	}
+	if err := core.ReachTestHook("journal_append_before_snapshot_publication"); err != nil {
+		return err
+	}
+	for index := range batch.events {
+		r.publishCommittedEvent(batch.events[index], &batch.after[index], leaseAckNone)
+	}
+	return r.settleCommittedEvents(batch.events[len(batch.events)-1].RecordedAtMs)
+}
+
+// publishCommittedEvent applies a durable event to the relay's memory:
+// nextSnapshot, when the event staged one, becomes the relay's snapshot.
+// It writes nothing.
+func (r *DurableRelay) publishCommittedEvent(event core.RelayEvent, nextSnapshot *core.RelaySnapshot, ack leaseAck) {
 	// A delivered steer terminalizes its queued prompt. Capture the summary
 	// before publishing the snapshot that drops terminal execution bodies.
 	var summaryPrompt *string
@@ -397,21 +498,25 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 	if invalidates {
 		r.turnContext.Invalidate()
 	}
-	idleChanged := r.refreshIdleClock(event.RecordedAtMs)
 	r.pushHotEvent(event)
-	if idleChanged {
+}
+
+// settleCommittedEvents runs the writes that follow committed events, once
+// after the last of them.
+func (r *DurableRelay) settleCommittedEvents(recordedAtMs int64) error {
+	if r.refreshIdleClock(recordedAtMs) {
 		if err := r.persistSnapshot(); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	if err := r.settleLocalQuota(); err != nil {
-		return 0, err
+		return err
 	}
 	if err := r.suppressChildAssessment(); err != nil {
-		return 0, err
+		return err
 	}
 	r.serviceLiveBaselines()
-	return ordinal, nil
+	return nil
 }
 
 func (r *DurableRelay) retireToolsAtBoundary(next *core.RelaySnapshot, observation core.RelayObservation) {
@@ -752,7 +857,7 @@ func relayDispatchSettled(state core.RelayDispatchState) bool {
 
 func (r *DurableRelay) recoverNonterminalCommands() error {
 	relayLocal := r.acceptedCommandIDs(func(commandID string, dispatch core.RelayDispatchRecord) bool {
-		return (core.RelayCommandIsRelayLocal(dispatch.Command) || r.isRelayLocalInterrupt(commandID)) &&
+		return (core.RelayCommandIsRelayLocal(dispatch.Command) || isRelayLocalInterrupt(&r.snapshot, commandID)) &&
 			!relayDispatchSettled(dispatch.State)
 	})
 	for _, commandID := range relayLocal {
