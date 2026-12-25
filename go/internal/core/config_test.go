@@ -4266,3 +4266,31 @@ func TestRoleAssignmentSnapshotsAndDiffsCarryHarness(t *testing.T) {
 		t.Fatalf("selected models = %v", got)
 	}
 }
+
+// A runtime block that repeats the standard one word for word counts as
+// standard, and an edit that changes it makes it the user's: whether a target
+// is standard is decided again from what it holds, not carried over from the
+// configuration the edit started from (#2865).
+func TestAStandardRuntimeCopyCountsAsConfiguredOnceAnEditChangesIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	config := DefaultConfig()
+	config.Targets["docker"] = DefaultConfig().WithLocalTargets().Targets["docker"]
+	configTestSave(t, config, path)
+	if !configTestLoad(t, path).WithLocalTargets().IsDefaultTarget("docker") {
+		t.Fatal("a word-for-word copy of the standard docker target counts as standard")
+	}
+
+	updated, _, err := ConfigUpdateWithLocalTargetsAt(path, func(config *Config) (struct{}, error) {
+		docker := config.Targets["docker"].(TargetTemplateLocalDocker)
+		docker.ContainerTemplate.Image = "example.test/own:1"
+		config.Targets["docker"] = docker
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.IsDefaultTarget("docker") {
+		t.Fatal("the edited docker target is the user's")
+	}
+	configTestContains(t, configTestReadFile(t, path), "example.test/own:1")
+}

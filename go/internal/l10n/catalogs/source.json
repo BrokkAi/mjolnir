@@ -2475,6 +2475,7 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -3712,6 +3713,7 @@
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -11882,6 +11884,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Move failed before destination delivery: %s": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "Move failed for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12010,6 +12017,11 @@
     "Move was cancelled at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move was cancelled before destination delivery": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -15171,6 +15183,11 @@
     "Repositories": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Repository destinations must be safe relative paths; ~ is not supported.": {
@@ -19280,6 +19297,11 @@
         "internal/core/local_git.go"
       ]
     },
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -19971,6 +19993,11 @@
         "internal/worker/acp_session_config.go"
       ]
     },
+    "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
       "in": [
         "internal/controller/controller_resume_select.go"
@@ -20004,6 +20031,16 @@
     "This session's attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
@@ -27073,6 +27110,11 @@
         "internal/review/driver.go"
       ]
     },
+    "startup configuration %s=%s for session %s (%s) failed": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup delivery gave up after %d attempts: %s": {
       "in": [
         "internal/daemon/daemon_state.go"
@@ -27241,6 +27283,11 @@
       ],
       "other": "targets %[1]s: %[2]s"
     },
+    "target %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27269,6 +27316,11 @@
     "target %s needs a kind: one of %s": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "target %s on %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target %s sets `permissions`, which only applies to a bare runtime": {
@@ -27355,6 +27407,11 @@
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "target no longer registered": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
@@ -28014,6 +28071,11 @@
     "this Mjolnir can read config.toml": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "this agent does not offer %s as a %s": {
+      "in": [
+        "internal/daemon/daemon_startup_followup.go"
       ]
     },
     "this agent does not offer that model; check profile %s's models and third_party_models settings": {
@@ -28924,6 +28986,11 @@
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "worker acceptance is still unknown; it will keep reconciling with its original command ID: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

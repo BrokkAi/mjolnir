@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,8 +338,10 @@ func TestACheckedProfileIsJudgedByTheRuntimesAsTheyAreNow(t *testing.T) {
 // Doctor and the daemon judge a profile by the same runtimes
 // (core.Config.OfferedTargets): a standard runtime whose engine is installed
 // but stopped does not count, and neither does a block that repeats the
-// standard one word for word, as Settings writes when it detects Docker; a
-// runtime the user changed counts while its engine is down (#2837). When no
+// standard one word for word, as Settings' runtime detection builds it; a
+// runtime the user changed counts while its engine is down (#2837). Only for
+// that one does the daemon post a note when its engine is not installed
+// (#2865). When no
 // runtime can take a session, the profile is judged where sessions start once
 // one can, as `mj login` judges it (#2796); that case tells the two rules
 // apart only on Windows, whose own system is not the containers'. The profile
@@ -361,17 +364,20 @@ func TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes(t *testing.T) {
 		// alone leaves Docker the only runtime, with no other to judge by.
 		alone   bool
 		counted bool
+		// noted is whether the daemon posts a note about Docker. A missing
+		// engine is noted only for a runtime the user configured (#2865).
+		noted bool
 	}{
 		{name: "standard, engine ready", probe: ready, counted: true},
-		{name: "standard, engine stopped", probe: stopped},
+		{name: "standard, engine stopped", probe: stopped, noted: true},
 		{name: "standard, engine not installed", probe: stopped, notInstalled: true},
 		{name: "detected by Settings, engine ready", entry: detected, probe: ready, counted: true},
-		{name: "detected by Settings, engine stopped", entry: detected, probe: stopped},
+		{name: "detected by Settings, engine stopped", entry: detected, probe: stopped, noted: true},
 		{name: "detected by Settings, engine not installed", entry: detected, probe: stopped, notInstalled: true},
 		{name: "changed by the user, engine ready", entry: changed, probe: ready, counted: true},
-		{name: "changed by the user, engine stopped", entry: changed, probe: stopped, counted: true},
-		{name: "changed by the user, engine not installed", entry: changed, probe: stopped, notInstalled: true, counted: true},
-		{name: "standard, engine stopped, no other runtime", probe: stopped, alone: true, counted: true},
+		{name: "changed by the user, engine stopped", entry: changed, probe: stopped, counted: true, noted: true},
+		{name: "changed by the user, engine not installed", entry: changed, probe: stopped, notInstalled: true, counted: true, noted: true},
+		{name: "standard, engine stopped, no other runtime", probe: stopped, alone: true, counted: true, noted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := core.DefaultConfig()
@@ -402,8 +408,15 @@ func TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes(t *testing.T) {
 			if tc.counted {
 				want = wiretypes.AvailabilityVerdictAvailable
 			}
-			if verdict := project(&report, &config, &engines).Profiles["agent"]; verdict.Kind != want {
+			projection := project(&report, &config, &engines)
+			if verdict := projection.Profiles["agent"]; verdict.Kind != want {
 				t.Fatalf("the profile is %+v, want kind %v", verdict, want)
+			}
+			noted := slices.ContainsFunc(projection.TargetNotes, func(note wiretypes.AvailabilityNote) bool {
+				return strings.HasPrefix(note.Text, "docker: ")
+			})
+			if noted != tc.noted {
+				t.Fatalf("Docker noted = %v, want %v; notes %+v", noted, tc.noted, projection.TargetNotes)
 			}
 		})
 	}

@@ -879,14 +879,15 @@ func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites
 func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool, platform *targets.ApplePlatform) []DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
 	var effective configStatus
+	var local core.Config
 	explicit := false
 	if gap != nil {
 		effective = harnessStatusOf(nil, gap)
 	} else {
-		local := cfg.WithLocalTargets()
+		local = cfg.WithLocalTargets()
 		effective = harnessStatusOf(&local, nil)
-		for _, entry := range localPodmanTargets(cfg) {
-			if cfg.ConfiguresTarget(entry.V0) {
+		for _, entry := range localPodmanTargets(&local) {
+			if !local.IsDefaultTarget(entry.V0) {
 				explicit = true
 				break
 			}
@@ -902,7 +903,7 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	if preflightPassed {
 		for _, entry := range podmanImageChecks(effective, executor, smoke) {
-			checks = append(checks, builtinImageCheck(config, entry.V0, entry.V1, smoke))
+			checks = append(checks, builtinImageCheck(local.IsDefaultTarget(entry.V0), entry.V0, entry.V1, smoke))
 		}
 	}
 	return checks
@@ -911,14 +912,10 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 // An image check for a standard local target the user never configured.
 // The dashboard downloads that image itself when it starts, so a missing
 // image is a warning rather than a fault.
-func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
-	explicit := false
-	if cfg, gap := harnessStatusConfig(config); gap == nil {
-		explicit = cfg.ConfiguresTarget(targetID)
-	}
+func builtinImageCheck(builtin bool, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
 	// A requested smoke test that fails is a runtime fault, not a missing
 	// image the dashboard would download (#1152).
-	if smoke || explicit || check.Status != CheckStatusFixable {
+	if smoke || !builtin || check.Status != CheckStatusFixable {
 		return check
 	}
 	remediation := ""
@@ -943,7 +940,7 @@ func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, 
 // dashboard's Targets pane marks it, rather than as a fault to fix: nobody
 // asked for it. A target the user configured keeps the fixable result; a
 // block that only repeats a standard target does not count as configured
-// ([`Config::configures_target`]).
+// (core.Config.IsDefaultTarget).
 func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, targetID string) DoctorCheck {
 	if explicit || check.Status != CheckStatusFixable {
 		return check
@@ -1032,6 +1029,9 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	}
 }
 
+// The `local-podman` runtimes a session can use, in id order. One the user
+// switched off is left out: it neither makes Podman a configured engine nor
+// needs its image (#2901).
 func localPodmanTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1040,8 +1040,8 @@ func localPodmanTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalPodman); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalPodman); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string
@@ -1199,15 +1199,15 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 			l10n.F("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
 		)}
 	}
+	effective := cfg.WithLocalTargets()
+	dockerTargets := localDockerTargets(&effective)
 	explicit := false
-	for _, entry := range localDockerTargets(cfg) {
-		if cfg.ConfiguresTarget(entry.V0) {
+	for _, entry := range dockerTargets {
+		if !effective.IsDefaultTarget(entry.V0) {
 			explicit = true
 			break
 		}
 	}
-	effective := cfg.WithLocalTargets()
-	dockerTargets := localDockerTargets(&effective)
 	if len(dockerTargets) == 0 {
 		return []DoctorCheck{doctorCheckUnsupported(
 			"runtime.docker",
@@ -1227,7 +1227,7 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	for _, entry := range dockerTargets {
 		checks = append(checks, builtinImageCheck(
-			config,
+			effective.IsDefaultTarget(entry.V0),
 			entry.V0,
 			dockerImageCheck(entry.V0, entry.V1.Image, executor, smoke),
 			smoke,
@@ -1263,6 +1263,8 @@ func LocalDockerRuntimeCheck(executor core.CommandExecutor) DoctorCheck {
 	return check.withPreflightWarnings(preflight.Warnings)
 }
 
+// The `local-docker` runtimes a session can use, in id order, as
+// localPodmanTargets.
 func localDockerTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1271,8 +1273,8 @@ func localDockerTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalDocker); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalDocker); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string

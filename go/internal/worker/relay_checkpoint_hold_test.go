@@ -477,6 +477,20 @@ func TestLiveSyncFieldsCarriesActiveMailboxWakeMail(t *testing.T) {
 		Body:        core.MailboxEventBodyOperatorAway{Request: "child report payload"},
 	}
 	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: wakeEvent})
+	root := t.TempDir()
+	promoted := holdConfigured(t, root)
+	submitRelay(promoted, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: wakeEvent})
+	rtMust(promoted.ClaimPendingCommands(false))
+	promoted.Shutdown()
+	checkpoint := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	pending := rtMust(checkpoint.liveSyncFields())
+	if pending.ActivePromptID != nil || len(*pending.QueuedPrompts) != 1 {
+		t.Fatalf("expected queued wake, got %+v", pending)
+	}
+	wake := (*pending.QueuedPrompts)[0]
+	if len(wake.Content) == 0 || !reflect.DeepEqual(pending.Mailbox.WakePrompts[wake.CommandID], wake.Content) || pending.Mailbox.Mailbox.PromptContexts[wake.CommandID] != "" {
+		t.Fatalf("pending wake mail = %+v", pending.Mailbox)
+	}
 	claimed, err := relay.ClaimPendingCommands(true)
 	if err != nil {
 		t.Fatal(err)
@@ -554,5 +568,49 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	}
 	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown {
 		t.Fatalf("restored reply: %+v", snapshot)
+	}
+}
+
+func TestLiveSyncFieldsPendingDuringStartup(t *testing.T) {
+	root := t.TempDir()
+	relay := holdConfigured(t, root)
+	submitRelay(relay, "prompt-mail", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key: "mail-1", Source: "peer", CreatedAtMs: 1, Body: core.MailboxEventBodyOperatorAway{Request: "check this"},
+	}})
+	queuePrompt(t, relay, "prompt-first", "work")
+	queuePrompt(t, relay, "prompt-second", "follow-up")
+	if claimed := rtMust(relay.ClaimPendingCommands(false)); len(claimed) != 0 {
+		t.Fatal(claimed)
+	}
+	live := rtMust(relay.liveSyncFields())
+	if live.ActivePromptID == nil || *live.ActivePromptID != "prompt-first" || len(*live.QueuedPrompts) != 1 || (*live.QueuedPrompts)[0].CommandID != "prompt-second" {
+		t.Fatalf("live capture = %+v", live)
+	}
+	relay.Shutdown()
+	relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	if active := relay.snapshot.ActivePrompt; active == nil || active.CommandID != "prompt-first" || relay.snapshot.Dispatches["prompt-first"].State != core.RelayDispatchStatePending {
+		t.Fatalf("active = %+v", active)
+	}
+	fields := rtMust(relay.liveSyncFields())
+	queue := *fields.QueuedPrompts
+	if fields.ActivePromptID != nil || len(queue) != 2 || queue[0].CommandID != "prompt-first" ||
+		queue[0].QueuedAtMs != relay.snapshot.ActivePrompt.CreatedAtMs || len(queue[0].Content) != 1 || !strings.Contains(string(queue[0].Content[0]), "work") ||
+		queue[1].CommandID != "prompt-second" || len(fields.Mailbox.Mailbox.PendingEvents) != 1 {
+		t.Errorf("active = %v, queue = %+v, mail = %+v", fields.ActivePromptID, queue, fields.Mailbox.Mailbox.PendingEvents)
+	}
+
+	root = t.TempDir()
+	relay = holdConfigured(t, root)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtMust(relay.ClaimPendingCommands(false))
+	submitRelay(relay, "prompt-cancel", relay.OperationalState().TurnControls.Interrupt)
+	relay.Shutdown()
+	relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	if id := relay.snapshot.CancellingPromptID; id == nil || *id != "prompt-first" || relay.snapshot.Dispatches[*id].State != core.RelayDispatchStatePending {
+		t.Fatal("expected pending prompt with accepted cancellation")
+	}
+	fields = rtMust(relay.liveSyncFields())
+	if fields.ActivePromptID == nil || *fields.ActivePromptID != "prompt-first" || len(*fields.QueuedPrompts) != 0 {
+		t.Fatalf("cancelled capture = %+v", fields)
 	}
 }

@@ -11,12 +11,27 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// startupRejected is a definite answer that a startup step will not be
+// taken. Value is the English text the store and the logs keep; words is the
+// same reason for a notice each reader's language words.
 type startupRejected struct {
 	Value string
+	words l10n.Message
+}
+
+// startupRejection is a rejection whose English text is its words.
+func startupRejection(words l10n.Message) *startupRejected {
+	return &startupRejected{Value: words.English(), words: words}
+}
+
+// within puts the setting that context names in front of the reason.
+func (s *startupRejected) within(context l10n.Message) *startupRejected {
+	return &startupRejected{Value: context.English() + ": " + s.Value, words: l10n.Msg("%s: %s", context, s.words)}
 }
 
 // Rust: `Display::fmt`.
@@ -191,7 +206,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			return 0, false, err
 		case done:
 			if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
-				return 0, false, &startupRejected{Value: reason}
+				return 0, false, startupRejection(l10n.Msg("%s", reason))
 			}
 			return 0, false, nil
 		}
@@ -210,7 +225,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		if optional {
 			return 0, false, nil
 		}
-		return 0, false, &startupRejected{Value: fmt.Sprintf("this agent does not offer %s as a %s", value, key)}
+		return 0, false, startupRejection(l10n.Msg("this agent does not offer %s as a %s", value, key))
 	}
 	// The step's stable command id makes a retry after a daemon restart a
 	// duplicate the worker answers with the original acceptance.
@@ -239,7 +254,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	default:
 		// Any other submit failure is definite: the worker refused the
 		// command or never received it.
-		return 0, false, &startupRejected{Value: errorChainText(err)}
+		return 0, false, &startupRejected{Value: errorChainText(err), words: errorChainWords(err)}
 	}
 	ordinal, rejection, err := handle.AwaitConfigurationResult(ctx, commandID, ordinal)
 	switch {
@@ -247,7 +262,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		return ordinal, true, nil
 	case err == nil:
 		if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
-			return 0, false, &startupRejected{Value: reason}
+			return 0, false, startupRejection(l10n.Msg("%s", reason))
 		}
 		return 0, false, nil
 	case optional && ctx.Err() == nil:

@@ -4328,8 +4328,8 @@ func captureInPlaceMetadata(runner GitCommandRunner, repository RepositoryInput)
 	}
 	skipped := inventory.Operation != nil
 	notices := inventory.Notices
-	status, statusErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}}, "inspect tracked state")
-	dirty := len(status.Stdout) != 0 || statusErr != nil
+	dirty, statusErr := statusDirty(runner, checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "inspect tracked state")
+	dirty = dirty || statusErr != nil
 	if statusErr != nil {
 		slog.Warn("could not inspect raw in-place tracked state; checkout is kept", "checkout", checkout, "error", statusErr)
 		notices = append(notices, "tracked state could not be inspected; the raw checkout is kept: "+statusErr.Error())
