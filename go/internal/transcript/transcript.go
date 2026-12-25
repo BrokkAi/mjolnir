@@ -2484,10 +2484,14 @@ func TranscriptItemTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
 	if words := core.TranscriptBodyWords(item.Body); words != nil {
 		return core.SanitizeTerminalText(words.In(l))
 	}
-	if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
-		return receivedMessageText(message.Event, l)
+	switch body := item.Body.(type) {
+	case core.TranscriptBodyMessage:
+		return receivedMessageText(body.Event, l)
+	case core.TranscriptBodyPlan:
+		return planText(body, l)
+	default:
+		return TranscriptItemText(item)
 	}
-	return TranscriptItemText(item)
 }
 
 // receivedMessageText is a received message under its sender's label, which is
@@ -2498,6 +2502,29 @@ func receivedMessageText(event *core.MailboxEvent, l l10n.Localizer) string {
 		panic("message entry metadata")
 	}
 	return event.MessageLabel().In(l) + "\n\n" + core.SanitizeTerminalText(text)
+}
+
+// planText is a plan, one step a line under its state, which is worded in l;
+// the steps are the agent's own text.
+func planText(body core.TranscriptBodyPlan, l l10n.Localizer) string {
+	var plan acp.Plan
+	if err := json.Unmarshal(body.Plan, &plan); err != nil {
+		return ""
+	}
+	lines := make([]string, len(plan.Entries))
+	for i, entry := range plan.Entries {
+		var status string
+		switch core.PlanStatusOf(entry.Status) {
+		case core.PlanStatusPending:
+			status = l.Tc("plan step", "pending")
+		case core.PlanStatusRunning:
+			status = l.Tc("plan step", "running")
+		case core.PlanStatusCompleted:
+			status = l.Tc("plan step", "completed")
+		}
+		lines[i] = fmt.Sprintf("[%s] %s", status, core.SanitizeTerminalText(entry.Content))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
@@ -2529,24 +2556,7 @@ func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.Term
 		}
 		return core.SanitizeTerminalText(TerminalOutputDetail(&body.Record))
 	case core.TranscriptBodyPlan:
-		var plan acp.Plan
-		if err := json.Unmarshal(body.Plan, &plan); err != nil {
-			return ""
-		}
-		lines := make([]string, len(plan.Entries))
-		for i, entry := range plan.Entries {
-			var status string
-			switch core.PlanStatusOf(entry.Status) {
-			case core.PlanStatusPending:
-				status = "pending"
-			case core.PlanStatusRunning:
-				status = "running"
-			case core.PlanStatusCompleted:
-				status = "completed"
-			}
-			lines[i] = fmt.Sprintf("[%s] %s", status, core.SanitizeTerminalText(entry.Content))
-		}
-		return strings.Join(lines, "\n")
+		return planText(body, l10n.For(l10n.English))
 	case core.TranscriptBodyPlanProposal:
 		return core.SanitizeTerminalText(body.Plan)
 	case core.TranscriptBodySystem:

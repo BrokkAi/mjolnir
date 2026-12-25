@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -2827,10 +2828,9 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 	}
 	for _, item := range page.Items {
 		fmt.Printf("[%d] %s\n", item.Seq, item.Role)
-		text := item.Text
-		if words := core.TranscriptBodyWords(item.Body); words != nil {
-			text = words.In(l10n.Current())
-		}
+		// item.Text is the API's English; the body says it in the reader's
+		// language.
+		text := transcripttext.TranscriptItemTextIn(&core.TranscriptItem{StableID: item.StableID, Position: item.Position, Body: item.Body}, l10n.Current())
 		if strings.TrimSpace(text) != "" {
 			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(text, rustWhitespace)))
 		}

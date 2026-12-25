@@ -15,7 +15,7 @@ import { isIdleAttention } from '../../stores/selectors';
 import { OverlaySheet } from './OverlaySheet';
 import { ToolDetailBody } from './ToolCard';
 import { compareSessionCreation } from './sessionOrder';
-import { describeError } from './format';
+import { describeError, roleLabel } from './format';
 import { t, tc, tf, tn } from '../../l10n';
 
 /**
@@ -90,7 +90,7 @@ function NativeHistoryRow({ item, ownerSessionId, nativeChildId }: { item: Nativ
           aria-hidden
           className={`size-3.5 shrink-0 text-muted transition-transform ${open ? 'rotate-90' : ''}`}
         />
-        <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-muted">{item.role}</span>
+        <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-muted">{roleLabel(item)}</span>
         <span className="min-w-0 flex-1 truncate text-[12px] text-fg">{item.text.split('\n')[0] || item.stable_id}</span>
         {item.tool_detail_trimmed && (
           <span className="shrink-0 rounded bg-raised px-1 py-0.5 text-[9.5px] text-muted">{t('trimmed')}</span>

@@ -394,7 +394,8 @@ type cacheGit struct {
 func (g cacheGit) command(arguments []string) core.CommandSpec {
 	command := core.NewCommandSpec("git", checkpoint.HostGitArguments(arguments)).WithPurpose(g.purpose).
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
-	command.Env = map[string]string{"GIT_TERMINAL_PROMPT": "0"}
+	// English for core.ReportsNoSpace: the caller reads these errors from mj-worker.
+	command.Env = map[string]string{"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 	if g.sshCommand != "" {
 		command.Env["GIT_SSH_COMMAND"] = g.sshCommand
 	}

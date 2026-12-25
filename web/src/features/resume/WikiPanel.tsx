@@ -66,10 +66,17 @@ function Highlighted({ text, hits }: { text: string; hits: [number, number][] })
   return <>{parts}</>;
 }
 
+/** Who wrote a matching message, by the role the history index stores. */
+const HIT_ROLE_LABEL: Record<string, () => string> = {
+  user: () => t('User'),
+  assistant: () => t('Assistant'),
+  tool: () => t('Tool'),
+};
+
 function HitBlockView({ block }: { block: WikiHitBlock }) {
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-line bg-raised p-3">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{block.role}</p>
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{HIT_ROLE_LABEL[block.role]?.() ?? block.role}</p>
       {block.omitted_before > 0 && (
         <p className="text-xs text-muted">
           {tn(block.omitted_before, '… %d earlier message omitted', '… %d earlier messages omitted', block.omitted_before)}

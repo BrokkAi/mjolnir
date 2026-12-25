@@ -523,6 +523,23 @@
         ]
       }
     },
+    "plan step": {
+      "completed": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "pending": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      }
+    },
     "profiles": {
       "none configured": {
         "in": [
@@ -2465,6 +2482,7 @@
     },
     "%s\n\n%s": {
       "in": [
+        "internal/core/decision.go",
         "internal/core/elicitation.go"
       ]
     },
@@ -7651,6 +7669,21 @@
       "in": [
         "internal/tui/notifications_pane.go",
         "internal/tui/priority.go"
+      ]
+    },
+    "Decision: %s\n%s": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nDismissed": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nSelected: %s": {
+      "in": [
+        "internal/core/decision.go"
       ]
     },
     "Decline": {
