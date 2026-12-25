@@ -100,52 +100,52 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	plan.ImagePinReserved = true
 	state := testRuntimeState(t)
 	insertTestSession(state, session)
-	recorded := func() bool {
-		t.Helper()
+	// These three also run off the test's goroutine, so they return what fails.
+	recorded := func() (bool, error) {
 		saved, err := store.LoadSessionRestart(id)
-		must(err)
-		return saved != nil
+		return saved != nil, err
 	}
-	begin := func() {
-		t.Helper()
+	begin := func() error {
 		_, err := store.BeginContainerUpgrade(id, operation, new(atomic.Bool), plan, nil)
-		must(err)
+		return err
 	}
-	next := func(kind lifecycleKind) lifecycleWatch {
-		t.Helper()
-		result, err := state.startOrJoinLifecycle(ctx, id, kind,
+	next := func(kind lifecycleKind) (lifecycleWatch, error) {
+		return state.startOrJoinLifecycle(ctx, id, kind,
 			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-				if recorded() || exists("pin") {
-					t.Error("the next operation ran before the upgrade ended")
+				if upgrading, err := recorded(); err != nil {
+					return nil, err
+				} else if upgrading || exists("pin") {
+					return nil, errors.New("the next operation ran before the upgrade ended")
 				}
 				return daemonLifecycleResultDone{}, nil
 			})
-		must(err)
-		return result
 	}
 
 	ended := make(chan error, 1)
 	switch how {
 	case "cancelled":
 		// The upgrade failed before its commit, and its owner has ended.
+		const failure = "the new image failed its check"
 		failed, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindUpgradeContainer,
 			func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-				begin()
+				if err := begin(); err != nil {
+					return nil, err
+				}
 				if err := state.bindRestartIntent(id, operation); err != nil {
 					return nil, err
 				}
-				return nil, errors.New("the new image failed its check")
+				return nil, errors.New(failure)
 			})
 		must(err)
-		if _, err := runtimeStateWaitLifecycleResult(ctx, failed); err == nil {
-			t.Fatal("the failed upgrade reported success")
+		if _, err := runtimeStateWaitLifecycleResult(ctx, failed); err == nil || !strings.Contains(err.Error(), failure) {
+			t.Fatalf("the failed upgrade ended with %v", err)
 		}
 		state.removeCompletedLifecycle(failed)
 		go func() { ended <- state.CancelContainerUpgrade(ctx, id) }()
 	case "restarted", "parked", "committed", "suspending", "stopped":
 		// The last daemon stopped before it finished the cancel, or a later
 		// operation on the session left the upgrade behind.
-		begin()
+		must(begin())
 		switch how {
 		case "restarted":
 			must(store.RequestSessionRestartCancel(id, operation))
@@ -164,34 +164,49 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		ended <- nil
 	case "destroyed":
 		// No lifecycle of this daemon knows of the upgrade.
-		begin()
-		_, err := runtimeStateWaitLifecycleResult(ctx, next(lifecycleKindDestroyStopped))
+		must(begin())
+		destroy, err := next(lifecycleKindDestroyStopped)
+		must(err)
+		_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
 		ended <- err
 	}
 	if stalled {
 		startupTestWaitUntil(t, daemonTestWait, "the engine", func() bool { return exists("inspected") })
-		if !recorded() {
+		upgrading, err := recorded()
+		must(err)
+		if !upgrading {
 			t.Fatal("a daemon that stops now forgets the tag")
 		}
 		if how == "stopped" {
 			must(os.Remove(path("stall")))
 		} else {
-			waiting := make(chan lifecycleWatch, 1)
-			go func() { waiting <- next(lifecycleKindSuspend) }()
+			type started struct {
+				watch lifecycleWatch
+				err   error
+			}
+			waiting := make(chan started, 1)
+			go func() {
+				watch, err := next(lifecycleKindSuspend)
+				waiting <- started{watch, err}
+			}()
 			select {
-			case <-waiting:
-				t.Fatal("another operation started over the stalled engine")
+			case early := <-waiting:
+				t.Fatalf("another operation did not wait for the stalled engine: %v", early.err)
 			case <-time.After(100 * time.Millisecond):
 			}
 			must(os.Remove(path("stall")))
-			_, err := runtimeStateWaitLifecycleResult(ctx, <-waiting)
+			suspend := <-waiting
+			must(suspend.err)
+			_, err := runtimeStateWaitLifecycleResult(ctx, suspend.watch)
 			must(err)
 		}
 	}
 	must(<-ended)
 	unreachable := engine == "unreachable"
 	startupTestWaitUntil(t, daemonTestWait, "the end of the upgrade", func() bool {
-		return !recorded() && !fencedLifecycleRunning(state, id) && exists("pin") == unreachable
+		upgrading, err := recorded()
+		must(err)
+		return !upgrading && !fencedLifecycleRunning(state, id) && exists("pin") == unreachable
 	})
 	if how == "stopped" {
 		startupTestWaitUntil(t, daemonTestWait, "the cleanup that waited for the upgrade", func() bool {
