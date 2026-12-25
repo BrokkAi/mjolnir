@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -70,6 +72,10 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		{name: "uninitialized submodule below a folder that cannot be searched", extra: "vendor-parent"},
 		{name: "tracked folder replaced by a link to an unreadable folder", extra: "linked"},
 		{name: "unreadable folder named like a pattern", extra: "pattern"},
+		{name: "unlistable folder named like pathspec magic", extra: "magic"},
+		{name: "ignored tree too deep to walk", extra: "deep"},
+		{name: "unlistable checkout", extra: "root"},
+		{name: "unlistable submodule checkout", extra: "module-root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
@@ -122,6 +128,42 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				snapMustDo(os.WriteFile(exclude, []byte("x/\n"), 0644))
 				t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
 				snapMustDo(os.Chmod(dir, 0100))
+			case "magic":
+				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+				dir := filepath.Join(r.checkout, ":(weird)cache")
+				snapMustDo(os.Mkdir(dir, 0755))
+				snapMustDo(os.WriteFile(filepath.Join(dir, "f"), []byte("tracked"), 0644))
+				snapGit(r.checkout, "add", "--", "./:(weird)cache/f")
+				snapGit(r.checkout, "commit", "-m", "tracked in a folder named like pathspec magic")
+				snapMustDo(os.WriteFile(filepath.Join(dir, "new"), []byte("untracked"), 0644))
+				t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+				snapMustDo(os.Chmod(dir, 0100))
+			case "deep":
+				// Git does not enter the ignored tree, whose paths are longer
+				// than the system accepts.
+				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+				exclude := filepath.Join(r.checkout, ".git", "info", "exclude")
+				snapMustDo(os.MkdirAll(filepath.Dir(exclude), 0755))
+				snapMustDo(os.WriteFile(exclude, []byte("node_modules/\n"), 0644))
+				snapMustDo(os.MkdirAll(filepath.Join(r.checkout, "x", "node_modules"), 0755))
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "x", "a"), []byte("untracked"), 0644))
+				fd := snapMust(unix.Open(filepath.Join(r.checkout, "x", "node_modules"), unix.O_RDONLY|unix.O_DIRECTORY, 0))
+				for range 30 {
+					snapMustDo(unix.Mkdirat(fd, strings.Repeat("0", 200), 0755))
+					next := snapMust(unix.Openat(fd, strings.Repeat("0", 200), unix.O_RDONLY|unix.O_DIRECTORY, 0))
+					snapMustDo(unix.Close(fd))
+					fd = next
+				}
+				snapMustDo(unix.Close(fd))
+			case "root":
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "new"), []byte("untracked"), 0644))
+				t.Cleanup(func() { snapMustDo(os.Chmod(r.checkout, 0755)) })
+				snapMustDo(os.Chmod(r.checkout, 0100))
+			case "module-root":
+				sub := addSubmodule(r, newSnapRepo(t))
+				snapMustDo(os.WriteFile(filepath.Join(sub, "new"), []byte("untracked"), 0644))
+				t.Cleanup(func() { snapMustDo(os.Chmod(sub, 0755)) })
+				snapMustDo(os.Chmod(sub, 0100))
 			case "ignored", "pattern":
 				// The warning makes the scan look for folders Git skipped.
 				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
@@ -240,14 +282,19 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 			capture := func(consent CaptureConsent) (WorkspaceSnapshot, error) {
 				return CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "pack"), consent, nil)
 			}
-			if tc.extra == "vendor" || tc.extra == "vendor-parent" || tc.extra == "linked" {
+			if tc.extra == "vendor" || tc.extra == "vendor-parent" || tc.extra == "linked" || tc.extra == "root" || tc.extra == "module-root" {
 				var got []string
 				for _, item := range inv.Untracked {
 					got = append(got, item.Path)
 				}
 				want := []string{"vendor/sub/"}
-				if tc.extra == "linked" {
+				switch tc.extra {
+				case "linked":
 					want = []string{"t"}
+				case "root":
+					want = []string{"./"}
+				case "module-root":
+					want = []string{"sub/"}
 				}
 				if tc.extra == "vendor-parent" {
 					// The gitlink itself is a tracked path Git cannot look up.
@@ -265,11 +312,18 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				if _, ok := refusedAs[SnapshotRefusedUntracked](func() error { _, err := capture(CaptureConsent{}); return err }()); !ok {
 					t.Fatal("captured without consent")
 				}
+				if tc.extra == "root" {
+					noProgress := func(GitSnapshotProgress) error { return nil }
+					_, err := collectUntrackedTar[[]byte](fileGit{}, r.checkout, UntrackedFilesInclude, nil, noProgress, inlinePayloads{})
+					if problem, ok := errors.AsType[*unreadableCheckoutError](err); !ok || !slices.Equal(problem.Folders, []string{"./"}) {
+						t.Fatalf("untracked tar error = %v", err)
+					}
+				}
 				snapMust(capture(anyConsent()))
 				snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 				return
 			}
-			if tc.extra == "ignored" || tc.extra == "pattern" || tc.extra == "ignored-tracked" {
+			if tc.extra == "ignored" || tc.extra == "pattern" || tc.extra == "ignored-tracked" || tc.extra == "magic" || tc.extra == "deep" {
 				var got []string
 				for _, item := range inv.Untracked {
 					got = append(got, item.Path)
@@ -280,6 +334,9 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				}
 				if tc.extra == "pattern" {
 					want, folders = []string{"x/", "x/a"}, []string{"x/"}
+				}
+				if tc.extra == "magic" {
+					want, folders = []string{":(weird)cache/"}, []string{":(weird)cache/"}
 				}
 				if len(inv.Blockers) != 0 || !slices.Equal(got, want) {
 					t.Fatalf("blockers %v, untracked %q, want %q", inv.Blockers, got, want)

@@ -229,7 +229,7 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 			continue
 		}
 		for _, path := range names {
-			paths = append(paths, gitJoin(link, path))
+			paths = append(paths, untrackedIn(link, path))
 		}
 	}
 	slices.SortStableFunc(paths, checkpointPathCompare)
@@ -540,7 +540,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			return err
 		}
 		for _, file := range files {
-			inspection.untracked = append(inspection.untracked, gitJoin(named, file))
+			inspection.untracked = append(inspection.untracked, untrackedIn(named, file))
 		}
 		if managed {
 			hidden, err := HiddenTrackedPaths(runner, directory)
