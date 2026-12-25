@@ -38,7 +38,7 @@ func ProvisionOnLocatorPlan(locator *core.TargetsTargetLocator, sessionID string
 	}
 	commands = append(commands, InstallGitPlan(ExecutionBoundarySsh{SSH: ssh}).Commands...)
 	commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-		return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, args)
+		return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.InEnglish(args)).WithWritesPath(workspace)
 	})...)
 	return core.CommandPlan{
 		Description: "initialize EC2 session " + sessionID,
@@ -74,7 +74,8 @@ func RecoverCheckoutPlan(
 	return core.CommandPlan{
 		Description: "reconstruct missing checkout in staging",
 		Commands: CloneCommands(&missing, workspace, githubToken, func(args []string) core.CommandSpec {
-			return core.LocatorCommand(core.SshTrafficClassBulk, locator, args)
+			return core.LocatorCommand(core.SshTrafficClassBulk, locator, core.InEnglishAt(locator, args)).
+				WithWritesPathAt(locator, workspace)
 		}),
 	}, nil
 }

@@ -990,10 +990,10 @@ func loadPackReaderIntoBareRepo(host hostCacheTarget, cacheRepo string, packRead
 		}
 		return true, nil
 	case hostCacheTargetSsh:
-		script := "set -eu; repo=$1; [ -d \"$repo\" ] || exit 44; git -C \"$repo\" index-pack --stdin >/dev/null"
+		script := "export LC_ALL=C; set -eu; repo=$1; [ -d \"$repo\" ] || exit 44; git -C \"$repo\" index-pack --stdin >/dev/null"
 		command := core.SSHCommandOwned(core.SshTrafficClassBulk, &host.value, []string{
 			"sh", "-c", script, "hel-clone-cache-load-pack", cacheRepo,
-		}).WithPurpose("load OriginDelta pack into remote clone cache")
+		}).WithPurpose("load OriginDelta pack into remote clone cache").WithWritesPath(cacheRepo)
 		output, err := executor.ExecuteWithStdin(&command, packReader)
 		if err != nil {
 			return false, err
