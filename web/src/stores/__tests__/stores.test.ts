@@ -2187,14 +2187,18 @@ describe('transcript cache: a change of language', () => {
   });
 });
 
-// The desktop app holds a notification button press until this list arrives.
-it('a requested snapshot replaces the Notifications list even when nothing changed', async () => {
-  const same = () => ({ ...snapshot([], { sequence: 4 }), priority_notifications: { incarnation: 'inc', revision: 1, count: 0, items: [] } });
-  mockFetch({ '/api/v1/snapshot': () => jsonResponse(same()) });
+// The desktop app holds a notification button press until the store has caught up.
+it('a requested snapshot catches the store up even when nothing changed', async () => {
+  mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([], { sequence: 4 })) });
   await sessions().boot();
-  const before = sessions().meta?.priority_notifications;
-  expect(before).toBeDefined();
+  const caughtUp = () => [sessions().streamStatus, sessions().caughtUp];
+  // The stream is live before it delivers anything.
+  FakeEventSource.last.emit('open');
+  expect(caughtUp()).toEqual(['live', false]);
+  FakeEventSource.last.emit('runtime', delta(4, 5));
+  expect(caughtUp()).toEqual(['live', true]);
   sessions().requestFreshSnapshot();
+  expect(caughtUp()).toEqual(['reconnecting', false]);
   // A failed attempt still owes the whole snapshot.
   vi.useFakeTimers();
   try {
@@ -2203,9 +2207,13 @@ it('a requested snapshot replaces the Notifications list even when nothing chang
   } finally { vi.useRealTimers(); }
   expect(FakeEventSource.instances).toHaveLength(3);
   expect(FakeEventSource.last.url).not.toContain('since=');
-  FakeEventSource.last.emit('runtime', { kind: 'snapshot', cursor: cursor(4), snapshot: same() });
-  expect(sessions().meta?.priority_notifications).toEqual(before);
-  expect(sessions().meta?.priority_notifications).not.toBe(before);
+  FakeEventSource.last.emit('open');
+  expect(caughtUp()).toEqual(['live', false]);
+  FakeEventSource.last.emit('runtime', { kind: 'snapshot', cursor: cursor(5), snapshot: snapshot([], { sequence: 5 }) });
+  expect(caughtUp()).toEqual(['live', true]);
+  // Nothing here is current while the daemon replaces it.
+  FakeEventSource.last.emit('runtime', { kind: 'reset_required' });
+  expect(caughtUp()).toEqual(['live', false]);
 });
 
 describe('runtime stream: a change of language', () => {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -418,6 +419,63 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 				t.Fatalf("reused: %+v %+v", d, a)
 			}
 		})
+	}
+}
+
+// The store forgets when a question was asked as it records the answer, before
+// the worker stops showing the question. A client that saw the ID change would
+// take it for another question.
+func TestPriorityFormKeepsItsIDUntilItLeaves(t *testing.T) {
+	previous := attnRuntime()
+	var empty wiretypes.RuntimeProjection
+	update(&empty, &previous, nil)
+	h := runtimeHistory{incarnation: "test"}
+	revision := 0
+	// show publishes the worker's question, if it has one, and what the store
+	// knows of it, and returns the listed IDs.
+	show := func(asked bool, seq uint64) []string {
+		t.Helper()
+		revision++
+		materialized := core.MaterializedSessionEmpty("parent")
+		if asked {
+			materialized.PendingElicitations = []core.ElicitationRequest{attnRequest("q1", fmt.Sprint("prompt ", revision))}
+		}
+		turn := store.CommittedTurn{}
+		if seq > 0 {
+			turn.PendingFormTimes, turn.PendingFormSeqs = map[string]int64{"q1": 7}, map[string]uint64{"q1": seq}
+		}
+		var committed store.CommittedState
+		committed.Turns.Insert("parent", turn)
+		next := previous
+		next.Transcripts.Insert("parent", attnTail(&materialized, 0))
+		update(&previous, &next, &committed)
+		h.projectPriority(&next, nil)
+		previous = next
+		var ids []string
+		for _, item := range next.PriorityNotifications.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	first := show(true, 3)
+	if len(first) != 1 {
+		t.Fatalf("listed %v", first)
+	}
+	for range 2 {
+		if answered := show(true, 0); !slices.Equal(answered, first) {
+			t.Fatalf("answered: %v, want %v", answered, first)
+		}
+	}
+	// The worker asks again under the same request ID, in the same millisecond.
+	second := show(true, 4)
+	if len(second) != 1 || second[0] == first[0] {
+		t.Fatalf("asked again: %v after %v", second, first)
+	}
+	if left := show(false, 0); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+	if undated := show(true, 0); len(undated) != 1 || undated[0] == first[0] || undated[0] == second[0] {
+		t.Fatalf("undated: %v after %v and %v", undated, first, second)
 	}
 }
 

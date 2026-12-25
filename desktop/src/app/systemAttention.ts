@@ -98,13 +98,6 @@ export function useSystemAttention(): void {
   const { away } = useOperatorAway();
   const lastReport = useRef<string | null>(null);
   const seen = useRef<AttentionBaseline | null>(null);
-  /**
-   * The list on screen while the stream was last down. The stream is live
-   * before it delivers anything, so this list is out of date for as long as it
-   * stays on screen. A press made against it is held.
-   */
-  const stale = useRef<PriorityNotifications | undefined>(undefined);
-  const held = useRef<NotificationAction[]>([]);
   useEffect(() => {
     let active = true;
     void bridge?.getAttentionContext().then(value => {
@@ -148,10 +141,8 @@ export function useSystemAttention(): void {
   // live again, so items raised in between still alert.
   useEffect(() => {
     if (!bridge || !context) return;
-    if (auth === 'signed_out') { seen.current = null; stale.current = undefined; held.current = []; return; }
-    if (auth !== 'signed_in') return;
-    if (stream !== 'live') { stale.current = notifications; return; }
-    if (!notifications) return;
+    if (auth === 'signed_out') { seen.current = null; return; }
+    if (auth !== 'signed_in' || stream !== 'live' || !notifications) return;
     const next = advanceAttention(seen.current, notifications.items, byId, rows, recorded);
     for (const { item, card } of next.changed) {
       const targetSessionId = priorityTargetSessionId(item);
@@ -174,33 +165,31 @@ export function useSystemAttention(): void {
     }
     seen.current = next.baseline;
   }, [context, auth, stream, rows, notifications, byId, recorded]);
+  // The system removes an alert when its button is pressed, so a press made
+  // while the store is out of date is held here instead of asking for another
+  // one. The store says when it has caught up, in the update that catches it up.
   useEffect(() => {
     if (!bridge || !context) return;
-    return bridge.onNotificationAction(event => {
-      const state = useSessionStore.getState();
-      const list = state.meta?.priority_notifications;
-      if (state.auth === 'signed_in' && (state.streamStatus !== 'live' || list === stale.current)) {
-        // The page may not have drawn the lost connection yet.
-        stale.current = list;
-        held.current.push(event);
-        // A reconnected stream sends nothing when nothing changed, so ask for a
-        // whole snapshot, which always brings a new list.
-        state.requestFreshSnapshot();
-        if (state.streamStatus !== 'live') useUiStore.getState().pushToast('info', t('Mjolnir is not connected. Your notification action will apply when the connection returns.'));
-        return;
-      }
-      void performAction(event, context, seen.current);
+    let held: NotificationAction[] = [];
+    // performAction refuses an item known to be gone. The list cannot show
+    // whether an item still waits while its worker is unreachable, so Mute then
+    // applies, as it does from an alert still open (#2629).
+    const act = (event: NotificationAction): void => { void performAction(event, context, seen.current); };
+    const current = (state: SessionState): boolean => state.streamStatus === 'live' && state.caughtUp;
+    const offStore = useSessionStore.subscribe(state => {
+      if (state.auth !== 'signed_in') held = [];
+      else if (current(state)) for (const event of held.splice(0)) act(event);
     });
+    const offAction = bridge.onNotificationAction(event => {
+      const state = useSessionStore.getState();
+      if (state.auth !== 'signed_in' || current(state)) return act(event);
+      held.push(event);
+      if (state.streamStatus !== 'live') useUiStore.getState().pushToast('info', t('Mjolnir is not connected. Your notification action will apply when the connection returns.'));
+      // The stream owes this snapshot until it arrives, so one request serves every press held.
+      if (held.length === 1) state.requestFreshSnapshot();
+    });
+    return () => { offStore(); offAction(); };
   }, [context]);
-  // The system removes an alert when its button is pressed, so a held press
-  // applies by itself instead of asking for another one. The effect above has
-  // compared the new list, and performAction refuses an item known to be gone.
-  // The list cannot show whether an item still waits while its worker is
-  // unreachable, so Mute then applies, as it does from an alert still open (#2629).
-  useEffect(() => {
-    if (!context || auth !== 'signed_in' || stream !== 'live' || notifications === stale.current) return;
-    for (const event of held.current.splice(0)) void performAction(event, context, seen.current);
-  }, [context, auth, stream, notifications]);
   // Opening links also works before an attention context is available.
   useEffect(() => {
     if (!bridge) return;

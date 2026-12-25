@@ -7,17 +7,8 @@ export interface AttentionBaseline {
   items: ReadonlyMap<string, PriorityItem>;
   /** The newest event the daemon had recorded when the app opened. Whatever it recorded by then was already waiting. */
   opened: number;
-  /** The group under which each item alerted or was already waiting, by each of its keys, kept after the item leaves the list. */
-  seen: ReadonlyMap<string | number, string>;
-}
-
-/**
- * What an item is known by. A form's ID names when it was asked, which the
- * daemon no longer knows between recording the answer and hearing from the
- * worker, so its recorded sequence identifies it too.
- */
-function keys(item: PriorityItem): (string | number)[] {
-  return item.form && item.seq !== undefined ? [item.id, item.seq] : [item.id];
+  /** The group under which each item alerted or was already waiting, kept after the item leaves the list. */
+  seen: ReadonlyMap<string, string>;
 }
 
 /** The sessions whose workers report an item. The daemon stores decisions and answers, and always lists them itself. */
@@ -54,7 +45,7 @@ export function advanceAttention(
   const seen = new Map(previous?.seen);
   const changed: { item: PriorityItem; card?: DecisionCard }[] = [];
   for (const item of listed) {
-    const group = keys(item).map(key => seen.get(key)).find(group => group !== undefined);
+    const group = seen.get(item.id);
     // An item with no sequence is newer than any the daemon has recorded. One
     // that moves to another group needs an alert that opens and mutes that group.
     if (previous && group !== item.session_id && (group !== undefined || item.seq === undefined || item.seq > opened)) {
@@ -63,7 +54,7 @@ export function advanceAttention(
       if (item.kind === 'decision' && !card) continue;
       changed.push({ item, card });
     }
-    for (const key of keys(item)) seen.set(key, item.session_id);
+    seen.set(item.id, item.session_id);
   }
   const items = new Map(waitingItems(previous, listed, rows).map(item => [item.id, item]));
   return { baseline: { items, opened, seen }, changed };

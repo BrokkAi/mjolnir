@@ -23,7 +23,7 @@ const STUBS: Record<string, string> = {
     export const useCallback = fn => fn, useMemo = fn => fn(), useDebugValue = () => {}, useSyncExternalStore = (_s, get) => get();
     export default { useRef, useState, useEffect, useCallback, useMemo, useDebugValue, useSyncExternalStore };`,
   l10n: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_c, x) => x; export const tf = (x, ...v) => [x, ...v].join(" "); export const tn = (_n, x) => x;',
-  useSessionStore: 'export const useSessionStore = select => select(globalThis.attentionTest.state); useSessionStore.getState = () => globalThis.attentionTest.state;',
+  useSessionStore: 'export const useSessionStore = select => select(globalThis.attentionTest.state); useSessionStore.getState = () => globalThis.attentionTest.state; useSessionStore.subscribe = listener => { globalThis.attentionTest.listeners.add(listener); return () => globalThis.attentionTest.listeners.delete(listener); };',
   bridge: 'export const bridge = globalThis.attentionTest.bridge;',
   other: `export const useOperatorAway = () => ({ away: false }), useActivitySinceViewed = () => 0, badgeImage = () => null, openPriority = () => {}, sessionActivityLabel = () => "";
     export const useDesktop = { getState: () => ({}) };`,
@@ -73,12 +73,14 @@ async function desktop(recorded = 0) {
   let open: string[] = [];
   let act: (event: Row) => void = () => {};
   const state: Row = {
-    auth: 'signed_in', streamStatus: 'live', meta: null, sessionsById: {}, decisionCards: [], pendingPriorityActions: {},
+    auth: 'signed_in', streamStatus: 'live', caughtUp: false, meta: null, sessionsById: {}, decisionCards: [], pendingPriorityActions: {},
     dispatchAction: async (action: Row) => { sent.push(action); },
     requestFreshSnapshot: () => { requested++; },
   };
+  const listeners = new Set<(state: Row) => void>();
+  const update = (change: Row) => { Object.assign(state, change); for (const listener of listeners) listener(state); };
   const page = {
-    state, hooks: { slots: [], effects: [] as (() => void)[], next: 0, dirty: false },
+    state, listeners, hooks: { slots: [], effects: [] as (() => void)[], next: 0, dirty: false },
     bridge: {
       platform: 'linux',
       getAttentionContext: async () => context,
@@ -104,11 +106,12 @@ async function desktop(recorded = 0) {
   /** The daemon's next list arrives, and the page has not drawn it yet. */
   const arrive = (rows: Row[], items: Row[], cards = items.filter(item => item.decision_id).map(item => card(item))) => {
     recorded = Math.max(recorded, ...items.map(item => item.seq ?? 0));
-    Object.assign(state, {
-      meta: { priority_notifications: { items, count: items.length }, priority_activity: { high_water_seq: recorded } }, decisionCards: cards,
+    update({
+      caughtUp: true, meta: { priority_notifications: { items, count: items.length }, priority_activity: { high_water_seq: recorded } }, decisionCards: cards,
       sessionsById: Object.fromEntries(rows.map(row => [row.id, row])),
     });
   };
+  const lose = () => update({ streamStatus: 'reconnecting', caughtUp: false });
   return {
     errors, sent, arrive,
     /** The items whose alerts may stay on screen. */
@@ -123,18 +126,20 @@ async function desktop(recorded = 0) {
       return alerts.slice(before).map(alert => alert.itemId);
     },
     /** The connection drops, and the last list stays on screen. */
-    disconnect() { state.streamStatus = 'reconnecting'; render(); },
+    disconnect() { lose(); render(); },
     /** The connection returns, before any list arrives. */
-    async reconnect() { state.streamStatus = 'live'; render(); await settle(); },
+    async reconnect() { update({ streamStatus: 'live' }); render(); await settle(); },
+    /** The connection drops and returns before the page draws either. */
+    reopen() { lose(); update({ streamStatus: 'live' }); },
     /** The daemon goes away, and the last list stays on screen until another one starts. */
-    restart() { state.streamStatus = 'reconnecting'; render(); state.streamStatus = 'live'; },
+    restart() { lose(); render(); update({ streamStatus: 'live' }); },
     /** The daemon has recorded events through `seq`, listed or not. */
     recorded(seq: number) { recorded = seq; },
     /** Sign out, which drops every list, and sign in again. */
-    signInAgain() {
-      Object.assign(state, { auth: 'signed_out', streamStatus: 'idle', meta: null, sessionsById: {}, decisionCards: [] });
-      render();
-      Object.assign(state, { auth: 'signed_in', streamStatus: 'live' });
+    signInAgain(draw = true) {
+      update({ auth: 'signed_out', streamStatus: 'idle', caughtUp: false, meta: null, sessionsById: {}, decisionCards: [] });
+      if (draw) render();
+      update({ auth: 'signed_in', streamStatus: 'live' });
     },
     /** Press a button on the newest alert for an item. */
     async press(item: Row, intent: Row) {
@@ -318,8 +323,6 @@ test('an item alerts after the app opens only if the daemon recorded it since', 
   const unrecorded = question('t', 'q2');
   assert.deepEqual(app.list(back, [old, raised, ...finished, unrecorded]), ids(unrecorded));
   assert.deepEqual(app.list(back, [old, raised, ...finished, at(7, unrecorded)]), []);
-  // Once it stores the answer it cannot say when the question was asked, and the question's ID changes.
-  assert.deepEqual(app.list(back, [old, raised, ...finished, at(7, { ...unrecorded, id: 'elicitation:t:q2:undated' })]), []);
 });
 
 test('a button pressed while the connection is down acts when it returns, on the item that still waits', async () => {
@@ -335,7 +338,7 @@ test('a button pressed while the connection is down acts when it returns, on the
   assert.deepEqual([app.sent, app.errors], [[], []]);
   // The last list still shows the answered decision when the connection returns.
   await app.reconnect();
-  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 3]);
+  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
   app.list(rows, [accept, asked]);
   await settle();
   assert.deepEqual(app.sent, [
@@ -361,7 +364,7 @@ test('a button pressed after the connection returns waits for the first list, ev
   // The first question was answered while disconnected, which the page has not heard yet.
   await app.press(answered, { kind: 'mute' });
   await app.press(asked, { kind: 'mute' });
-  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 2]);
+  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
   app.list(rows, [asked]);
   await settle();
   const muted = { action: 'set-session-notifications-ignored', session_id: 'n', ignored: true };
@@ -370,24 +373,45 @@ test('a button pressed after the connection returns waits for the first list, ev
   app.disconnect();
   await app.reconnect();
   await app.press(asked, { kind: 'mute' });
-  assert.deepEqual([app.sent.length, app.requested()], [1, 3]);
+  assert.deepEqual([app.sent.length, app.requested()], [1, 2]);
   app.list(rows, [asked]);
   await settle();
   // That list is current, so the next press needs no other.
   await app.press(asked, { kind: 'mute' });
-  assert.deepEqual([app.sent, app.errors.length, app.requested()], [[muted, muted, muted], 1, 3]);
+  assert.deepEqual([app.sent, app.errors.length, app.requested()], [[muted, muted, muted], 1, 2]);
+});
+
+test('a held button press does not depend on what the page has drawn', async () => {
+  const app = await desktop();
+  const rows = [session('m', 'needs_input'), session('n', 'needs_input')];
+  app.list(rows, []);
+  const [answered, asked] = [question('m', 'q1'), question('n', 'q1')];
+  app.list(rows, [answered, asked]);
+  app.reopen();
+  await app.press(answered, { kind: 'mute' });
+  await app.press(asked, { kind: 'mute' });
+  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
+  // The list arrives, and the connection drops again at once and resumes with nothing new.
+  app.arrive(rows, [asked]);
+  app.reopen();
+  await settle();
+  assert.deepEqual([app.sent, app.errors], [
+    [{ action: 'set-session-notifications-ignored', session_id: 'n', ignored: true }], ['This notification is no longer current.'],
+  ]);
 });
 
 test('signing out drops a held button press without a word', async () => {
-  const app = await desktop();
-  const rows = [session('d', 'idle')];
-  app.list(rows, []);
-  const late = decision('late', 'd');
-  app.list(rows, [late]);
-  app.disconnect();
-  await app.press(late, { kind: 'accept', optionId: 'yes' });
-  app.signInAgain();
-  app.list(rows, [late]);
-  await settle();
-  assert.deepEqual([app.sent, app.errors], [[], []]);
+  for (const drawn of [true, false]) {
+    const app = await desktop();
+    const rows = [session('d', 'idle')];
+    app.list(rows, []);
+    const late = decision('late', 'd');
+    app.list(rows, [late]);
+    app.disconnect();
+    await app.press(late, { kind: 'accept', optionId: 'yes' });
+    app.signInAgain(drawn);
+    app.list(rows, [late]);
+    await settle();
+    assert.deepEqual([app.sent, app.errors], [[], []]);
+  }
 });
