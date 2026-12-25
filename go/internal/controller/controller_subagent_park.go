@@ -306,9 +306,6 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			if err := store.SaveLifecycleSession(&record); err != nil {
 				return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
 			}
-			if !waitForManagerToDrop(ctx, manager, sessionID) && ctx.Err() == nil {
-				slog.Warn("the session manager still held the stopped session; releasing it anyway", "session_id", sessionID)
-			}
 			return ParkOutcomeParked, nil
 		}
 		var terms *core.IdleParkTerms
