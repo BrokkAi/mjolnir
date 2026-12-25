@@ -428,10 +428,11 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 }
 
 // PrepareClaudeOauthTokenPath runs every step of WriteClaudeOauthToken that
-// needs no token: it creates the directory, checks what is at the path, and
-// stages and removes a file beside it. A sign-in that mints the token runs it
-// first, so it stops before it starts when one of those steps fails. Only the
-// final rename over the path is left to the write.
+// needs no token: it creates the directory, checks what is at the path,
+// stages and removes a file beside it, and syncs the directory. A sign-in
+// that mints the token runs it first, so it stops before it starts when one
+// of those steps fails. Only the final rename over the path is left to the
+// write.
 func PrepareClaudeOauthTokenPath(path string) error {
 	if err := prepareTokenFile(claudeOauthTokenLabel, path); err != nil {
 		return err
@@ -443,7 +444,8 @@ func PrepareClaudeOauthTokenPath(path string) error {
 	if err := os.Remove(scratch); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s directory %s does not let files be removed: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
 	}
-	return nil
+	// SyncDirectory's error names the directory.
+	return SyncDirectory(filepath.Dir(path))
 }
 
 // readTokenFile is the content of a token file Mjolnir keeps, or false when
