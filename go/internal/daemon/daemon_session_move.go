@@ -1841,16 +1841,11 @@ func (r *RuntimeState) cancelMoveLifecycle(ctx context.Context, sessionID string
 		}
 	}
 	moveKind := lifecycleKindMove
-	restart, intentID, pending, accepted, err := r.requestLifecycleCancel(sessionID, &moveKind, targetOperationID)
+	cancel, err := r.requestLifecycleCancel(sessionID, &moveKind, targetOperationID)
 	if err != nil {
 		return 0, err
 	}
-	if accepted {
-		if restart {
-			if err := r.persistRestartCancellation(ctx, sessionID, intentID, pending); err != nil {
-				return 0, err
-			}
-		}
+	if cancel != nil {
 		return cancelLifecycleOutcomeCancelledActive, nil
 	}
 	// Re-read so a row replaced during the checks above is left alone.
