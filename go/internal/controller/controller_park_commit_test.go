@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -101,6 +102,15 @@ func parkDuringToolRequests(t *testing.T, protocol uint32) {
 		Settle: func(context.Context, string, uint64) error {
 			if asked("request_quiesce") != before {
 				t.Error("the worker was asked before its view was stored")
+			}
+			// A worker that nobody reads takes the daemon for gone
+			// after 45 s and withdraws its agent's question.
+			polled := asked("wait_for_change")
+			for deadline := time.Now().Add(20 * time.Second); asked("wait_for_change") == polled; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Error("nobody reads the worker's queue while its view is stored")
+					break
+				}
 			}
 			return nil
 		},

@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -221,6 +222,20 @@ type ManagedSessionLease struct {
 	// publish hands a snapshot to the session's view; nil on an unverified
 	// lease.
 	publish func(core.ManagedSessionSnapshot)
+	// target is where WhileObserved connects.
+	target sessiontypes.RelaySessionTarget
+}
+
+// WhileObserved runs work, which keeps the worker, while the worker's tool
+// request queue is read as it is without a lease. The actor stops reading it
+// before it grants a lease, because a holder may end the worker at once. A
+// worker that nobody reads for worker.DaemonUnavailableGrace takes the daemon
+// for gone and withdraws what its agent asked.
+func (l *ManagedSessionLease) WhileObserved(ctx context.Context, work func() error) error {
+	connection := l.ConnectionMut()
+	connection.StartObserving(ctx, &l.target)
+	defer connection.StopObserving(ctx)
+	return work()
 }
 
 // Publish publishes snapshot, read through the lease, as the session's view.

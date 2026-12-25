@@ -2231,7 +2231,7 @@ func (a *sessionActor) grantLease(command ActorCommandLease, connection *Standal
 	if a.nextLeaseID++; a.nextLeaseID == 0 {
 		a.nextLeaseID = 1
 	}
-	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor}
+	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor, target: a.target}
 	if !unverified {
 		view, updates, generation := a.viewTx, a.updates, connection.ConnectionGeneration()
 		lease.publish = func(snapshot core.ManagedSessionSnapshot) {

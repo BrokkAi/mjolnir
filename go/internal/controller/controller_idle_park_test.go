@@ -669,11 +669,15 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 		terms           core.IdleParkTerms
 		settle          error
 		stopFails       bool
+		cancelled       bool
 		refused, failed string
 	}{
 		{name: "not idle long enough", processes: "0", terms: core.IdleParkTerms{MinIdleMs: 3_600_000}, refused: "has been idle for"},
 		{name: "a process is running", processes: "1", refused: "still running"},
 		{name: "the view could not be stored", processes: "0", settle: errors.New("disk full"), failed: "disk full"},
+		// Nothing may go on reading the worker's queue (the shutdown below
+		// waits for every connection).
+		{name: "the park was cancelled", processes: "0", cancelled: true, failed: context.Canceled.Error()},
 		{name: "the stop failed", processes: "0", stopFails: true, failed: "injected stop failure"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -685,9 +689,17 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 				}
 				return nil
 			})
-			outcome, refused, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
-				Terms:  test.terms,
-				Settle: func(context.Context, string, uint64) error { return test.settle },
+			parking, cancel := context.WithCancel(ctx)
+			defer cancel()
+			outcome, refused, err := controller.ParkIdleSession(parking, &admission, core.LatchRelaySession, IdlePark{
+				Terms: test.terms,
+				Settle: func(context.Context, string, uint64) error {
+					if test.cancelled {
+						cancel()
+						return parking.Err()
+					}
+					return test.settle
+				},
 			}, executor, &channels.Control)
 			if outcome == ParkOutcomeParked || (err != nil) != (test.failed != "") || !strings.Contains(refused, test.refused) ||
 				(refused == "") != (test.refused == "") || (err != nil && !strings.Contains(err.Error(), test.failed)) {

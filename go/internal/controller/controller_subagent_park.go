@@ -422,7 +422,10 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 				}
 			}
 			lease.lease.Publish(snapshot)
-			if err := request.idle.Settle(ctx, sessionID, snapshot.Materialized.AppliedEventOrdinal); err != nil {
+			// Settle can take longer than a worker waits for a silent daemon.
+			if err := lease.lease.WhileObserved(ctx, func() error {
+				return request.idle.Settle(ctx, sessionID, snapshot.Materialized.AppliedEventOrdinal)
+			}); err != nil {
 				return ParkOutcomeNotRunning, fmt.Errorf("store what the session's worker published: %w", err)
 			}
 		}
