@@ -199,7 +199,10 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			held.report = &setup.AvailabilityReport{
 				Profiles: map[string]setup.ProfileCheck{"agent": {
 					Profile: profile,
-					Missing: &setup.ProfilePresenceFailure{Detail: "daemon credential missing", BrowserReason: "Verify the profile."},
+					Missing: map[core.SshHostOs]setup.ProfilePresenceFailure{
+						core.SshHostOsPosix:   {Detail: "daemon credential missing", BrowserReason: "Verify the profile."},
+						core.SshHostOsWindows: {Detail: "daemon credential missing", BrowserReason: "Verify the profile."},
+					},
 				}},
 				Targets:       config.Targets,
 				Local:         []setup.RuntimeProbe{},
@@ -254,6 +257,50 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			t.Fatalf("an unedited target lost its verdict: %+v", after.Targets["raw"])
 		}
 	})
+}
+
+// A profile can be ready by one system's rules alone, and which systems count
+// changes as runtimes are switched on and off, or an engine is installed,
+// without the profile being checked again (#2532).
+func TestACheckedProfileIsJudgedByTheRuntimesAsTheyAreNow(t *testing.T) {
+	failure := setup.ProfilePresenceFailure{Detail: "no key", BrowserReason: "Verify the profile."}
+	profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+	path := os.Getenv("PATH")
+	for _, tc := range []struct {
+		name         string
+		readyOn      core.SshHostOs
+		off          []string
+		engine, want bool
+	}{
+		{name: "Windows runtime on", readyOn: core.SshHostOsWindows, engine: true, want: true},
+		{name: "Windows runtime off", readyOn: core.SshHostOsWindows, off: []string{"winbox"}, engine: true},
+		{name: "engine installed", readyOn: core.SshHostOsPosix, engine: true, want: true},
+		{name: "engine not installed", readyOn: core.SshHostOsPosix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"agent": profile}
+			config.Targets = map[string]core.TargetTemplate{
+				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
+			}
+			config = config.WithLocalTargets()
+			config.DisabledTargets = map[string]struct{}{"localhost": {}}
+			for _, id := range tc.off {
+				config.DisabledTargets[id] = struct{}{}
+			}
+			missing := map[core.SshHostOs]setup.ProfilePresenceFailure{core.SshHostOsPosix: failure, core.SshHostOsWindows: failure}
+			delete(missing, tc.readyOn)
+			report := setup.AvailabilityReport{Profiles: map[string]setup.ProfileCheck{"agent": {Profile: profile, Missing: missing}}}
+			now := time.Now()
+			engines := installedEngines{checkedAt: &now, path: &path, checkedReport: &report, missing: map[string]bool{
+				"podman": !tc.engine, "docker": !tc.engine, "container": !tc.engine,
+			}}
+			verdict := project(&report, &config, &engines).Profiles["agent"]
+			if _, refused := verdict.MissingReason(); refused == tc.want {
+				t.Fatalf("the profile is %+v", verdict)
+			}
+		})
+	}
 }
 
 // A machine is only useful through its runtimes, which the availability

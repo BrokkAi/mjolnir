@@ -293,7 +293,7 @@ func TestSettingsFixesNameTheBoundSettingsKey(t *testing.T) {
 	_, configuration := configurationChecks(missing)
 	empty := core.DefaultConfig()
 	executor := newFakeExecutor()
-	checks := append(configuration, harnessChecks(configStatus{Value: &empty}, executor)...)
+	checks := append(configuration, harnessChecks(configStatus{Value: &empty}, &empty, executor)...)
 	for _, check := range checks {
 		remediation := f1Remediation(check)
 		if strings.Contains(remediation, "F7") {

@@ -244,7 +244,7 @@ func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, 
 		} else {
 			stdout = teProbeFrame("accepted", "", 44) + teProbeFrame("origin0", "", 1)
 		}
-	case command.Purpose == "read suspend acceptance and request":
+	case command.Purpose == "read suspend acceptance, request and restart":
 		if !p.active.Load() {
 			p.t.Error("remote wire load held admission")
 		}
@@ -259,7 +259,7 @@ func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, 
 			return core.CommandOutput{}, err
 		}
 		stdout = teProbeFrame(core.WorkerSuspendAccepted, strconv.Quote(operation), 0) +
-			teProbeFrame(core.WorkerSuspendRequest, string(encoded), 0)
+			teProbeFrame(core.WorkerSuspendRequest, string(encoded), 0) + teProbeFrame(core.WorkerSuspendRestart, "", 44)
 	case command.Purpose == "probe Mjolnir worker daemon liveness" && p.livenessMode:
 		if !p.active.Load() {
 			p.t.Error("liveness probe held admission")

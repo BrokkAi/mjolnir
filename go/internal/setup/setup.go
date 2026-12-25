@@ -354,7 +354,7 @@ func DiscoverHarnessHomesWithExecutor(home *string, overrides []HarnessHomeOverr
 				Path:          c.path,
 				Conventional:  c.isDefaultHome,
 				CodexProfile:  codexProfile,
-				Authenticated: accounts.HarnessIsAuthenticatedWith(&profile, c.isDefaultHome, executor),
+				Authenticated: accounts.HarnessIsAuthenticatedWith(&profile, core.ThisMachineOS(), c.isDefaultHome, executor),
 			})
 		}
 	}

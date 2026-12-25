@@ -178,13 +178,15 @@ func checkedReportDirectory(parent *os.Root, name string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openCheckedReportDirectory(parent, name, info)
+	return OpenCheckedDirectory(parent, name, info)
 }
 
-// openCheckedReportDirectory compares the earlier check with the opened object.
-func openCheckedReportDirectory(parent *os.Root, name string, info os.FileInfo) (*os.Root, error) {
+// OpenCheckedDirectory opens the directory name in parent that info, from an
+// earlier Lstat, describes. It refuses a link, and any other object that took
+// the directory's place since.
+func OpenCheckedDirectory(parent *os.Root, name string, info os.FileInfo) (*os.Root, error) {
 	if ModeIsLink(info.Mode()) || !info.IsDir() {
-		return nil, fmt.Errorf("refusing redirected or non-directory report path %q", name)
+		return nil, fmt.Errorf("refusing redirected or non-directory path %q", name)
 	}
 	child, err := parent.OpenRoot(name)
 	if err != nil {
@@ -197,7 +199,7 @@ func openCheckedReportDirectory(parent *os.Root, name string, info os.FileInfo) 
 	}
 	if !os.SameFile(info, opened) {
 		_ = child.Close()
-		return nil, fmt.Errorf("report path %q changed during removal", name)
+		return nil, fmt.Errorf("path %q was replaced while it was opened", name)
 	}
 	return child, nil
 }

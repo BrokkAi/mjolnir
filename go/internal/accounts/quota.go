@@ -237,7 +237,7 @@ func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfil
 		switch {
 		case err != nil:
 		case logins == nil:
-			opencodeUsagePriced = len(profile.OpencodeEnvironmentLogins()) != 0
+			opencodeUsagePriced = len(profile.OpencodeEnvironmentLogins(core.ThisMachineOS())) != 0
 		default:
 			parsed, err := jsonvalue.Parse(logins)
 			items, isArray := parsed.([]any)

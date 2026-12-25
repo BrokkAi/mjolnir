@@ -106,6 +106,8 @@ type ActorCommandTriggerLiveSync struct{ Trigger string }
 
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
+	selection    *core.ProjectMemorySyncGuard
+	Prior        *PriorGit
 	Context      context.Context
 	Trigger      string
 	Repositories *[]core.SyncRepository
@@ -262,6 +264,7 @@ func dropActorCommand(command ActorCommand) {
 		command.Reply.Drop()
 	case ActorCommandTriggerLiveSync:
 	case ActorCommandFinalLiveSync:
+		command.selection.Release()
 		command.Reply.Drop()
 	case ActorCommandRespondElicitation:
 		command.Reply.Drop()
@@ -375,6 +378,7 @@ func ActorCommandReject(command ActorCommand, sessionID string, message string) 
 		rejected(command.Reply.Send(SubmitReply{Failure: failureOf(message)}), "submit", "submit")
 	case ActorCommandTriggerLiveSync:
 	case ActorCommandFinalLiveSync:
+		command.selection.Release()
 		// The receiver is allowed to be gone: nobody waits on a final sync
 		// that was refused.
 		command.Reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New(message)})

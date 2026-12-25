@@ -41,7 +41,8 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	}
 	installIsolatedWriter(t)
 	ctx := context.Background()
-	fixture := controller.TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, installStandInContainer(t))
+	container := installStandInContainer(t)
+	fixture := controller.TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, container)
 	defer fixture.Drop()
 	ctl := &fixture.Controller
 	ctl.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
@@ -52,6 +53,8 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	moveSessionMust(t, ctl.Config.Save())
 	workspace, err := core.NewContainerWorkspace(core.LatchRelaySession)
 	moveSessionMust(t, err)
+	// Move refuses a source whose checkout is gone.
+	moveSessionMust(t, os.MkdirAll(filepath.Join(container, filepath.FromSlash(workspace), ctl.Config.Bundles["project"].Primary().Destination), 0o777))
 	record := *ctl.State.Sessions.Index(core.LatchRelaySession)
 	record.ContainerWorkspace, record.ProjectDirectory = &workspace, nil
 	record.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}

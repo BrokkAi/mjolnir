@@ -1011,7 +1011,8 @@ session's launch base and a separate list of untracked files. Add one or more
 including committed, staged, and unstaged changes. For example,
 `GET /api/v1/sessions/{session_id}/diff?path=src/main.rs&path=README.md`.
 Paths are literal and relative to the checkout root. Untracked paths are
-refused with `409`. Use `mj fetch` to read them.
+refused with `409`. Use `mj fetch` to read them. When the base has a file at
+such a path, the patch shows that file's deletion instead.
 
 Add `base=<revision>` to choose an explicit comparison commit without changing
 the recorded launch baseline. Git revisions such as `HEAD~2` are accepted.
@@ -1024,7 +1025,10 @@ full count. Empty file lists may be omitted.
 `base` and `head` are resolved commit IDs. `head_descends_from_base` is
 `false` after a rebase, amend, or reset that leaves the base outside HEAD's
 history, so the comparison can include history changes as well as session
-work. Older workers may omit fields or require an upgrade for these options.
+work. On a branch that has no commit, `head` is empty and
+`head_descends_from_base` is `false`. When that session also has no recorded
+base, the comparison is with an empty tree, `base` is empty, and
+`head_descends_from_base` is `null`. Older workers may omit fields or require an upgrade for these options.
 
 `files` reads a file or a directory on the session's target. A file answers
 `application/octet-stream` with its bytes; a directory answers
