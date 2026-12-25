@@ -15166,6 +15166,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Repository destinations must be safe relative paths; ~ is not supported.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -19278,6 +19283,11 @@
         "internal/core/local_git.go"
       ]
     },
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -19959,6 +19969,11 @@
         "internal/worker/acp_session_config.go"
       ]
     },
+    "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
       "in": [
         "internal/controller/controller_resume_select.go"
@@ -19992,6 +20007,16 @@
     "This session's attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
