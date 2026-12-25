@@ -237,9 +237,20 @@ func acceptClients(listener net.Listener, placement client.DaemonPlacement, stop
 // serveClient answers one client's requests until it disconnects, and closes
 // stream when it returns, as Rust's by-value stream is dropped. Ending ctx
 // closes the stream too, which stops a read the way dropping the task does.
+//
+// Until a request carries the token, the peer can be anything that reaches the
+// port, such as another container on the daemon's network. It then has
+// core.AuthHandshakeTimeout in total to send one, so that silent peers cannot
+// use up the daemon's file descriptors (#2606). A client behind an SSH tunnel
+// asks for an identity proof first; the proof does not extend the time, or a
+// peer without the token could stay by asking for more of them. A client that
+// has sent the token can stay idle between requests for as long as it likes.
 func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMetadata, state *RuntimeState, cancellation context.Context) error {
 	defer stream.Close()
 	defer context.AfterFunc(ctx, func() { _ = stream.Close() })()
+	if err := stream.SetDeadline(time.Now().Add(core.AuthHandshakeTimeout)); err != nil {
+		return err
+	}
 	// A request whose reply is not written yet; whatever way serveClient
 	// leaves, a stop its handler asked for still takes effect.
 	var held *replyFirst
@@ -258,6 +269,12 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			return err
 		}
 		requestID := request.RequestID
+		authenticated := subtle.ConstantTimeCompare([]byte(request.Token), []byte(metadata.Token)) == 1
+		if authenticated {
+			if err := stream.SetDeadline(time.Time{}); err != nil {
+				return err
+			}
+		}
 		// The frozen management subset is served for every protocol version so
 		// any Mjolnir build can inspect, stop, or replace this daemon; everything
 		// else requires an exact protocol match.
@@ -274,7 +291,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			result = client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentityProof{
 				Mac: client.IdentityProof(metadata.Token, prove.Nonce).Sum(nil),
 			})
-		} else if subtle.ConstantTimeCompare([]byte(request.Token), []byte(metadata.Token)) != 1 {
+		} else if !authenticated {
 			result = client.DaemonErr[client.DaemonReply]("daemon authentication failed")
 		} else if request.ProtocolVersion != client.ProtocolVersion && !isManagement {
 			result = client.DaemonErr[client.DaemonReply](fmt.Sprintf(

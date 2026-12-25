@@ -139,7 +139,7 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, uv.Rectangle{}, button.Enabled)
+			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
 		}
 		return
 	}
@@ -308,7 +308,7 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, uv.Rectangle{}, button.Enabled)
+			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
 		}
 		return
 	}

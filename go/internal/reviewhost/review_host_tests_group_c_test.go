@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // groupCMustSend is Rust's `reply.send(value).unwrap()`: the receiver must
@@ -1827,6 +1828,37 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 	if refusal := groupCRefusal(t, err); refusal != "the session's worker predates push review; restart the session" {
 		t.Fatalf("the old worker is refused with %q", refusal)
 	}
+	groupCShutdown(t, host)
+}
+
+// A session whose worker is gone has to be resumed before a review. While the
+// daemon cannot use its own store the session is not connected either, but
+// resuming it does not help, and the same request works after the outage.
+func TestAReviewRefusedDuringAStoreOutageDoesNotAskForAResume(t *testing.T) {
+	session := testSessionID("storeoutage")
+	manager := newFakeManager(t, session)
+	host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
+	live := view(t, session, core.MaterializedExecutionStateIdle{})
+	for _, test := range []struct {
+		kind    wiretypes.ViewErrorKind
+		refusal string
+	}{
+		{wiretypes.ViewErrorKindUnreachable, "this session is not connected; resume it before requesting review"},
+		{wiretypes.ViewErrorKindStoreFailed, "Mjolnir cannot use its database: disk I/O error; request the review again once the database works"},
+	} {
+		failed := live
+		failed.Connected, failed.ConnectionGeneration = false, 0
+		failed.Error = &wiretypes.ViewError{Kind: test.kind, Message: "disk I/O error"}
+		groupCPublish(t, manager, session, failed)
+		_, err := host.BeginPush(testContext(t), session, ReviewScopeWorkingDirectory{})
+		if refusal := groupCRefusal(t, err); refusal != test.refusal {
+			t.Errorf("%s: refused with %q, want %q", test.kind, refusal, test.refusal)
+		}
+	}
+	groupCPublish(t, manager, session, live)
+	go func() { _, _ = host.BeginPush(t.Context(), session, ReviewScopeWorkingDirectory{}) }()
+	_, reply := groupCNextCapture(manager)
+	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
 	groupCShutdown(t, host)
 }
 
