@@ -1,16 +1,10 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -59,17 +53,17 @@ func TestAMoveBlockedByItsCheckoutIsRefusedInItsOwnWordsAndAsJSON(t *testing.T) 
 
 	git := func(directory string, args ...string) {
 		t.Helper()
-		args = append([]string{"-C", directory, "-c", "user.name=Mjolnir Test", "-c", "user.email=test@example.invalid"}, args...)
-		if output, err := newCommand("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+		if _, err := fixtureGit(directory, args...); err != nil {
+			t.Fatal(err)
 		}
 	}
 	mustWrite(t, filepath.Join(project, "notes.txt"), []byte("base\n"), 0o666)
 	git(project, "init", "-q", "--initial-branch=main")
 	git(project, "add", "notes.txt")
 	git(project, "commit", "-q", "-m", "start")
-	// A container takes only a repository it could fetch over a network.
-	git(project, "remote", "add", "origin", serveRepositories(t, root)+"/project")
+	// A container takes only a repository it could fetch over a network. The
+	// commands below reach this one without a server.
+	git(project, "remote", "add", "origin", "git@fixture.example.test:user/project.git")
 
 	quoted := func(text string) string {
 		encoded, err := json.Marshal(text)
@@ -112,6 +106,9 @@ pull_policy = "never"
 		setEnv(command, "MJ_CONFIG_DIR", config)
 		setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")
 		setEnv(command, "MJ_WORKER_BINARY", worker)
+		setEnv(command, "GIT_SSH_VARIANT", "ssh")
+		setEnv(command, "GIT_SSH_COMMAND", `sh -c 'exec git upload-pack "$TEST_MOVE_ORIGIN"' fixture`)
+		setEnv(command, "TEST_MOVE_ORIGIN", project)
 		return runCaptured(t, command)
 	}
 	created := mj("new", "--workspace", "Local", "--profile", "stand-in", "--target", "localhost",
@@ -124,16 +121,12 @@ pull_policy = "never"
 	}
 	// A worker outlives its daemon, so the session has to end before the
 	// storage's own cleanup stops the daemon, however the test ends.
+	workerRoot := core.DataLayoutAt(data).WorkerRoot(session.ID)
+	var pid uint32
 	t.Cleanup(func() {
-		workerRoot := core.DataLayoutAt(data).WorkerRoot(session.ID)
 		if t.Failed() {
 			logWorkerRoot(t, workerRoot)
 			logLaunchDiagnostics(t, filepath.Join(data, "diagnostics"))
-		}
-		// A launch that failed early recorded no worker.
-		var pid uint32
-		if exists(filepath.Join(workerRoot, core.WorkerStartupFile)) {
-			pid = workerPID(t, workerRoot)
 		}
 		if destroyed := mj("destroy", "--session", session.ID); !destroyed.Status.Success() {
 			t.Errorf("mj destroy: %s\n%s", destroyed.Status, destroyed.Stderr)
@@ -161,6 +154,7 @@ pull_policy = "never"
 			t.Fatalf("the session is not ready: %s\n%s", listing.Stdout, listing.Stderr)
 		}
 	}
+	pid = workerPID(t, workerRoot)
 	// Git status hides this edit, so no checkpoint could carry it.
 	clone := filepath.Join(project, ".mj", "clones", session.ID)
 	git(clone, "update-index", "--skip-worktree", "notes.txt")
@@ -181,63 +175,4 @@ pull_policy = "never"
 		outcome.Error == nil || !strings.HasPrefix(*outcome.Error, refusal) {
 		t.Errorf("mj move --json: %s\nstdout: %s\nstderr: %s", scripted.Status, scripted.Stdout, scripted.Stderr)
 	}
-}
-
-// serveRepositories serves the repositories under directory until the test
-// ends, and returns the URL they are under. The test keeps the listener and
-// hands each connection to a git daemon, so no other process can take the port.
-func serveRepositories(t *testing.T, directory string) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	var serving sync.WaitGroup
-	serving.Go(func() {
-		for {
-			connection, err := listener.Accept()
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if err != nil {
-				t.Errorf("accept a Git connection: %v", err)
-				return
-			}
-			serving.Go(func() {
-				if err := serveGitConnection(ctx, directory, connection.(*net.TCPConn)); err != nil && ctx.Err() == nil {
-					t.Errorf("serve a Git connection: %v", err)
-				}
-			})
-		}
-	})
-	t.Cleanup(func() {
-		_ = listener.Close()
-		cancel()
-		serving.Wait()
-	})
-	return "git://" + listener.Addr().String()
-}
-
-// serveGitConnection answers one connection with a git daemon of its own,
-// until the client leaves or ctx ends. Only that daemon keeps the socket.
-func serveGitConnection(ctx context.Context, directory string, connection *net.TCPConn) error {
-	socket, err := connection.File()
-	_ = connection.Close()
-	if err != nil {
-		return err
-	}
-	ambient := newCommand("git", "daemon", "--inetd", "--export-all", "--base-path="+directory)
-	command := exec.CommandContext(ctx, ambient.Path, ambient.Args[1:]...)
-	command.Env = ambient.Env
-	command.Stdin, command.Stdout = socket, socket
-	// git runs the daemon as a child of its own, so both are stopped as a group.
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	err = command.Start()
-	_ = socket.Close()
-	if err != nil {
-		return err
-	}
-	return command.Wait()
 }
