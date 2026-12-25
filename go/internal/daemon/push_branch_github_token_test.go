@@ -11,10 +11,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -29,17 +32,40 @@ func (g *githubAppTransport) RoundTrip(request *http.Request) (*http.Response, e
 	if request.URL.Host != "api.github.com" {
 		return nil, errors.New("unexpected request to " + request.URL.Host)
 	}
-	body := `{"id":7,"permissions":{"contents":"write"}}`
+	status, body := http.StatusOK, `{"id":7,"permissions":{"contents":"write"}}`
+	if strings.HasPrefix(request.URL.Path, "/repos/uncovered/") {
+		status, body = http.StatusNotFound, `{}`
+	}
 	if strings.HasSuffix(request.URL.Path, "/access_tokens") {
 		g.minted++
 		body = `{"token":"renewed-app-token","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write"}}`
 	}
 	return &http.Response{
-		StatusCode: http.StatusOK,
+		StatusCode: status,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    request,
 	}, nil
+}
+
+// configureTestGithubApp configures a GitHub App whose API calls
+// githubAppTransport answers.
+func configureTestGithubApp(t *testing.T) *githubAppTransport {
+	t.Helper()
+	github := &githubAppTransport{}
+	transport := http.DefaultTransport
+	http.DefaultTransport = github
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	liveMust(t, err)
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	liveMust(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600))
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: keyPath}
+		return struct{}{}, nil
+	})
+	liveMust(t, err)
+	return github
 }
 
 // A session in Error has no actor, so a branch push writes the renewed App
@@ -54,10 +80,7 @@ func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T)
 		return
 	}
 	installIsolatedWriter(t)
-	github := &githubAppTransport{}
-	transport := http.DefaultTransport
-	http.DefaultTransport = github
-	t.Cleanup(func() { http.DefaultTransport = transport })
+	github := configureTestGithubApp(t)
 	log := filepath.Join(t.TempDir(), "commands")
 	t.Setenv("MJ_TEST_PUSH_BRANCH_LOG", log)
 	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
@@ -70,15 +93,6 @@ case "$last" in
 esac
 `)
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	liveMust(t, err)
-	keyPath := filepath.Join(t.TempDir(), "app.pem")
-	liveMust(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600))
-	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: keyPath}
-		return struct{}{}, nil
-	})
-	liveMust(t, err)
 	workspace, err := store.CreateWorkspace("branch push")
 	liveMust(t, err)
 
@@ -132,6 +146,115 @@ esac
 			}
 			if !test.writesToken && github.minted != 0 {
 				t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
+			}
+		})
+	}
+}
+
+// A local bare session in Error keeps its token file but no credential sync
+// reaches it, so a branch push must renew the token it is about to use. A
+// push that needs no App token still works when there is none to be had: the
+// session of a directory project may push over SSH, to another directory, or
+// to a repository that the App does not cover.
+func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
+	const child = "MJ_TEST_LOCAL_PUSH_BRANCH_GITHUB_TOKEN"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	github := configureTestGithubApp(t)
+	workspace, err := store.CreateWorkspace("local branch push")
+	liveMust(t, err)
+
+	const (
+		pushes  = `echo '{"remote":"origin","branch":"topic"}'`
+		expired = "expired-app-token\n"
+	)
+	for index, test := range []struct {
+		name           string
+		remote         string
+		credentialFree bool
+		push           string
+		// token is the file's text when the worker pushes.
+		token string
+		// refusal is the whole refusal, and failure the parts of a failure,
+		// that a push which does not succeed reports.
+		refusal string
+		failure []string
+	}{
+		{name: "expired token", remote: "https://github.com/acme/widgets.git", push: pushes, token: "renewed-app-token\n"},
+		{name: "without GitHub credentials", remote: "https://github.com/acme/widgets.git", credentialFree: true, push: pushes, token: expired},
+		{name: "SSH remote outside the App", remote: "git@github.com:uncovered/widgets.git", push: pushes, token: expired},
+		{name: "directory remote", remote: "/srv/git/widgets.git", push: pushes, token: expired},
+		{
+			name: "no remote", token: expired,
+			push:    "echo 'no push remote configured'; exit " + strconv.Itoa(checkpoint.ExportRefusedExitCode),
+			refusal: "no push remote configured",
+		},
+		{
+			name: "rejected push outside the App", remote: "https://github.com/uncovered/widgets.git", token: expired,
+			push:    "echo 'Git rejected it' >&2; exit 1",
+			failure: []string{"Git rejected it", "no GitHub App installation was found"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			github.minted = 0
+			id := strings.Repeat(strconv.Itoa(index), 32)
+			directory := t.TempDir()
+			root := filepath.Join(directory, "workers", id)
+			checkout := filepath.Join(directory, "checkout")
+			liveMust(t, os.MkdirAll(root, 0o700))
+			liveMust(t, exec.Command("git", "init", "-q", checkout).Run())
+			if test.remote != "" {
+				liveMust(t, exec.Command("git", "-C", checkout, "remote", "add", "origin", test.remote).Run())
+			}
+			tokenPath := filepath.Join(root, "github-token")
+			liveMust(t, os.WriteFile(tokenPath, []byte(expired), 0o600))
+			used := filepath.Join(directory, "used-token")
+			core.InstallScriptOnlyFake(root, "hel",
+				"#!/bin/sh\ncp "+core.PosixQuote(tokenPath)+" "+core.PosixQuote(used)+"\n"+test.push+"\n")
+
+			session := store.CheckpointTestSession(id)
+			session.WorkspaceID = workspace.ID
+			session.State = core.SessionStateError
+			session.TargetTemplateID = "localhost"
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+			session.NoGithubCredentials = test.credentialFree
+			session.ProjectDirectory = &checkout
+			session.Project = &core.ProjectBundleSnapshot{
+				Bundle:         store.LocalBundle(checkout),
+				Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+				NetworkSources: map[string]core.NetworkGitSource{},
+			}
+			liveMust(t, store.SaveSession(&session))
+
+			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
+			_, err := backend.PushBranch(t.Context(), id, "topic")
+			switch {
+			case test.refusal != "":
+				if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {
+					t.Errorf("push = %v, want the refusal %q", err, test.refusal)
+				}
+			case test.failure != nil:
+				for _, text := range test.failure {
+					if err == nil || !strings.Contains(err.Error(), text) {
+						t.Errorf("push = %v, want %q in the failure", err, text)
+					}
+				}
+			case err != nil:
+				t.Errorf("push: %v", err)
+			}
+			token, err := os.ReadFile(used)
+			if err != nil {
+				t.Fatalf("the worker never pushed: %v", err)
+			}
+			if string(token) != test.token {
+				t.Errorf("the push used %q, want %q", token, test.token)
+			}
+			if test.credentialFree && github.minted != 0 {
+				t.Errorf("asked GitHub for %d tokens for a credential-free session", github.minted)
 			}
 		})
 	}
