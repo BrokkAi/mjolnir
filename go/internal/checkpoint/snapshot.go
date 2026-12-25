@@ -2752,67 +2752,6 @@ type originExclusions struct {
 	notice  *string
 }
 
-func refspecSuffix(pattern string, reference string) (string, bool) {
-	if prefix, suffix, ok := strings.Cut(pattern, "*"); ok {
-		rest, ok := strings.CutPrefix(reference, prefix)
-		if !ok {
-			return "", false
-		}
-		return strings.CutSuffix(rest, suffix)
-	}
-	return "", pattern == reference
-}
-
-// fetchDestination is the ref a fetch refspec's destination names. Git
-// expands one without a wildcard as `get_local_ref` in `remote.c` does:
-// `heads/`, `tags/` and `remotes/` go under `refs/`, and any other name
-// outside `refs/` is a branch. Git ignores a wildcard destination outside
-// `refs/` as a "funny ref", so that one never matches a ref.
-func fetchDestination(pattern string) string {
-	if pattern == "" || strings.HasPrefix(pattern, "refs/") || strings.Contains(pattern, "*") {
-		return pattern
-	}
-	if strings.HasPrefix(pattern, "heads/") || strings.HasPrefix(pattern, "tags/") || strings.HasPrefix(pattern, "remotes/") {
-		return "refs/" + pattern
-	}
-	return "refs/heads/" + pattern
-}
-
-// mappedFetchSources are all effective source refs that could have
-// populated a destination. Origin shares the same provenance rule as other
-// remotes; one eligible mapping is not proof when another mapping can put
-// pull/review-only history there.
-func mappedFetchSources(specs []string, destination string) []string {
-	sources := map[string]bool{}
-	for _, spec := range specs {
-		if strings.HasPrefix(spec, "^") {
-			continue
-		}
-		source, pattern, ok := strings.Cut(strings.TrimLeft(spec, "+"), ":")
-		if !ok {
-			continue
-		}
-		suffix, ok := refspecSuffix(fetchDestination(pattern), destination)
-		if !ok {
-			continue
-		}
-		source = strings.Replace(source, "*", suffix, 1)
-		negated := false
-		for _, negative := range specs {
-			if pattern, ok := strings.CutPrefix(negative, "^"); ok {
-				if _, matches := refspecSuffix(pattern, source); matches {
-					negated = true
-					break
-				}
-			}
-		}
-		if !negated {
-			sources[source] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(sources))
-}
-
 type originTracking struct {
 	objects   []string
 	ambiguous bool
@@ -2871,7 +2810,7 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 	}
 	tracked := false
 	for _, specs := range f.selected {
-		sources := mappedFetchSources(specs, destination)
+		sources := core.FetchRefspecSources(specs, destination)
 		if slices.ContainsFunc(sources, eligible) {
 			tracked = true
 		}
@@ -2883,7 +2822,7 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 		return false, false
 	}
 	for _, specs := range f.others {
-		if len(mappedFetchSources(specs, destination)) > 0 {
+		if len(core.FetchRefspecSources(specs, destination)) > 0 {
 			contested = true
 		}
 	}
@@ -2902,7 +2841,7 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
 		return false
 	}
-	maps := func(specs []string) bool { return len(mappedFetchSources(specs, destination)) > 0 }
+	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
 	if slices.ContainsFunc(f.others, maps) {
 		return false
 	}
@@ -2912,7 +2851,7 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	}
 	mapped := false
 	for _, specs := range f.selected {
-		sources := mappedFetchSources(specs, destination)
+		sources := core.FetchRefspecSources(specs, destination)
 		if slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) }) {
 			return false
 		}

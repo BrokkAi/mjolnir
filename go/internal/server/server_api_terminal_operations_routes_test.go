@@ -8,6 +8,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -106,6 +108,11 @@ func (b *terminalRecorder) TerminalTranscribeAudio(ctx context.Context, preferre
 	return "heard", nil
 }
 
+func (b *terminalRecorder) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error) {
+	b.note("scan_recovery(%t)", request.AllInstances)
+	return controller.OrphanScan{Candidates: []core.RecoveryCandidate{}, Warnings: []l10n.Message{l10n.Msg("Settings")}, InstanceID: "qa", HiddenOtherInstances: 2}, nil
+}
+
 func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdentityConflict(t *testing.T) {
 	recorded := &terminalRecorder{profileBackend: &profileBackend{}}
 	backend := &FakeBackend{dashboardBackend: recorded}
@@ -121,6 +128,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		answer             string
 		call               string
 	}{
+		{"POST", "/recovery/scan", `{"all_instances":false}`, 200, `{"candidates":[],"warnings":["Settings"],"instance_id":"qa","hidden_other_instances":2}`, "scan_recovery(false)"},
 		{"POST", "/machines/targets/test", `{"target_id":"host"}`, 200, `{"warnings":["Settings"]}`, "test_target(host)"},
 		{"POST", "/sessions/session-1/interrupt-all", "", 200, `{"requested":2,"failures":[]}`, "interrupt_all(session-1)"},
 		{"POST", "/sessions/session-1/commands", `{"command_id":"id","command":{"type":"clear_queued_prompts"}}`, 200, "41", "submit_session_command(session-1,id)"},
@@ -155,6 +163,12 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 	worded := request(app, http.MethodPost, "/api/v1/machines/targets/test", french, `{"target_id":"host"}`)
 	if got := strings.TrimSpace(worded.Body.String()); got != `{"warnings":["Paramètres"]}` {
 		t.Fatalf("French test_target body = %s", got)
+	}
+
+	scan := request(app, http.MethodPost, "/api/v1/recovery/scan", french, `{"all_instances":false}`)
+	var result core.RecoveryScan
+	if err := json.Unmarshal(scan.Body.Bytes(), &result); err != nil || !reflect.DeepEqual(result, core.RecoveryScan{Candidates: []core.RecoveryCandidate{}, Warnings: []string{"Paramètres"}, InstanceID: "qa", HiddenOtherInstances: 2}) {
+		t.Fatalf("French recovery scan = %s (%v)", scan.Body, err)
 	}
 
 	// An id the startup prompt was already queued under with a different

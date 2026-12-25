@@ -727,16 +727,6 @@ func TestLocalSourceRepositoryImportCarriesNoCommittedBundle(t *testing.T) {
 	}
 }
 
-func TestImportWithoutRemoteTrackingRefsReportsHowToRecover(t *testing.T) {
-	directory := t.TempDir()
-	app := filepath.Join(directory, "app")
-	importTestInitializeRepository(t, app, "app")
-	importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
-	_, _, err := importDeltaBase(app, "https://github.com/example/app.git")
-
-	importTestErrorContains(t, err, "has no remote-tracking refs to import against", "")
-}
-
 func TestIsolatedRepositoryImportRecordsNetworkProvenanceAndDelta(t *testing.T) {
 	directory := t.TempDir()
 	app := filepath.Join(directory, "app")

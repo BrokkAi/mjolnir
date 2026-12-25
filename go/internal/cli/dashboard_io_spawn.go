@@ -1989,6 +1989,8 @@ func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.Crea
 		ResourceAllocation:   create.ResourceAllocation,
 		Title:                title,
 		SessionTitleOverride: nil,
+
+		ManagedWorktreeWhenAvailable: create.ManagedWorktreeWhenAvailable,
 	}
 }
 
