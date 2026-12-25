@@ -177,16 +177,8 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 			return busy.String()
 		}
 	}
-	if r.sessionTerminals > 0 {
-		return fmt.Sprintf("%d session terminal(s) are open", r.sessionTerminals)
-	}
-	if r.scheduledWakes > 0 {
-		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
-	}
-	if r.unfinishedToolRequests != nil {
-		if count := r.unfinishedToolRequests(); count > 0 {
-			return fmt.Sprintf("%d tool request(s) of the session are not finished", count)
-		}
+	if reason := r.unjournaledParkBlocker(); reason != "" {
+		return reason
 	}
 	inquiry := r.snapshot.CurrentParkInquiry()
 	if !request.question && inquiry != nil {
@@ -199,6 +191,46 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 		return reason
 	}
 	return r.parkIdleTimeBlocker(request.minIdleMs)
+}
+
+// unjournaledParkBlocker is why work that the journal does not show forbids
+// every park, or "".
+func (r *DurableRelay) unjournaledParkBlocker() string {
+	if r.sessionTerminals > 0 {
+		return fmt.Sprintf("%d session terminal(s) are open", r.sessionTerminals)
+	}
+	if r.scheduledWakes > 0 {
+		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
+	}
+	if r.unfinishedToolRequests != nil {
+		if count := r.unfinishedToolRequests(); count > 0 {
+			return fmt.Sprintf("%d tool request(s) of the session are not finished", count)
+		}
+	}
+	return ""
+}
+
+// parkCommitBlocker is why the worker does not agree to the park that holds
+// the barrier of request, or "". It is asked in the step that closes the relay
+// for new work, so whatever arrived since the reservation refuses the park, and
+// whatever arrives later is refused itself.
+//
+// Every live park ends here, also one whose reservation could not ask about
+// tool requests because a worker upgrade takes the same one. An upgrade does
+// not ask: its replacement goes on with the queue.
+func (r *DurableRelay) parkCommitBlocker(request *core.RelayRequestRequestQuiesce, preparation core.HarnessPreparation) string {
+	// The cut moves with every journaled event, and is spoiled by background
+	// work and by a tool request that came or ended since.
+	if _, moved := r.closeCutRefusal(request.BarrierCommandID, &request.Expected); moved {
+		return "the session did something after it was reserved for parking"
+	}
+	context := r.workerIdleContext(core.NewIdleContext(r.idleHarness(), core.WorkerReplacementIdlePark), nil).HoldingBarrier()
+	state := r.OperationalState()
+	state.HarnessPreparation = preparation
+	if busy := state.IdleFor(&context).FirstBlocker(); busy != nil {
+		return busy.String()
+	}
+	return r.unjournaledParkBlocker()
 }
 
 // parkQuestionBlocker is why the agent may not be asked what it waits for, or

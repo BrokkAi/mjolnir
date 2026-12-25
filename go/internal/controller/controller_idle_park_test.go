@@ -74,6 +74,8 @@ type topLevelWakeTarget struct {
 	// host's clock is ahead of this one.
 	journal core.RelayOperationalState
 	skew    time.Duration
+	// toolRequests is how many unfinished tool requests its queue holds.
+	toolRequests int
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -106,7 +108,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 	case "inspect stopped worker":
 		if w.failedBootJournal == nil {
 			w.recordPurpose(command.Purpose)
-			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli()})
+			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli(), "unfinished_tool_requests": w.toolRequests})
 			return core.CommandOutput{Stdout: data}, err
 		}
 	}
@@ -165,6 +167,12 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
 		}
 	}
+	// Its queue holds a question that only a started worker hands on.
+	executor.journal, executor.toolRequests = idle, 1
+	if outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil); err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, "tool request") {
+		t.Fatalf("dead worker with a tool request: %v (%s), %v", outcome, why, err)
+	}
+	executor.toolRequests = 0
 	// A background job ended long after the last turn, at a time that the
 	// worker recorded on its own host's clock.
 	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
@@ -591,7 +599,7 @@ func TestParkingAnIdleSessionSettlesItsViewThenStopsItAndTurnsAwayARacingPrompt(
 		return
 	}
 	installIsolatedWriter(t)
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctx := context.Background()
 	_, controller, channels, handle := idleParkFixture(ctx, t, "0")
 	defer startTargetRefresher(t, channels, core.SessionStateParked)()
@@ -652,7 +660,7 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 		return
 	}
 	installIsolatedWriter(t)
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctx := context.Background()
 	root, controller, channels, handle := idleParkFixture(ctx, t, "0")
 	admission := store.SessionAdmission(core.LatchRelaySession)

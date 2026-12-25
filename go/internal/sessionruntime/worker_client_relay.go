@@ -2093,6 +2093,56 @@ func (c *RelayClient) ReserveIdleForPark(ctx context.Context, commandID string, 
 	return "", errors.New("relay returned an unexpected park reservation response")
 }
 
+// ErrParkCommitUnsupported: the session's worker cannot decide the last step of
+// a park. It is stopped without being asked.
+var ErrParkCommitUnsupported = errors.New("the session's worker predates the park agreement")
+
+// CommitPark asks the worker, which holds barrier for a park and was last seen
+// at cut, to take no more work. refused is empty when it agreed: the caller then
+// stops it before it closes this connection, or the worker ends by itself. After
+// any error the worker must not be stopped, because it may have taken new work.
+func (c *RelayClient) CommitPark(ctx context.Context, barrier string, cut core.RelayCursor) (refused string, err error) {
+	request := core.RelayRequestRequestQuiesce{Park: true, Operation: barrier, BarrierCommandID: barrier, Expected: cut}
+	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
+		return "", ErrParkCommitUnsupported
+	}
+	payload, err := c.Call(ctx, request)
+	if err != nil {
+		return "", err
+	}
+	switch answer := payload.(type) {
+	case core.RelayResponsePayloadQuiesceAccepted:
+		return "", nil
+	case core.RelayResponsePayloadIdleReservation:
+		if answer.Refused != nil {
+			return *answer.Refused, nil
+		}
+	default:
+	}
+	return "", errors.New("relay returned an unexpected answer to a park")
+}
+
+// UnfinishedToolRequests reads how many tool requests with an effect the worker
+// holds for the daemon.
+func (c *RelayClient) UnfinishedToolRequests(ctx context.Context) (int, error) {
+	queue, err := c.SubagentRequests(ctx)
+	var rejected *RelayRejected
+	if errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidState {
+		// Its agent was never started, so it asked for nothing.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	unfinished := 0
+	for _, request := range *queue.Requests.Get() {
+		if !request.Action.SideEffectFree() {
+			unfinished++
+		}
+	}
+	return unfinished, nil
+}
+
 // AskParkQuestion has the worker tell its agent that the session is about to be
 // parked, and ask what it waits for. since names the wait the question ends
 // (core.ParkInquiry.Since). refused is empty when the question was accepted,

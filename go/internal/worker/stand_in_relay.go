@@ -536,8 +536,23 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			Body:            body,
 		}
 	case parkRequestOf(request.Request) != nil && standInExists(filepath.Join(root, "park-processes")):
-		response = standInParkAnswer(relay, request, filepath.Join(root, "park-processes"))
+		envelope := *request
+		envelope.ProtocolVersion = core.RelayProtocolVersion
+		response = standInParkAnswer(relay, &envelope, filepath.Join(root, "park-processes"))
 		response.ProtocolVersion = capProtocol(maxProtocol, request.ProtocolVersion)
+	case standInParkCommit(request.Request):
+		relay.unfinishedToolRequests = func() int {
+			unfinished := 0
+			for _, queued := range standInQueueValues[core.SubagentToolRequest](readTestSubagentQueue(testSubagentQueuePath(root)), "requests") {
+				if !queued.Action.SideEffectFree() {
+					unfinished++
+				}
+			}
+			return unfinished
+		}
+		attempt := tryAcceptQuiesce(relay, &runtimeEventGate{}, &quiesceMutationGate{}, request.Request)
+		response = core.RelayResponseEnvelope{RequestID: request.RequestID,
+			ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion), Body: attempt.answer}
 	default:
 		if queued := subagentConnectionResponse(request); queued != nil {
 			response = *queued
@@ -647,6 +662,11 @@ func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, 
 			standInMust(err, "parse the process count")
 			return core.ObservedKnown(core.ProcessFacts{Running: uint32(running)})
 		})
+}
+
+func standInParkCommit(request core.RelayRequest) bool {
+	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
+	return ok && quiesce.Park
 }
 
 // capProtocol is `max_protocol.map(|limit| limit.min(RELAY_PROTOCOL_VERSION))

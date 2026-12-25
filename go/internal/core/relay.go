@@ -408,7 +408,11 @@ const (
 	// anything (ParkInquiry), and a refusal says why. The same worker takes
 	// RelayCommandParkQuestion.
 	RelayIdleParkProtocol uint32 = 130
-	RelayProtocolVersion         = RelayIdleParkProtocol
+	// RelayParkCommitProtocol: request_quiesce with Park is the last step of
+	// every park. The worker refuses it because work arrived, or accepts no
+	// new work from then on. An older worker is stopped without being asked.
+	RelayParkCommitProtocol uint32 = 131
+	RelayProtocolVersion           = RelayParkCommitProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

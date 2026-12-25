@@ -327,6 +327,9 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "the dead worker's journal does not end with the last event that was read"
 				case !request.idle.TookIn(sessionID, &stopped.NotificationStack):
 					refused = "a notice of the dead worker is not in the Activity feed"
+				case stopped.UnfinishedToolRequests > 0:
+					// Only a started worker hands them to the daemon.
+					refused = fmt.Sprintf("%d tool request(s) of the session are not finished", stopped.UnfinishedToolRequests)
 				default:
 					refused = stopped.UnaskedParkBlocker(session.HarnessKind, limit)
 				}
@@ -422,6 +425,13 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			if err := request.idle.Settle(ctx, sessionID, snapshot.Materialized.AppliedEventOrdinal); err != nil {
 				return ParkOutcomeNotRunning, fmt.Errorf("store what the session's worker published: %w", err)
 			}
+		}
+		// Nothing may come between the worker's agreement and its stop.
+		if refused, err = lease.commitPark(ctx); err != nil {
+			return ParkOutcomeNotRunning, err
+		}
+		if refused != "" {
+			return ParkOutcomeBusy, nil
 		}
 		operational := snapshot.Operational.Get()
 		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {

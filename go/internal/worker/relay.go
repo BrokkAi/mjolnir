@@ -259,6 +259,9 @@ type RelayCell struct {
 	// quiesceShutdown seals the replies a quiescing worker still owes and
 	// holds the suspend request it accepted. Rust keeps it on Unix only.
 	quiesceShutdown *quiesceShutdown
+	// parkAbandoned ends a worker that agreed to a park when nobody is left to
+	// stop it.
+	parkAbandoned *cancellationToken
 	// terminals is the session terminal's shells (session_terminal.go), set
 	// once by the daemon body before it accepts a connection. Nil where no
 	// daemon body runs, which then hosts no terminal.
@@ -276,6 +279,7 @@ func NewRelayCell(relay *DurableRelay) *RelayCell {
 		gitRefChanges:     async.NewWatchCell[uint64](0),
 		mutationGate:      &quiesceMutationGate{},
 		quiesceShutdown:   &quiesceShutdown{},
+		parkAbandoned:     newCancellationToken(),
 	}
 	gate := relay.drainGateSnapshot()
 	cell.drainGate.Store(&gate)
