@@ -37,8 +37,8 @@ import (
 // an unrelated error is a path, not a full disk.
 //
 // It reads English. A command whose failed writes must be recognised sets
-// LC_ALL=C on its target, where the shell and programs such as `cat`, `cp` and
-// `tar` otherwise answer in the host's language.
+// LC_ALL=C on its target (InEnglish), where the shell and programs such as
+// `cat`, `cp`, `git` and `tar` otherwise answer in the host's language.
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
@@ -56,6 +56,24 @@ func ReportsNoSpace(text string) bool {
 		}
 	}
 	return false
+}
+
+// InEnglish is args, a command for a POSIX target, with its messages in English
+// for ReportsNoSpace. LC_MESSAGES would not do: LC_ALL on the target overrides
+// it. RemoteCommandLine must not do this for every command, because it also
+// starts bare SSH workers, whose agents would inherit the setting.
+func InEnglish(args []string) []string {
+	return append([]string{"env", "LC_ALL=C"}, args...)
+}
+
+// InEnglishAt is InEnglish for a command on locator's target. Without a target
+// of its own, a local bare session keeps this computer's language, and a
+// Windows host has no `env`.
+func InEnglishAt(locator *TargetsTargetLocator, args []string) []string {
+	if locator.Kind == TargetsTargetLocatorLocalBare || locator.HostOS().IsWindows() {
+		return args
+	}
+	return InEnglish(args)
 }
 
 // NoSpacePath is the target path a no-space failure names, when it names

@@ -1769,14 +1769,14 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		core.SshTrafficClassBulk,
 		&backend,
 		sessionID,
-		[]string{
+		core.InEnglishAt(&backend, []string{
 			root + "/hel",
 			"worker",
 			"restore-checkpoint",
 			"--spec",
 			remoteSpec,
 			"--missing-checkout",
-		},
+		}),
 		"publish recovered checkout without replacement",
 	)
 	if err != nil {
