@@ -45,6 +45,19 @@ func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (stri
 	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
+// plainDirectoryCheckoutRefusal refuses a managed worktree, branch, or base
+// for a folder with no checked-out commit, or nil when none was asked for.
+// A branch or base asks for the same worktree an explicit request does, so
+// the session must not run in the folder and silently ignore it. Registration
+// asks this before the session exists; launch asks it again because the folder
+// can lose its commit in between.
+func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string) error {
+	if (create == nil || !*create) && branch == nil && base == nil {
+		return nil
+	}
+	return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+}
+
 // The persisted checkout intent; materialization may run alongside worker setup.
 type preparedManagedCheckout struct {
 	worktree core.ManagedWorktree
@@ -520,13 +533,9 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		}
 	}
 	if hostBarePlain {
-		// A requested launch base asks for the same worktree an explicit
-		// request does, so it must fail here rather than launch without
-		// one and silently ignore the base.
-		if (session.CreateManagedWorktree != nil && *session.CreateManagedWorktree) || session.LaunchBase != nil {
-			return preparedManagedCheckout{}, false, errors.New("managed worktree creation requires a Git project")
-		}
-		return preparedManagedCheckout{}, false, nil
+		// A session registered before admission refused `branch` here ran
+		// in the folder without it; it must keep launching.
+		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase)
 	}
 	inspection, err := inspectRawProject(executor, target, selected)
 	if err != nil {

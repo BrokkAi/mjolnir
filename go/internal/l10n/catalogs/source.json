@@ -11561,6 +11561,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"

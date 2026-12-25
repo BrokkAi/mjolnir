@@ -1399,6 +1399,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			return SessionRegistration{}, err
 		}
 		plainDirectory = resolved.PlainDirectory
+		// Refuse before the session exists, rather than fail at launch.
+		if plainDirectory {
+			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase); err != nil {
+				return SessionRegistration{}, err
+			}
+		}
 		primaryCheckout = !resolved.PlainDirectory && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
 		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
 		if err != nil {
