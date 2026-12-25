@@ -591,7 +591,7 @@ func TestParkingAnIdleSessionSettlesItsViewThenStopsItAndTurnsAwayARacingPrompt(
 		return
 	}
 	installIsolatedWriter(t)
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctx := context.Background()
 	_, controller, channels, handle := idleParkFixture(ctx, t, "0")
 	defer startTargetRefresher(t, channels, core.SessionStateParked)()
@@ -652,7 +652,7 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 		return
 	}
 	installIsolatedWriter(t)
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctx := context.Background()
 	root, controller, channels, handle := idleParkFixture(ctx, t, "0")
 	admission := store.SessionAdmission(core.LatchRelaySession)

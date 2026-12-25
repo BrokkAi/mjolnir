@@ -1907,21 +1907,21 @@ func conflictNotice(paths []string) string {
 }
 
 // savedOperations are the Git operations in progress in the checkouts of a
-// snapshot, which does not keep them, and the edits Git set aside there.
+// snapshot, which does not keep them, and the edits Git set aside for them.
 type savedOperations struct {
 	operations  []GitOperation
 	autostashes []SnapshotStashEntry
 }
 
 // add records the operation in progress in checkout, if any, and the edits Git
-// set aside there. Git applies those when the operation ends, or makes them a
+// set aside for it. Git applies those when the operation ends, or makes them a
 // stash entry with this message when they no longer apply. The snapshot keeps
-// them as that entry. A conflicted `git merge --squash` leaves them with no
-// operation in progress.
+// them as that entry.
 func (s *savedOperations) add(runner GitCommandRunner, checkout string, operation *GitOperation) error {
-	if operation != nil {
-		s.operations = append(s.operations, *operation)
+	if operation == nil {
+		return nil
 	}
+	s.operations = append(s.operations, *operation)
 	located, err := gitPaths(runner, checkout, []string{"rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"})
 	if err != nil {
 		return err
@@ -1935,13 +1935,15 @@ func (s *savedOperations) add(runner GitCommandRunner, checkout string, operatio
 			return err
 		}
 		// A file can be left empty or cut short, or name a commit that Git has
-		// removed. Git cannot use it then either, and it must not fail the
-		// capture of the edits that are there.
+		// removed or that is no stash. Git cannot use it then either, and it
+		// must not fail the capture or the restore of the other edits. A stash
+		// holds the index as its second parent, and `git stash store` refuses a
+		// commit without one.
 		commit := strings.TrimSpace(string(content))
 		if !core.IsObjectID(commit) {
 			continue
 		}
-		found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^{commit}"}, nil)
+		found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^2^{commit}"}, nil)
 		if err != nil {
 			return err
 		}

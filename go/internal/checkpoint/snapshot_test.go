@@ -765,12 +765,16 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 	}
 }
 
-// A conflicted `git merge --squash --autostash` keeps the edits Git set aside
-// in MERGE_AUTOSTASH, with no operation in progress. The file can also hold
-// nothing usable, which must not fail the capture.
+// MERGE_AUTOSTASH names the edits Git set aside for a merge in progress. It can
+// also hold nothing usable, which must fail neither the capture nor the restore.
 func TestCaptureKeepsOnlyUsableEditsThatGitSetAside(t *testing.T) {
 	t.Parallel()
 	const notice = "Edits that Git set aside when the operation started were saved in the stash, as \"autostash\"."
+	stopMerge := func(checkout string) {
+		if snapMust(runGit(fileGit{}, checkout, []string{"merge", "--autostash", "side"}, nil)).Status == 0 {
+			panic("the merge did not stop")
+		}
+	}
 	for name, test := range map[string]struct {
 		// content is what MERGE_AUTOSTASH holds; nil leaves Git's own.
 		content func(r *snapRepo, commit string) string
@@ -786,6 +790,7 @@ func TestCaptureKeepsOnlyUsableEditsThatGitSetAside(t *testing.T) {
 		"set aside in two checkouts": {message: "autostash", noticed: true, prepare: func(r *snapRepo, commit string) {
 			lane := filepath.Join(r.checkout, "lane")
 			snapGit(r.checkout, "worktree", "add", "-b", "lane", lane)
+			stopMerge(lane)
 			snapMustDo(os.WriteFile(snapGit(lane, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_AUTOSTASH"), []byte(commit+"\n"), 0o644))
 		}},
 		"stashed already": {message: "kept", prepare: func(r *snapRepo, commit string) {
@@ -795,6 +800,7 @@ func TestCaptureKeepsOnlyUsableEditsThatGitSetAside(t *testing.T) {
 		"cut short":      {content: func(_ *snapRepo, commit string) string { return commit[:20] }},
 		"a branch name":  {content: func(*snapRepo, string) string { return "main\n" }},
 		"not a commit":   {content: func(r *snapRepo, _ string) string { return snapGit(r.checkout, "rev-parse", "main:other") + "\n" }},
+		"not a stash":    {content: func(r *snapRepo, _ string) string { return snapGit(r.checkout, "rev-parse", "main") + "\n" }},
 		"removed commit": {content: func(*snapRepo, string) string { return strings.Repeat("a", 40) + "\n" }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -807,9 +813,7 @@ func TestCaptureKeepsOnlyUsableEditsThatGitSetAside(t *testing.T) {
 			snapGit(r.checkout, "push", "origin", "main")
 			r.conflict()
 			snapMustDo(os.WriteFile(other, []byte("set aside\n"), 0o644))
-			if snapMust(runGit(fileGit{}, r.checkout, []string{"merge", "--squash", "--autostash", "side"}, nil)).Status == 0 {
-				t.Fatal("the merge did not stop")
-			}
+			stopMerge(r.checkout)
 			path := filepath.Join(r.checkout, ".git", "MERGE_AUTOSTASH")
 			commit := strings.TrimSpace(string(snapMust(os.ReadFile(path))))
 			if test.prepare != nil {
