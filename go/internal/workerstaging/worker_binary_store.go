@@ -697,10 +697,10 @@ func installSSHContainer(executor core.CommandExecutor, locator *core.TargetsTar
 		canUpload = "1"
 	}
 	inner := PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + containerStoreScript
-	exec := shellWords(core.WithEngineArgv([]string{
-		endpoint.Engine, "exec", endpoint.ContainerID, "sh", "-c", inner, "mj-container-store",
+	exec := shellWords(core.WithEngineArgv(append([]string{endpoint.Engine, "exec", endpoint.ContainerID}, core.InContainerArgs([]string{
+		"sh", "-c", inner, "mj-container-store",
 		store, digest, temporary, destination, upload,
-	}))
+	})...)))
 	engineCommand := func(args []string) string {
 		return shellWords(core.WithEngineArgv(append([]string{endpoint.Engine}, args...)))
 	}

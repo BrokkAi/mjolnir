@@ -565,11 +565,15 @@ var bashOptionVariables = []string{"BASHOPTS", "SHELLOPTS"}
 // BusyBox, toybox and macOS env all have it. The absolute path finds env
 // before macOS's PATH is set up. Put it in front of the shell, not of the
 // program a script runs, so a missing program is still reported by the
-// shell ("not found"), as launchfence expects.
+// shell ("not found"), as launchfence expects. args that already start
+// this way are returned as they are.
 func WithoutBashOptions(args []string) []string {
 	prefix := []string{"/usr/bin/env"}
 	for _, name := range bashOptionVariables {
 		prefix = append(prefix, "-u", name)
+	}
+	if len(args) >= len(prefix) && slices.Equal(args[:len(prefix)], prefix) {
+		return args
 	}
 	return append(prefix, args...)
 }

@@ -812,6 +812,7 @@ func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bo
 	var command core.CommandSpec
 	if endpoint, ok := locator.ContainerEndpoint(); ok {
 		// Even a loader failure is retained in the attempt-specific log.
+		// Omit InContainerArgs so OverlayImageEnvironment can forward image shell options to agents.
 		script := attemptLog + "exec " + worker + " >>\"$hel_launch_log\" 2>&1"
 		command = endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(endpoint.Engine,
 			[]string{"exec", "--detach", endpoint.ContainerID, "sh", "-c", script}))

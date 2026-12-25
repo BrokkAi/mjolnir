@@ -73,7 +73,8 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
 		t.Fatalf("%q", local.Inspect.Args)
 	}
-	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, []string{"exec", "-i", name, "sh", "-c", ":"}) {
+	probe := append([]string{"exec", "-i", name}, core.InContainerArgs([]string{"sh", "-c", ":"})...)
+	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, probe) {
 		t.Fatalf("local probe: %+v", local.Probe)
 	}
 	if local.Stop == nil || local.Stop.Program != "podman" || !slices.Equal(local.Stop.Args, []string{"stop", "--time", "0", name}) {
@@ -106,7 +107,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if remote.Probe == nil || remote.Probe.Program != "ssh" {
 		t.Fatalf("remote probe: %+v", remote.Probe)
 	}
-	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, fmt.Sprintf("'podman' 'exec' '-i' '%s' 'sh' '-c' ':'", name)) {
+	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, core.JoinRemoteCommand(append([]string{"podman"}, probe...))) {
 		t.Fatal(got)
 	}
 	if remote.Stop == nil || remote.Stop.Program != "ssh" {
@@ -876,7 +877,8 @@ func TestPodmanPlanUsesOwnedNameLabelAndArgvClones(t *testing.T) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
 	clone := findPurpose(t, plan.Commands, "clone app")
-	if !slices.Equal(clone.Args[:6], []string{"exec", "-i", name, "env", "LC_ALL=C", "git"}) {
+	prefix := append([]string{"exec", "-i", name}, core.InContainerArgs([]string{"env", "LC_ALL=C", "git"})...)
+	if !slices.Equal(clone.Args[:len(prefix)], prefix) {
 		t.Fatalf("%q", clone.Args)
 	}
 	if !slices.Contains(clone.Args, "--") {
@@ -1561,7 +1563,8 @@ func TestDockerAdditionalMountsUseManagedOverlayAndReadOnlyBindVolumes(t *testin
 	if clone.Program != "docker" {
 		t.Fatal(clone.Program)
 	}
-	if !slices.Equal(clone.Args[:6], []string{"exec", "-i", name, "env", "LC_ALL=C", "git"}) {
+	prefix := append([]string{"exec", "-i", name}, core.InContainerArgs([]string{"env", "LC_ALL=C", "git"})...)
+	if !slices.Equal(clone.Args[:len(prefix)], prefix) {
 		t.Fatalf("%q", clone.Args)
 	}
 }
