@@ -547,24 +547,33 @@ func listedCommands(listing string) []string {
 	return commands
 }
 
-// liveProcessesScript prints its own PID, then the stat text of every
-// process in the container. It uses shell builtins only, so it adds no
-// process but itself. A process that leaves between the listing and the
-// read is skipped; a stat text that cannot be read prints as `?`. printf,
-// because the echo of some shells reads escapes in a command name.
+// liveProcessesScript prints its own PID, then `PID STATE THREADS` for
+// every process in the container, from /proc/<pid>/status. Not from
+// /proc/<pid>/stat: its command name may hold a newline, which status
+// escapes. It uses shell builtins only, so it adds no process but itself.
+// A process that leaves between the listing and the read is skipped; one
+// whose fields cannot be read prints as `PID ?`.
 const liveProcessesScript = `printf '%s\n' "$$"
-for f in /proc/[0-9]*/stat; do
-	l=
-	if IFS= read -r l <"$f" || [ -n "$l" ]; then printf '%s\n' "$l"
-	elif [ -e "$f" ]; then printf '?\n'
+for f in /proc/[0-9]*/status; do
+	p=${f#/proc/}
+	p=${p%/status}
+	s=
+	t=
+	while read -r k v r; do
+		case $k in
+		State:) s=$v ;;
+		Threads:) t=$v; break ;;
+		esac
+	done <"$f"
+	if [ -n "$s" ] && [ -n "$t" ]; then printf '%s %s %s\n' "$p" "$s" "$t"
+	elif [ -e "$f" ]; then printf '%s ?\n' "$p"
 	fi
 done 2>/dev/null`
 
 // containerLiveProcesses is how many processes run in the container, the
 // listing shell excluded. The engines' process listings show the state of
-// a process's leader thread only, without the thread count, so the stat
-// texts are read in the container instead, where core.ProcStat.Zombie
-// decides.
+// a process's leader thread only, without the thread count, so the
+// container's /proc is read instead, and core.ProcStat.Zombie decides.
 func containerLiveProcesses(ctx context.Context, program, id string) (int, error) {
 	output, err := containerEngine(ctx, program, []string{"exec", id, "sh", "-c", liveProcessesScript})
 	if err != nil {
@@ -583,9 +592,9 @@ func containerLiveProcesses(ctx context.Context, program, id string) (int, error
 
 // liveProcesses counts the live processes in the output of
 // liveProcessesScript. A process that has ended but was never reaped is not
-// live; one whose stat text cannot be read is. A listing without the
-// shell's own process or the container's first process is incomplete, and
-// an incomplete listing is no answer.
+// live, nor is one whose state is X (dead); one whose fields cannot be read
+// is. A listing without the shell's own process or the container's first
+// process is incomplete, and an incomplete listing is no answer.
 func liveProcesses(listing string) (int, error) {
 	lines := rustLines(listing)
 	own := ""
@@ -593,20 +602,29 @@ func liveProcesses(listing string) (int, error) {
 		own, lines = strings.TrimSpace(lines[0]), lines[1:]
 	}
 	live, sawOwn, sawFirst := 0, false, false
+	// parse reads `PID STATE THREADS`.
+	parse := func(fields []string) (core.ProcStat, bool) {
+		if len(fields) != 3 || len(fields[1]) != 1 {
+			return core.ProcStat{}, false
+		}
+		if _, err := strconv.ParseUint(fields[0], 10, 32); err != nil {
+			return core.ProcStat{}, false
+		}
+		threads, err := strconv.ParseUint(fields[2], 10, 32)
+		return core.ProcStat{State: fields[1][0], Threads: uint32(threads)}, err == nil
+	}
 	for _, line := range lines {
-		pidText, _, _ := strings.Cut(line, " ")
-		pid, err := strconv.ParseUint(pidText, 10, 32)
-		if err != nil {
-			live++
-			continue
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			switch fields[0] {
+			case own:
+				sawOwn = true
+				continue
+			case "1":
+				sawFirst = true
+			}
 		}
-		if pidText == own {
-			sawOwn = true
-			continue
-		}
-		sawFirst = sawFirst || pid == 1
-		stat, running, err := core.ParseProcStat(uint32(pid), line)
-		if err != nil || running && !stat.Zombie() {
+		if stat, ok := parse(fields); !ok || stat.State != 'X' && !stat.Zombie() {
 			live++
 		}
 	}

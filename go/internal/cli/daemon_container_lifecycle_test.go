@@ -122,16 +122,16 @@ case "$1" in
     echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
     if [ "$2 $3 $4" = "$id sh -c" ]; then
-      stat_row() { printf '%s (%s) %s 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n' "$1" "$2" "$3"; }
-      echo 99; stat_row 99 sh R
+      proc_row() { printf '%s %s 1\n' "$1" "$3"; }
+      echo 99; proc_row 99 sh R
       case "$state" in
-        legacy-*) stat_row 1 sleep S; stat_row 3 git Z ;;
-        *) stat_row 1 podman-init S; stat_row 2 sleep S ;;
+        legacy-*) proc_row 1 sleep S; proc_row 3 git Z ;;
+        *) proc_row 1 podman-init S; proc_row 2 sleep S ;;
       esac
       case "$state" in
-        daemon) stat_row 4 mj S ;;
+        daemon) proc_row 4 mj S ;;
         legacy-idle) ;;
-        *) stat_row 4 hel S; stat_row 5 codex S ;;
+        *) proc_row 4 hel S; proc_row 5 codex S ;;
       esac
       exit
     fi

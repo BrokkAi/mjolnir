@@ -36,9 +36,10 @@ func TestDockerAndPodmanTopDistinguishDaemonsFromWorkers(t *testing.T) {
 	}
 }
 
-// fakeStatRow is a shell function for fake engines: `stat_row PID NAME STATE
-// [THREADS]` prints a /proc/<pid>/stat text as liveProcessesScript reads it.
-const fakeStatRow = `stat_row() { printf '%s (%s) %s 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 %s 0 100\n' "$1" "$2" "$3" "${4:-1}"; }
+// fakeProcRow is a shell function for fake engines: `proc_row PID NAME STATE
+// [THREADS]` prints a process's row as liveProcessesScript does. The name
+// only labels the row.
+const fakeProcRow = `proc_row() { printf '%s %s %s\n' "$1" "$3" "${4:-1}"; }
 `
 
 // A container is idle when only its placeholder and processes that have
@@ -51,7 +52,7 @@ func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
 	for program, withoutInit := range map[string]string{"podman": "false", "docker": "<nil>"} {
 		tools := t.TempDir()
 		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-		core.InstallFakeCommand(tools, program, fakeStatRow+`
+		core.InstallFakeCommand(tools, program, fakeProcRow+`
 case "$*" in
   'ps --all --no-trunc --filter id=id --format {{.State}}'*) echo running ;;
   'inspect --format={{.HostConfig.Init}} id') printf '%s\n' "$MJ_TEST_INIT" ;;
@@ -59,20 +60,22 @@ case "$*" in
   *) echo "unexpected arguments: $*" >&2; exit 64 ;;
 esac
 `)
-		const listing = "echo 99; stat_row 99 sh R; "
+		const listing = "echo 99; proc_row 99 sh R; "
 		for init, idle := range map[string]string{
-			withoutInit: listing + "stat_row 1 sleep S",
-			"true":      listing + "stat_row 1 init S; stat_row 7 sleep S",
+			withoutInit: listing + "proc_row 1 sleep S",
+			"true":      listing + "proc_row 1 init S; proc_row 7 sleep S",
 		} {
 			t.Setenv("MJ_TEST_INIT", init)
 			for added, busy := range map[string]bool{
 				"":                                     false,
-				"; stat_row 9 git Z; stat_row 12 sh Z": false,
-				"; stat_row 9 node Z 3":                true,
-				"; stat_row 9 mj-worker S 12":          true,
-				"; stat_row 9 sleep S":                 true,
+				"; proc_row 9 git Z; proc_row 12 sh Z": false,
+				"; proc_row 9 node Z 3":                true,
+				"; proc_row 9 mj-worker S 12":          true,
+				"; proc_row 9 sleep S":                 true,
 				"; echo '?'":                           true,
-				"; echo '9 (cut'":                      true,
+				"; echo '9 ?'":                         true,
+				"; echo '9 S'":                         true,
+				"; proc_row 9 git X":                   false,
 			} {
 				t.Setenv("MJ_TEST_PROCESSES", idle+added)
 				got, err := containerHoldsWork(ctx, program, "id")
@@ -82,7 +85,7 @@ esac
 				}
 			}
 		}
-		for _, incomplete := range []string{"", "echo 99; stat_row 1 sleep S", "echo 99; stat_row 99 sh R"} {
+		for _, incomplete := range []string{"", "echo 99; proc_row 1 sleep S", "echo 99; proc_row 99 sh R"} {
 			t.Setenv("MJ_TEST_INIT", withoutInit)
 			t.Setenv("MJ_TEST_PROCESSES", incomplete)
 			if _, err := containerHoldsWork(ctx, program, "id"); err == nil {
@@ -406,7 +409,7 @@ func TestAnIdleDockerContainerLeavesTheDefaultNetworkOnceItCan(t *testing.T) {
 			for file, content := range map[string]string{"status": engine.status, "joined": engine.joined} {
 				check(t, os.WriteFile(filepath.Join(root, file), []byte(content), 0o600))
 			}
-			core.InstallFakeCommand(root, spec.program(), fakeStatRow+`
+			core.InstallFakeCommand(root, spec.program(), fakeProcRow+`
 cd "$MJ_TEST_ENGINE_ROOT" || exit 64
 case "$1 $2" in
   'ps '*)
@@ -419,8 +422,8 @@ case "$1 $2" in
   'inspect --format={{.HostConfig.NetworkMode}}') [ "$MJ_TEST_PROGRAM" = docker ] || exit 64; cat joined ;;
   'inspect --format={{.HostConfig.Init}}') echo true ;;
   'exec id')
-    echo 99; stat_row 99 sh R; stat_row 1 docker-init S; stat_row 2 sleep S
-    [ -z "$MJ_TEST_WORK" ] || stat_row 3 hel S ;;
+    echo 99; proc_row 99 sh R; proc_row 1 docker-init S; proc_row 2 sleep S
+    [ -z "$MJ_TEST_WORK" ] || proc_row 3 hel S ;;
   'network inspect') [ -s network ] && cat network ;;
   'network create')
     echo "$1 $2" >> calls
