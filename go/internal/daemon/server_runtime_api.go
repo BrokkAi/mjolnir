@@ -4402,6 +4402,9 @@ func sessionDiffArguments(layout *controller.SessionExportLayout, options server
 	}
 	arguments := []string{"diff", "--repository", repository}
 	arguments = append(arguments, sessionBaseArguments(layout, options.Base)...)
+	if options.Base == nil && layout.LaunchRecordSession != "" {
+		arguments = append(arguments, "--session-id", layout.LaunchRecordSession)
+	}
 	if options.JSON {
 		arguments = append(arguments, "--json")
 	}

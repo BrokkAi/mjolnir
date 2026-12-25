@@ -1120,6 +1120,12 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "target actions", 120, 34, lines)
 	action = clickDialogLabel(targets, lines, "Test")
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
+	// Rename waits for the test, as Settings and Test do, so the result still
+	// finds the dialog that started it.
+	lines = drawn(targets, 120, 34)
+	appendDialogRender(&output, "target test running", 120, 34, lines)
+	action = clickDialogLabel(targets, lines, "Rename")
+	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
 	targets.ApplyTargetTest("podman", nil)
 	lines = drawn(targets, 120, 34)
 	appendDialogRender(&output, "target test result", 120, 34, lines)
