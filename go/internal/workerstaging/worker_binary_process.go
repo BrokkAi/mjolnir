@@ -397,9 +397,14 @@ MJ_ENTRIES
 };`
 
 // provePathAbsent: a failed file test is not absence. Climb to a readable
-// ancestor: if its listing contains the next component, the failed lookup is
-// Unknown. Only a readable listing without that component proves absence.
+// ancestor directory (ls also succeeds for a file): if its listing contains
+// the next component, the failed lookup is Unknown. Only a readable listing
+// without that component proves absence. The listing has one name per line, so
+// it proves nothing about a name that contains a newline.
 func provePathAbsent(path, answer string) string {
+	if strings.Contains(path, "\n") {
+		return "printf '%s\\n' 'cannot check a path that contains a newline' >&2; exit 1; "
+	}
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
 		name, ok := pathFileName(ancestor)
@@ -410,8 +415,8 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if entries=$(ls -1A %s); then if hel_lists \"$entries\" %s %s; then exit 1; fi; printf '%%s\\n' %s; exit 0; fi; ",
-			core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(name), core.PosixQuote(answer))
+		fmt.Fprintf(&missing, "if [ -d %s ] && entries=$(ls -1A %s); then if hel_lists \"$entries\" %s %s; then exit 1; fi; printf '%%s\\n' %s; exit 0; fi; ",
+			core.PosixQuote(parent), core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(name), core.PosixQuote(answer))
 	}
 	return missing.String()
 }

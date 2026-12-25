@@ -93,7 +93,6 @@ func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarge
 	actor := &smSubmissionActor{handle: handle, stop: stop, done: make(chan struct{})}
 	go func() {
 		defer close(actor.done)
-		var repairWaiting *core.RefusalCause
 		for {
 			command, ok := commandsRx.Recv(ctx)
 			if !ok {
@@ -103,12 +102,15 @@ func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarge
 			if !isSubmit {
 				continue
 			}
-			DeliverSubmit(ctx, target, connection, DeferredSubmit{
+			snapshot, _ := DeliverSubmit(ctx, target, connection, DeferredSubmit{
 				QueuedAt:  submit.QueuedAt,
 				CommandID: submit.CommandID,
 				Command:   submit.Command,
 				Reply:     submit.Reply,
-			}, viewTx, updates, &repairWaiting)
+			}, updates, smActorSync(gate, target, connection))
+			if snapshot != nil {
+				PublishView(target.SessionID, client.ManagedSessionView{Snapshot: snapshot, Connected: true}, viewTx, updates)
+			}
 		}
 		if *connection != nil {
 			if err := (*connection).Detach(context.Background()); err != nil {
@@ -228,7 +230,6 @@ func smAcceptedBeforeDisconnectedClear(t *testing.T, root string, gate *core.Rec
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
 	target.Spec.Env[core.ClearMailboxControl] = "1"
 	event = smMailboxEvent(t, "accepted-before-disconnected-clear", "old message")
-	var repairWaiting *core.RefusalCause
 	connection, err := ConnectStandaloneSession(ctx, &target)
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +240,7 @@ func smAcceptedBeforeDisconnectedClear(t *testing.T, root string, gate *core.Rec
 		t.Fatalf("begin mailbox attempt: %v %v", started, err)
 	}
 	ordinal, err = SubmitActorCommand(ctx, gate, &target, &connection, commandID,
-		core.RelayCommandDeliverMailboxEvent{Event: event}, &repairWaiting)
+		core.RelayCommandDeliverMailboxEvent{Event: event}, smActorSync(gate, &target, &connection))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,15 +452,15 @@ func TestActorSubmissionCheckFailureKeepsConnection(t *testing.T) {
 	before := latest()
 	event := core.MailboxEvent{Key: "missing-event", Source: "test", Wake: false, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "not sent"}}
 	updates, _ := CoalescedUpdateChannel()
-	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	reply, response := async.NewOneshot[SubmitReply]()
-	var repairWaiting *core.RefusalCause
-	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
+	if snapshot, err := DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
 		QueuedAt:  time.Now(),
 		CommandID: "missing-event",
 		Command:   core.RelayCommandDeliverMailboxEvent{Event: event},
 		Reply:     reply,
-	}, viewTx, updates, &repairWaiting)
+	}, updates, smActorSync(updates.SessionGate, &target, &connection)); snapshot != nil || err != nil {
+		t.Fatalf("a submission that never reached the worker caught up: %v, %v", snapshot, err)
+	}
 	answer, err := response.Recv(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -528,12 +529,11 @@ func TestActorRetryFencedAfterReconnectKeepsConnection(t *testing.T) {
 	opened.Shutdown()
 	relay.mu.Unlock()
 	gate := core.NewRecoveryGate()
-	var repairWaiting *core.RefusalCause
 	command := smPrompt("retry")
 	type submitted struct{ err error }
 	result := make(chan submitted, 1)
 	go func() {
-		_, err := SubmitActorCommand(ctx, gate, &target, &connection, "retry", command, &repairWaiting)
+		_, err := SubmitActorCommand(ctx, gate, &target, &connection, "retry", command, smActorSync(gate, &target, &connection))
 		result <- submitted{err}
 	}()
 	deadline := time.Now().Add(10 * time.Second)
@@ -592,11 +592,10 @@ func TestActorPreconnectFenceDoesNotStartWorker(t *testing.T) {
 	}
 	gate := core.NewRecoveryGate()
 	var connection *StandaloneSession
-	var repairWaiting *core.RefusalCause
 	command := smPrompt("not sent")
 	requireNotSent := func(commandID string) {
 		t.Helper()
-		_, err := SubmitActorCommand(ctx, gate, &target, &connection, commandID, command, &repairWaiting)
+		_, err := SubmitActorCommand(ctx, gate, &target, &connection, commandID, command, smActorSync(gate, &target, &connection))
 		var notSent NotSent
 		if !errors.As(err, &notSent) {
 			t.Fatalf("error = %v", err)
@@ -798,11 +797,10 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	}
 	latest := func() uint64 { relay.mu.Lock(); defer relay.mu.Unlock(); return relay.relay.LatestOrdinal() }
 	gate := core.NewRecoveryGate()
-	var repairWaiting *core.RefusalCause
-	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abd", smPrompt("active prompt"), &repairWaiting); err != nil {
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abd", smPrompt("active prompt"), smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abc", smPrompt("new queued prompt"), &repairWaiting); err != nil {
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abc", smPrompt("new queued prompt"), smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Sync(ctx); err != nil {
@@ -816,7 +814,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 			t.Fatal("fresh prompt was not queued")
 		}
 	}()
-	ordinal, err := SubmitActorCommand(ctx, gate, &target, &connection, "completed", smPrompt("duplicate"), &repairWaiting)
+	ordinal, err := SubmitActorCommand(ctx, gate, &target, &connection, "completed", smPrompt("duplicate"), smActorSync(gate, &target, &connection))
 	if err != nil || ordinal != 1 {
 		t.Fatalf("completed: ordinal %d, error %v", ordinal, err)
 	}
@@ -827,21 +825,21 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	}{
 		{"removed", smPrompt("old queued"), 70}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 71},
 	} {
-		got, err := SubmitActorCommand(ctx, gate, &target, &connection, row.id, row.command, &repairWaiting)
+		got, err := SubmitActorCommand(ctx, gate, &target, &connection, row.id, row.command, smActorSync(gate, &target, &connection))
 		if err != nil || got != row.ordinal {
 			t.Fatalf("%s: %d %v", row.id, got, err)
 		}
 	}
-	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "removed", smPrompt("different"), &repairWaiting)
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "removed", smPrompt("different"), smActorSync(gate, &target, &connection))
 	var rejected *RelayRejected
 	if !IsFinalRejection(err) || !errors.As(err, &rejected) || rejected.Err.Code != core.RelayErrorCodeInvalidRequest || rejected.Err.Message != store.CommandIDConflictMessage {
 		t.Fatalf("conflict: %v", err)
 	}
-	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "old-shell", core.RelayCommandRunUserShell{Command: "other"}, &repairWaiting)
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "old-shell", core.RelayCommandRunUserShell{Command: "other"}, smActorSync(gate, &target, &connection))
 	if !IsFinalRejection(err) || !errors.As(err, &rejected) || rejected.Err.Message != store.UnverifiableLegacyCommandMessage || rejected.Err.Code != core.RelayErrorCodeInvalidState || connection == nil || submissionDropsConnection(err) {
 		t.Fatalf("unverifiable: %v", err)
 	}
-	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "legacy", smPrompt("duplicate"), &repairWaiting)
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "legacy", smPrompt("duplicate"), smActorSync(gate, &target, &connection))
 	if !IsFinalRejection(err) {
 		t.Fatalf("legacy: expected final rejection, got %v", err)
 	}
@@ -877,7 +875,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if _, ok := snapshot.Command.(store.CommandSubmissionStatePending); !ok {
 		t.Fatalf("unfinished command: %#v", snapshot.Command)
 	}
-	got, err := SubmitActorCommand(ctx, gate, &target, &connection, pendingID, core.RelayCommandClearQueuedPrompts{}, &repairWaiting)
+	got, err := SubmitActorCommand(ctx, gate, &target, &connection, pendingID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
 	if err != nil || got != queuedOrdinal {
 		t.Fatalf("unfinished retry: ordinal %d, want %d, error %v", got, queuedOrdinal, err)
 	}

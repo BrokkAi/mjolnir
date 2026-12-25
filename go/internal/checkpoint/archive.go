@@ -3114,19 +3114,31 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	if !archivePathStartsWith(path, resolvedRoot) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s leaves the session workspace %s", relative, searched))
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	failed := func(err error) ([]byte, error) {
 		return nil, SessionExportErrorFailed{fmt.Errorf("read %s in the session workspace: %w", relative, err)}
 	}
-	if !info.Mode().IsRegular() {
+	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
+		return failed(err)
+	}
+	target, err := openBelow(resolvedRoot, path)
+	if err != nil {
+		return failed(err)
+	}
+	defer target.close()
+	if !target.info.Mode().IsRegular() {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not a regular file", relative))
 	}
+	file, info, err := openRegularFile(target.dir, target.name, target.info)
+	if err != nil {
+		return failed(err)
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
 	if uint64(info.Size()) > MaxSessionFileBytes {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is larger than %d bytes", relative, MaxSessionFileBytes))
 	}
-	contents, err := os.ReadFile(path)
+	contents, err := io.ReadAll(file)
 	if err != nil {
-		return nil, SessionExportErrorFailed{fmt.Errorf("read %s in the session workspace: %w", relative, err)}
+		return failed(err)
 	}
 	return contents, nil
 }

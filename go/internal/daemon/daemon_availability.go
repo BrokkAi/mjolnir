@@ -371,23 +371,6 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 			}
 		}
 	}
-	for id, current := range config.EnabledProfiles() {
-		var checked *setup.ProfileCheck
-		if report != nil {
-			if found, ok := report.Profiles[id]; ok && found.Profile.Equal(current) {
-				checked = &found
-			}
-		}
-		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
-		switch {
-		case checked != nil && checked.Missing != nil:
-			browserReason(&projection.Browser.Profiles, id, checked.Missing.BrowserReason)
-			verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: checked.Missing.Detail}
-		case checked != nil:
-			verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
-		}
-		projection.Profiles[id] = verdict
-	}
 	unreachable := map[string]*unreachableMachine{}
 	path := currentEnvPath()
 	hasLocalEngine := false
@@ -468,6 +451,29 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		projection.Targets[id] = verdict
 	}
 	projection.NoContainerEngine = localContainers > 0 && !localEngineInstalled
+	// A profile is judged by the runtimes as they are now, not as they were
+	// when it was checked: every one the user configured, and each standard one
+	// whose engine is not known to be missing.
+	offered := *config
+	offered.Targets = maps.Clone(config.Targets)
+	for id, verdict := range projection.Targets {
+		if _, missing := verdict.MissingReason(); missing && config.IsDefaultTarget(id) {
+			delete(offered.Targets, id)
+		}
+	}
+	for id, current := range config.EnabledProfiles() {
+		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
+		if report != nil {
+			if checked, ok := report.Profiles[id]; ok && checked.Profile.Equal(current) {
+				verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
+				if failure := checked.MissingOn(offered.SessionHosts(current.Kind)); failure != nil {
+					browserReason(&projection.Browser.Profiles, id, failure.BrowserReason)
+					verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: failure.Detail}
+				}
+			}
+		}
+		projection.Profiles[id] = verdict
+	}
 	for _, machine := range slices.Sorted(maps.Keys(unreachable)) {
 		group := unreachable[machine]
 		brief := fmt.Sprintf("%s; not listing %s.", sshFailure(&machine, group.answeredNothing), strings.Join(group.ids, ", "))

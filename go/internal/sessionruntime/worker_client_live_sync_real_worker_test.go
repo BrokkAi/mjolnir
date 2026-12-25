@@ -521,6 +521,15 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 			t.Fatal(err)
 		}
 	}
+	// Suspend found the checkout missing and chose the published Git. A
+	// checkout that is back by now must not replace that capture.
+	_, chosen := liveSyncRealWorkerPublished(t)
+	if _, err := runLiveSyncInner(ctx, &target, guard, "missing", SyncInputs{Repositories: repositories, prior: &PriorGit{}}, false, true, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := liveSyncRealWorkerPublished(t); !core.ValueEqual(kept.GitCaptureTimes, chosen.GitCaptureTimes) || !liveSyncRealWorkerHasFile(kept, "git/primary/pack") {
+		t.Fatalf("captured the returned checkout: %v, want %v", kept.GitCaptureTimes, chosen.GitCaptureTimes)
+	}
 	// An empty repository list publishes only native state.
 	if _, err := RunLiveSync(ctx, &target, guard, "unresolved", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
 		t.Fatal(err)

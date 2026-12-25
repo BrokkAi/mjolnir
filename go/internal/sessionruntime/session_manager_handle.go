@@ -124,10 +124,18 @@ func (c SessionManagerControl) TriggerLiveSync(ctx context.Context, sessionID, t
 	return actor.Commands.Send(ctx, ActorCommandTriggerLiveSync{Trigger: trigger}) == nil
 }
 
+// FinalSyncSelection holds off ordinary publication while Suspend chooses
+// what to keep from a missing checkout. A nil Prior saves only history.
+type FinalSyncSelection struct {
+	Exclusion *core.ProjectMemorySyncGuard
+	Prior     *PriorGit
+}
+
 // FinalLiveSync runs a final live sync of the session. A nil repositories
 // resolves them through the provider; a non-nil one uses exactly the supplied
-// list, including an empty list for native-only capture.
-func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool) (FinalSyncReceipt, error) {
+// list, including an empty list for native-only capture. Only a missing
+// checkout may supply a prior generation for Git inheritance.
+func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, selection *FinalSyncSelection) (FinalSyncReceipt, error) {
 	actor, err := c.FindSession(ctx, sessionID)
 	if err != nil {
 		return FinalSyncReceipt{}, err
@@ -141,10 +149,14 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		Trigger:      trigger,
 		Repositories: repositories,
 		HistoryOnly:  historyOnly,
+		Prior:        selection.Prior,
+		selection:    selection.Exclusion,
 		Reply:        reply,
 	}); err != nil {
 		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped before final live sync: %w", err)
 	}
+	// The queued command owns the exclusion, even if the caller goes away.
+	selection.Exclusion = nil
 	result, err := response.Recv(ctx)
 	if err != nil {
 		response.Drop()

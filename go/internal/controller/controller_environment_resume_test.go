@@ -342,3 +342,60 @@ func TestResumeDistinguishesAbsentBareRootsFromEmptyOrUnknownRoots(t *testing.T)
 		}
 	}
 }
+
+// Hard-won: #2416: an inconclusive checkout probe must never select a history-only Suspend.
+func TestSuspendMissingCheckoutProbe(t *testing.T) {
+	if !isolatedResumeChild(t, "MJ_SUSPEND_CHECKOUT_PROBE", "controller::resume::tests") {
+		return
+	}
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	session.TargetTemplateID = "ssh-bare"
+	session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace"}
+	path := "/work/tree"
+	session.ProjectDirectory = &path
+	controller := Controller{Config: ResumeCompatibilityConfig()}
+	controller.State.Sessions.Insert(session.ID, session)
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	for _, test := range []struct {
+		name   string
+		output core.CommandOutput
+		err    error
+	}{
+		{"ssh failure", core.CommandOutput{Status: 255, Stdout: []byte("absent")}, nil},
+		{"ESTALE", core.CommandOutput{}, fmt.Errorf("stat %s: ESTALE", path)},
+		{"malformed", core.CommandOutput{Stdout: []byte("unknown")}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			executed := false
+			executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if cmd.Purpose != "probe retained environment directory" {
+					t.Fatalf("unexpected command %s", cmd.Purpose)
+				}
+				executed = true
+				return test.output, test.err
+			}}
+			if policy, err := controller.explicitSuspendExportPolicyWithExecutor(session.ID, executor); err != nil || policy != checkpointExportPolicyOriginDeltaRaw || !executed {
+				t.Fatalf("probe %v, policy %d, error %v", executed, policy, err)
+			}
+		})
+	}
+	t.Run("Windows", func(t *testing.T) {
+		digest := strings.Repeat("a", 64)
+		workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: digest}}}})
+		backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+		executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "detect target platform" {
+				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+			}
+			line := strings.Join(cmd.Args, " ")
+			if !strings.Contains(line, "windows-probe") || !strings.Contains(line, digest) || !strings.Contains(line, "directory") {
+				t.Fatalf("unexpected directory command %s", line)
+			}
+			return core.CommandOutput{Stdout: []byte("absent\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}}
+		present, err := directoryAvailable(backend, `C:\work tree`, executor)
+		if err != nil || present {
+			t.Fatalf("present=%v, error=%v", present, err)
+		}
+	})
+}

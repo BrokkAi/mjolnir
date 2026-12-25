@@ -228,7 +228,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		"AWS_PROFILE":             "example-bedrock",
 		"AWS_REGION":              "us-east-1",
 	})
-	if !accounts.HarnessIsAuthenticatedWithExecutor(&claude, newFakeExecutor()) {
+	if !accounts.HarnessIsAuthenticatedWithExecutor(&claude, core.ThisMachineOS(), newFakeExecutor()) {
 		t.Fatal("a Bedrock profile is authenticated by its AWS credential chain")
 	}
 	if _, _, err := core.LoginCommand(&claude); err == nil || !strings.Contains(err.Error(), "AWS credential chain") {
@@ -249,8 +249,11 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respondErr(errors.New("helper unavailable")),
 	)
 	config.Profiles["bedrock"] = claude
+	// One probe a round: doctor asks once for each system sessions can run on,
+	// and with no target offered that is this machine's alone.
+	oneHost := core.DefaultConfig()
 	for range 3 {
-		for _, check := range harnessChecks(configStatus{Value: &config}, aws) {
+		for _, check := range harnessChecks(configStatus{Value: &config}, &oneHost, aws) {
 			if check.ID == "harness.bedrock" {
 				checks = append(checks, check)
 			}

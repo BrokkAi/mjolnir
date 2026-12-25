@@ -50,14 +50,11 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		return writeStdout([]byte("absent\n"))
 	}
 	if command.mode == "directory" {
-		info, err := os.Stat(command.root)
-		if errors.Is(err, fs.ErrNotExist) {
-			return writeStdout([]byte("absent\n"))
-		}
+		present, err := core.DirectoryPresent(command.root)
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
+		if present {
 			return writeStdout([]byte("present\n"))
 		}
 		return writeStdout([]byte("absent\n"))

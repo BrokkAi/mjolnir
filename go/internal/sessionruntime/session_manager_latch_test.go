@@ -307,7 +307,15 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 		defer close(done)
 		RunSessionActor(ctx, hung, receiver, releases, retirement, viewTx, updates, recovery)
 	}()
-	response := smFinalSync(t, commands)
+	slot := updates.SessionGate.ProjectMemorySyncSlot(hung.SessionID)
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	if err := commands.Send(ctx, ActorCommandFinalLiveSync{Context: ctx, Trigger: "test", selection: guard, Reply: reply}); err != nil {
+		t.Fatal(err)
+	}
 	if _, pending, _ := response.TryRecv(); !pending {
 		t.Fatal("the waiter was answered before the actor dropped")
 	}
@@ -318,6 +326,9 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 	defer cancel()
 	if answer, err := response.Recv(waiting); err == nil && answer.Err == nil {
 		t.Fatal("a dropped actor completed the final sync")
+	}
+	if err := slot.WaitAvailable(waiting); err != nil {
+		t.Fatalf("actor dropped the request but held the publication slot: %v", err)
 	}
 }
 
