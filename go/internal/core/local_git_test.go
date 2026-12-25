@@ -276,6 +276,114 @@ func TestProjectIdentityUsesDefaultBranchTrackingAndKeepsSelectedWorktree(t *tes
 	}
 }
 
+// defaultBranchProbe answers the network default-branch probe from a local
+// repository, so a test can use a network URL without a network.
+type defaultBranchProbe struct {
+	ProcessExecutor
+	source string
+	probes *int
+}
+
+func (e defaultBranchProbe) Execute(command *CommandSpec) (CommandOutput, error) {
+	if index := slices.Index(command.Args, "ls-remote"); index >= 0 {
+		*e.probes++
+		rewritten := *command
+		rewritten.Args = slices.Clone(command.Args)
+		rewritten.Args[slices.Index(rewritten.Args, "--")+1] = e.source
+		return e.ProcessExecutor.Execute(&rewritten)
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+// The cached default branch is the branch whose fetch refspec writes the ref
+// that the remote's HEAD names, as Git's clone writes it, not the ref's path.
+// When the refspecs do not show one branch, the remote is asked.
+func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testing.T) {
+	source := initializedTestRepository(t)
+	runTestGit(t, source, "-c", "user.name=Project Test", "-c", "user.email=project@example.test", "commit", "-q", "--allow-empty", "-m", "base")
+	runTestGit(t, source, "branch", "fork/main")
+	const canonical = "git@github.com:acme/canonical.git"
+	for _, test := range []struct {
+		name string
+		// clone are extra arguments to git clone; setup runs in the clone.
+		clone  []string
+		setup  [][]string
+		probes int
+	}{
+		{
+			name:  "a clone into a custom tracking namespace",
+			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/custom/*"},
+		},
+		{
+			name:  "a custom namespace under the remote's own name",
+			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
+			setup: [][]string{{"config", "--fixed-value", "--unset", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"}},
+		},
+		{
+			name: "a shorthand refspec destination",
+			setup: [][]string{
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:remotes/cache/main"},
+				{"update-ref", "refs/remotes/cache/main", "HEAD"},
+				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/cache/main"},
+			},
+		},
+		{
+			// Origin's HEAD is main, so branch fork/main, which tracks
+			// another remote, does not identify the project.
+			name: "a ref that a remote named origin/fork also maps",
+			setup: [][]string{
+				{"remote", "add", "origin/fork", "https://github.com/me/fork.git"},
+				{"update-ref", "refs/remotes/origin/fork/main", "HEAD"},
+				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main"},
+				{"remote", "add", "publish", "https://github.com/me/publish.git"},
+				{"config", "branch.fork/main.remote", "publish"},
+			},
+			probes: 1,
+		},
+		{
+			name:   "a ref that the remote's tags can also be fetched into",
+			setup:  [][]string{{"config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/*"}},
+			probes: 1,
+		},
+		{
+			name: "another remote's ref",
+			setup: [][]string{
+				{"remote", "add", "fork", "https://github.com/me/fork.git"},
+				{"update-ref", "refs/remotes/fork/main", "HEAD"},
+				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/fork/main"},
+			},
+			probes: 1,
+		},
+		{
+			// Both refspecs can write refs/remotes/origin/mirror/main.
+			name:   "refspecs that map the ref from two branches",
+			clone:  []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
+			probes: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "checkout")
+			runTestGit(t, source, append(append([]string{"clone", "-q"}, test.clone...), source, path)...)
+			for _, args := range test.setup {
+				runTestGit(t, path, args...)
+			}
+			runTestGit(t, path, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+			runTestGit(t, path, "remote", "add", "upstream", canonical)
+			runTestGit(t, path, "config", "branch.main.remote", "upstream")
+			probes := 0
+			identity, err := IdentityFetchURL(path, defaultBranchProbe{source: source, probes: &probes})
+			if err != nil || identity == nil || *identity != canonical || probes != test.probes {
+				got := "none"
+				if identity != nil {
+					got = *identity
+				}
+				head := readTestGit(t, path, "symbolic-ref", "refs/remotes/origin/HEAD")
+				t.Fatalf("origin/HEAD %s: identity = %s, %v after %d probes, want %s after %d", strings.TrimSpace(head), got, err, probes, canonical, test.probes)
+			}
+		})
+	}
+}
+
 func TestNoRemoteProjectIdentityIsItsCanonicalRepository(t *testing.T) {
 	directory := initializedTestRepository(t)
 	nested := filepath.Join(directory, "src")

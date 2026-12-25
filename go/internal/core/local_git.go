@@ -786,19 +786,40 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		branch, found := strings.CutPrefix(strings.TrimSpace(text), fmt.Sprintf("refs/remotes/%s/", initial))
-		if !found {
-			return nil, errors.New("project remote HEAD does not name a branch on its remote")
+		// The ref that the remote's HEAD names is the one its fetch refspecs
+		// write from the default branch, as git clone writes it. Its path
+		// need not be under refs/remotes/<remote>/, and a path that is can
+		// belong to another branch or another remote. When another remote's
+		// refspecs can also write it, as Git's `branch --track` reports for
+		// remotes origin and origin/fork, the ref does not show which branch
+		// it is.
+		specs, err := fetchRefspecsByRemote(path, executor)
+		if err != nil {
+			return nil, err
 		}
-		defaultBranch = branch
+		target := strings.TrimSpace(text)
+		contested := false
+		for remote, others := range specs {
+			if remote != initial && len(FetchRefspecSources(others, target)) > 0 {
+				contested = true
+				break
+			}
+		}
+		if !contested {
+			defaultBranch, _ = FetchedBranch(specs[initial], target)
+		}
 	case 1:
+	default:
+		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
+	}
+	// The remote answers when no cached HEAD names exactly one of its
+	// branches.
+	if defaultBranch == "" {
 		branch, err := DefaultBranch(&NetworkGitSource{FetchURL: initialURL}, executor)
 		if err != nil {
 			return nil, err
 		}
 		defaultBranch = branch
-	default:
-		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
 	}
 	setting := fmt.Sprintf("branch.%s.remote", defaultBranch)
 	configured, err := gitConfig(path, setting, executor)
@@ -1274,6 +1295,54 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 		return nil, fmt.Errorf("read Git configuration key %s failed with status %d", debugString(key), output.Status)
 	}
 	return nil, fmt.Errorf("read Git configuration key %s failed: %s", debugString(key), detail)
+}
+
+// fetchRefspecsByRemote is every remote's `remote.<name>.fetch` values, in
+// Git's order, read in one call. A remote name can hold dots, so the name is
+// what lies between `remote.` and `.fetch`.
+func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]string, error) {
+	command := gitCommand(path, []string{"config", "--null", "--get-regexp", `^remote\..*\.fetch$`}).
+		WithPurpose("read Git fetch refspecs")
+	if executor.CancellationRequested() {
+		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, fmt.Errorf("read Git fetch refspecs: %w", err)
+	}
+	if executor.CancellationRequested() {
+		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
+	}
+	specs := map[string][]string{}
+	switch output.Status {
+	case 0:
+	case 1:
+		return specs, nil
+	default:
+		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
+		if detail == "" {
+			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
+		}
+		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
+	}
+	text, err := decodeUTF8(output.Stdout, "decode Git fetch refspecs")
+	if err != nil {
+		return nil, err
+	}
+	// Each entry is `key\nvalue\0`; a key set without a value has no
+	// newline and no refspec.
+	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+		remote, prefixed := strings.CutPrefix(key, "remote.")
+		remote, suffixed := strings.CutSuffix(remote, ".fetch")
+		if prefixed && suffixed {
+			specs[remote] = append(specs[remote], value)
+		}
+	}
+	return specs, nil
 }
 
 func parseLines(output []byte, kind string) ([]string, error) {
