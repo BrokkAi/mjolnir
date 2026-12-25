@@ -791,7 +791,8 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 // borrow, correctly, so they are not sent through an extra restart.
 //
 // While a Git operation is in progress, a worker before 131 leaves the
-// uncommitted changes to tracked files out of the capture (#2505). The stop
+// uncommitted changes to tracked files out of the capture (#2505). Before 133, it
+// also misses edits set aside by a squash merge (#2695). The stop
 // always ends a live worker and starts a checkpoint-only one from the current
 // build, so only one that an earlier daemon started can be that old here.
 func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly, operationInProgress bool) uint32 {
@@ -799,7 +800,7 @@ func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositorie
 		return core.RelayManagedWorktreeSyncProtocol
 	}
 	if operationInProgress {
-		return core.RelayOperationEditsProtocol
+		return core.RelayMergeAutostashProtocol
 	}
 	if !c.State.Subagents.ContainsKey(sessionID) {
 		return core.RelayManagedWorktreeSyncProtocol
