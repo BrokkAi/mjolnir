@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, ChevronDown, LoaderCircle, Terminal } from 'lucide-react';
+import { memo, useEffect, useState } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, LoaderCircle, Terminal } from 'lucide-react';
 import { getToolDetail } from '../../api/client';
 import type {
   BrowserToolPreview,
@@ -15,6 +15,7 @@ import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
 import { onLanguageChange, t, tf, tn } from '../../l10n';
 import { visiblePath } from '../../visibleText';
+import { entryKey } from '../../stores/useTranscriptStore';
 import { useSessionStore } from '../../stores/useSessionStore';
 
 /**
@@ -115,16 +116,28 @@ export interface ToolCardProps {
   sessionId: string;
   /** Runs just before the card expands, so follow is released first. */
   onBeforeExpand: () => void;
+  compact?: boolean;
 }
 
-const STATUS_DOT: Record<string, string> = {
-  running: 'bg-warn animate-pulse',
-  done: 'bg-ok',
-  failed: 'bg-danger',
-};
+/** Whether a tool entry is waiting for approval and must stay outside collapsed lists. */
+export function isApprovalTool(entry: Pick<BrowserTranscriptEntry, 'tone' | 'tool_status'>): boolean {
+  return entry.tone === 'approval' || entry.tool_status === 'waiting for approval';
+}
 
-function statusDot(status: string | undefined): string {
-  return (status && STATUS_DOT[status]) || 'bg-muted';
+function toolStyle(entry: BrowserTranscriptEntry) {
+  if (isApprovalTool(entry)) {
+    return { dot: 'bg-warn', text: 'text-warn', badge: t('waiting for approval') };
+  }
+  switch (entry.tool_status) {
+    case 'ended after interrupt':
+      return { dot: 'bg-muted/70', text: 'text-muted', badge: t('ended after interrupt') };
+    case 'done':
+      return { dot: 'bg-muted/70', text: 'text-muted' };
+    case 'failed':
+      return { dot: 'bg-danger', text: 'text-danger' };
+    default:
+      return { dot: 'bg-warn animate-pulse', text: 'text-warn' };
+  }
 }
 
 const STATUS_LABEL: Record<string, () => string> = {
@@ -176,7 +189,7 @@ function DisclosureBlock({ summary, body }: { summary: string[]; body: string[] 
 function ToolOutput({ record }: { record: TerminalOutputRecord }) {
   return (
     <div className="space-y-1">
-      <div className="flex items-center gap-2 text-[11px] text-muted">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted [overflow-wrap:anywhere]">
         <Terminal className="size-3" aria-hidden />
         <span className="font-mono">{record.terminal_id}</span>
         {typeof record.exit_code === 'number' && (
@@ -304,12 +317,13 @@ function ToolPreview({ preview }: { preview: BrowserToolPreview }) {
   );
 }
 
-export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
+export function ToolCard({ entry, sessionId, onBeforeExpand, compact }: ToolCardProps) {
   const [expanded, setExpanded] = useState(false);
   const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
   const displayLabel = inlineTools
     ? (entry.tool_title || entry.lines[0] || entry.label)
-    : entry.label;
+    : entry.lines[0] || entry.label;
+  const style = toolStyle(entry);
   const stableId = entry.stable_id;
   const trimmed = Boolean(entry.tool_detail_trimmed);
   const { detail, loading, error: detailError, retry } = useToolDetail(
@@ -336,7 +350,9 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
 
   return (
     <article
-      className="rounded-lg border border-line bg-surface [overflow-anchor:none]"
+      className={compact ? undefined : `rounded-lg border [overflow-anchor:none] ${
+        isApprovalTool(entry) ? 'border-warn/50 bg-warn/10' : 'border-line bg-surface'
+      }`}
       data-testid="tool-card"
       data-layout={inlineTools ? 'inline' : 'grouped'}
     >
@@ -345,24 +361,29 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
         onClick={onToggle}
         aria-expanded={expanded}
         aria-label={expanded ? tf('%s, collapse', displayLabel || t('Tool call')) : tf('%s, expand', displayLabel || t('Tool call'))}
-        className="flex min-h-11 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
+        className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60 ${
+          compact ? 'min-h-9 sm:min-h-8' : 'min-h-11'
+        }`}
       >
         <span
           role="img"
-          aria-label={statusLabel(entry.tool_status)}
-          className={`size-2 shrink-0 rounded-full ${statusDot(entry.tool_status)}`}
+          aria-label={style.badge ?? statusLabel(entry.tool_status)}
+          className={`size-2 shrink-0 rounded-full ${style.dot}`}
         />
-        <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide text-muted">
+        <span className={`shrink-0 font-mono text-[10.5px] uppercase tracking-wide ${style.text}`}>
           {entry.glyph || t('tool')}
         </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{displayLabel}</span>
+        <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${style.text}`}>{displayLabel}</span>
+        {style.badge && (
+          <span className={`max-w-[40%] rounded bg-raised px-1.5 py-0.5 text-[10px] ${style.text}`}>{style.badge}</span>
+        )}
         {entry.diffstats && entry.diffstats.length > 0 && (
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="hidden max-w-[35%] items-center gap-1 overflow-hidden sm:flex">
             {entry.diffstats.slice(0, 3).map(stat => (
               <span
                 key={stat.path}
                 title={visiblePath(stat.path)}
-                className="inline-flex items-center gap-1 rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px]"
+                className="inline-flex min-w-0 items-center gap-1 rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px]"
               >
                 <span className="max-w-32 overflow-hidden text-ellipsis whitespace-pre text-muted">{visiblePath(stat.path.split('/').pop() || stat.path)}</span>
                 <span className="text-ok">+{stat.insertions}</span>
@@ -423,3 +444,49 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
     </article>
   );
 }
+
+export const DEFAULT_VISIBLE_TOOL_GROUP_SIZE = 6;
+
+interface ToolCallListProps {
+  items: BrowserTranscriptEntry[];
+  sessionId: string;
+  onBeforeExpand: () => void;
+}
+
+export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBeforeExpand }: ToolCallListProps) {
+  const [showAll, setShowAll] = useState(false);
+  const hiddenCount = items.length - DEFAULT_VISIBLE_TOOL_GROUP_SIZE;
+  const visible = showAll ? items : items.slice(-DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
+  const Chevron = showAll ? ChevronDown : ChevronRight;
+
+  return (
+    <div
+      className="overflow-hidden rounded-lg border border-line/80 bg-surface divide-y divide-line/50 [overflow-anchor:none]"
+      data-testid="tool-call-list"
+    >
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          data-testid="tool-group-toggle"
+          aria-expanded={showAll}
+          onClick={() => {
+            if (!showAll) onBeforeExpand();
+            setShowAll(!showAll);
+          }}
+          className="flex min-h-9 w-full items-center gap-1 px-2 text-xs text-muted hover:bg-raised/60 hover:text-fg sm:min-h-8"
+        >
+          <Chevron aria-hidden className="size-4" />
+          {showAll ? t('Hide earlier') : tn(hiddenCount, '%d earlier tool call', '%d earlier tool calls', hiddenCount)}
+        </button>
+      )}
+      {visible.map(entry => (
+        <ToolCard key={entryKey(entry)} compact entry={entry} sessionId={sessionId} onBeforeExpand={onBeforeExpand} />
+      ))}
+    </div>
+  );
+}, (prev, next) =>
+  prev.sessionId === next.sessionId &&
+  prev.onBeforeExpand === next.onBeforeExpand &&
+  prev.items.length === next.items.length &&
+  prev.items.every((item, index) => item === next.items[index]),
+);

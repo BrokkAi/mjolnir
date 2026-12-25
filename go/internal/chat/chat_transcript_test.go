@@ -975,17 +975,17 @@ func TestLiveAcpDiffsRenderPathsWithoutCountingLinesOnTheEventLoop(t *testing.T)
 		`{"sessionUpdate":"tool_call","toolCallId":"edit-lib","title":"Edit src/lib.rs","status":"in_progress","content":[{"type":"diff","path":"/workspace/src/lib.rs","oldText":"alpha\n","newText":"alpha\nbeta\n"}]}`,
 	))
 
-	assertStrings(t, transcriptText(chat, 80), "● Tool · running", "│ Edit lib.rs", "│ /workspace/src/lib.rs", "")
+	assertStrings(t, transcriptText(chat, 80), "● Edit lib.rs", "  /workspace/src/lib.rs", "")
 
 	chat.applySessionUpdate(2, json.RawMessage(
 		`{"sessionUpdate":"tool_call_update","toolCallId":"edit-lib","status":"completed","content":[{"type":"diff","path":"/workspace/src/lib.rs","oldText":"alpha\n","newText":"gamma\n"}]}`,
 	))
 
 	assertStrings(t, chat.entries.At(0).ToolDiffstats, "/workspace/src/lib.rs")
-	assertStrings(t, transcriptText(chat, 80), "✓ Tool · done", "│ Edit lib.rs", "│ /workspace/src/lib.rs", "")
+	assertStrings(t, transcriptText(chat, 80), "✓ Edit lib.rs", "  /workspace/src/lib.rs", "")
 }
 
-func TestCompletedToolRunCollapsesToSingleSummaryCell(t *testing.T) {
+func TestCompletedToolRunFormsOneList(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
@@ -996,8 +996,7 @@ func TestCompletedToolRunCollapsesToSingleSummaryCell(t *testing.T) {
 	text := transcriptText(chat, 80)
 
 	assertStrings(t, text,
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src", "✓ cat notes.md",
 		"",
 	)
 }
@@ -1013,7 +1012,7 @@ func findClickTarget(t *testing.T, chat *ChatState, startSeq uint64, why string)
 	return chat.transcriptClickTargets[index]
 }
 
-func TestClickingACollapsedMemberExpandsOnlyThatCallAndSplitsTheRun(t *testing.T) {
+func TestClickingACollapsedMemberExpandsOnlyThatCallInPlace(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.entries.Append(
 		completedTool(1, "first command"),
@@ -1038,10 +1037,10 @@ func TestClickingACollapsedMemberExpandsOnlyThatCallAndSplitsTheRun(t *testing.T
 	if _, ok := chat.expandedToolCalls[2]; !ok {
 		t.Fatal("the second call is expanded")
 	}
-	if chat.renderCache.collapse[1].Kind != client.EntryCollapseExpanded {
+	if chat.renderCache.collapse[1].Kind != client.EntryCollapseHidden {
 		t.Fatalf("collapse %#v", chat.renderCache.collapse[1])
 	}
-	if collapse := chat.renderCache.collapse[2]; collapse.Kind != client.EntryCollapseSummary || collapse.End != 4 {
+	if collapse := chat.renderCache.collapse[0]; collapse.Kind != client.EntryCollapseSummary || collapse.End != 4 {
 		t.Fatalf("collapse %#v", collapse)
 	}
 
@@ -1095,10 +1094,10 @@ func TestPartiallyScrolledRepeatedToolNamesExpandTheVisibleCall(t *testing.T) {
 	chat.entries.Append(core.ChatEntryPlain(5, core.ChatRoleAgent, strings.Repeat("later response\n", 30)))
 	drawnTranscript(chat, 24, 16)
 	// The first tool's summary row is above the viewport; the second and
-	// third rows have identical text, including their trailing comma.
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 2}
+	// third rows have identical text, in the compact list.
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 1}
 	rows := drawnTranscript(chat, 24, 16)
-	if !strings.Contains(rows[1], "repeat-command,") {
+	if !strings.Contains(rows[1], "repeat-command") {
 		t.Fatalf("%#v", rows)
 	}
 	clickRenderedText(t, chat, rows, "repeat-command")
@@ -1127,8 +1126,7 @@ func TestKimiShellToolRunCollapsesToCommandNames(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ rg src, cargo test, npm run preview",
+		"✓ rg src", "✓ cargo test", "✓ npm run preview",
 		"",
 		"❯ You",
 		"│ continue",
@@ -1149,8 +1147,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ sed notes.md, build.sh, ls",
+		"✓ sed notes.md", "✓ build.sh", "✓ ls",
 		"",
 		"❯ You",
 		"│ continue",
@@ -1158,7 +1155,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 	)
 }
 
-func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolCdl(t *testing.T) {
+func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolList(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.entries.Append(
 		completedTool(1, "sed -n 1,260p .agents/PLANS.md"),
@@ -1177,9 +1174,7 @@ func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolCdl(t *testing.T
 		"○ Thinking",
 		"│ Preparing coverage environment cleanup",
 		"",
-		"✓ Tool · done",
-		"│ sed -n 1,260p .agents/PLANS.md, cargo llvm-cov nextest --help, cargo llvm-cov",
-		"│ --help, cargo llvm-cov report --help, Editing files",
+		"✓ sed -n 1,260p .agents/PLANS.md", "✓ cargo llvm-cov nextest --help", "✓ cargo llvm-cov --help", "✓ cargo llvm-cov report --help", "✓ Editing files",
 		"",
 	)
 }
@@ -1201,11 +1196,11 @@ func TestVisibleNonmembersBreakToolThoughtStreaks(t *testing.T) {
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "agent boundary"),
 		core.ChatEntryPlan(3, []core.PlanLine{}),
 		core.ChatEntryPlain(3, core.ChatRoleSystem, "system boundary"),
-		core.ChatEntryTool(3, "waiting tool", nil, core.ToolStatusPending),
-		core.ChatEntryTool(3, "running tool", nil, core.ToolStatusRunning),
-		core.ChatEntryTool(3, "failed tool", nil, core.ToolStatusFailed),
 	}
 
+	approval := completedTool(3, "approval")
+	approval.AwaitingApproval = true
+	separators = append(separators, approval)
 	for _, separator := range separators {
 		chat := newTranscriptChat()
 		chat.entries.Append(
@@ -1221,14 +1216,14 @@ func TestVisibleNonmembersBreakToolThoughtStreaks(t *testing.T) {
 		for _, want := range []string{
 			"│ thought before boundary",
 			"│ thought after boundary",
-			"│ grep -rn alpha src",
-			"│ cat notes.md",
+			"✓ grep -rn alpha src",
+			"✓ cat notes.md",
 		} {
 			if !slices.Contains(rendered, want) {
 				t.Fatalf("missing %q in %#v", want, rendered)
 			}
 		}
-		if slices.Contains(rendered, "│ grep, cat") {
+		if slices.Contains(rendered, "✓ grep, cat") {
 			t.Fatalf("%#v", rendered)
 		}
 	}
@@ -1246,8 +1241,7 @@ func TestTrailingToolSummaryDoesNotChangeWhenALaterThoughtAppears(t *testing.T) 
 		"○ Thinking",
 		"│ checking the first result",
 		"",
-		"✓ Tool · done",
-		"│ grep -rn alpha src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ cat notes.md",
 		"",
 	)
 
@@ -1257,8 +1251,7 @@ func TestTrailingToolSummaryDoesNotChangeWhenALaterThoughtAppears(t *testing.T) 
 		"○ Thinking",
 		"│ checking the combined result",
 		"",
-		"✓ Tool · done",
-		"│ grep -rn alpha src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ cat notes.md",
 		"",
 	)
 }
@@ -1297,8 +1290,7 @@ func TestCompletedToolRunCollapsesFullyOnceANewRequestStarts(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src", "✓ cat notes.md",
 		"",
 		"❯ You",
 		"│ now ship it",
@@ -1313,7 +1305,7 @@ func TestNewestCompletedToolJoinsItsPredecessorImmediately(t *testing.T) {
 		completedTool(2, "cat notes.md"),
 	)
 
-	assertStrings(t, transcriptText(chat, 80), "✓ Tool · done", "│ grep -rn alpha src, cat notes.md", "")
+	assertStrings(t, transcriptText(chat, 80), "✓ grep -rn alpha src", "✓ cat notes.md", "")
 }
 
 func TestALaterCompletedToolCollapsesTheEarlierRunEntirely(t *testing.T) {
@@ -1327,14 +1319,11 @@ func TestALaterCompletedToolCollapsesTheEarlierRunEntirely(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src", "✓ cat notes.md",
 		"",
 		"● Agent",
-		"│ found it",
-		"",
-		"✓ Tool · done",
-		"│ rg gamma src",
+		"│ found it", "",
+		"✓ rg gamma src",
 		"",
 	)
 }
@@ -1348,19 +1337,16 @@ func TestAgentMessageBetweenCompletedToolsPreventsCollapsing(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src",
+		"✓ grep -rn alpha src",
 		"",
 		"● Agent",
-		"│ found it",
-		"",
-		"✓ Tool · done",
-		"│ cat notes.md",
+		"│ found it", "",
+		"✓ cat notes.md",
 		"",
 	)
 }
 
-func TestFailedToolRendersAloneAndBreaksTheCollapsedRun(t *testing.T) {
+func TestFailedToolStaysInTheList(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
@@ -1371,28 +1357,18 @@ func TestFailedToolRendersAloneAndBreaksTheCollapsedRun(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src",
-		"",
-		"× Tool · failed",
-		"│ cat missing.md",
-		"",
-		"✓ Tool · done",
-		"│ rg gamma src, rg delta src",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src",
+		"× cat missing.md",
+		"✓ rg gamma src", "✓ rg delta src",
 		"",
 	)
 
 	chat.entries.Append(core.ChatEntryPlain(6, core.ChatRoleUser, "now ship it"))
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src",
-		"",
-		"× Tool · failed",
-		"│ cat missing.md",
-		"",
-		"✓ Tool · done",
-		"│ rg gamma src, rg delta src",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src",
+		"× cat missing.md",
+		"✓ rg gamma src", "✓ rg delta src",
 		"",
 		"❯ You",
 		"│ now ship it",
@@ -1448,7 +1424,7 @@ func TestRawModePreservesInterleavedToolsAndThoughtsInSourceOrder(t *testing.T) 
 	)
 }
 
-func TestARunningToolBreaksTheEarlierGroupThenJoinsWhenCompleted(t *testing.T) {
+func TestARunningToolUpdatesInPlace(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
@@ -1457,11 +1433,8 @@ func TestARunningToolBreaksTheEarlierGroupThenJoinsWhenCompleted(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src",
-		"",
-		"● Tool · running",
-		"│ cat notes.md",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src",
+		"● cat notes.md",
 		"",
 	)
 
@@ -1470,8 +1443,7 @@ func TestARunningToolBreaksTheEarlierGroupThenJoinsWhenCompleted(t *testing.T) {
 
 	// Once completed, the third summary joins the same run immediately.
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ Tool · done",
-		"│ grep -rn alpha src, grep -rn beta src, cat notes.md",
+		"✓ grep -rn alpha src", "✓ grep -rn beta src", "✓ cat notes.md",
 		"",
 	)
 }
@@ -2258,5 +2230,84 @@ func debugChatAction(action ChatAction) string {
 		return "CopyLink(" + debugString(action.URL) + ")"
 	default:
 		return fmt.Sprintf("%#v", action)
+	}
+}
+
+func TestToolListStatusColorsAndOrder(t *testing.T) {
+	chat := newTranscriptChat()
+	stopped := completedTool(5, "stop")
+	stopped.EndedAfterInterrupt = true
+	chat.entries.Append(core.ChatEntryTool(1, "wait", nil, core.ToolStatusPending), completedTool(2, "done"), core.ChatEntryTool(3, "run", nil, core.ToolStatusRunning), core.ChatEntryTool(4, "fail", nil, core.ToolStatusFailed), stopped)
+	assertStrings(t, transcriptText(chat, 80), "● wait", "✓ done", "● run", "× fail", "■ stop · ended after interrupt", "")
+	p := ThemePalette()
+	for i, color := range []Color{p.Warning, p.Muted, p.Warning, p.Error, p.Muted} {
+		for _, span := range chat.renderCache.entries[0].lines[i].Spans {
+			if span.Style.Fg != color {
+				t.Fatalf("row %d: %#v", i, span)
+			}
+		}
+	}
+}
+
+func TestRollingToolListAndInPlaceExpansion(t *testing.T) {
+	chat := newTranscriptChat()
+	for seq := uint64(1); seq <= 9; seq++ {
+		tool := completedTool(seq, fmt.Sprintf("call-%02d", seq))
+		tool.ToolContent = []core.ToolDetail{{Text: "[details](https://example.com/tool)"}}
+		chat.entries.Append(tool)
+	}
+	assertStrings(t, transcriptText(chat, 80), "▸ 3 earlier tool calls", "✓ call-04", "✓ call-05", "✓ call-06", "✓ call-07", "✓ call-08", "✓ call-09", "")
+	chat.entries.Append(completedTool(10, "call-10"))
+	draw := func() []string { return drawnTranscript(chat, 80, 30) }
+	click := func(text string) { clickRenderedText(t, chat, draw(), text) }
+	click("call-06")
+	rows := draw()
+	if !shows(rows, "▸ 4 earlier tool calls") || shows(rows, "call-04") {
+		t.Fatal(rows)
+	}
+	copied, ok := chat.transcriptRowsFrom(AnchorRow{}, len(chat.renderCache.entries[0].lines))
+	if text := copiedRowsText(copied, chat.renderCache.width); !ok || !strings.Contains(text, "details") || !strings.Contains(text, "✓ call-07") || strings.Contains(text, "call-04") {
+		t.Fatal(text)
+	}
+	assertAction(t, clickTextAction(t, chat, rows, "details"), ChatActionOpenLink{URL: "https://example.com/tool"})
+	click("call-06")
+	click("▸ 4 earlier")
+	click("call-01")
+	chat.entries.Append(thought(11, "latest"), completedTool(12, "call-12"))
+	rows = draw()
+	if !shows(rows, "▾ Hide earlier") || !shows(rows, "details") || !shows(rows, "call-12") || !shows(rows, "latest") {
+		t.Fatal(rows)
+	}
+	click("call-01")
+	if shows(draw(), "details") {
+		t.Fatal("still expanded")
+	}
+	click("Hide earlier")
+	if rows = draw(); !shows(rows, "▸ 5 earlier") || shows(rows, "call-01") {
+		t.Fatal(rows)
+	}
+}
+
+func TestGroupedToolHydrationRefreshesHead(t *testing.T) {
+	full := toolDetailProjection(t, "group-detail", 2)
+	compact := activeCloneSession(full)
+	trimDetailProjection(t, &compact)
+	chat := ChatStateFromMaterialized(&compact, nil, nil)
+	chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+		return append([]core.ChatEntry{completedTool(1, "first")}, entries...)
+	})
+	clickToolDetail(t, chat, 2)
+	if rows := drawnTranscript(chat, 90, 24); !shows(rows, "Loading tool details") {
+		t.Fatal(rows)
+	}
+	request := activePopToolDetailRequest(t, chat)
+	revision, ok := entryToolDetailRevision(&request)
+	if !ok {
+		t.Fatal("missing revision")
+	}
+	detail := client.ToolDetailChatEntry(request.Source.Item, request.Seq, full.Transcript[0].Body)
+	chat.applyToolDetail(chat.toolDetailGeneration, *request.StableID, revision, &detail, nil)
+	if rows := drawnTranscript(chat, 90, 24); !shows(rows, "complete tool output") || shows(rows, "Loading tool details") || !shows(rows, "✓ first") {
+		t.Fatal(rows)
 	}
 }

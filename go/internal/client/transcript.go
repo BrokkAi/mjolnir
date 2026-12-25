@@ -48,12 +48,12 @@ func (m TranscriptRenderMode) Toggled() TranscriptRenderMode {
 }
 
 // EntryCollapseKind is whether an entry renders on its own, renders nothing,
-// or heads a collapsed streak of completed tools and thoughts.
+// or heads a collapsed streak of tools and thoughts.
 type EntryCollapseKind int
 
 const (
 	EntryCollapseNone EntryCollapseKind = iota
-	// EntryCollapseExpanded is a completed tool the user explicitly opened.
+	// EntryCollapseExpanded is a standalone entry the user explicitly opened.
 	// It is a streak boundary and renders its provider title plus all
 	// available details in Rich mode.
 	EntryCollapseExpanded
@@ -71,6 +71,7 @@ const (
 // belongs to Summary. The zero value is None.
 type EntryCollapse struct {
 	Kind EntryCollapseKind
+	Head int // Owning summary for hidden streak members.
 	End  int
 }
 
@@ -229,15 +230,7 @@ func BrowserTranscript(sourceEntries []core.ChatEntry, latestSeq, lastCompaction
 func browserTranscriptWithDisplay(sourceEntries []core.ChatEntry, latestSeq, lastCompactionSeq uint64, afterSeq *uint64, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) WebBrowserTranscript {
 	display = display.normalized()
 	collapsedRestarts := CollapsedSessionRestartStates(sourceEntries, TranscriptRenderModeRich)
-	// A disclosure needs the identity of a single stored tool. Keep these
-	// rows outside the browser's synthetic groups.
-	detailRows := map[uint64]struct{}{}
-	for i := range sourceEntries {
-		if sourceEntries[i].ToolDetailTrimmed {
-			detailRows[sourceEntries[i].StartSeq] = struct{}{}
-		}
-	}
-	collapse := EntryCollapseStates(sourceEntries, TranscriptRenderModeRich, display.Layout, detailRows)
+	collapse := EntryCollapseStates(sourceEntries, TranscriptRenderModeRich, display.Layout, nil)
 	restartCollapseWindowStart := RestartCollapseWindowStartSeq(sourceEntries, collapsedRestarts, TranscriptRenderModeRich)
 	return browserTranscriptCollapsed(sourceEntries, collapse, latestSeq, lastCompactionSeq, afterSeq, restartCollapseWindowStart, display, previewFor)
 }
@@ -1037,9 +1030,8 @@ func rustLines(text string) []string {
 }
 
 // BrowserProjectionEntries builds the rows the browser receives from the
-// same collapse decisions the Rich terminal renderer uses. A synthetic row
-// is a normal ChatEntry so it can share labels, timestamps, tool state, and
-// the update cursor with the rest of the projection.
+// same collapse decisions the Rich terminal renderer uses. Each tool
+// retains its own identity and update cursor for incremental delivery.
 func BrowserProjectionEntries(entries []core.ChatEntry, collapse []EntryCollapse, lastCompactionSeq uint64) []core.ChatEntry {
 	var projected []core.ChatEntry
 	index := 0
@@ -1055,24 +1047,23 @@ func BrowserProjectionEntries(entries []core.ChatEntry, collapse []EntryCollapse
 			index++
 		case EntryCollapseSummary:
 			end := collapse[index].End
-			var members []*core.ChatEntry
-			for i := index; i < end; i++ {
-				if entries[i].StartSeq > lastCompactionSeq && !entries[i].RawOnly {
-					members = append(members, &entries[i])
+			group := streakGroup(entries, index, end)
+			if group.Thought >= 0 && entries[group.Thought].StartSeq > lastCompactionSeq {
+				projected = append(projected, entries[group.Thought])
+			}
+			for _, i := range group.Tools {
+				if entries[i].StartSeq > lastCompactionSeq {
+					projected = append(projected, entries[i])
 				}
 			}
-			projected = append(projected, collapsedStreakEntryRefs(members)...)
 			index = end
 		}
 	}
 	return projected
 }
 
-// RichPresentationKey is the stable topology signature for Rich's collapsed
-// tool groups. Ordinary appends and content revisions deliberately do not
-// participate: they can use the normal append/update cursor. A changed
-// group membership produces a new key, which tells an append-only browser
-// to rebuild its DOM.
+// RichPresentationKey changes when Rich folds or reorders entries. Ordinary
+// tool appends and content updates use the incremental cursor.
 func RichPresentationKey(entries []core.ChatEntry, collapse []EntryCollapse, lastCompactionSeq uint64) string {
 	return RichPresentationKeyWithDisplay(entries, collapse, lastCompactionSeq, DefaultBrowserToolDisplay())
 }
@@ -1083,9 +1074,9 @@ func RichPresentationKeyWithDisplay(entries []core.ChatEntry, collapse []EntryCo
 	display = display.normalized()
 	digest := sha256.New()
 	if display == DefaultBrowserToolDisplay() {
-		digest.Write([]byte("rich-presentation-v2"))
+		digest.Write([]byte("rich-presentation-v3"))
 	} else {
-		digest.Write([]byte("rich-presentation-v2:" + string(display.Layout) + ":" + strconv.Itoa(display.OutputLines)))
+		digest.Write([]byte("rich-presentation-v3:" + string(display.Layout) + ":" + strconv.Itoa(display.OutputLines)))
 	}
 	writeSeq := func(seq uint64) {
 		var encoded [8]byte
@@ -1094,35 +1085,27 @@ func RichPresentationKeyWithDisplay(entries []core.ChatEntry, collapse []EntryCo
 	}
 	index := 0
 	for index < len(entries) {
+		if entries[index].AwaitingApproval && entries[index].StartSeq > lastCompactionSeq && display.Layout == core.ToolOutputGrouped {
+			digest.Write([]byte("A"))
+			writeSeq(entries[index].StartSeq)
+		}
 		switch collapse[index].Kind {
 		case EntryCollapseSummary:
 			end := collapse[index].End
-			// Include the complete visible membership of the synthetic row,
-			// including an omitted/raw-only member. That member is
-			// structurally transparent to the browser rows, but its insertion
-			// can change which durable entries are represented by a collapsed
-			// run.
-			visible := false
+			// Only thoughts that move or fold change the order of existing rows.
 			for i := index; i < end; i++ {
-				if entries[i].StartSeq > lastCompactionSeq {
-					visible = true
-					break
+				e := &entries[i]
+				if e.StartSeq <= lastCompactionSeq {
+					continue
 				}
-			}
-			if visible {
-				digest.Write([]byte("S"))
-				for i := index; i < end; i++ {
-					entry := &entries[i]
-					if entry.StartSeq <= lastCompactionSeq {
-						continue
-					}
-					if entry.RawOnly {
-						digest.Write([]byte("O"))
-					} else {
-						digest.Write([]byte("M"))
-					}
-					digest.Write(RoleTag(entry.Role))
-					writeSeq(entry.StartSeq)
+				if e.RawOnly {
+					digest.Write([]byte("O"))
+					digest.Write(RoleTag(e.Role))
+					writeSeq(e.StartSeq)
+				} else if e.Role == core.ChatRoleThought && i > index {
+					digest.Write([]byte("T"))
+					writeSeq(entries[index].StartSeq)
+					writeSeq(e.StartSeq)
 				}
 			}
 			index = end
@@ -1302,11 +1285,6 @@ func ToolStateName(entry *core.ChatEntry) string {
 	}
 }
 
-func IsCompletedTool(entry *core.ChatEntry) bool {
-	return entry.Role == core.ChatRoleTool && entry.ToolStatus != nil &&
-		*entry.ToolStatus == core.ToolStatusCompleted
-}
-
 // EntryRenderFingerprint is the cache identity of the entry and its
 // list-derived presentation. It never leaves the process, so it hashes the
 // same fields as Rust does, with FNV-1a in place of Rust's DefaultHasher.
@@ -1383,21 +1361,8 @@ func RestartCollapseWindowStartSeq(entries []core.ChatEntry, collapsedRestarts [
 	return boundary
 }
 
-// EntryCollapseStates is what every entry renders as, which is the one place
-// the decluttered feed is decided. In rich mode a maximal streak of
-// completed tools and thoughts renders its newest thought followed by one
-// synthetic tool summary. Earlier thoughts are hidden. Multiple thoughts,
-// multiple completed tools, or a thought following a completed tool use the
-// summary layout. A singleton tool uses its parser-derived summary in place,
-// including while it is pending, running, or failed. Every other entry,
-// including an active or failed tool, breaks the streak. A tool the reader
-// opened renders expanded whatever its status, so a running call's full
-// invocation can be read before it ends. A raw-only entry renders nothing at
-// all and is transparent to a streak rather than breaking it, since nothing
-// of it is on screen to separate the surrounding entries. Raw mode does not
-// tool-collapse or omit entries, but it still coalesces adjacent restart
-// markers as a presentation rule. core.ToolOutputInline keeps the Rich
-// omissions but forms no streaks: every tool and thought renders on its own.
+// EntryCollapseStates groups ordinary tools and thoughts in Rich grouped mode.
+// Raw-only entries are transparent. Approval requests always stand alone.
 func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, tools core.ToolOutput, expandedToolCalls map[uint64]struct{}) []EntryCollapse {
 	states := make([]EntryCollapse, len(entries))
 	expanded := func(index int) bool {
@@ -1422,12 +1387,9 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 		}
 		return states
 	}
-	// Interrupted tools and tools awaiting approval keep their own rows.
 	streakMember := func(index int) bool {
 		entry := &entries[index]
-		return tools == core.ToolOutputGrouped &&
-			(entry.Role == core.ChatRoleThought ||
-				(IsCompletedTool(entry) && !entry.EndedAfterInterrupt && !entry.AwaitingApproval && !expanded(index)))
+		return tools == core.ToolOutputGrouped && !entry.RawOnly && (entry.Role == core.ChatRoleThought || entry.Role == core.ChatRoleTool && !entry.AwaitingApproval)
 	}
 	start := 0
 	for start < len(entries) {
@@ -1450,29 +1412,12 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 				break
 			}
 		}
-		members := entries[start:end]
-		thoughts, completed := 0, 0
-		for i := range members {
-			if members[i].Role == core.ChatRoleThought {
-				thoughts++
-			}
-			if IsCompletedTool(&members[i]) {
-				completed++
-			}
-		}
-		toolPrecedesThought := false
-		for i := range members {
-			if !members[i].RawOnly {
-				toolPrecedesThought = members[i].Role == core.ChatRoleTool && thoughts > 0
-				break
-			}
-		}
-		if thoughts > 1 || completed > 1 || toolPrecedesThought {
+		if end > start+1 || entries[start].Role == core.ChatRoleTool {
 			states[start] = EntryCollapse{Kind: EntryCollapseSummary, End: end}
 			// Omitted members render nothing either way, so one state covers
 			// everything the head speaks for.
 			for i := start + 1; i < end; i++ {
-				states[i] = EntryCollapse{Kind: EntryCollapseHidden}
+				states[i] = EntryCollapse{Kind: EntryCollapseHidden, Head: start}
 			}
 		}
 		start = end
@@ -1488,100 +1433,33 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 	return states
 }
 
-// CollapsedToolSeparator stands between the titles of a collapsed run.
-const CollapsedToolSeparator = ", "
+const DefaultVisibleToolGroupSize = 6
 
-// CollapsedTool is one call named in a collapsed run's tool summary.
-type CollapsedTool struct {
-	StartSeq uint64
-	Title    string
+// StreakGroupInfo identifies the newest thought and chronological tools by
+// source index. The first tool owns the fold even when a thought moves.
+type StreakGroupInfo struct {
+	Thought int // -1 if absent
+	Tools   []int
+	Key     uint64
 }
 
-// collapsedToolTitle is what a collapsed run calls one of its tools.
-func collapsedToolTitle(entry *core.ChatEntry) string {
-	if entry.ToolSummary != nil {
-		return *entry.ToolSummary
-	}
-	return entry.Text
-}
-
-// CollapsedToolEntry is the single cell that stands in for a streak of
-// completed tools: each member's compact summary in order. Non-tool entries
-// contribute none.
-func CollapsedToolEntry(members []core.ChatEntry) core.ChatEntry {
-	refs := make([]*core.ChatEntry, len(members))
-	for i := range members {
-		refs[i] = &members[i]
-	}
-	return collapsedToolEntryRefs(refs)
-}
-
-func collapsedToolEntryRefs(members []*core.ChatEntry) core.ChatEntry {
-	var tools []*core.ChatEntry
-	var titles []string
-	for _, member := range members {
-		if IsCompletedTool(member) {
-			tools = append(tools, member)
-			titles = append(titles, collapsedToolTitle(member))
+func streakGroup(entries []core.ChatEntry, start, end int) StreakGroupInfo {
+	group := StreakGroupInfo{Thought: -1}
+	for i := start; i < end; i++ {
+		e := &entries[i]
+		if e.RawOnly {
+			continue
+		}
+		if e.Role == core.ChatRoleThought {
+			group.Thought = i
+		} else if e.Role == core.ChatRoleTool {
+			if len(group.Tools) == 0 {
+				group.Key = e.StartSeq
+			}
+			group.Tools = append(group.Tools, i)
 		}
 	}
-	joined := strings.Join(titles, CollapsedToolSeparator)
-	first := tools[0]
-	summary := core.ChatEntryTool(first.StartSeq, joined, nil, core.ToolStatusCompleted)
-	summary.Seq = first.Seq
-	summary.Revision = first.Revision
-	for i, member := range members {
-		if i == 0 || member.Seq > summary.Seq {
-			summary.Seq = member.Seq
-		}
-		if i == 0 || member.Revision > summary.Revision {
-			summary.Revision = member.Revision
-		}
-	}
-	for i := len(tools) - 1; i >= 0; i-- {
-		if tools[i].RecordedAtMs != nil {
-			summary.RecordedAtMs = cloneInt64(tools[i].RecordedAtMs)
-			break
-		}
-	}
-	summary.ToolSummary = &joined
-	return summary
-}
-
-// CollapsedStreakEntries materializes the Rich order for a collapsed streak:
-// newest thought first, followed by the synthetic tool row. This is shared
-// by the terminal and browser projections so an interleaved thought cannot
-// disappear on one surface or move behind the tool summary on the other.
-func CollapsedStreakEntries(members []core.ChatEntry) []core.ChatEntry {
-	refs := make([]*core.ChatEntry, len(members))
-	for i := range members {
-		refs[i] = &members[i]
-	}
-	return collapsedStreakEntryRefs(refs)
-}
-
-func collapsedStreakEntryRefs(members []*core.ChatEntry) []core.ChatEntry {
-	var projected []core.ChatEntry
-	for i := len(members) - 1; i >= 0; i-- {
-		if members[i].Role == core.ChatRoleThought {
-			projected = append(projected, *members[i])
-			break
-		}
-	}
-	var tools []*core.ChatEntry
-	for _, member := range members {
-		if IsCompletedTool(member) {
-			tools = append(tools, member)
-		}
-	}
-	if len(tools) >= 2 {
-		projected = append(projected, collapsedToolEntryRefs(members))
-	} else {
-		for _, tool := range tools {
-			projected = append(projected, *tool)
-		}
-	}
-	return projected
+	return group
 }
 
 // EntryGlyph is the mark the browser projection sends for one entry. The

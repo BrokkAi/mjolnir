@@ -556,6 +556,10 @@
       "one": "%d brouillon",
       "other": "%d brouillons"
     },
+    "%d earlier tool call": {
+      "one": "%d appel d’outil précédent",
+      "other": "%d appels d’outils précédents"
+    },
     "%d entry": {
       "one": "%d entrée",
       "other": "%d entrées"
@@ -2294,7 +2298,7 @@
     "Group actions by this field": "Regrouper les actions par ce champ",
     "Group sessions by project, or list the ones that need you first without project headings.": "Regrouper les sessions par projet, ou lister d'abord celles qui ont besoin de vous, sans en-têtes de projet.",
     "Grouped": "Groupés",
-    "Grouped folds finished calls into one row of names. Inline shows each call with its command and output, like Codex.": "Groupés replie les appels terminés en une ligne de noms. Avec leur sortie affiche chaque appel avec sa commande et sa sortie, comme Codex.",
+    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": "Le mode Groupés affiche les 6 derniers appels dans l’ordre. Développez la liste pour voir les précédents. Le mode Avec leur sortie affiche chaque appel avec sa commande et sa sortie, comme Codex.",
     "Guardian": "Gardien",
     "Guardian (native + Wolf)": "Gardien (natif + Wolf)",
     "Guardian review model": "Modèle de relecture du gardien",
@@ -2318,6 +2322,7 @@
     "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": "Faites déléguer les contrôleurs aux sessions utilisateur par systemd : créez `/etc/systemd/system/user@.service.d/80-delegate.conf` contenant `[Service]` et `Delegate=pids memory cpu`, exécutez `sudo systemctl daemon-reload`, puis reconnectez-vous.",
     "Hidden tracked edits": "Modifications suivies masquées",
     "Hide answers and work completions for this session in Notifications.": "Masquer les réponses et les avis de travail terminé pour cette session dans Notifications.",
+    "Hide earlier": "Masquer les précédents",
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": "ID d'historique d'une session à poursuivre, quel que soit celui qui l'a exécutée : une session Mjolnir est reprise ou restaurée, la session d'un autre outil est importée puis reprise",
     "History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.": "Historique antérieur à la récupération indisponible. La transcription précédente, y compris les événements jusqu'à %d, n'a pas été récupérée ; la conversation de l'agent est intacte.",
     "History failed · Sync:": "Échec de l'historique · Synchronisation :",

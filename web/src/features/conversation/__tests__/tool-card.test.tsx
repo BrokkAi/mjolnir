@@ -4,6 +4,9 @@ import type { ToolCallDetailResponse } from '../../../api/types';
 import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
+import { emptyTranscript, entryKey } from '../../../stores/useTranscriptStore';
+import { TranscriptFeed } from '../TranscriptFeed';
+import type { ConversationScroll } from '../useConversationScroll';
 import { resetToolDetailCache, ToolCard } from '../ToolCard';
 
 const DETAIL_PATH = '/api/v1/sessions/s1/items/tool-1/detail';
@@ -75,7 +78,7 @@ describe('ToolCard', () => {
     expect(screen.queryByTestId('tool-card-body')).not.toBeInTheDocument();
     expect(screen.getByText('2s')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     expect(onBeforeExpand).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
@@ -84,9 +87,9 @@ describe('ToolCard', () => {
     expect(screen.getByText('-old line')).toBeInTheDocument();
 
     // Collapsing and reopening must not refetch the detail.
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, collapse/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, collapse/ }));
     expect(screen.queryByTestId('tool-card-body')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(1);
     expect(onBeforeExpand).toHaveBeenCalledTimes(2);
@@ -167,7 +170,7 @@ describe('ToolCard', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     expect(screen.getByText('12 files changed')).toBeInTheDocument();
     expect(screen.getByText(/\+ src\/a\.ts/)).toBeInTheDocument();
@@ -187,7 +190,7 @@ describe('ToolCard', () => {
     });
     render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -200,7 +203,7 @@ describe('ToolCard', () => {
     });
     render(<ToolCard entry={toolEntry({ tool_detail_trimmed: false })} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     await waitFor(() => expect(screen.getByText('Input')).toBeInTheDocument());
     expect(screen.getByText(/"command": "cargo test --workspace"/)).toBeInTheDocument();
@@ -218,7 +221,7 @@ describe('ToolCard', () => {
     const { rerender } = render(
       <ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     await waitFor(() => expect(screen.getByText('first run')).toBeInTheDocument());
 
     output = 'second run';
@@ -247,12 +250,12 @@ describe('ToolCard', () => {
     });
     render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByText('store offline')).toBeInTheDocument();
 
     unavailable = false;
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, collapse/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, collapse/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(2);
@@ -289,4 +292,79 @@ describe('ToolCard', () => {
     expect(screen.queryByTestId('tool-preview')).not.toBeInTheDocument();
   });
 
+});
+
+describe('grouped tools', () => {
+  it.each([
+    ['running', 'bg-warn', 'text-warn'],
+    [undefined, 'bg-warn', 'text-warn'],
+    ['done', 'bg-muted/70', 'text-muted'],
+    ['failed', 'bg-danger', 'text-danger'],
+    ['ended after interrupt', 'bg-muted/70', 'text-muted'],
+  ])('shows the summary and status for %s', (status, dot, text) => {
+    render(<ToolCard entry={toolEntry({ tool_status: status })} sessionId="s1" onBeforeExpand={vi.fn()} />);
+    expect(screen.getByRole('img')).toHaveClass(dot);
+    expect(screen.getByText('summary line')).toHaveClass(text);
+    if (dot === 'bg-warn') expect(screen.getByRole('img')).toHaveClass('animate-pulse');
+    if (status === 'ended after interrupt') expect(screen.getByText(status)).toBeInTheDocument();
+  });
+
+  const tools = Array.from({ length: 10 }, (_, i) => toolEntry({
+    id: i + 1,
+    stable_id: 'tool-' + (i + 1),
+    lines: ['Read file' + (i + 1)],
+  }));
+
+  function feed(items: typeof tools, releaseFollow = vi.fn()) {
+    const cached = {
+      ...emptyTranscript('s1'),
+      orderedIds: items.map(entryKey),
+      entriesById: Object.fromEntries(items.map(item => [entryKey(item), item])),
+    };
+    const scroll = { releaseFollow } as unknown as ConversationScroll;
+    return <TranscriptFeed cached={cached} sessionId="s1" scroll={scroll} streamingKey={null} onLoadEarlier={vi.fn()} />;
+  }
+
+  it('separates approval cards and leaves inline tools ungrouped', () => {
+    const approval = toolEntry({ stable_id: 'approval', tone: 'approval', lines: [''] });
+    render(feed([tools[0], tools[1], approval, tools[2]]));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+    const card = screen.getByText('Run tests').closest('article')!;
+    expect(card).toHaveClass('border-warn/50', 'bg-warn/10');
+    expect(card.querySelector('[role="img"]')).toHaveClass('bg-warn');
+    expect(screen.getByText('Run tests')).toHaveClass('text-warn');
+    expect(card).toHaveTextContent('waiting for approval');
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline' }) }));
+    expect(screen.queryByTestId('tool-call-list')).toBeNull();
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(4);
+  });
+
+  it('rolls the last six forward and keeps earlier detail open across appends', async () => {
+    const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
+    const release = vi.fn();
+    const view = (count: number) => feed(tools.slice(0, count), release);
+    const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
+    const { rerender } = render(view(8));
+    const toggle = screen.getByTestId('tool-group-toggle');
+    expect(toggle).toHaveTextContent('2 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
+    rerender(view(9));
+    expect(toggle).toHaveTextContent('3 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    fireEvent.click(toggle);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveTextContent('Hide earlier');
+    expect(labels()).toHaveLength(9);
+    fireEvent.click(toggle);
+    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    fireEvent.click(toggle);
+    expect(fetchMock.calls).toHaveLength(0);
+    fireEvent.click(screen.getByText('Read file1'));
+    expect(release).toHaveBeenCalledTimes(3);
+    await screen.findByText('hello from terminal');
+    rerender(view(10));
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(10);
+    expect(screen.getAllByTestId('tool-card')[0]).toContainElement(screen.getByTestId('tool-card-body'));
+    expect(fetchMock.calls).toHaveLength(1);
+  });
 });

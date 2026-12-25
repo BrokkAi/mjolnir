@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
-import type { HistoryEntry } from '../../api/types';
+import type { BrowserTranscriptEntry, HistoryEntry } from '../../api/types';
 import {
   entryKey,
   visibleOlderItems,
@@ -11,7 +11,8 @@ import {
 import { pendingLocalPrompts } from './conversationData';
 import { roleLabel } from './format';
 import type { ConversationScroll } from './useConversationScroll';
-import { ToolDetailBody, useToolDetail } from './ToolCard';
+import { useSessionStore } from '../../stores/useSessionStore';
+import { isApprovalTool, ToolCallList, ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
 import { TranscriptDayProvider, TranscriptTimestamp } from './TranscriptTimestamp';
 import { t, tc, tf } from '../../l10n';
@@ -157,9 +158,19 @@ export function TranscriptFeed(props: TranscriptFeedProps) {
 }
 
 function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
-  const entries = cached.orderedIds
-    .map(id => cached.entriesById[id])
-    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+  const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
+  const rows: (BrowserTranscriptEntry | BrowserTranscriptEntry[])[] = [];
+  for (const id of cached.orderedIds) {
+    const entry = cached.entriesById[id];
+    if (!entry) continue;
+    if (!inlineTools && entry.role === 'tool' && !isApprovalTool(entry)) {
+      const last = rows.at(-1);
+      if (Array.isArray(last)) last.push(entry);
+      else rows.push([entry]);
+    } else {
+      rows.push(entry);
+    }
+  }
   const older = useMemo(() => visibleOlderItems(cached), [cached]);
   const pending = useMemo(() => pendingLocalPrompts(cached), [cached]);
   const earlierSlot = cached.hasMoreHistory || cached.loadingOlder;
@@ -206,7 +217,17 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
             </section>
           )}
           <div className="flex flex-col gap-2" data-testid="transcript-rows" data-feed-rows>
-            {entries.map(entry => {
+            {rows.map(entry => {
+              if (Array.isArray(entry)) {
+                return (
+                  <ToolCallList
+                    key={entryKey(entry[0])}
+                    items={entry}
+                    sessionId={sessionId}
+                    onBeforeExpand={scroll.releaseFollow}
+                  />
+                );
+              }
               const key = entryKey(entry);
               const isStreaming = key === streamingKey;
               return (
@@ -224,7 +245,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
               <PendingPromptRow key={prompt.commandId} prompt={prompt} />
             ))}
           </div>
-          {entries.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
+          {rows.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
         </div>
       </div>
       {scroll.showJumpPill && (
