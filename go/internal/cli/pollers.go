@@ -88,6 +88,9 @@ const workerDiagnosisTimeout = 15 * time.Second
 // nil otherwise.
 func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.WorkerPollUpdate) *materializedProjection {
 	failure := update.View.Error
+	if failure == nil || failure.Kind != wiretypes.ViewErrorKindStoreFailed {
+		dashboard.ClearStoreFailure(update.SessionID)
+	}
 	switch {
 	case failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable:
 		dashboard.MarkTranscriptUnavailable(update.SessionID)
@@ -117,6 +120,10 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 			update.SessionID[:min(len(update.SessionID), 8)],
 			failure.Message,
 		))
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindStoreFailed:
+		// The daemon's own store failed; nothing is known against the worker.
+		dashboard.ClearSessionUnreachable(update.SessionID)
+		dashboard.ReportStoreFailure(update.SessionID, failure.Message)
 	case failure == nil && update.View.Connected:
 		dashboard.ReportSessionReachable(update.SessionID)
 	}

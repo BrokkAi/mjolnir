@@ -3372,9 +3372,12 @@ const (
 	HarnessScopedChoicesProtocol = FailureCodeProtocol + 1
 	PriorityViewProtocol         = HarnessScopedChoicesProtocol + 1
 	PriorityOnlyProtocol         = PriorityViewProtocol + 1
+	// StoreFailedViewProtocol adds the store_failed view error, which older
+	// clients reject.
+	StoreFailedViewProtocol = PriorityOnlyProtocol + 1
 	// Older daemons silently ignore the resource of a recovery request, and
 	// adopt or destroy whichever of the session's containers they find first.
-	recoveryResourceProtocol = PriorityOnlyProtocol + 1
+	recoveryResourceProtocol = StoreFailedViewProtocol + 1
 	ProtocolVersion          = recoveryResourceProtocol
 	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a

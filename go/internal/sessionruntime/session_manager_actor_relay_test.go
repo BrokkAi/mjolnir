@@ -571,14 +571,13 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	// A fresh controller connection replays the same worker journal and must
 	// still skip the old batch and return the original accepted receipt.
 	var connection *StandaloneSession
-	var repairWaiting *core.RefusalCause
 	gate := store.WorkerTestGate()
 	if _, err := SubmitActorCommand(context.Background(), gate, &target, &connection, store.MailboxCommandID(before.Key),
-		core.RelayCommandDeliverMailboxEvent{Event: before}, &repairWaiting); err == nil {
+		core.RelayCommandDeliverMailboxEvent{Event: before}, smActorSync(gate, &target, &connection)); err == nil {
 		t.Fatal("a discarded event was delivered again")
 	}
 	got, err := SubmitActorCommand(context.Background(), gate, &target, &connection, store.MailboxCommandID(after.Key),
-		core.RelayCommandDeliverMailboxEvent{Event: after}, &repairWaiting)
+		core.RelayCommandDeliverMailboxEvent{Event: after}, smActorSync(gate, &target, &connection))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +594,7 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	latestOrdinal := func() uint64 { return connection.OperationalState().LatestOrdinal }
 	beforeHold := latestOrdinal()
 	_, fenced := SubmitActorCommand(context.Background(), gate, &target, &connection, "held-mailbox",
-		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, &repairWaiting)
+		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, smActorSync(gate, &target, &connection))
 	var deferred mailboxAdmissionDeferred
 	if !errors.As(fenced, &deferred) || !IsSubmissionFenced(fenced) {
 		t.Fatalf("held submission error = %v", fenced)
@@ -606,7 +605,7 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	hold.Release()
 	freshGate := store.WorkerTestGate()
 	_, uncertainErr := SubmitActorCommand(context.Background(), freshGate, &target, &connection, "uncertain-command",
-		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, &repairWaiting)
+		core.RelayCommandDeliverMailboxEvent{Event: uncertain}, smActorSync(freshGate, &target, &connection))
 	if !errors.As(uncertainErr, &deferred) {
 		t.Fatalf("uncertain submission error = %v", uncertainErr)
 	}
@@ -624,7 +623,7 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 		core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
 			Key: "missing-outbox-row", Source: "test", Wake: true, CreatedAtMs: 1,
 			Body: core.MailboxEventBodyParentMessage{Text: "must not send"},
-		}}, &repairWaiting)
+		}}, smActorSync(freshGate, &target, &connection))
 	snapshotFailure := SubmitFailureOf(snapshotErr)
 	if snapshotErr == nil || snapshotFailure.Failure.Unconfirmed || snapshotFailure.Failure.Refused {
 		t.Fatalf("snapshot failure = %v, %+v", snapshotErr, snapshotFailure)
