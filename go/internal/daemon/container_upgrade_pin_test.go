@@ -34,7 +34,8 @@ case "$*" in
         [ -f backup ] || { echo "no such container" >&2; exit 1; }
         case "$3" in
             *-upgrade-upgrade-test|source-container) id=source-container ;;
-            *) id=replacement ;;
+            *) [ ! -f renamed ] || { echo "no such container" >&2; exit 1; }
+               id=replacement ;;
         esac
         echo '[{"Id":"'"$id"'","Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1","dev.mj.container-upgrade":"upgrade-test"}}}]' ;;
     "rm source-container") rm backup ;;
@@ -55,6 +56,12 @@ func TestEveryEndOfAContainerUpgradeReleasesItsImageTag(t *testing.T) {
 	}
 }
 
+func TestContainerUpgradeDestroyPreemption(t *testing.T) {
+	for _, mode := range []string{"destroy", "child", "unreserved", "timeout"} {
+		t.Run(mode, func(t *testing.T) { checkContainerUpgradeImageTag(t, "preempt-"+mode) })
+	}
+}
+
 func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	if !startupPromptTestStore(t) {
 		return
@@ -72,7 +79,9 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
 	must(os.WriteFile(path("podman"), []byte(pinTestEngine), 0700))
-	must(os.WriteFile(path("pin"), nil, 0600))
+	if mode != "preempt-unreserved" {
+		must(os.WriteFile(path("pin"), nil, 0600))
+	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	how, engine, _ := strings.Cut(mode, "-")
 	stalled := engine == "stalled"
@@ -105,7 +114,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		must(store.RecordSuspendGeneration(id, 1, false))
 	}
 	plan := targets.ContainerUpgradeTestPlan(id)
-	plan.ImagePinReserved = true
+	plan.ImagePinReserved = mode != "preempt-unreserved"
 	state := testRuntimeState(t)
 	insertTestSession(state, session)
 	// These three also run off the test's goroutine, so they return what fails.
@@ -118,7 +127,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		return err
 	}
 	next := func(kind lifecycleKind) (lifecycleWatch, error) {
-		return state.startOrJoinLifecycle(ctx, id, kind,
+		return state.admitLifecycle(ctx, id, kind, lifecycleStartRequest("", nil, nil),
 			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 				if upgrading, err := recorded(); err != nil {
 					return nil, err
@@ -131,6 +140,67 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 
 	ended := make(chan error, 1)
 	switch how {
+	case "preempt":
+		started := make(chan LifecycleControl, 1)
+		finish := make(chan struct{})
+		upgrade, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindUpgradeContainer,
+			func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				started <- control
+				select {
+				case <-finish:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return nil, errors.New("upgrade interrupted")
+			})
+		must(err)
+		control := <-started
+		must(begin())
+		must(state.bindRestartIntent(id, operation))
+		if plan.ImagePinReserved {
+			if !control.GrantCommit() {
+				t.Fatal("commit refused")
+			}
+			result, err := store.TryCommitContainerUpgrade(id, operation, nil)
+			must(err)
+			if _, ok := result.(store.ContainerUpgradeCommitCommitted); !ok {
+				t.Fatalf("commit = %#v", result)
+			}
+			// The source was renamed but no replacement was installed.
+			must(os.WriteFile(path("backup"), nil, 0600))
+			must(os.WriteFile(path("renamed"), nil, 0600))
+		}
+		if engine == "timeout" {
+			state.forceDestroyPreemptTimeout = 200 * time.Millisecond
+			_, err := next(lifecycleKindForceDestroy)
+			close(finish)
+			_, _ = runtimeStateWaitLifecycleResult(ctx, upgrade)
+			if err == nil || !strings.Contains(err.Error(), "can no longer be cancelled") {
+				t.Fatalf("preemption error = %v", err)
+			}
+			saved, err := recorded()
+			must(err)
+			if !saved || !exists("backup") || !exists("pin") {
+				t.Fatal("timed out destroy lost the upgrade")
+			}
+			return
+		}
+		kind := lifecycleKindForceDestroy
+		if engine == "child" {
+			kind = lifecycleKindStopSubagent
+		}
+		go func() {
+			destroy, err := next(kind)
+			if err == nil {
+				_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
+			}
+			ended <- err
+		}()
+		startupTestWaitUntil(t, daemonTestWait, "destroy to preempt", func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool { return len(owner.lifecycleIntents[id]) > 0 })
+		})
+		close(finish)
+		upgrade.Close()
 	case "cancelled":
 		// The upgrade failed before its commit, and its owner has ended.
 		const failure = "the new image failed its check"
@@ -211,6 +281,9 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 	}
 	must(<-ended)
+	if engine == "unreserved" && exists("log") {
+		t.Error("unreserved upgrade contacted host")
+	}
 	unreachable := engine == "unreachable"
 	startupTestWaitUntil(t, daemonTestWait, "the end of the upgrade", func() bool {
 		upgrading, err := recorded()

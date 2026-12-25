@@ -697,7 +697,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	)
 	if completedOtherRequest {
 		retainsSource := existing.kind == lifecycleKindUpgradeContainer && existing.restartIntent != nil && existing.control.isCommitted()
-		replacesIt := kind == lifecycleKindUpgradeContainer || kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped
+		replacesIt := kind == lifecycleKindUpgradeContainer || kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped || kind == lifecycleKindStopSubagent
 		if retainsSource && !replacesIt {
 			return startedLifecycle{}, errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
 		}
@@ -1668,9 +1668,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			}
 			defer wake.Close()
 		}
-		if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
-			// Destroy deletes the recorded intent with the session, also one that
-			// no lifecycle of this daemon held.
+		if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped || kind == lifecycleKindStopSubagent {
+			// Destroy and a child's stop delete the recorded intent with the
+			// session, also one that no lifecycle of this daemon held.
 			intent, err := store.LoadSessionRestart(sessionID)
 			if err != nil {
 				return lifecycleOutcome{err: err}
@@ -1679,7 +1679,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 				t.supersededRestartIntent = &intent.OperationID
 				if plan := intent.ContainerUpgrade; plan != nil {
 					if err := plan.RetireBackupForDestroy(sessionID, core.ProcessExecutor{}); err != nil {
-						if kind != lifecycleKindForceDestroy {
+						if kind == lifecycleKindDestroyStopped {
 							return lifecycleOutcome{err: err}
 						}
 						slog.Warn("Destroy could not remove retained container upgrade resources", "session_id", sessionID, "error", errorChainText(err))
