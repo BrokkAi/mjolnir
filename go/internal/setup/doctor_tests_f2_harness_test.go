@@ -403,6 +403,8 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
 		{"no login beside Claude Platform on Google Cloud", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
 		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
+		{"a gateway beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"ready harness.claude"}},
+		{"a gateway switch without its URL beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"fixable harness.claude"}},
 		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.winbox"}},
 		{"a token, and Foundry on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_foundry": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.winbox"}},

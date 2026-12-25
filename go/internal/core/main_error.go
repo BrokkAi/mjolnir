@@ -23,9 +23,9 @@ import (
 // MainErrorReport is what Rust prints to stderr for the error `main`
 // returns: `Error: ` and AnyhowDebug, ending with a newline. Error text can
 // hold a filename, Git output or a remote message, so control characters in
-// it are shown escaped (visibleReport) instead of acting on the terminal.
+// it are shown escaped (VisibleReport) instead of acting on the terminal.
 func MainErrorReport(err error) string {
-	return l10n.T("Error:") + " " + visibleReport(AnyhowDebug(err)) + "\n"
+	return l10n.T("Error:") + " " + VisibleReport(AnyhowDebug(err)) + "\n"
 }
 
 // AnyhowDebug is anyhow's Debug form of err (`{error:?}`): its outermost

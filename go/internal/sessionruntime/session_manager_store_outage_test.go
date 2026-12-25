@@ -5,6 +5,7 @@ package sessionruntime
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -626,4 +627,107 @@ func TestAStoreOutageThatEndsASuspendIsShownAtOnce(t *testing.T) {
 	}
 	repair()
 	smEventually(t, 30*time.Second, "a live view after the repair", live)
+}
+
+// A wakeup that frees a held-back worker recovery (the owner of a refused
+// recovery leaves, the disk has room again, a new recovery plan) brings the
+// next sync forward, except while the store's outage owns it: a sync then would
+// only find the store failing again. The wakeup still clears what held the
+// recovery back, so the first sync after the outage recovers at once.
+func TestRecoveryWakeupsKeepTheStoreOutageBackoff(t *testing.T) {
+	const child = "MJ_TEST_STORE_OUTAGE_RECOVERY_WAKEUPS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRecoveryWakeupsKeepTheStoreOutageBackoff")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	type wakeup struct {
+		name string
+		// hold sets what a failed recovery leaves behind; held reports
+		// whether it is still set.
+		hold func(a *sessionActor)
+		held func(a *sessionActor) bool
+		wake func(a *sessionActor, recovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan])
+	}
+	wakeups := []wakeup{
+		{
+			name: "owner of a refused recovery releases it",
+			hold: func(a *sessionActor) {
+				cause := core.RefusalCauseSessionHeld
+				a.recoveryWaiting = &cause
+			},
+			held: func(a *sessionActor) bool { return a.recoveryWaiting != nil },
+			wake: func(a *sessionActor, _ *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) {
+				if a.handle(evOwnerChanged{ready: true}) {
+					t.Fatal("the actor stopped")
+				}
+			},
+		},
+		{
+			name: "disk has room again",
+			hold: func(a *sessionActor) {
+				host := "host"
+				a.storageWait = &host
+			},
+			held: func(a *sessionActor) bool { return a.storageWait != nil },
+			wake: func(a *sessionActor, _ *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) { a.handleStorage() },
+		},
+		{
+			name: "new recovery plan after a probe",
+			hold: func(a *sessionActor) { a.lastRecoveryProbe = time.Now() },
+			held: func(a *sessionActor) bool { return !a.lastRecoveryProbe.IsZero() },
+			wake: func(a *sessionActor, recovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) {
+				plan := smRecoveryPlan()
+				plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{a.lastRecoveryProbe.String()}))
+				recovery.SendReplace(plan)
+				a.applyRecoveryUpdate()
+			},
+		},
+	}
+	for _, wakeup := range wakeups {
+		t.Run(wakeup.name, func(t *testing.T) {
+			target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: core.NewCommandSpec("sh", []string{"-c", "exit 1"})}
+			recovery, recoveryRx := async.NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
+			_, commandsRx := async.NewMpsc[ActorCommand](1)
+			_, retirementRx := async.NewWatch(false)
+			viewTx := async.NewWatchCell(client.ManagedSessionView{})
+			updates, _ := CoalescedUpdateChannel()
+			a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+			defer a.stopStorage()
+			// Every backoff is at its 30 second ceiling, far from a sync now.
+			a.reconnectInterval = time.Hour
+			// The worker was already unreachable before the store failed.
+			a.failures = unreachableFailureThreshold
+			a.unreachable, a.unreachableWarned = true, true
+
+			wakeup.hold(a)
+			if a.tickFailed(&store.LocalFailure{Cause: errors.New("disk I/O error")}) {
+				t.Fatal("the actor stopped")
+			}
+			outage := a.schedule.deadline
+			wakeup.wake(a, recovery)
+			if a.schedule.deadline.Before(outage) {
+				t.Errorf("the wakeup brought the next sync forward by %v during the store's outage", outage.Sub(a.schedule.deadline))
+			}
+			if wakeup.held(a) {
+				t.Error("the wakeup did not clear what held the recovery back")
+			}
+
+			// The store works again, but the worker still does not answer: its
+			// own backoff owns the next sync, and a wakeup brings it forward.
+			if a.tickFailed(errors.New("relay connect failed")) {
+				t.Fatal("the actor stopped")
+			}
+			if a.storeFailures == 0 {
+				t.Fatal("a failure of the worker ended the store's outage")
+			}
+			wakeup.hold(a)
+			wakeup.wake(a, recovery)
+			if wait := time.Until(a.schedule.deadline); wait > time.Second {
+				t.Errorf("after the store's failure the wakeup left the next sync %v away", wait)
+			}
+		})
+	}
 }

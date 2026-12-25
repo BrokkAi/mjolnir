@@ -223,8 +223,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			result.Close()
 			if err != nil {
-				slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
-				state.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainText(err))
+				state.reportRestartRecoveryFailure(sessionID, err)
 			} else {
 				switch outcome.(type) {
 				case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
@@ -236,6 +235,13 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		})
 	}
 	return owned, nil
+}
+
+// reportRestartRecoveryFailure tells the person that a Restart recovered after
+// a daemon replacement failed.
+func (r *RuntimeState) reportRestartRecoveryFailure(sessionID string, err error) {
+	slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
+	r.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainWords(err))
 }
 
 // retireCancelledUpgradeLocked starts the lifecycle that ends an upgrade whose
@@ -470,7 +476,7 @@ func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID strin
 func (r *RuntimeState) releaseUpgradeOnHost(sessionID string, plan *targets.RetainedContainer) {
 	if err := plan.Release(sessionID, core.CancellableProcessExecutorWithTimeout(15*time.Second)); err != nil {
 		slog.Warn("could not remove what the container upgrade left on the host", "session_id", sessionID, "error", errorChainText(err))
-		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove what the upgrade left on the host: %s", errorChainText(err))
+		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove what the upgrade left on the host: %s", errorChainWords(err))
 	}
 }
 

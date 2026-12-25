@@ -179,6 +179,11 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	transferRequireBytes(t, filepath.Join(world.bConfig, "ec2/x/key"), []byte("ec2 key"))
+	if transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerFile)) || transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerLockFile)) {
+		t.Fatal("EC2 owner metadata was transferred")
+	}
+	t.Setenv("MJ_DATA_DIR", world.bData)
+	requireNoError(t, CheckEc2RecordsOwner(filepath.Join(world.bConfig, "ec2")))
 	linked := filepath.Join(world.bConfig, "keys/linked")
 	linkedInfo, err := os.Lstat(linked)
 	requireNoError(t, err)
@@ -1341,4 +1346,20 @@ func TestOrphanedPutTemporariesArePurgedAndUserLockFilesArePublished(t *testing.
 		t.Fatal("a nested orphaned temporary was published")
 	}
 	transferRequireBytes(t, filepath.Join(world.bConfig, "key.lock"), []byte("user credential"))
+}
+
+func TestMetadataOnlyEC2DirectoryIsOmittedFromMigration(t *testing.T) {
+	world := newTransferWorld(t)
+	// Remove the sample EC2 record so source `ec2/` holds only ownership metadata.
+	requireNoError(t, os.RemoveAll(filepath.Join(world.aConfig, "ec2", "x")))
+	// Pre-create destination `ec2/` to confirm publication does not collide when
+	// the source has no EC2 records to transfer.
+	existing := filepath.Join(world.bConfig, "ec2", "keep")
+	transferWrite(t, existing, []byte("destination"))
+	result := transferAttempt(t, world, "t1", nil)
+	result.requireOK(t)
+	transferRequireBytes(t, existing, []byte("destination"))
+	if transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerFile)) || transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerLockFile)) {
+		t.Fatal("EC2 owner metadata was transferred")
+	}
 }

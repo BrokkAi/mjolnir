@@ -348,8 +348,8 @@ on-target journal; resuming only from an archive may be older.
 
 A session can have more than one container on a target, for example when a move
 was interrupted. `scan` then lists each one, with the container's name in the
-last column. `adopt` and `destroy` do not choose between them: they list the
-names and change nothing. Run the command again with the one you want:
+last column. `adopt` does not choose between them: it lists the names and
+changes nothing. Run the command again with the one you want:
 
 ```console
 mj recover adopt --session <session-id> --target <target-id> --resource <name>
@@ -391,10 +391,15 @@ that no newer work needs recovery:
 mj recover destroy \
   --session <session-id> \
   --target <target-id> \
+  --resource <name> \
   --confirm <session-id>
 ```
 
-The confirmation value must repeat the full session ID. If this Mjolnir instance
+The confirmation value must repeat the full session ID. `--resource` takes the
+container's name or the EC2 instance's ID from the last column of `scan`, and
+only a worker on a bare SSH target, which has neither, is destroyed without it.
+Without it, `destroy` changes nothing and prints the complete command for each
+container or instance it could remove. If this Mjolnir instance
 has no ownership record for the environment, it stops only the worker and lists
 what the scan identified. Before removing anything manually, check which storage
 the environment uses and whether other sessions share it.
