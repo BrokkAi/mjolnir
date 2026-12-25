@@ -452,6 +452,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		return err
 	}
 	defer lock.Drop()
+	warnEc2RecordsOwner(root)
 	saved, err := ec2FindRecord(root, args.host)
 	if err != nil {
 		return err

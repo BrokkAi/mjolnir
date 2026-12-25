@@ -135,6 +135,26 @@ func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T)
 	requireNoError(t, os.Remove(filepath.Join(newHome, ".codex-personal")))
 	resource := filepath.Join(oldConfig, "ec2/operation/resources.json")
 	requireNoError(t, os.MkdirAll(filepath.Dir(resource), 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(oldConfig, "ec2", core.Ec2OwnerFile), []byte(filepath.Join(oldData, "mj.sqlite3")), 0o600))
+	requireNoError(t, os.WriteFile(filepath.Join(oldConfig, "ec2", core.Ec2OwnerLockFile), nil, 0o600))
+	requireNoError(t, os.WriteFile(resource, []byte(`{"state":"cleaned_up"}`), 0o666))
+	preflight, err = inspect()
+	requireNoError(t, err)
+	for _, want := range []struct {
+		path   string
+		action core.MigrateAction
+	}{
+		{"ec2/operation", core.MigrateActionCopy},
+		{"ec2/" + core.Ec2OwnerFile, core.MigrateActionSkip},
+		{"ec2/" + core.Ec2OwnerLockFile, core.MigrateActionSkip},
+	} {
+		if !slices.ContainsFunc(preflight.ConfigEntries, func(entry ClassifiedEntry) bool {
+			return core.PathEqual(entry.Path, want.path) &&
+				entry.Classification == core.Classification{Kind: core.ClassificationKnown, Action: want.action}
+		}) {
+			t.Fatalf("config entries = %+v, missing %s (%v)", preflight.ConfigEntries, want.path, want.action)
+		}
+	}
 	requireNoError(t, os.WriteFile(resource, []byte(`{"state":"preparing"}`), 0o666))
 	_, err = inspect()
 	requireErrorContains(t, err, "preparation is unfinished")

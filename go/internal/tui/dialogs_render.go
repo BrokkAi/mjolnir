@@ -1979,6 +1979,12 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	innerWidth := popupInnerWidth(72, area)
 	title, lines := dashboard.confirmationBody(confirmation, dialog.sessionName, innerWidth)
+	suspend, _ := confirmation.(ConfirmationSuspendSession)
+	if suspend.keep != nil {
+		if failure := suspend.keep.current().failure; failure != "" {
+			lines = append(dialogsMessageLines(l10n.F("Could not list the keep directory: %s", failure), dialogsWarningStyle()), lines...)
+		}
+	}
 	buttons := confirmationButtons(confirmation)
 	lines = append(lines, chat.RawLine(""), confirmationKeyLine(buttons), chat.RawLine(""))
 	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
@@ -1993,7 +1999,6 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if stacked {
 		controlsHeight = len(buttons)
 	}
-	suspend, _ := confirmation.(ConfirmationSuspendSession)
 	keepHeight := 0
 	if suspend.keep != nil {
 		nominal, keepHeight = 0, suspend.keep.height(innerWidth)
@@ -2014,6 +2019,13 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if suspend.keep.hidden {
 			// Scroll one text, so that no warning is out of reach.
 			paragraph = dialogsParagraph(suspend.keep.text(lines)).WithWrap(chat.Wrap{Trim: false})
+			// Keep Retry reachable below the scrolling warning even when
+			// the path and browsing hints do not fit.
+			if suspend.keep.current().failure != "" && body.Dy() >= 2 {
+				body.Max.Y--
+				browser = uv.Rect(body.Min.X, body.Max.Y, body.Dx(), 1)
+				suspend.keep.hidden = false
+			}
 		} else {
 			body, browser = suspend.keep.split(body)
 		}
