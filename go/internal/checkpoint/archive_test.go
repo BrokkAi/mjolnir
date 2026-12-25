@@ -3610,6 +3610,111 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 	}
 }
 
+// A branch with no commit has no HEAD to compare. Its session's changes still
+// run from the recorded base, or from nothing when none is recorded.
+func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		for _, hasBase := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/recorded base %t", format, hasBase), func(t *testing.T) {
+				t.Parallel()
+				root := filepath.Join(t.TempDir(), "work")
+				git(t.TempDir(), "init", "-q", "-b", "main", "--object-format="+format, root)
+				initializeRepository(t, root)
+				var base string
+				if hasBase {
+					commitFile(t, root, "kept.txt", []byte("same\n"), "base")
+					commitFile(t, root, "only-in-base.txt", []byte("one\n"), "more")
+					base = gitLine(root, "rev-parse", "HEAD")
+					git(root, "config", "mj.remoteWorkspace", "true")
+					git(root, "config", "mj.baseCommit", base)
+					git(root, "switch", "-q", "--orphan", "pages")
+					archiveWriteFile(t, filepath.Join(root, "kept.txt"), []byte("same\n"))
+					git(root, "add", "kept.txt")
+				}
+				for _, name := range []string{"edited.txt", "gone.txt", "unstaged.txt"} {
+					archiveWriteFile(t, filepath.Join(root, name), []byte("staged\n"))
+				}
+				git(root, "add", ".")
+				archiveWriteFile(t, filepath.Join(root, "edited.txt"), []byte("staged\non disk\n"))
+				if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
+					t.Fatal(err)
+				}
+				git(root, "rm", "-q", "--cached", "unstaged.txt")
+				archiveWriteFile(t, filepath.Join(root, "untracked.txt"), []byte("new\n"))
+				module := strings.Repeat("a", len(gitWithInput(t, root, "", "hash-object", "--stdin")))
+				git(root, "update-index", "--add", "--cacheinfo", "160000,"+module+",module")
+				if err := os.Mkdir(filepath.Join(root, "module"), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				before := objectFiles(t, root)
+
+				summary, err := SessionDiffDetails(SystemGit{}, root, nil, nil, []string{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := SessionDiff{
+					Diff: summary.Diff,
+					Base: base,
+					TrackedFiles: []DiffStatFile{
+						{Path: "edited.txt", Insertions: archiveRef[uint64](2), Deletions: archiveRef[uint64](0)},
+						{Path: "module", Insertions: archiveRef[uint64](1), Deletions: archiveRef[uint64](0)},
+					},
+					UntrackedFiles: []string{"unstaged.txt", "untracked.txt"},
+					UntrackedTotal: archiveRef[uint64](2),
+				}
+				if hasBase {
+					want.HeadDescendsFromBase = archiveRef(false)
+					want.TrackedFiles = append(want.TrackedFiles,
+						DiffStatFile{Path: "only-in-base.txt", Insertions: archiveRef[uint64](0), Deletions: archiveRef[uint64](1)})
+				}
+				if !reflect.DeepEqual(summary, want) {
+					t.Fatalf("summary = %+v, want %+v", summary, want)
+				}
+
+				var paths []string
+				for _, file := range summary.TrackedFiles {
+					paths = append(paths, file.Path)
+				}
+				selected, err := SessionDiffDetails(SystemGit{}, root, nil, nil, paths)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(selected.Diff, "+on disk\n") || !strings.Contains(selected.Diff, "+Subproject commit "+module) ||
+					strings.Contains(selected.Diff, "-one\n") != hasBase {
+					t.Fatalf("patch = %s", selected.Diff)
+				}
+				exported, err := SessionDiffPatchBytes(SystemGit{}, root, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(exported) != selected.Diff {
+					t.Fatalf("exported %q, selected %q", exported, selected.Diff)
+				}
+				if after := objectFiles(t, root); !slices.Equal(after, before) {
+					t.Fatal("the diff wrote objects")
+				}
+			})
+		}
+	}
+}
+
+// A zero-length ref, as a crash leaves, also has no commit to read. Taking it
+// for a branch without commits would show every file as new.
+func TestASessionDiffRefusesADamagedBranch(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	initializeRepository(t, root)
+	commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
+	base := gitLine(root, "rev-parse", "HEAD")
+	archiveWriteFile(t, filepath.Join(root, ".git", "refs", "heads", "main"), nil)
+	for _, recorded := range []*string{&base, nil} {
+		if details, err := SessionDiffDetails(SystemGit{}, root, recorded, nil, []string{}); err == nil {
+			t.Fatalf("details = %+v", details)
+		}
+	}
+}
+
 func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 	t.Parallel()
 	repository := t.TempDir()

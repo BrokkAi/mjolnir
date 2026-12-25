@@ -3015,3 +3015,28 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 		t.Errorf("lines = %q, want %q", lines, want)
 	}
 }
+
+// A branch with no commit has no HEAD to name, so its warning has words of
+// its own.
+func TestADiffWarnsWhenHeadDoesNotDescendFromTheBase(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	base, head := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	for _, test := range []struct {
+		language string
+		head     string
+		descends *bool
+		want     string
+	}{
+		{"en", "", pointer(false), "warning: the current branch has no commits, so it does not descend from base aaaaaaaaaaaa; files that are only in the base show as deleted."},
+		{"fr", "", pointer(false), "avertissement : la branche actuelle n'a aucun commit, elle ne descend donc pas de la base aaaaaaaaaaaa ; les fichiers présents uniquement dans la base apparaissent comme supprimés."},
+		{"en", head, pointer(false), "warning: HEAD cccccccccccc does not descend from base aaaaaaaaaaaa; the diff includes history changes, not only session work. Pass --base to pick another base."},
+		{"en", head, pointer(true), ""},
+		{"en", "", nil, ""},
+	} {
+		l10n.Configure(test.language)
+		details := checkpoint.SessionDiff{Base: base, Head: test.head, HeadDescendsFromBase: test.descends}
+		if got := divergenceWarning(&details); got != test.want {
+			t.Errorf("%s, head %q: %q, want %q", test.language, test.head, got, test.want)
+		}
+	}
+}

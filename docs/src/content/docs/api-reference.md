@@ -1024,7 +1024,10 @@ full count. Empty file lists may be omitted.
 `base` and `head` are resolved commit IDs. `head_descends_from_base` is
 `false` after a rebase, amend, or reset that leaves the base outside HEAD's
 history, so the comparison can include history changes as well as session
-work. Older workers may omit fields or require an upgrade for these options.
+work. On a branch that has no commit, `head` is empty and
+`head_descends_from_base` is `false`. When that session also has no recorded
+base, the comparison is with an empty tree, `base` is empty, and
+`head_descends_from_base` is `null`. Older workers may omit fields or require an upgrade for these options.
 
 `files` reads a file or a directory on the session's target. A file answers
 `application/octet-stream` with its bytes; a directory answers

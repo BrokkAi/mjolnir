@@ -4527,10 +4527,13 @@ func (e SessionExportErrorFailed) Unwrap() error  { return e.Err }
 // resolved base.
 type SessionDiff struct {
 	Diff string `json:"diff"`
+	// Base is empty when the diff is against an empty tree (sessionDiffStart).
 	Base string `json:"base"`
+	// Head is empty on a branch that has no commit.
 	Head string `json:"head"`
 	// HeadDescendsFromBase reports whether the base is an ancestor of HEAD.
-	// Older workers omit this field (serde default; written as null).
+	// It is nil without a base, and older workers omit it (serde default;
+	// written as null).
 	HeadDescendsFromBase *bool          `json:"head_descends_from_base"`
 	TrackedFiles         []DiffStatFile `json:"tracked_files,omitempty"`
 	UntrackedFiles       []string       `json:"untracked_files,omitempty"`
@@ -4638,17 +4641,39 @@ func locateSessionBase(runner GitCommandRunner, repository string, base *string,
 	return checkout.topLevel, recorded, nil
 }
 
-// resolveSessionDiffBase locates the checkout and resolves the commit a
-// session diff compares against: the checkout's top level and the base.
-func resolveSessionDiffBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, string, SessionExportError) {
+// sessionDiffStart is what a session diff compares the working tree with.
+type sessionDiffStart struct {
+	topLevel string
+	// commit is the session base. It is empty when no base is recorded and
+	// the branch has no commit: everything in the checkout is then new.
+	commit string
+	// tree names what to compare with: commit, or the empty tree without one.
+	tree string
+}
+
+// resolveSessionDiffStart locates the checkout and resolves the commit a
+// session diff compares against.
+func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *string, branch *string) (sessionDiffStart, SessionExportError) {
 	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
 	if exportErr != nil {
-		return "", "", exportErr
+		return sessionDiffStart{}, exportErr
 	}
-	if recorded == nil {
-		return "", "", SessionExportErrorRefused("no session base recorded")
+	if recorded != nil {
+		_, commit, exportErr := resolveCommit(runner, topLevel, *recorded)
+		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit}, exportErr
 	}
-	return resolveCommit(runner, topLevel, *recorded)
+	head, err := headOID(runner, topLevel)
+	if err != nil {
+		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
+	}
+	if head != "" {
+		return sessionDiffStart{}, SessionExportErrorRefused("no session base recorded")
+	}
+	empty, err := EmptyTreeID(runner, topLevel)
+	if err != nil {
+		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
+	}
+	return sessionDiffStart{topLevel: topLevel, tree: empty}, nil
 }
 
 func resolveCommit(runner GitCommandRunner, topLevel string, base string) (string, string, SessionExportError) {
@@ -4791,11 +4816,11 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 // Git wrote. File content is not required to be UTF-8, so this must not go
 // through a string conversion.
 func SessionDiffPatchBytes(runner GitCommandRunner, repository string, base *string, branch *string) ([]byte, SessionExportError) {
-	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	start, exportErr := resolveSessionDiffStart(runner, repository, base, branch)
 	if exportErr != nil {
 		return nil, exportErr
 	}
-	patch, err := sessionPatchBytes(runner, repository, resolvedBase, nil)
+	patch, err := sessionPatchBytes(runner, start.topLevel, start.tree, nil)
 	if err != nil {
 		return nil, SessionExportErrorFailed{Err: err}
 	}
@@ -4811,38 +4836,30 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	if slices.Contains(paths, "") {
 		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
 	}
-	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	start, exportErr := resolveSessionDiffStart(runner, repository, base, branch)
 	if exportErr != nil {
 		return SessionDiff{}, exportErr
 	}
-	head, err := gitText(runner, repository, []string{"rev-parse", "--verify", "HEAD^{commit}"})
+	repository = start.topLevel
+	head, err := headOID(runner, repository)
 	if err != nil {
 		return failed(fmt.Errorf("resolve the session diff head: %w", err))
 	}
-	// A base that HEAD no longer descends from means the session rewrote the
-	// history the base sits on, so the diff reverts commits the session never
-	// touched. Status 1 is Git's plain "not an ancestor", not a failure.
-	ancestry, err := runGit(runner, repository, []string{"merge-base", "--is-ancestor", resolvedBase, head}, nil)
-	if err != nil {
-		return failed(err)
+	result := SessionDiff{Base: start.commit, Head: head}
+	if start.commit != "" {
+		descends, err := descendsFrom(runner, repository, head, start.commit)
+		if err != nil {
+			return failed(err)
+		}
+		result.HeadDescendsFromBase = &descends
 	}
-	var descends bool
-	switch ancestry.Status {
-	case 0:
-		descends = true
-	case 1:
-		descends = false
-	default:
-		return failed(gitFailure("compare the session base with HEAD", &ancestry))
-	}
-	result := SessionDiff{Base: resolvedBase, Head: head, HeadDescendsFromBase: &descends}
 	switch {
 	case paths == nil:
-		if result.Diff, err = sessionPatch(runner, repository, result.Base, nil); err != nil {
+		if result.Diff, err = sessionPatch(runner, repository, start.tree, nil); err != nil {
 			return failed(err)
 		}
 	case len(paths) == 0:
-		if err := summarizeSessionDiff(runner, repository, &result); err != nil {
+		if err := summarizeSessionDiff(runner, repository, start.tree, &result); err != nil {
 			return failed(err)
 		}
 	default:
@@ -4860,11 +4877,33 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
 				strings.Join(untracked, ", ")))
 		}
-		if result.Diff, err = sessionPatch(runner, repository, result.Base, paths); err != nil {
+		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
 			return failed(err)
 		}
 	}
 	return result, nil
+}
+
+// descendsFrom reports whether base is an ancestor of head. A base that HEAD
+// no longer descends from means the session rewrote the history the base sits
+// on, so the diff reverts commits the session never touched. An empty head is
+// a branch with no commit, which descends from nothing.
+func descendsFrom(runner GitCommandRunner, repository string, head string, base string) (bool, error) {
+	if head == "" {
+		return false, nil
+	}
+	ancestry, err := runGit(runner, repository, []string{"merge-base", "--is-ancestor", base, head}, nil)
+	if err != nil {
+		return false, err
+	}
+	switch ancestry.Status {
+	case 0:
+		return true, nil
+	case 1: // Git's plain "not an ancestor", not a failure.
+		return false, nil
+	default:
+		return false, gitFailure("compare the session base with HEAD", &ancestry)
+	}
 }
 
 // sessionPatch is the patch of the given paths, or of the whole checkout
@@ -4904,13 +4943,13 @@ func nulRecords(output []byte) []string {
 	return records
 }
 
-func summarizeSessionDiff(runner GitCommandRunner, repository string, result *SessionDiff) error {
+func summarizeSessionDiff(runner GitCommandRunner, repository string, base string, result *SessionDiff) error {
 	// Keep stat and numstat aligned. Disabling renames gives each old/new
 	// name its own row and each row a single literal path.
 	// Textconv can write cached conversions into the object store.
 	diff := func(flags []string, action string) ([]byte, error) {
 		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
-			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", result.Base, "--", ":/"})
+			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", base, "--", ":/"})
 		return gitBytesOwned(runner, repository, arguments, action)
 	}
 	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")

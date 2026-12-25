@@ -5985,6 +5985,7 @@
     "waiting for the daemon exit waiter to finish": "aguardando o término do processo de espera de saída do daemon",
     "warning: %s": "aviso: %s",
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": "aviso: HEAD %s não descende da base %s; o diff inclui mudanças do histórico, não apenas o trabalho da sessão. Passe --base para escolher outra base.",
+    "warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.": "aviso: a branch atual não tem commits, portanto não descende da base %s; os arquivos que estão somente na base aparecem como excluídos.",
     "watch it with `mj wait --session %s`": "acompanhe com `mj wait --session %s`",
     "web": "web",
     "web viewer request task failed: %w": "a tarefa de solicitação do visualizador web falhou: %w",
