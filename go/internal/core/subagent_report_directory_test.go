@@ -139,7 +139,7 @@ func TestReportWalkRejectsReplacedDirectoryIdentity(t *testing.T) {
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			opened, err := openCheckedReportDirectory(parent, name, info)
+			opened, err := OpenCheckedDirectory(parent, name, info)
 			if err == nil {
 				opened.Close()
 				t.Fatal("accepted different directory")
@@ -150,7 +150,7 @@ func TestReportWalkRejectsReplacedDirectoryIdentity(t *testing.T) {
 			if err := InstallDirectoryLink(other, dir); err != nil {
 				t.Fatal(err)
 			}
-			opened, err = openCheckedReportDirectory(parent, name, info)
+			opened, err = OpenCheckedDirectory(parent, name, info)
 			if err == nil {
 				opened.Close()
 				t.Fatal("accepted redirected directory")

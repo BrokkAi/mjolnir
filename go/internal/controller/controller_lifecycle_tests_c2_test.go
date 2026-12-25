@@ -614,12 +614,26 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	}
 	requireNoError(t, os.Remove(filepath.Join(workerRoot, core.WorkerSuspendRestart)))
 
-	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRequest, core.SuspendRequest{
+	request := core.SuspendRequest{
 		Operation:     operation,
 		Worker:        core.WorkerIdentity{Pid: uint32(os.Getpid()), Start: 0},
 		Checkout:      checkout,
 		ChildSessions: []string{},
-	}))
+	}
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRequest, request))
+	// The fixture has no launch profile, so the agent cannot start again. The
+	// session settles instead of repeating the start on every daemon start.
+	requireSettled := func(err error, reason string) {
+		t.Helper()
+		record := lifecycleCRequireDurableState(t, sessionID, core.SessionStateError, err.Error())
+		if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, reason) || !strings.Contains(*detail, "session profile is missing") {
+			t.Fatalf("lost the refusal or the failed restart: %s", lifecycleCLossyChain(err))
+		}
+		lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRestart), "the restart record")
+		if info, err := os.Stat(checkout); err != nil || !info.IsDir() {
+			t.Fatalf("the checkout is not a directory: %v", err)
+		}
+	}
 	cancelledFlag := &atomic.Bool{}
 	cancelledFlag.Store(true)
 	cancelled := core.NewCancellableProcessExecutor(cancelledFlag)
@@ -634,20 +648,20 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 		SuspendSettlementSuspend,
 	)
 	err = lifecycleCError(t, err, "the cancelled suspend with a request recovered")
-	if !strings.Contains(lifecycleCLossyChain(err), "suspend was cancelled") {
-		t.Fatal(lifecycleCLossyChain(err))
-	}
-	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), operation, "suspend was cancelled")
-	requireNoError(t, os.Remove(filepath.Join(workerRoot, core.WorkerSuspendRestart)))
+	requireSettled(err, "suspend was cancelled")
 
+	controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateClosing
+	PersistControllerFixture(&controller)
+	requireNoError(t, store.SaveSuspensionIntent(controller.State.Sessions.Index(sessionID), nil, &consent))
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendAccepted, operation))
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRequest, request))
 	refused := refusal
 	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendReceipt, core.SuspendReceipt{
 		Operation: operation,
 		Error:     &refused,
 	}))
 
-	// An empty worker root has no lock holder. The fixture leaves the launch
-	// profile absent so rollback records its durable intent before booting.
+	// An empty worker root has no lock holder.
 	_, err = controller.RecoverInterruptedCloseManaged(
 		ctx,
 		&admission,
@@ -660,17 +674,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	)
 	err = lifecycleCError(t, err, "the refused suspend recovered")
 	requireNoError(t, manager.Shutdown.Shutdown(ctx))
-	refusalOf, ok := core.RefusalOf(err)
-	if !ok {
-		t.Fatalf("the error is not a refusal: %s", lifecycleCLossyChain(err))
-	}
-	if refusalOf.Message() != refusal {
-		t.Fatalf("refusal = %q", refusalOf.Message())
-	}
-	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), operation, refusal)
-	if info, err := os.Stat(checkout); err != nil || !info.IsDir() {
-		t.Fatalf("the checkout is not a directory: %v", err)
-	}
+	requireSettled(err, refusal)
 }
 
 func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
@@ -705,6 +709,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 	moveOperation := SourceRecoveryOperation(&session)
 	controller := lifecycleCController(core.DefaultConfig(), name, session)
 	PersistControllerFixture(&controller)
+	requireNoError(t, store.SaveMoveOperation(&moveOperation))
 	// The worker already stopped. The retained checkout can disappear before
 	// the resumed Move resolves its source keep path.
 	requireNoError(t, os.Rename(clone, filepath.Join(directory, "unavailable-checkout")))
@@ -717,7 +722,6 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		nil,
 		&moveSourceCapture{operation: &moveOperation},
 		SourceTargetDispositionRetainForInPlaceSwap,
-		checkpointExportPolicyOriginDelta,
 		&core.SuspendConsent{},
 		nil,
 		nil,

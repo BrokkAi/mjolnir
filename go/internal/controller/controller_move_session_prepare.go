@@ -386,6 +386,14 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 	}
 	keepsWorkspace := inPlace || containerUpgrade != nil
+	// Move can recover an unavailable source separately. A failed directory
+	// probe belongs to the best-effort inventory below, not a refusal.
+	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
+	if captureSource && !retry {
+		if missing := c.missingCheckout(source.ID, executor); missing != "" {
+			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing)
+		}
+	}
 	var plannedConversion *rawToWorkspaceConversion
 	if !keepsWorkspace {
 		for _, mount := range requestedMounts {
@@ -476,13 +484,17 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	}
 	var suspendPreflight *core.SuspendPreflight
 	var skipKeepSizes []core.SkipKeepSize
-	if !keepsWorkspace &&
-		core.CrossTargetMoveCapturesSource(source.State) &&
-		source.Target != nil {
+	if captureSource {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
+		capture := preflightCapture{V0: &keep}
+		if err == nil && !retry {
+			var policy checkpointExportPolicy
+			policy, err = c.exportPolicyWithDirectory(source.ID, executor)
+			capture.policy = &policy
+		}
 		if err == nil {
-			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, preflightCapture{V0: &keep, V1: nil}, executor)
+			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
 		}
 		if err != nil {
 			slog.Debug("Move prepare could not collect suspend preflight; continuing without it",

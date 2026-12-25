@@ -5,6 +5,7 @@ package accounts
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -68,5 +69,49 @@ func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 	profile := profileLoginProfile(core.HarnessKindOpenCode, home)
 	if got := ProfileLoginStatus("opencode", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
+	}
+}
+
+// Claude Code uses a token in place of a login unless the environment selects a
+// cloud provider, and Sign in stays available on this machine while its own
+// sessions need a login, whatever another runtime could read (#2532).
+func TestAProfilesLoginStatusIsWhatThisMachineUses(t *testing.T) {
+	// No harness CLI answers for a login the test did not supply.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	// The spelling the other system alone would read as a token.
+	otherSystemOnly := map[string]string{"Copilot_GitHub_Token": "token"}
+	if core.ThisMachineOS().IsWindows() {
+		otherSystemOnly = map[string]string{"COPILOT_GITHUB_TOKEN": "token", "copilot_github_token": " "}
+	}
+	for _, tc := range []struct {
+		name        string
+		kind        core.HarnessKind
+		environment map[string]string
+		signedIn    bool
+		needsNone   bool
+	}{
+		{name: "setup token", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, signedIn: true},
+		{name: "API key", kind: core.HarnessKindClaude, environment: map[string]string{"ANTHROPIC_API_KEY": "key"}, signedIn: true},
+		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}},
+		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
+		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := profileLoginProfile(tc.kind, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"edited": profile}
+			config.Targets = map[string]core.TargetTemplate{
+				"podman": core.TargetTemplateLocalPodman{},
+				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
+			}
+			got := ProfileLoginStatuses(&config, &atomic.Bool{})["edited"]
+			_, signedIn := got.(core.LoginStatusSignedIn)
+			_, needsNone := got.(core.LoginStatusNotRequired)
+			if signedIn != tc.signedIn || needsNone != tc.needsNone {
+				t.Fatalf("status = %#v", got)
+			}
+		})
 	}
 }

@@ -28,10 +28,19 @@ import (
 // hang guard: a worker, its harness and a daemon start on a loaded runner.
 const localSessionWait = 3 * time.Minute
 
-func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("this fixture exercises a local Windows worker and its managed cache")
-	}
+type localSession struct {
+	root, data, workerRoot, session, project string
+	storage                                  *daemonStorage
+	mj                                       func(...string) core.ProcessOutput
+	succeed                                  func(...string) []byte
+	waitUntilRunning                         func(string)
+	wait                                     func(string, string)
+	answer                                   func(string)
+	hook                                     *string
+}
+
+func newLocalSession(t *testing.T, setup func(root, project string) (string, string)) localSession {
+	t.Helper()
 	root := newTempRoot(t, "mj-local-session-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
@@ -42,7 +51,8 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 	storage := newDaemonStorage(t, root, config, data)
 	worker := workerExecutable(t)
 	localAppData := filepath.Join(root, "local-app-data")
-	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"LocalAppData": localAppData})
+	cacheHome := filepath.Join(root, "cache")
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"LocalAppData": localAppData, "XDG_CACHE_HOME": cacheHome})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,18 +67,26 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 	mustWrite(t, filepath.Join(install, core.ManifestFile), receipt, 0o644)
 	mustWrite(t, filepath.Join(install, core.LeaseFile), nil, 0o644)
 
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=Mjolnir Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"},
-	} {
-		command := exec.Command("git", args...)
-		command.Dir = project
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+	hook := ""
+	if setup != nil {
+		project, hook = setup(root, project)
+	} else {
+		for _, args := range [][]string{
+			{"init", "-q"},
+			{"-c", "user.name=Mjolnir Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"},
+		} {
+			command := exec.Command("git", args...)
+			command.Dir = project
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+			}
 		}
 	}
-	// The managed cache supplies the stand-in; PATH contains system programs.
-	path := strings.Join([]string{tools, filepath.Join(os.Getenv("SystemRoot"), "System32")}, string(os.PathListSeparator))
+	path := os.Getenv("PATH")
+	if runtime.GOOS == "windows" && setup == nil {
+		// The managed cache supplies the stand-in; PATH contains system programs.
+		path = strings.Join([]string{tools, filepath.Join(os.Getenv("SystemRoot"), "System32")}, string(os.PathListSeparator))
+	}
 	quoted := func(text string) string {
 		encoded, err := json.Marshal(text)
 		if err != nil {
@@ -84,7 +102,7 @@ enabled = false
 [profiles.stand-in]
 kind = "kimi"
 home = `+quoted(harnessHome)+`
-environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+` }
+environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`, XDG_CACHE_HOME = `+quoted(cacheHome)+` }
 `), 0o666)
 	if _, err := store.CreateWorkspaceAt(filepath.Join(data, "mj.sqlite3"), "Local"); err != nil {
 		t.Fatal(err)
@@ -96,6 +114,12 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		ownTestDaemons(command)
 		agentIsolationUnder(t, root).apply(command)
 		setEnv(command, "LocalAppData", localAppData)
+		setEnv(command, "XDG_CACHE_HOME", cacheHome)
+		if hook != "" {
+			setEnv(command, "MJ_CHAOS_ISOLATED", "1")
+			setEnv(command, "MJ_TEST_HOOK", hook)
+			setEnv(command, "MJ_TEST_HOOK_DIR", root)
+		}
 		setEnv(command, "MJ_DATA_DIR", data)
 		setEnv(command, "MJ_CONFIG_DIR", config)
 		setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")
@@ -127,7 +151,7 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		}
 	})
 
-	waitUntilRunning := func(what string) {
+	wait := func(state, what string) {
 		t.Helper()
 		deadline := time.Now().Add(localSessionWait)
 		for {
@@ -141,15 +165,15 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 				if err := json.Unmarshal(output.Stdout, &view); err != nil {
 					t.Fatalf("read the session: %v: %s", err, output.Stdout)
 				}
-				if view.Error != nil {
+				if view.Error != nil && !(state == "suspended" && view.State == state) {
 					t.Fatalf("%s: the session failed in state %s: %s", what, view.State, *view.Error)
 				}
-				if view.State == "running" && view.IsIdle {
+				if view.State == state && (state != "running" || view.IsIdle) {
 					return
 				}
 			}
 			if !time.Now().Before(deadline) {
-				t.Fatalf("%s: the session did not become running and idle: %s\n%s", what, output.Stdout, output.Stderr)
+				t.Fatalf("%s: the session did not become %s: %s\n%s", what, state, output.Stdout, output.Stderr)
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
@@ -169,7 +193,19 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		}
 	}
 
+	waitUntilRunning := func(what string) { wait("running", what) }
 	waitUntilRunning("after create")
+
+	return localSession{root, data, workerRoot, session, project, storage, mj, succeed, waitUntilRunning, wait, answer, &hook}
+}
+
+func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDestroyed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("this fixture exercises a local Windows worker and its managed cache")
+	}
+	local := newLocalSession(t, nil)
+	data, workerRoot, session := local.data, local.workerRoot, local.session
+	mj, succeed, waitUntilRunning, answer := local.mj, local.succeed, local.waitUntilRunning, local.answer
 	pid := workerPID(t, workerRoot)
 
 	// Profile discovery runs on this Windows machine through its local worker,
@@ -250,7 +286,7 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	storage.close()
+	local.storage.close()
 }
 
 // installStandInHarness puts this test binary into tools under the stand-in

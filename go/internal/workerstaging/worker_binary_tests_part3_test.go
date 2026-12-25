@@ -356,7 +356,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	cache := newIsolatedCatalogCache()
 	var asked []string
 
-	if err := profile.EnsureReady("codex-ds"); err != nil {
+	if err := profile.EnsureReadyForTarget("codex-ds", core.ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
@@ -400,7 +400,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 
 	missing := "missing"
 	profile.CodexProfile = &missing
-	err := profile.EnsureReady("codex-missing")
+	err := profile.EnsureReadyForTarget("codex-missing", core.ThisMachineOS())
 	requireErrorContains(t, err, "missing.config.toml")
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
 		t.Fatal("a missing overlay was staged")
@@ -471,6 +471,12 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	if slugs := fallback.Slugs(); !reflect.DeepEqual(slugs, []string{"glm-5.3", "glm-5.3-flash"}) {
 		t.Fatalf("%q", slugs)
 	}
+
+	// Another key can belong to an account that is offered other models, so
+	// its launch does not get that catalog (#2532).
+	otherKey := profile
+	otherKey.Environment = core.EnvironmentFromMap(map[string]string{"ZAI_API_KEY": "another-key"})
+	requireErrorContains(t, StageCodexCatalog("glm", &otherKey, staged, core.ThisMachineOS(), unreachable, cache), "no cached copy")
 
 	// With nothing cached for a different provider, the launch fails and
 	// says which profile and URL could not be reached.
@@ -859,7 +865,7 @@ func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
 	path := filepath.Join(home, ".dsh", "AGENTS.md")
 	writeFixture(t, path, []byte{0xff})
-	if err := profile.EnsureReady("dsh"); err == nil || !strings.Contains(err.Error(), path) {
+	if err := profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()); err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("expected refusal naming %s, got %v", path, err)
 	}
 }

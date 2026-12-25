@@ -78,7 +78,7 @@ func (c *Controller) LiveSyncInputs(sessionID string, executor core.CommandExecu
 
 // Resolve live sync inputs using the same target layout as suspend.
 func (c *Controller) LiveSyncRepositories(sessionID string, executor core.CommandExecutor) ([]core.SyncRepository, error) {
-	layout, err := c.SessionExportLayout(sessionID, executor)
+	layout, err := c.sessionLayout(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +196,15 @@ func (c *Controller) checkpointReportDirectories(sessionID string) ([]string, er
 // primary - so they are derived once here rather than restated wherever a
 // caller reaches the target.
 func (c *Controller) SessionExportLayout(sessionID string, executor core.CommandExecutor) (SessionExportLayout, error) {
+	layout, err := c.sessionLayout(sessionID)
+	if err == nil && layout.ManagedWorktree != nil {
+		layout.Repositories[0].Capture.BaseCommit, err = managedWorktreeBaseCommit(layout.ManagedWorktree, executor)
+	}
+	return layout, err
+}
+
+// Live sync needs the repository paths, not an archive base commit.
+func (c *Controller) sessionLayout(sessionID string) (SessionExportLayout, error) {
 	stored := c.State.Sessions.GetShared(sessionID)
 	if stored == nil {
 		return SessionExportLayout{}, fmt.Errorf("unknown session %s", sessionID)
@@ -237,14 +246,10 @@ func (c *Controller) SessionExportLayout(sessionID string, executor core.Command
 		// checkouts remain in place.
 		var capture checkpoint.CheckpointRepositoryCapture
 		if managed, isManaged := checkout.(core.CheckoutManagedWorktree); isManaged {
-			baseCommit, err := managedWorktreeBaseCommit(managed.Worktree, executor)
-			if err != nil {
-				return SessionExportLayout{}, err
-			}
 			if managed.Worktree.Kind == core.ManagedCheckoutKindClone {
-				capture = checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureManagedClone, BaseCommit: baseCommit}
+				capture = checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureManagedClone}
 			} else {
-				capture = checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureDeltaFrom, BaseCommit: baseCommit}
+				capture = checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureDeltaFrom}
 			}
 		} else if isPlainProjectDirectory(&session) {
 			// A plain project directory is the user's own folder rather than a

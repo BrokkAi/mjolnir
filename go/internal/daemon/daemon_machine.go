@@ -152,10 +152,11 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 		default:
 			panic(fmt.Sprintf("unknown detect scope %q", request.Scope))
 		}
+		offered := config.WithLocalTargets()
 		profileReadiness := map[string]*string{}
 		for id, profile := range config.Profiles {
 			var detail *string
-			if failure := setup.ProfilePresence(id, &profile, executor); failure != nil {
+			if failure := setup.CheckProfile(id, profile).MissingOn(offered.SessionHosts(profile.Kind)); failure != nil {
 				detail = &failure.Detail
 			}
 			profileReadiness[id] = detail

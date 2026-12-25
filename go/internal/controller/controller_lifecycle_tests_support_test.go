@@ -729,6 +729,10 @@ func (e noExportExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reade
 //
 // Rust: #[cfg(unix)]
 func batchedSuspendProbeAnswer(command *core.CommandSpec, file func(name string) ([]byte, bool), workerAlive func() bool, origin string) (core.CommandOutput, bool) {
+	if command.Purpose == "probe retained environment directory" {
+		return core.CommandOutput{Stdout: []byte("present")}, true
+	}
+
 	joined := strings.Join(command.Args, " ")
 	after := func(marker string) ([]string, bool) {
 		_, rest, found := strings.Cut(joined, marker)
