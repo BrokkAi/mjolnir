@@ -745,13 +745,7 @@ func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verifi
 			if skipRepositoryID != nil && *skipRepositoryID == repository.ID {
 				return
 			}
-			var acceptedSource *core.NetworkGitSource
-			if session.Project != nil {
-				if source, found := session.Project.NetworkSources[repository.ID]; found {
-					acceptedSource = &source
-				}
-			}
-			missingCommit, missing, err := checkpointSourceMissingCommit(repository, acceptedSource, archived, executor, githubToken)
+			missingCommit, missing, err := checkpointSourceMissingCommit(repository, session.Project.NetworkSource(repository.ID), archived, executor, githubToken)
 			if err != nil {
 				outcomes[index] = outcome{err: err}
 				return

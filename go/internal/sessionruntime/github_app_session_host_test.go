@@ -96,44 +96,58 @@ func TestAnSSHBareSessionTokenNeverReadsTheDaemonsCopyOfItsPath(t *testing.T) {
 	}
 }
 
-// Repository source preflight needs a token for every repository the
-// accepted project has on GitHub, including a directory project whose
-// accepted network source is a GitHub origin (#2923), and none for a
-// repository whose origin was repaired away from GitHub.
-func TestRepositoryPreflightTokenCoversTheAcceptedProjectsGithubRepositories(t *testing.T) {
+// Repository source preflight looks up a token exactly when one of its
+// fetches would use it: a directory project whose accepted network source is
+// GitHub over HTTPS (#2923), or, with no accepted project, a configured
+// github.com source, which the fetch reaches over HTTPS with the token. An
+// SSH source keeps its own authentication, so the App, which may not be
+// installed on that repository, is never asked.
+func TestRepositoryPreflightTokenFollowsTheFetchesThatUseIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkout")
 	acme := core.RepositoryIdentityGithub{Owner: "acme", Repository: "widgets"}
+	directory := func(source string) *core.ProjectBundleSnapshot {
+		return &core.ProjectBundleSnapshot{
+			Bundle: core.ProjectBundle{
+				PrimaryRepo:  "widgets",
+				Repositories: []core.ProjectRepository{{ID: "widgets", Local: &path, Destination: "widgets"}},
+			},
+			Identities:     map[string]core.RepositoryIdentity{"widgets": acme},
+			NetworkSources: map[string]core.NetworkGitSource{"widgets": {FetchURL: source}},
+		}
+	}
 	for _, test := range []struct {
-		name   string
-		source string
-		// want is the repository scope minted; nil means no token.
+		name string
+		// project is the accepted project; configured is the catalog
+		// source of a session without one.
+		project    *core.ProjectBundleSnapshot
+		configured string
+		// want is the repository scope minted; nil means no token and no
+		// App lookup.
 		want [][]string
 	}{
-		{name: "GitHub origin", source: "https://github.com/acme/widgets.git", want: [][]string{{"widgets"}}},
-		{name: "origin repaired off GitHub", source: "https://gitlab.example.com/acme/widgets.git"},
+		{name: "directory with a GitHub HTTPS origin", project: directory("https://github.com/acme/widgets.git"), want: [][]string{{"widgets"}}},
+		{name: "directory with a GitHub SSH origin", project: directory("git@github.com:acme/widgets.git")},
+		{name: "directory whose origin was repaired off GitHub", project: directory("https://gitlab.example.com/acme/widgets.git")},
+		{name: "no accepted project, GitHub HTTPS source", configured: "https://github.com/acme/widgets.git", want: [][]string{{"widgets"}}},
+		{name: "no accepted project, GitHub SSH source", configured: "git@github.com:acme/widgets.git", want: [][]string{{"widgets"}}},
+		{name: "no accepted project, GitHub SSH source over port 443", configured: "ssh://git@ssh.github.com:443/acme/widgets.git"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := newFakeGithub(1_800_000_000)
 			base := startFakeGithub(t, fake)
 			app := githubAppTestConfig()
-			app.Installations = map[string]uint64{"acme": 11}
 			config := core.DefaultConfig()
 			config.Github.App = &app
+			if test.project == nil {
+				config.Bundles["widgets"] = core.ProjectBundle{
+					PrimaryRepo:  "widgets",
+					Repositories: []core.ProjectRepository{{ID: "widgets", Github: &test.configured, Destination: "widgets"}},
+				}
+			}
 			installSharedTestProvider(t, &app, seededProvider(t, app, base, fixedClock(1_800_000_000)))
 
 			state := core.NewStateState()
-			state.Sessions.Insert("s", core.SessionRecord{
-				ID:       "s",
-				BundleID: "widgets",
-				Project: &core.ProjectBundleSnapshot{
-					Bundle: core.ProjectBundle{
-						PrimaryRepo:  "widgets",
-						Repositories: []core.ProjectRepository{{ID: "widgets", Local: &path, Destination: "widgets"}},
-					},
-					Identities:     map[string]core.RepositoryIdentity{"widgets": acme},
-					NetworkSources: map[string]core.NetworkGitSource{"widgets": {FetchURL: test.source}},
-				},
-			})
+			state.Sessions.Insert("s", core.SessionRecord{ID: "s", BundleID: "widgets", Project: test.project})
 			token, err := TokenForRepositoryPreflight(context.Background(), &config, &state, "s")
 			if err != nil {
 				t.Fatal(err)
@@ -143,6 +157,9 @@ func TestRepositoryPreflightTokenCoversTheAcceptedProjectsGithubRepositories(t *
 			}
 			if got := fake.recordedScopes(); !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("minted for %v, want %v", got, test.want)
+			}
+			if test.want == nil && fake.lookups.Load() != 0 {
+				t.Fatalf("looked up an installation %d times for a fetch that uses no token", fake.lookups.Load())
 			}
 		})
 	}

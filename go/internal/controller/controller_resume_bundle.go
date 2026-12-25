@@ -38,7 +38,12 @@ func checkpointBundleImportCommand(repository string, bundle string) core.Comman
 
 func fetchSourceCommit(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, commit string, githubToken *string) (core.CommandOutput, error) {
 	var arguments []string
-	tokenAuth := false
+	// TokenForRepositoryPreflight asks the same question to decide whether
+	// to look up a token at all.
+	tokenAuth := githubToken != nil && core.FetchUsesGithubToken(configured, acceptedSource)
+	if tokenAuth {
+		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
+	}
 	var source string
 	if acceptedSource != nil {
 		source = acceptedSource.FetchURL
@@ -54,23 +59,14 @@ func fetchSourceCommit(executor core.CommandExecutor, repository string, configu
 			return core.CommandOutput{}, err
 		}
 		github := core.ParseGithubRemote(configuredSource, core.ShorthandAllowed)
-		if github != nil && github.IsDefaultEndpoint() {
-			if githubToken != nil {
-				tokenAuth = true
-				arguments = append(arguments, core.GithubTokenCredentialConfig()...)
-				source = fmt.Sprintf("https://github.com/%s/%s.git", github.Owner, github.Repository)
-			} else if github.Spelling == core.GithubSpellingShorthand {
-				source = fmt.Sprintf("git@github.com:%s/%s.git", github.Owner, github.Repository)
-			} else {
-				source = expanded
-			}
-		} else {
+		switch {
+		case tokenAuth:
+			source = fmt.Sprintf("https://github.com/%s/%s.git", github.Owner, github.Repository)
+		case github != nil && github.IsDefaultEndpoint() && github.Spelling == core.GithubSpellingShorthand:
+			source = fmt.Sprintf("git@github.com:%s/%s.git", github.Owner, github.Repository)
+		default:
 			source = expanded
 		}
-	}
-	if acceptedSource != nil && githubToken != nil && core.IsGithubHTTPSURL(source) {
-		tokenAuth = true
-		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
 	}
 	arguments = append(arguments,
 		"-C",

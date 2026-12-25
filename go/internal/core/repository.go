@@ -169,6 +169,35 @@ func (s *ProjectBundleSnapshot) Name() string {
 	return strings.Join(names, " + ")
 }
 
+// NetworkSource is the network source the project accepted for repository
+// id; nil when it accepted none or there is no project.
+func (s *ProjectBundleSnapshot) NetworkSource(id string) *NetworkGitSource {
+	if s == nil {
+		return nil
+	}
+	source, found := s.NetworkSources[id]
+	if !found {
+		return nil
+	}
+	return &source
+}
+
+// FetchUsesGithubToken is whether fetching repository authenticates with a
+// GitHub token when one is available. An accepted network source does when
+// it is GitHub over HTTPS; SSH keeps its own authentication. Without one, a
+// local repository is read by its path, and a configured GitHub source on
+// github.com is fetched over HTTPS with the token.
+func FetchUsesGithubToken(repository *ProjectRepository, accepted *NetworkGitSource) bool {
+	if accepted != nil {
+		return IsGithubHTTPSURL(accepted.FetchURL)
+	}
+	if repository.Local != nil || repository.Github == nil {
+		return false
+	}
+	github := ParseGithubRemote(*repository.Github, ShorthandAllowed)
+	return github != nil && github.IsDefaultEndpoint()
+}
+
 // GithubRepository is a GitHub owner and repository name, spelled as the
 // project's source spells them.
 type GithubRepository struct {
