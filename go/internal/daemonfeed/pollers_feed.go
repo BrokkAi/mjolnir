@@ -76,68 +76,40 @@ func (s *UnboundedSource[T]) PollNow() (T, bool) {
 // watch::Receiver): Wait answers with the current value once it changed
 // since this receiver last read it.
 type WatchSource[T any] struct {
-	watch *async.WatchCell[T]
-	// seen is the version of the value this receiver last read. One loop
-	// owns the source, as it owns a `&mut watch::Receiver`.
-	seen uint64
+	watch  *async.WatchCell[T]
+	reader *async.WatchCellReader[T]
 }
 
 // NewWatchSource is a receiver of watch that has seen its current value.
 func NewWatchSource[T any](watch *async.WatchCell[T]) *WatchSource[T] {
-	_, version, _ := watch.Read()
-	return &WatchSource[T]{watch: watch, seen: version}
+	return &WatchSource[T]{watch: watch, reader: watch.Reader()}
 }
 
 // Wait is `changed().await.ok()?` and `borrow_and_update()`: the current
 // value once it changed since this receiver last read it; false once the
 // sending side is gone with nothing unseen, or ctx ended.
 func (s *WatchSource[T]) Wait(ctx context.Context) (T, bool) {
-	for {
-		// Subscribe before reading, so a send after the read wakes the wait.
-		changed, stop := s.watch.Subscribe()
-		value, version, closed := s.watch.Read()
-		if version != s.seen {
-			stop()
-			s.seen = version
-			return value, true
-		}
-		if closed {
-			stop()
-			var zero T
-			return zero, false
-		}
-		select {
-		case <-changed:
-			stop()
-		case <-ctx.Done():
-			stop()
-			var zero T
-			return zero, false
-		}
+	if s.reader.Changed(ctx) != nil {
+		var zero T
+		return zero, false
 	}
+	return s.reader.BorrowAndUpdate(), true
 }
 
 // PollNow is `has_changed()` and `borrow_and_update()`: the current value
 // when it changed since this receiver last read it. `has_changed` fails once
 // the sending side is gone, so a closed watch answers nothing.
 func (s *WatchSource[T]) PollNow() (T, bool) {
-	value, version, closed := s.watch.Read()
-	if closed || version == s.seen {
+	if changed, _ := s.reader.HasChanged(); !changed || s.IsClosed() {
 		var zero T
 		return zero, false
 	}
-	s.seen = version
-	return value, true
+	return s.reader.BorrowAndUpdate(), true
 }
 
 // MarkChanged makes the current value count as unseen, so the next Wait
 // returns it (watch::Receiver::mark_changed).
-func (s *WatchSource[T]) MarkChanged() {
-	_, version, _ := s.watch.Read()
-	if s.seen == version {
-		s.seen = version - 1
-	}
-}
+func (s *WatchSource[T]) MarkChanged() { s.reader.MarkChanged() }
 
 // Borrow is the current value, without marking it seen.
 func (s *WatchSource[T]) Borrow() T { return s.watch.Borrow() }

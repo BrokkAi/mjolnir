@@ -492,7 +492,7 @@ func idleDrainContext(dashboard *tui.DashboardState) *dashboardContext {
 		controller:           controller.Controller{State: core.NewStateState()},
 		criticalOperations:   tracker,
 		dashboardIoTx:        updates,
-		quota:                idleFeed[wiretypes.QuotaSnapshot](),
+		quota:                idleFeed[daemonfeed.QuotaPublication](),
 		profileCapabilities:  idleFeed[core.ProfileCapabilitiesSnapshot](),
 		worker:               idleFeed[sessionruntime.SessionManagerUpdate](),
 		runtimeState:         idleFeed[daemonfeed.RuntimeStateUpdate](),

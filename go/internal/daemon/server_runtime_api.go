@@ -6478,17 +6478,15 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
-	var target core.TargetLocator
-	if record, found := a.exports.SessionRecord(sessionID); found {
-		target = record.Target
-	}
+	record, found := a.exports.SessionRecord(sessionID)
 	// Load the layout once; a session with no live actor still needs
 	// its target to receive a renewed export token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.PushedBranch{}, err
 	}
-	if _, localBare := target.(core.TargetLocatorLocalBare); target != nil && !localBare {
+	_, localBare := record.Target.(core.TargetLocatorLocalBare)
+	if found && record.Target != nil && !localBare && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
 		token, err := sessionruntime.RenewSessionGithubAppToken(ctx, sessionID)
 		if err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}

@@ -327,7 +327,7 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !dashboardExpectedRefusal(err) {
+		if err != nil && !isConfirmedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
@@ -336,7 +336,7 @@ func spawnAsyncJob[T any](
 
 // HTTP clients retain the typed response status; in-process refusals retain
 // core.Refusal. Neither is an unconfirmed save.
-func dashboardExpectedRefusal(err error) bool {
+func isConfirmedRefusal(err error) bool {
 	if _, ok := core.RefusalOf(err); ok {
 		return true
 	}
@@ -1460,8 +1460,8 @@ func spawnConfigRename(
 
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes
 // quota, to probe now. The request returns once the daemon has accepted it;
-// the reports arrive through the runtime feed.
-func spawnQuotaRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
+// the reports arrive through the runtime feed. The answer names request.
+func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"asking the daemon to refresh quota",
 		updates,
@@ -1472,7 +1472,7 @@ func spawnQuotaRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 			})
 		},
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaRefreshRequested{err: err}
+			return dashboardIoUpdateQuotaRefreshRequested{request: request, err: err}
 		},
 	)
 }

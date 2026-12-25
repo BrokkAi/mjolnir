@@ -523,6 +523,23 @@
         ]
       }
     },
+    "plan step": {
+      "completed": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "pending": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      }
+    },
     "profiles": {
       "none configured": {
         "in": [
@@ -2465,6 +2482,7 @@
     },
     "%s\n\n%s": {
       "in": [
+        "internal/core/decision.go",
         "internal/core/elicitation.go"
       ]
     },
@@ -2894,11 +2912,6 @@
       ]
     },
     "%s could not remove idle daemon container (%s): %s": {
-      "in": [
-        "internal/cli/daemon_container.go"
-      ]
-    },
-    "%s could not start %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
       ]
@@ -7660,6 +7673,21 @@
       "in": [
         "internal/tui/notifications_pane.go",
         "internal/tui/priority.go"
+      ]
+    },
+    "Decision: %s\n%s": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nDismissed": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nSelected: %s": {
+      "in": [
+        "internal/core/decision.go"
       ]
     },
     "Decline": {
@@ -21653,7 +21681,8 @@
     },
     "cannot move until these blockers are resolved:\n%s": {
       "in": [
-        "internal/cli/move_consent.go"
+        "internal/cli/move_consent.go",
+        "internal/core/suspend_consent.go"
       ]
     },
     "cannot parse float from empty string": {
@@ -22281,6 +22310,11 @@
       ]
     },
     "daemon container %s disappeared before launch": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "daemon container %s is paused; run `%s unpause %s` to resume it": {
       "in": [
         "internal/cli/daemon_container.go"
       ]

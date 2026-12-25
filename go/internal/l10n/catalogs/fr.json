@@ -149,6 +149,11 @@
       "minimized": "réduit",
       "standard": "standard"
     },
+    "plan step": {
+      "completed": "terminée",
+      "pending": "en attente",
+      "running": "en cours"
+    },
     "profiles": {
       "none configured": "aucun configuré"
     },
@@ -880,7 +885,6 @@
     "%s could not pull %s (%s): %s": "%s n'a pas pu télécharger %s (%s) : %s",
     "%s could not read the published ports of %s (%s): %s": "%s n'a pas pu lire les ports publiés de %s (%s) : %s",
     "%s could not remove idle daemon container (%s): %s": "%s n'a pas pu retirer le conteneur de démon inactif (%s) : %s",
-    "%s could not start %s (%s): %s": "%s n'a pas pu démarrer %s (%s) : %s",
     "%s could not start mj daemon-run in %s (%s): %s": "%s n'a pas pu démarrer mj daemon-run dans %s (%s) : %s",
     "%s could not stop %s (%s): %s": "%s n'a pas pu arrêter %s (%s) : %s",
     "%s declares model provider %s with neither env_key nor experimental_bearer_token": "%s déclare le fournisseur de modèles %s sans env_key ni experimental_bearer_token",
@@ -1840,6 +1844,9 @@
     "Daemon protocol: %d": "Protocole du démon : %d",
     "Daemon stderr:": "Sortie d'erreur du démon :",
     "Decision": "Décision",
+    "Decision: %s\n%s": "Décision : %s\n%s",
+    "Decision: %s\nDismissed": "Décision : %s\nCarte fermée",
+    "Decision: %s\nSelected: %s": "Décision : %s\nOption choisie : %s",
     "Decline": "Refuser",
     "DeepSeek API key": "Clé d'API DeepSeek",
     "Default": "Par défaut",
@@ -4828,6 +4835,7 @@
     "d: dismiss failure": "d: fermer l’échec",
     "daemon acceptance was not confirmed; check session status before retrying": "l'acceptation par le démon n'a pas été confirmée ; vérifiez l'état de la session avant de réessayer",
     "daemon container %s disappeared before launch": "le conteneur du démon %s a disparu avant le lancement",
+    "daemon container %s is paused; run `%s unpause %s` to resume it": "le conteneur du démon %s est en pause ; exécutez `%s unpause %s` pour le reprendre",
     "daemon did not acknowledge operator activity before its deadline: deadline has elapsed": "le démon n'a pas accusé réception de l'activité de l'opérateur avant son délai : le délai est dépassé",
     "daemon did not return a runtime snapshot for cached quota reports": "le démon n'a pas renvoyé de snapshot d'exécution pour les rapports de quota en cache",
     "daemon did not return a runtime snapshot for quota reports": "le démon n'a pas renvoyé de snapshot d'exécution pour les rapports de quota",

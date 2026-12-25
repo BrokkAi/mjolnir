@@ -1036,6 +1036,8 @@ func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
 		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, false},
 		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, true},
 		{internal, true},
+		// The SSH proxy lost the daemon after it sent the request.
+		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, true},
 		{client.DaemonRefusal{Message: internal.Message}, true},
 		{fmt.Errorf("connection lost"), true},
 	} {

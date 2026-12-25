@@ -88,6 +88,7 @@ export function useSystemAttention(): void {
   const [context, setContext] = useState<AttentionContext | null>(null);
   const rows = useSessionStore(state => state.sessionsById);
   const notifications = useSessionStore(state => state.meta?.priority_notifications);
+  const recorded = useSessionStore(state => state.meta?.priority_activity?.high_water_seq ?? 0);
   const pending = useSessionStore(state => state.pendingPriorityActions);
   const cards = useSessionStore(state => state.decisionCards);
   const byId = useMemo(() => new Map(cards.map(card => [card.decision_id, card])), [cards]);
@@ -142,7 +143,7 @@ export function useSystemAttention(): void {
     if (!bridge || !context) return;
     if (auth === 'signed_out') { seen.current = null; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !notifications) return;
-    const next = advanceAttention(seen.current, notifications.items, byId, rows);
+    const next = advanceAttention(seen.current, notifications.items, byId, rows, recorded);
     for (const { item, card } of next.changed) {
       const targetSessionId = priorityTargetSessionId(item);
       const shared = {
@@ -163,10 +164,31 @@ export function useSystemAttention(): void {
       }
     }
     seen.current = next.baseline;
-  }, [context, auth, stream, rows, notifications, byId]);
+  }, [context, auth, stream, rows, notifications, byId, recorded]);
+  // The system removes an alert when its button is pressed, so a press made
+  // while the store is out of date is held here instead of asking for another
+  // one. The store says when it has caught up, in the update that catches it up.
   useEffect(() => {
     if (!bridge || !context) return;
-    return bridge.onNotificationAction(event => { void performAction(event, context, seen.current); });
+    let held: NotificationAction[] = [];
+    // performAction refuses an item known to be gone. The list cannot show
+    // whether an item still waits while its worker is unreachable, so Mute then
+    // applies, as it does from an alert still open (#2629).
+    const act = (event: NotificationAction): void => { void performAction(event, context, seen.current); };
+    const current = (state: SessionState): boolean => state.streamStatus === 'live' && state.caughtUp;
+    const offStore = useSessionStore.subscribe(state => {
+      if (state.auth !== 'signed_in') held = [];
+      else if (current(state)) for (const event of held.splice(0)) act(event);
+    });
+    const offAction = bridge.onNotificationAction(event => {
+      const state = useSessionStore.getState();
+      if (state.auth !== 'signed_in' || current(state)) return act(event);
+      held.push(event);
+      if (state.streamStatus !== 'live') useUiStore.getState().pushToast('info', t('Mjolnir is not connected. Your notification action will apply when the connection returns.'));
+      // The stream owes this snapshot until it arrives, so one request serves every press held.
+      if (held.length === 1) state.requestFreshSnapshot();
+    });
+    return () => { offStore(); offAction(); };
   }, [context]);
   // Opening links also works before an attention context is available.
   useEffect(() => {

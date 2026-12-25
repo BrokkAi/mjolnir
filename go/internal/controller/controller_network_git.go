@@ -45,7 +45,7 @@ func rustStrLines(text string) []string {
 // trimmed standard output.
 func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, class core.SshTrafficClass, purpose string) (func([]string) (core.CommandOutput, error), func([]string) (string, error)) {
 	git := func(arguments []string) (core.CommandOutput, error) {
-		command, err := core.CommandOnLocator(class, backend, sessionID, gitArgv(directory, arguments), purpose)
+		command, err := workspaceGitCommand(class, backend, sessionID, directory, gitArgv(directory, arguments), purpose)
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
@@ -387,11 +387,18 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 		return err
 	}
 	steps = append(steps, configure...)
-	return runSteps(executor, backend, sessionID, steps)
+	return runSteps(executor, backend, sessionID, directory, steps)
 }
 
 // Nested in `initialize_fresh_workspace` in Rust.
 const initializeFreshWorkspacePurpose = "initialize network session Git checkout"
+
+// workspaceGitCommand runs args, Git in directory or a script of such commands,
+// on a session's target. It writes nowhere but in directory.
+func workspaceGitCommand(class core.SshTrafficClass, backend *core.TargetsTargetLocator, sessionID, directory string, args []string, purpose string) (core.CommandSpec, error) {
+	command, err := core.CommandOnLocator(class, backend, sessionID, core.InEnglishAt(backend, args), purpose)
+	return command.WithWritesPathAt(backend, directory), err
+}
 
 func gitArgv(directory string, arguments []string) []string {
 	argv := []string{"git", "-C", directory}
@@ -403,7 +410,7 @@ func configureWorkspace(executor core.CommandExecutor, backend *core.TargetsTarg
 	if err != nil {
 		return err
 	}
-	return runSteps(executor, backend, sessionID, steps)
+	return runSteps(executor, backend, sessionID, directory, steps)
 }
 
 // The writes that mark a workspace complete, ready to follow other steps in
@@ -427,8 +434,8 @@ func configureWorkspaceSteps(directory string, base string) ([]core.CommandStep,
 	return steps, nil
 }
 
-func runSteps(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, steps []core.CommandStep) error {
-	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, backend, sessionID, core.StepScript(steps), "initialize network session Git checkout")
+func runSteps(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, directory string, steps []core.CommandStep) error {
+	command, err := workspaceGitCommand(core.SshTrafficClassBulk, backend, sessionID, directory, core.StepScript(steps), "initialize network session Git checkout")
 	if err != nil {
 		return err
 	}

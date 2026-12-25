@@ -626,8 +626,8 @@ func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.Man
 		command = targets.ManagedTargetCommand(
 			core.SshTrafficClassControl,
 			worktree.Target,
-			"env",
-			append([]string{"LC_ALL=C", "git"}, args...),
+			"git",
+			args,
 		)
 	}
 	command = command.WithPurpose("verify archive checkout root")
@@ -1074,8 +1074,8 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		command = targets.ManagedTargetCommand(
 			core.SshTrafficClassControl,
 			target,
-			"env",
-			append([]string{"LC_ALL=C", "git"}, args...),
+			"git",
+			args,
 		)
 	}
 	command = command.WithPurpose("resolve project Git root")
@@ -3160,6 +3160,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 					staging,
 				},
 			).WithPurpose("seed independent managed clone")
+			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
@@ -3230,6 +3231,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 					[]string{"switch", "--no-track", "-C", checkout.Branch, start},
 					"select managed clone starting branch",
 				)
+				switchBranch = targets.WritesPathOnManagedTarget(switchBranch, checkout.Target, staging)
 				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 					return nil, err
 				}
@@ -3271,6 +3273,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("seed independent managed clone from origin")
+			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
@@ -3395,6 +3398,7 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 			},
 			"preserve cached origin branches",
 		)
+		fetch = targets.WritesPathOnManagedTarget(fetch, checkout.Target, staging)
 		if _, err := targets.ExecuteChecked(executor, fetch); err != nil {
 			return err
 		}
@@ -3709,6 +3713,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("clone origin for legacy worktree resume")
+			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
@@ -3738,6 +3743,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 					staging,
 				},
 			).WithPurpose("clone local source repository for originless legacy worktree resume")
+			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
@@ -3771,6 +3777,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 					},
 					"fetch missing base commit from source repository",
 				)
+				fetchHeads = targets.WritesPathOnManagedTarget(fetchHeads, checkout.Target, staging)
 				if _, err := executor.Execute(&fetchHeads); err != nil {
 					slog.Debug("fetching the source heads for the archive base commit failed", "error", err)
 				}
@@ -3782,6 +3789,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 						[]string{"fetch", "--no-tags", "--", checkout.SourceRepository, baseCommit},
 						"fetch archive base commit directly from source repository",
 					)
+					fetchBase = targets.WritesPathOnManagedTarget(fetchBase, checkout.Target, staging)
 					if _, err := executor.Execute(&fetchBase); err != nil {
 						slog.Debug("fetching the archive base commit directly failed", "error", err)
 					}
