@@ -110,6 +110,9 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 						if err = slot.WaitAvailable(ctx); err == nil {
 							err = swap.run(&admission, executor)
 						}
+						if err == nil {
+							err = ctx.Err()
+						}
 					}
 					swapped <- err
 				}()
