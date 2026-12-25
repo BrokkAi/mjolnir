@@ -73,9 +73,10 @@ func TestEveryHarnessSkipsLoginFileSyncAsItsAuthSchemeOnTheSessionsHostSays(t *t
 		kind        core.HarnessKind
 		environment map[string]string
 	}{
-		"bedrock":       {core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}},
-		"bedrock-mixed": {core.HarnessKindClaude, map[string]string{"Claude_Code_Use_Bedrock": "1"}},
-		"copilot-mixed": {core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}},
+		"target-bedrock": {core.HarnessKindClaude, nil},
+		"bedrock":        {core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}},
+		"bedrock-mixed":  {core.HarnessKindClaude, map[string]string{"Claude_Code_Use_Bedrock": "1"}},
+		"copilot-mixed":  {core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}},
 	} {
 		harness := core.NewHarnessProfile(profile.kind, filepath.Join(home, name))
 		harness.Environment = core.EnvironmentFromMap(profile.environment)
@@ -98,6 +99,9 @@ func TestEveryHarnessSkipsLoginFileSyncAsItsAuthSchemeOnTheSessionsHostSays(t *t
 			session.Target = core.TargetLocatorSshBare{Host: "source", Workspace: workspace}
 			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 			settings.Kind = core.TargetTemplateSshBare{}.KindName()
+			if name == "target-bedrock" {
+				settings.Environment = map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+			}
 			settings.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "source", Os: host}}
 			session.TargetRuntime = &settings
 			var state core.StateState
@@ -111,12 +115,12 @@ func TestEveryHarnessSkipsLoginFileSyncAsItsAuthSchemeOnTheSessionsHostSays(t *t
 				t.Errorf("%q %s: host system = %q", host, name, targets[0].HostOS)
 			}
 			skips[name] = targets[0].SkipsLoginFileSync
-			if want := !profile.AuthSchemeAt(nil, core.ProfileOnlySite(host)).SyncsLogin(); skips[name] != want {
+			if want := !profile.AuthSchemeAt(nil, core.LaunchSite{OS: host, Environment: settings.Environment}).SyncsLogin(); skips[name] != want {
 				t.Errorf("%q %s: skips login file sync = %v, want %v", host, name, skips[name], want)
 			}
 		}
 		for name, want := range map[string]bool{
-			"opencode": false, "bedrock": true, "bedrock-mixed": host.IsWindows(), "copilot-mixed": host.IsWindows(),
+			"target-bedrock": true, "claude": false, "opencode": false, "bedrock": true, "bedrock-mixed": host.IsWindows(), "copilot-mixed": host.IsWindows(),
 		} {
 			if skips[name] != want {
 				t.Errorf("%q %s: skips login file sync = %v, want %v", host, name, skips[name], want)

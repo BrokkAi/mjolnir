@@ -1259,33 +1259,33 @@ func ValidateRecoveryResource(resource *string) error {
 
 // DestroyOrphanWorker takes the context carrying the session's worker permit
 // (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
-func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) (core.RecoveryDestroyOutcome, error) {
 	if err := ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := ValidateRecoveryResource(resource); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	scan, err := c.ScanOrphanWorkersOnTarget(targetID, executor, true)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	template, ok := c.Config.Targets[targetID]
 	if !ok {
-		return fmt.Errorf("target %q is not configured", targetID)
+		return core.RecoveryDestroyOutcome{}, fmt.Errorf("target %q is not configured", targetID)
 	}
 	backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
-	_, err = store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (struct{}, error) {
+	return store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
 		environments, err := store.WorkerEnvironments(sessionID)
 		if err != nil {
-			return struct{}{}, err
+			return core.RecoveryDestroyOutcome{}, err
 		}
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
@@ -1297,26 +1297,30 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		if len(owned) == 0 {
 			root, err := core.WorkerRoot(&backend, sessionID)
 			if err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 			owner, err := store.Require(ctx, sessionID)
 			if err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 			if err := workerstaging.StopWorker(owner, executor, &backend, root); err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
-			executor.NotifyNotice("Worker stopped. Files were retained because complete shared-environment ownership is unavailable.")
-			return struct{}{}, nil
+			kept := &core.RetainedRecoveryEnvironment{
+				WorkerRoot: root, ContainerID: backend.ContainerID, InstanceID: backend.InstanceID,
+			}
+			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok && candidate.GuessedWorkspace == "" {
+				kept.Workspace = bare.Workspace
+			}
+			return core.RecoveryDestroyOutcome{Retained: kept}, nil
 		}
 		for _, environment := range owned {
 			if _, _, err := retireOwnedEnvironment(ctx, environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 		}
-		return struct{}{}, nil
+		return core.RecoveryDestroyOutcome{}, nil
 	})
-	return err
 }
 
 func unsupportedOrphanAdoption(sessionID string, target string, resource *string, allInstances bool) error {

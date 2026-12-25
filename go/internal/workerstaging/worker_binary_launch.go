@@ -442,7 +442,8 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SUMMARY", "off", backend.HostOS())
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SAVINGS", "off", backend.HostOS())
 	}
-	environment := profile.EnvironmentAt(core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment})
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment}
+	environment := profile.EnvironmentAt(site)
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	core.RemoveEnvironmentForTarget(targetEnvironment, nitroMbxDirective, backend.HostOS())
@@ -536,7 +537,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if !session.NoProjectMemory {
 		memory = &projectMemory
 	}
-	ApplyClaudeSetupTokenForTarget(environment, profile.Kind, core.ClaudeOauthTokenPath(session.LastProfile), backend.HostOS())
+	ApplyClaudeSetupToken(environment, profile, core.ClaudeOauthTokenPath(session.LastProfile), site)
 	excludedEnvironment := excludeHarnessEnvironmentWithResolverForTarget(session.LastProfile, profile, environment, resolver, backend.HostOS())
 	if session.NoGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironmentForTarget(environment, backend.HostOS())

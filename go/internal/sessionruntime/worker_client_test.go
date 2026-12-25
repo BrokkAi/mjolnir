@@ -6171,7 +6171,7 @@ func TestAwsRenewalUsesThePinnedProfileForScopedAndUnscopedSessions(t *testing.T
 			}
 			state.Sessions.GetMut(id).StagedAwsProfile = &staged
 			target := AwsSyncSessionNamed(home, root, token, cli, id, nil)
-			syncSource, err := workerlaunch.AwsCredentialSyncSource(&config, &state, id)
+			syncSource, _, err := workerlaunch.AwsCredentialSyncSource(&config, &state, id)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -127,7 +127,7 @@ func TestStageKimiProfilePreservesDeviceIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -146,7 +146,7 @@ func TestKimiGuidanceUsesAgentsMdWithoutMutatingTheSystemOverride(t *testing.T) 
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendHelTargetEnvironment(profile.Kind, staged, &core.TargetsTargetLocator{
@@ -658,7 +658,7 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		}
 		profile := core.NewHarnessProfile(kind, home)
 
-		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1042,7 +1042,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 		// stage.
 		for range 2 {
 			stage := t.TempDir()
-			if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
+			if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), stage); err != nil {
 				t.Fatal(err)
 			}
 			if err := AppendStagedInstructions(harness, stage, "Existing environment guidance"); err != nil {
@@ -1082,7 +1082,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 			t.Fatal("the source instructions lost their read-only mode")
 		}
 		stage := t.TempDir()
-		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), stage); err != nil {
 			t.Fatal(err)
 		}
 		if err := AppendComposedSessionInstructions(&launch, stage, "index <unavailable> & unreadable", true); err != nil {
@@ -1437,7 +1437,7 @@ func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
 	sources := core.SkillSourcesLayered(shared, canonical)
-	if err := StageProfile(&profile, sources, staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 		t.Fatal(err)
 	}
 	expected, err := core.SessionSkillsFromSources(profile.Kind, sources.ForProfile(secondary), core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
@@ -1500,7 +1500,7 @@ func TestLayeredStagingPreservesExecutableScriptsAndLargeOverride(t *testing.T) 
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
 	sources := core.SkillSourcesLayered(shared, home)
-	if err := StageProfile(&profile, sources, staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"skills/common/run", "skills/private/run"} {
@@ -1559,7 +1559,7 @@ func TestLayeredSkillsCycleStopsAtSourceRoot(t *testing.T) {
 		}
 		profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
 		sources := core.SkillSourcesLayered(shared, home)
-		if err := StageProfile(&profile, sources, staged); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(staged, "skills/first/back/sibling")); !os.IsNotExist(err) {
@@ -1615,7 +1615,7 @@ func TestStagingAndSyncSkipNonDirectorySkillRoots(t *testing.T) {
 			}
 			profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
 			sources := core.SkillSourcesLayered(shared, home)
-			if err := StageProfile(&profile, sources, staged); err != nil {
+			if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 				t.Fatal(err)
 			}
 			expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
@@ -1667,7 +1667,7 @@ func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
 	sources := core.SkillSourcesLayered(shared, home)
-	if err := StageProfile(&profile, sources, staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(staged, "skills", bad)); err != nil || string(got) != "harness" {

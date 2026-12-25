@@ -640,6 +640,8 @@
     "Copy-on-write": "Copie sur écriture",
     "Could not apply notification action: %s": "Impossible d’exécuter l’action de la notification : %s",
     "Could not change notifications: %s": "Impossible de modifier les notifications : %s",
+    "Could not check what this Move would discard. The daemon log has the reason.": "Impossible de vérifier ce que ce déplacement abandonnerait. Le journal du démon en indique la raison.",
+    "Could not check what this Move would discard: %s": "Impossible de vérifier ce que ce déplacement abandonnerait : %s",
     "Could not connect to %s": "Impossible de se connecter à %s",
     "Could not copy session ID %s: %s": "Impossible de copier l'ID de session %s : %s",
     "Could not copy the address.": "Impossible de copier l'adresse.",
