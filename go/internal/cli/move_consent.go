@@ -13,7 +13,8 @@ import (
 // fingerprint covers them. Preparing again can find something else to ask
 // about, but each question is asked at most once: an answer covers the whole
 // session, whatever later preparations find there. A refusal ends the Move
-// before anything is submitted; err is a failed preparation.
+// before anything is submitted; err is a failed preparation. A nil ask
+// means --yes, which skips questions but still requires an inventory.
 func consentToMove(
 	preparation core.MovePreparation,
 	prepare func(core.SuspendConsent) (core.MovePreparation, error),
@@ -23,6 +24,12 @@ func consentToMove(
 		// The source can be lost while a person answers.
 		if hint, ok := preparation.RecoveryHint(); ok {
 			return preparation, errors.New(hint), nil
+		}
+		if failure := preparation.SuspendPreflightFailure; failure != nil && !preparation.SourceUnavailable {
+			return preparation, errors.New(failure.DisplayNotice() + "\n" + l10n.T("Run the command again to check again.")), nil
+		}
+		if ask == nil {
+			return preparation, nil, nil
 		}
 		found := preparation.SuspendPreflight
 		// An in-place Move, for example, captures nothing.

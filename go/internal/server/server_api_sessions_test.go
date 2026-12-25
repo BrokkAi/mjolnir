@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -980,5 +981,35 @@ func TestASessionNobodyHasNamedIsPublishedByItsCreationTitleNotItsId(t *testing.
 	snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
 	if got := firstSession(&snapshot).Title; got != title {
 		t.Fatalf("title = %q, want %q", got, title)
+	}
+}
+
+type failedMoveBackend struct{ *FakeBackend }
+
+func (failedMoveBackend) PrepareMove(_ context.Context, selection core.MoveSelection, _ bool) (InnerResult[core.MovePreparation, *core.Refusal], error) {
+	return InnerOk[core.MovePreparation, *core.Refusal](core.MovePreparation{Selection: selection, DestinationChecks: core.DestinationChecksChecked, SuspendPreflightFailure: &core.SuspendPreflightFailure{Detail: "private host"}}), nil
+}
+
+func TestMoveInventoryDetailOnlyForLoopback(t *testing.T) {
+	snapshot := sampleSnapshot()
+	firstSession(&snapshot).Capabilities.MoveSession = true
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(failedMoveBackend{&FakeBackend{}})
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	for _, tc := range []struct {
+		auth string
+		want map[string]any
+	}{
+		{apiBearer["Authorization"], map[string]any{}},
+		{"Bearer terminal-token", map[string]any{"detail": "private host"}},
+	} {
+		response := postJSON(app, "/api/v1/moves/prepare", map[string]string{"Authorization": tc.auth}, `{"session_id":"session-1","clear_resource_allocation":true}`)
+		if response.Code != http.StatusOK {
+			t.Fatal(response.Code, response.Body.String())
+		}
+		if got := jsonBody(t, response)["suspend_preflight_failure"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("inventory failure = %#v, want %#v", got, tc.want)
+		}
 	}
 }

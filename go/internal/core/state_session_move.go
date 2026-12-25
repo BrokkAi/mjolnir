@@ -467,11 +467,42 @@ func (d *PreparedMoveDestination) OwnsResource() bool {
 	return !released
 }
 
+// SuspendPreflightFailure marks a failed inventory. Only direct clients receive the detail.
+type SuspendPreflightFailure struct {
+	Detail string `json:"detail,omitempty"`
+}
+
+func (f *SuspendPreflightFailure) UnmarshalJSON(data []byte) error {
+	type plain SuspendPreflightFailure
+	return stateDecodeStrict(data, (*plain)(f))
+}
+
+// TerminalDetail is the detail safe to print on one terminal line, empty when
+// there is none: a browser receives no detail, and target output can be
+// nothing but control characters. A nil failure has no detail.
+func (f *SuspendPreflightFailure) TerminalDetail() string {
+	if f == nil {
+		return ""
+	}
+	return SanitizeTerminalLine(f.Detail)
+}
+
+// DisplayNotice words the failure.
+func (f *SuspendPreflightFailure) DisplayNotice() string {
+	detail := f.TerminalDetail()
+	if detail == "" {
+		return l10n.T("Could not check what this Move would discard. The daemon log has the reason.")
+	}
+	return l10n.F("Could not check what this Move would discard: %s", detail)
+}
+
 type MovePreparation struct {
 	ContainerUpgrade  *ContainerUpgradePreview `json:"container_upgrade,omitempty"`
 	DestinationChecks DestinationChecks        `json:"destination_checks"`
 	RoutePreview      *RoutePreview            `json:"route_preview,omitempty"`
 	SuspendPreflight  *SuspendPreflight        `json:"suspend_preflight,omitempty"`
+	// Mutually exclusive with SuspendPreflight. Both are absent when no check was needed.
+	SuspendPreflightFailure *SuspendPreflightFailure `json:"suspend_preflight_failure,omitempty"`
 	// SkipKeepSizes is the skipped `.mj/keep/` paths and their sizes in
 	// bytes, for `--dry-run` and dialogs.
 	SkipKeepSizes     []SkipKeepSize `json:"skip_keep_sizes,omitempty"`

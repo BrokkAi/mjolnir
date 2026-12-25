@@ -153,6 +153,21 @@ Ignored files such as build output, .env, and node_modules will not be copied.
 /work/repo stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.
 submitted: discard false, abort false
 
+=== inventory failed ===
+dry run:
+Could not check what this Move would discard: source offline
+interactive:
+refused: Could not check what this Move would discard: source offline
+Run the command again to check again.
+
+=== inventory failed --yes ===
+refused: Could not check what this Move would discard: source offline
+Run the command again to check again.
+
+=== source unavailable ===
+Could not check what this Move would discard: source offline
+submitted: discard false, abort false
+
 === in place ===
 submitted: discard false, abort false
 
