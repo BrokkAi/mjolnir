@@ -779,16 +779,11 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		template, ok := owner.controller().Config.Targets[targetTemplateID]
 		return ok && core.IsContainerTarget(template)
 	})
-	availability, err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor)
-	if err != nil {
-		return err
-	}
 	if containerTarget {
-		// Restart never replaces a container.
-		if availability == targets.TargetAvailabilityMissing {
-			return controllerArg.MissingContainerRefusal(record, executor)
-		}
-		return errors.New("Restart cannot reach the session's container; the container was kept")
+		return controllerArg.RestartFallbackContainerRefusal(record, executor)
+	}
+	if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
+		return err
 	}
 	// The fallback's stop removes the target, so it reserves the teardown
 	// phase the way a container recreation does: a cancel is refused
@@ -804,7 +799,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		switch result.(type) {
 		case daemonLifecycleResultDone:
 		case daemonLifecycleResultDeferredCleanup:
-			if _, err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
+			if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
 				return err
 			}
 			syncExclusion, err := r.sessionManager.HoldLiveSync(ctx, sessionID)
@@ -878,17 +873,15 @@ func restartTargetAvailability(controllerArg *controller.Controller, sessionID s
 	return controller.TargetAvailability(controllerArg, sessionID, executor)
 }
 
-// ensureTargetUnavailableForFallback returns the availability of a target
-// that is missing or unreachable, and refuses one that is reachable.
-func ensureTargetUnavailableForFallback(controllerArg *controller.Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
+func ensureTargetUnavailableForFallback(controllerArg *controller.Controller, sessionID string, executor core.CommandExecutor) error {
 	availability, err := restartTargetAvailability(controllerArg, sessionID, executor)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !fallbackIsSafe(availability) {
-		return 0, errors.New("Restart target is reachable; refusing suspend-and-resume target cleanup")
+		return errors.New("Restart target is reachable; refusing suspend-and-resume target cleanup")
 	}
-	return availability, nil
+	return nil
 }
 
 func fallbackIsSafe(availability targets.TargetAvailability) bool {

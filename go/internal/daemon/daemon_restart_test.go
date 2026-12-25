@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -93,10 +94,11 @@ func TestRestartRecoveryDiscardsIntentsSupersededBySuspendOrDestroy(t *testing.T
 	}
 }
 
-// statusExecutor answers every command with one exit status.
+// statusExecutor answers every command with one exit status and stdout.
 type statusExecutor struct {
 	core.CommandExecutorDefaults
 	status int
+	stdout []byte
 }
 
 func (statusExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
@@ -122,7 +124,7 @@ func (e statusExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ t
 }
 
 func (e statusExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	return core.CommandOutput{Status: e.status, Stdout: []byte{}, Stderr: []byte{}}, nil
+	return core.CommandOutput{Status: e.status, Stdout: append([]byte{}, e.stdout...), Stderr: []byte{}}, nil
 }
 
 func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.T) {
@@ -287,17 +289,21 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 	if err != nil {
 		t.Fatal(err)
 	}
+	recoveryCopy := &core.CheckpointMetadata{ArchivePath: "session.tar"}
+	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
 	for _, tc := range []struct {
 		name       string
 		status     int
+		stdout     []byte
 		checkpoint *core.CheckpointMetadata
 		want       string
 	}{
-		{"missing with copy", 1, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "Resume the session"},
-		{"missing without copy", 1, nil, "Start a new session"},
-		{"unreachable", 125, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "cannot reach"},
-		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "Resume removes the rest of the container"},
-		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, "Start a new session"},
+		{"missing with copy", 1, nil, recoveryCopy, "Resume the session"},
+		{"missing without copy", 1, nil, nil, "Start a new session"},
+		{"unreachable", 125, nil, recoveryCopy, "check the session's container"},
+		{"still there", 0, stopped, recoveryCopy, "still exists"},
+		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			projection := state.controllerProjection()
@@ -306,14 +312,14 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 			session.Checkpoint = tc.checkpoint
 			projection.State.Sessions.Insert(id, session)
-			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status}, new(atomic.Bool))
+			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status, stdout: tc.stdout}, new(atomic.Bool))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("fallback error = %v, want %q", err, tc.want)
 			}
 			message := err.Error()
-			if tc.status == 125 {
-				if strings.Contains(message, "no longer exists") || strings.Contains(message, "Resume") {
-					t.Fatalf("unreachable container treated as missing: %v", err)
+			if tc.status == 125 || tc.status == 0 {
+				if _, refused := core.RefusalOf(err); refused || strings.Contains(message, "Resume") {
+					t.Fatalf("a container that may still exist was refused as gone: %v", err)
 				}
 				return
 			}

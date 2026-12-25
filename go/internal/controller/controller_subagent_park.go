@@ -1028,11 +1028,10 @@ func containerMissingRefusal(hasRecoveryCopy bool) error {
 	return core.RefusalPreconditionf("The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final().Wrap(errParkedContainerMissing)
 }
 
-// MissingContainerRefusal tells the user of a top-level session how to go on
-// when TargetAvailability found its container missing. That covers an
-// interrupted removal too, so it inspects the container again to tell the two
-// apart.
-func (c *Controller) MissingContainerRefusal(record *core.SessionRecord, executor core.CommandExecutor) error {
+// RestartFallbackContainerRefusal is why a Restart fallback stops at a
+// container session: Restart never replaces a container. One inspection of the
+// container decides what the user is told.
+func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord, executor core.CommandExecutor) error {
 	if record.Target == nil {
 		return containerMissingRefusal(record.HasRecoveryCopy())
 	}
@@ -1045,7 +1044,7 @@ func (c *Controller) MissingContainerRefusal(record *core.SessionRecord, executo
 		return err
 	}
 	if container == nil {
-		return containerMissingRefusal(record.HasRecoveryCopy())
+		return errors.New("Restart cannot recover this session: its template is a container, but its target is not")
 	}
 	state, err := container.State(executor)
 	if err != nil {
@@ -1058,7 +1057,7 @@ func (c *Controller) MissingContainerRefusal(record *core.SessionRecord, executo
 		return removalInterruptedRefusal(record.HasRecoveryCopy())
 	case targets.ContainerStateStopped, targets.ContainerStateRunning:
 	}
-	return errors.New("the session's container is there again; its target is reachable")
+	return errors.New("the session's container still exists; Restart kept it")
 }
 
 // removalInterruptedRefusal tells the user of a top-level session how to go on
