@@ -32,5 +32,8 @@ warning AWS credentials for profile bedrock on target resolved: [profiles.bedroc
   remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
 ready Harness profile copilot: Copilot CLI; quota as Copilot CLI reports it; sub-agents may use it. <home> is present and authentication is available
 warning Harness profile copilot on target podman: Sessions on podman cannot use this profile, although other targets can: No usable authentication was detected for <home>
-  remediation: Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.
+  remediation: Run `mj login --profile copilot`; it signs in through the harness's ACP flow or its CLI (`copilot login` against <home>). If the targets should not differ, note that only Windows ignores the case of a variable's name: in the profile's `environment`, write each name exactly as the harness does, and only once.
+ready Harness profile per-target: Claude Code; Claude subscription quota; sub-agents may use it. <home> is present and authentication is available
+warning Harness profile per-target on target winbox: Sessions on winbox cannot use this profile, although other targets can: The AWS credential chain could not be verified.
+  remediation: Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required. If the targets should not differ, note that only Windows ignores the case of a variable's name: in the profile's `environment`, write each name exactly as the harness does, and only once.
 ready Harness profile dsh: DSH; quota as DSH reports it; sub-agents may use it. <home> is present and authentication is available

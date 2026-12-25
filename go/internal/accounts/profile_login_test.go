@@ -3,7 +3,6 @@
 package accounts
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -25,7 +24,7 @@ func profileLoginProfile(kind core.HarnessKind, home string) core.HarnessProfile
 func TestAProfileWithoutItsLoginFileIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -36,7 +35,7 @@ func TestAPresentLoginFileIsSignedInAndDoesNotParseSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
+	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -47,7 +46,7 @@ func TestAnUnreadableLoginFileIsReportedAsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got, ok := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
+	if got, ok := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -56,7 +55,7 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindDsh, home)
 	profile.Environment.Insert("DEEPSEEK_API_KEY", "secret")
-	status := ProfileLoginStatus("dsh", &profile, core.ThisMachineOS(), core.ProcessExecutor{})
+	status := ProfileLoginStatus("dsh", &profile, core.ProcessExecutor{})
 	if status != (core.LoginStatusNotRequired{Detail: "DEEPSEEK_API_KEY API key"}) {
 		t.Fatalf("status = %#v", status)
 	}
@@ -68,39 +67,35 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindOpenCode, home)
-	if got := ProfileLoginStatus("opencode", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("opencode", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
 
-// Only Windows ignores the case of a variable's name, and Settings shows one
-// status per profile, so a login that some runtime can use counts (#2532).
-func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
+// Claude Code uses a token in place of a login unless the environment selects a
+// cloud provider, and Sign in stays available on this machine while its own
+// sessions need a login, whatever another runtime could read (#2532).
+func TestAProfilesLoginStatusIsWhatThisMachineUses(t *testing.T) {
 	// No harness CLI answers for a login the test did not supply.
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("MINIMAX_API_KEY", "")
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
-	windowsOff := map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, "winbox": {}}
-	windowsOn := maps.Clone(windowsOff)
-	delete(windowsOn, "winbox")
+	// The spelling the other system alone would read as a token.
+	otherSystemOnly := map[string]string{"Copilot_GitHub_Token": "token"}
+	if core.ThisMachineOS().IsWindows() {
+		otherSystemOnly = map[string]string{"COPILOT_GITHUB_TOKEN": "token", "copilot_github_token": " "}
+	}
 	for _, tc := range []struct {
 		name        string
 		kind        core.HarnessKind
 		environment map[string]string
-		disabled    map[string]struct{}
-		want        core.LoginStatus
+		signedIn    bool
+		needsNone   bool
 	}{
-		{"an optional token", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "COPILOT_GITHUB_TOKEN API key"}},
-		{"an optional token and no Windows runtime", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOff, core.LoginStatusSignedOut{}},
-		{"a setup token", core.HarnessKindClaude, map[string]string{"Claude_Code_OAuth_Token": "token"}, windowsOn, core.LoginStatusSignedIn{}},
-		{"an API key for Claude", core.HarnessKindClaude, map[string]string{"Anthropic_Api_Key": "key"}, windowsOn, core.LoginStatusSignedIn{}},
-		// nil is any status but signed in: a Mac that cannot ask its Keychain says so.
-		{"a token beside Vertex", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}, windowsOn, nil},
-		{"Bedrock beside a token", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
-		{"Bedrock", core.HarnessKindClaude, map[string]string{"claude_code_use_bedrock": "1"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
-		{"a required key", core.HarnessKindMcode, map[string]string{"MiniMax_Api_Key": "key"}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
-		{"a required key only POSIX reads", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "key", "minimax_api_key": " "}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
-		{"a missing key", core.HarnessKindMcode, nil, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY missing"}},
+		{name: "setup token", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, signedIn: true},
+		{name: "API key", kind: core.HarnessKindClaude, environment: map[string]string{"ANTHROPIC_API_KEY": "key"}, signedIn: true},
+		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}},
+		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
+		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := profileLoginProfile(tc.kind, t.TempDir())
@@ -111,13 +106,11 @@ func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
 				"podman": core.TargetTemplateLocalPodman{},
 				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
 			}
-			config.DisabledTargets = tc.disabled
 			got := ProfileLoginStatuses(&config, &atomic.Bool{})["edited"]
-			if tc.want == nil && got != (core.LoginStatusSignedIn{}) {
-				return
-			}
-			if got != tc.want {
-				t.Fatalf("status = %#v, want %#v", got, tc.want)
+			_, signedIn := got.(core.LoginStatusSignedIn)
+			_, needsNone := got.(core.LoginStatusNotRequired)
+			if signedIn != tc.signedIn || needsNone != tc.needsNone {
+				t.Fatalf("status = %#v", got)
 			}
 		})
 	}

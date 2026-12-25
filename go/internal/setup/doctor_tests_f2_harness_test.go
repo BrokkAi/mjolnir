@@ -336,6 +336,10 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	mixedHosts.Targets = hosts
 	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
 	checks = append(checks, harnessProfileChecks("copilot", &copilot, &mixedHosts, alwaysFailingExecutor())...)
+	// The warning keeps what the failed check says to do.
+	perTarget := profile(nil)
+	perTarget.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"})
+	checks = append(checks, harnessProfileChecks("per-target", perTarget, &mixedHosts, alwaysFailingExecutor())...)
 	// A runtime that cannot launch the harness at all is not one of them.
 	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
 	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})

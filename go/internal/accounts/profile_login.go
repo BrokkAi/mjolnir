@@ -35,7 +35,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 			defer group.Done()
 			executor := core.NewCancellableProcessExecutor(cancelled).
 				WithDeadline(10 * time.Second)
-			result := profileLoginStatusOnHosts(id, &profile, config.SessionHosts(profile.Kind), executor)
+			result := ProfileLoginStatus(id, &profile, executor)
 			if executor.IsCancelled() {
 				result = core.LoginStatusUnknown{Detail: fmt.Sprintf(
 					"profile %s login probe cancelled or exceeded its 10 s deadline", id)}
@@ -52,34 +52,13 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 	return statuses
 }
 
-// profileLoginStatusOnHosts is profile's status on the first of hosts where a
-// session could use it without a login first, and otherwise on the first of
-// them: what the profile lacks.
-func profileLoginStatusOnHosts(id string, profile *core.HarnessProfile, hosts []core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
-	var first core.LoginStatus
-	for _, host := range hosts {
-		status := ProfileLoginStatus(id, profile, host, executor)
-		if first == nil {
-			first = status
-		}
-		switch status.(type) {
-		case core.LoginStatusSignedIn, core.LoginStatusNotRequired:
-			// The status names a missing key; readiness refuses over it.
-			if profile.EnsureReadyForTarget(id, host) == nil {
-				return status
-			}
-		case core.LoginStatusSignedOut, core.LoginStatusExpired, core.LoginStatusUnknown:
-		}
-	}
-	return first
-}
-
 // ProfileLoginStatus is whether profile has a usable harness login or needs
-// no interactive login for a harness on host (Rust: `profile_login::status`).
-func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
-	switch scheme := profile.AuthSchemeForTarget(nil, host).(type) {
+// no interactive login (Rust: `profile_login::status`). It is judged by this
+// machine's rules, as the sign-in it offers or withholds is (#2647).
+func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
+	switch scheme := profile.AuthScheme().(type) {
 	case core.AuthSchemeApiKey:
-		if profile.SuppliesAPIKey(scheme.EnvKey, host) {
+		if profile.SuppliesAPIKey(scheme.EnvKey, core.ThisMachineOS()) {
 			return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " API key"}
 		}
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
@@ -96,22 +75,22 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, host cor
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case len(profile.OpencodeEnvironmentLogins(host)) > 0:
+		case len(profile.OpencodeEnvironmentLogins(core.ThisMachineOS())) > 0:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
-		if ClaudeTokenSupplied(profileID, profile, host) {
+		if ClaudeTokenSupplied(profileID, profile, core.ThisMachineOS()) {
 			return core.LoginStatusSignedIn{}
 		}
-		return nativeLoginStatus(profile, host, executor)
+		return nativeLoginStatus(profile, executor)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthSchemeForTarget(nil, host)))
+	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
 }
 
 // nativeLoginStatus is the AuthScheme::NativeLogin arm of ProfileLoginStatus.
-func nativeLoginStatus(profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
+func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
 	//
 	// On a Mac the Keychain item is the only Claude login; a
 	// `.credentials.json` there (a profile home's, or Claude Code's
@@ -133,12 +112,12 @@ func nativeLoginStatus(profile *core.HarnessProfile, host core.SshHostOs, execut
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	if !HarnessIsAuthenticatedWithExecutor(profile, host, executor) {
+	if !HarnessIsAuthenticatedWithExecutor(profile, core.ThisMachineOS(), executor) {
 		return core.LoginStatusSignedOut{}
 	}
 	// Authenticated, but a recorded access-token expiry is worth calling
 	// out. Harnesses with no expiry record simply stay "signed in".
-	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarkerForTarget(nil, host))
+	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarker())
 	if err != nil {
 		return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read credentials: %v", err)}
 	}

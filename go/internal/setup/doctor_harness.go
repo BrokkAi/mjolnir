@@ -60,8 +60,9 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 }
 
 // harnessProfileChecks checks one profile by the rules of each system its
-// sessions can run on among the targets cfg offers. A profile usable on one of them is ready; the targets
-// that cannot use it are then named in a warning of their own.
+// sessions can run on among the targets cfg offers. A profile usable on one of
+// them is ready; the targets that cannot use it are then named in a warning of
+// their own, with what the failed check says to do.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	hosts := cfg.SessionHosts(profile.Kind)
 	byHost := make([]DoctorCheck, len(hosts))
@@ -93,7 +94,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			fmt.Sprintf("harness.%s.targets", id),
 			l10n.F("Harness profile %s on target %s", id, names),
 			l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, check.Detail),
-			l10n.T("Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once."),
+			l10n.F("%s If the targets should not differ, note that only Windows ignores the case of a variable's name: in the profile's `environment`, write each name exactly as the harness does, and only once.", *check.Remediation),
 		))
 	}
 	return checks
