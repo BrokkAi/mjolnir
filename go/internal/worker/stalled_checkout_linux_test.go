@@ -339,16 +339,20 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 	}
 }
 
-// The start of a client terminal can outlast its request and its connection.
-// The terminal is then stopped, reaped and reported all the same.
-func TestATerminalThatStartsTooLateIsStopped(t *testing.T) {
+// Whatever ends a client terminal also ends its start. A terminal whose command
+// could already run then is killed, reaped and reported; any other one is
+// forgotten.
+func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 	if !inAProcessOfItsOwn(t) {
 		return
 	}
 	// See TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse.
 	debug.SetGCPercent(-1)
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
 	next, letGo := holdCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
-	for _, late := range []string{"request", "connection"} {
+	attempt := func(stop string, permitted bool) {
 		queue := newRuntimeEventQueue(64)
 		terminals, err := NewTerminalRegistry(RuntimeEventSenderFrom(queue))
 		if err != nil {
@@ -357,7 +361,7 @@ func TestATerminalThatStartsTooLateIsStopped(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		spawn := TerminalSpawn{
-			Command: "kill -STOP $$", Cwd: t.TempDir(), OutputByteLimit: 1024,
+			Command: ": > ran; kill -STOP $$", Cwd: t.TempDir(), OutputByteLimit: 1024,
 			Env: [][2]string{{"PATH", os.Getenv("PATH")}},
 		}
 		started := make(chan error, 1)
@@ -369,24 +373,65 @@ func TestATerminalThatStartsTooLateIsStopped(t *testing.T) {
 		for ; held.call != unix.SYS_CHDIR; held = next() {
 			letGo(held)
 		}
-		letGo(held)
-		held = next() // the command may run now
-		if late == "request" {
-			cancel()
-		} else {
-			terminals.Shutdown(t.Context())
+		if permitted {
 			letGo(held)
+			held = next() // the command may run now
+		}
+		// It is the registry's first terminal.
+		id := "term-" + terminals.connectionID() + "-1"
+		if snapshot, ok := terminals.Output(id); !ok || snapshot != (TerminalSnapshot{}) {
+			t.Errorf("the output of a starting terminal is %+v, %t", snapshot, ok)
+		}
+		exit, ok := terminals.ExitReceiver(id)
+		if !ok {
+			t.Errorf("a starting terminal cannot be waited for")
+		}
+		switch stop {
+		case "kill":
+			if !terminals.Kill(id) {
+				t.Errorf("a starting terminal cannot be killed")
+			}
+		case "turn":
+			terminals.KillLive()
+		case "release":
+			supervisor, ok := terminals.Release(id)
+			if !ok {
+				t.Fatalf("a starting terminal cannot be released")
+			}
+			waiting, giveUp := context.WithTimeout(t.Context(), 10*time.Second)
+			defer giveUp()
+			if _, err := supervisor.Join(waiting); err != nil {
+				t.Errorf("the released terminal does not end: %v", err)
+			}
+		case "connection":
+			terminals.Shutdown(t.Context())
+		case "request":
+			cancel()
 		}
 		select {
 		case err := <-started:
-			if err != nil {
-				t.Errorf("%s: %v", late, err)
+			if permitted && err != nil || !permitted && err == nil {
+				t.Errorf("the start answered %v", err)
 			}
 		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: the start still waits", late)
+			t.Fatal("the start still waits")
 		}
+		waiting, giveUp := context.WithTimeout(t.Context(), 10*time.Second)
+		defer giveUp()
+		status := WaitForExit(waiting, exit)
+		if waiting.Err() != nil || permitted != (status.Signal != nil) {
+			t.Errorf("the terminal's exit is %+v, %v", status, waiting.Err())
+		}
+		if _, ok := terminals.Output(id); ok != (permitted && stop != "release" && stop != "connection") {
+			t.Errorf("the terminal is registered: %t", ok)
+		}
+		letGo(held)
 		closed := 0
-		for wait := 10 * time.Second; ; wait = 200 * time.Millisecond {
+		for {
+			wait := 200 * time.Millisecond
+			if permitted && closed == 0 {
+				wait = 10 * time.Second
+			}
 			receiving, giveUp := context.WithTimeout(t.Context(), wait)
 			event, ok := queue.rx.Recv(receiving)
 			giveUp()
@@ -394,12 +439,31 @@ func TestATerminalThatStartsTooLateIsStopped(t *testing.T) {
 				break
 			}
 			if _, ok := event.(core.RuntimeEventTerminalClosed); !ok {
-				t.Errorf("%s: reported %#v", late, event)
+				t.Errorf("reported %#v", event)
 			}
 			closed++
 		}
-		if closed != 1 {
-			t.Errorf("%s: the terminal's end was reported %d times", late, closed)
+		if permitted && closed != 1 || !permitted && closed != 0 {
+			t.Errorf("the terminal's end was reported %d times", closed)
+		}
+		if _, err := os.Stat(filepath.Join(spawn.Cwd, "ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the command ran: %v", err)
+		}
+	}
+	for _, stop := range []string{"kill", "turn", "release", "connection", "request"} {
+		for _, permitted := range []bool{false, true} {
+			t.Logf("%s, permitted %t", stop, permitted)
+			attempt(stop, permitted)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if none, err := suspendNoChildren(); err != nil {
+			t.Fatal(err)
+		} else if none {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a stopped terminal left a process")
 		}
 	}
 }
