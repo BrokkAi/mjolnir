@@ -1011,7 +1011,8 @@ session's launch base and a separate list of untracked files. Add one or more
 including committed, staged, and unstaged changes. For example,
 `GET /api/v1/sessions/{session_id}/diff?path=src/main.rs&path=README.md`.
 Paths are literal and relative to the checkout root. Untracked paths are
-refused with `409`. Use `mj fetch` to read them.
+refused with `409`. Use `mj fetch` to read them. When the base has a file at
+such a path, the patch shows that file's deletion instead.
 
 Add `base=<revision>` to choose an explicit comparison commit without changing
 the recorded launch baseline. Git revisions such as `HEAD~2` are accepted.

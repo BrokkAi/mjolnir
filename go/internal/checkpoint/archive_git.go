@@ -18,6 +18,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -4866,16 +4867,14 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 			return failed(err)
 		}
 	default:
-		arguments := append([]string{"--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--"}, paths...)
-		listed, err := gitBytesOwned(runner, repository, arguments, "check selected paths for untracked files")
+		untracked, err := selectedUntracked(runner, start, paths)
 		if err != nil {
 			return failed(err)
 		}
-		var untracked []string
-		for _, path := range nulRecords(listed) {
-			untracked = append(untracked, gitRustDebugString(path))
-		}
 		if len(untracked) > 0 {
+			for index, name := range untracked {
+				untracked[index] = gitRustDebugString(name)
+			}
 			return SessionDiff{}, SessionExportErrorRefused(fmt.Sprintf(
 				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
 				strings.Join(untracked, ", ")))
@@ -4885,6 +4884,41 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 		}
 	}
 	return result, nil
+}
+
+// selectedUntracked lists the untracked files that paths select. A path that
+// names a file or a submodule of the base selects that entry's change, even if
+// something untracked is in its place now, as after `git switch --orphan`.
+func selectedUntracked(runner GitCommandRunner, start sessionDiffStart, paths []string) ([]string, error) {
+	if start.commit != "" {
+		arguments := append([]string{"--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", start.tree, "--"}, paths...)
+		listed, err := gitBytesOwned(runner, start.topLevel, arguments, "find selected paths in the session base")
+		if err != nil {
+			return nil, err
+		}
+		inBase := map[string]bool{}
+		for _, name := range bytes.Split(listed, []byte{0}) {
+			inBase[string(name)] = true
+		}
+		paths = slices.DeleteFunc(slices.Clone(paths), func(selected string) bool {
+			slashed := filepath.ToSlash(selected)
+			// Git takes such an ending for a directory, never for the file.
+			switch slashed[strings.LastIndexByte(slashed, '/')+1:] {
+			case "", ".", "..":
+				return false
+			}
+			return inBase[slashpath.Clean(slashed)]
+		})
+		if len(paths) == 0 {
+			return nil, nil
+		}
+	}
+	arguments := append([]string{"--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--"}, paths...)
+	listed, err := gitBytesOwned(runner, start.topLevel, arguments, "check selected paths for untracked files")
+	if err != nil {
+		return nil, err
+	}
+	return nulRecords(listed), nil
 }
 
 // descendsFrom reports whether base is an ancestor of head. A base that HEAD

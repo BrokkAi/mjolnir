@@ -3624,7 +3624,15 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 				var base string
 				if hasBase {
 					commitFile(t, root, "kept.txt", []byte("same\n"), "base")
-					commitFile(t, root, "only-in-base.txt", []byte("one\n"), "more")
+					for _, name := range []string{"only-in-base.txt", "recreated 日本.txt", "to-dir"} {
+						archiveWriteFile(t, filepath.Join(root, name), []byte("one\n"))
+					}
+					left := filepath.Join(root, "left")
+					git(root, "init", "-q", "--object-format="+format, left)
+					initializeRepository(t, left)
+					commitFile(t, left, "source.txt", []byte("module\n"), "module")
+					git(root, "add", ".")
+					git(root, "commit", "-qm", "more")
 					base = gitLine(root, "rev-parse", "HEAD")
 					git(root, "config", "mj.remoteWorkspace", "true")
 					git(root, "config", "mj.baseCommit", base)
@@ -3635,7 +3643,7 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 				for _, name := range []string{"edited.txt", "gone.txt", "unstaged.txt"} {
 					archiveWriteFile(t, filepath.Join(root, name), []byte("staged\n"))
 				}
-				git(root, "add", ".")
+				git(root, "add", "edited.txt", "gone.txt", "unstaged.txt")
 				archiveWriteFile(t, filepath.Join(root, "edited.txt"), []byte("staged\non disk\n"))
 				if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
 					t.Fatal(err)
@@ -3646,6 +3654,15 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 				git(root, "update-index", "--add", "--cacheinfo", "160000,"+module+",module")
 				if err := os.Mkdir(filepath.Join(root, "module"), 0o777); err != nil {
 					t.Fatal(err)
+				}
+				if hasBase {
+					// Untracked work now takes the place of two files of the
+					// base. Git left the submodule's directory behind.
+					archiveWriteFile(t, filepath.Join(root, "recreated 日本.txt"), []byte("new\n"))
+					if err := os.Mkdir(filepath.Join(root, "to-dir"), 0o777); err != nil {
+						t.Fatal(err)
+					}
+					archiveWriteFile(t, filepath.Join(root, "to-dir", "new.txt"), []byte("new\n"))
 				}
 				before := objectFiles(t, root)
 
@@ -3665,8 +3682,13 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 				}
 				if hasBase {
 					want.HeadDescendsFromBase = archiveRef(false)
-					want.TrackedFiles = append(want.TrackedFiles,
-						DiffStatFile{Path: "only-in-base.txt", Insertions: archiveRef[uint64](0), Deletions: archiveRef[uint64](1)})
+					deleted := func(name string) DiffStatFile {
+						return DiffStatFile{Path: name, Insertions: archiveRef[uint64](0), Deletions: archiveRef[uint64](1)}
+					}
+					want.TrackedFiles = []DiffStatFile{want.TrackedFiles[0], deleted("left"), want.TrackedFiles[1],
+						deleted("only-in-base.txt"), deleted("recreated 日本.txt"), deleted("to-dir")}
+					want.UntrackedFiles = []string{"left/", "recreated 日本.txt", "to-dir/new.txt", "unstaged.txt", "untracked.txt"}
+					want.UntrackedTotal = archiveRef[uint64](5)
 				}
 				if !reflect.DeepEqual(summary, want) {
 					t.Fatalf("summary = %+v, want %+v", summary, want)
@@ -3681,7 +3703,7 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 					t.Fatal(err)
 				}
 				if !strings.Contains(selected.Diff, "+on disk\n") || !strings.Contains(selected.Diff, "+Subproject commit "+module) ||
-					strings.Contains(selected.Diff, "-one\n") != hasBase {
+					strings.Contains(selected.Diff, "+new\n") || strings.Contains(selected.Diff, "-one\n") != hasBase {
 					t.Fatalf("patch = %s", selected.Diff)
 				}
 				exported, err := SessionDiffPatchBytes(SystemGit{}, root, nil, nil)
@@ -3690,6 +3712,22 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 				}
 				if string(exported) != selected.Diff {
 					t.Fatalf("exported %q, selected %q", exported, selected.Diff)
+				}
+				if hasBase {
+					respelled, err := SessionDiffDetails(SystemGit{}, root, nil, nil, []string{filepath.FromSlash("./to-dir")})
+					if err != nil || !strings.Contains(respelled.Diff, "-one\n") {
+						t.Fatalf("patch = %q, %v", respelled.Diff, err)
+					}
+				}
+				// A trailing slash names the directory, not the file it replaced.
+				for _, extra := range []string{"untracked.txt", "to-dir/new.txt", "to-dir/"} {
+					if extra != "untracked.txt" && !hasBase {
+						continue
+					}
+					_, err := SessionDiffDetails(SystemGit{}, root, nil, nil, append(slices.Clone(paths), extra))
+					if _, refused := err.(SessionExportErrorRefused); !refused {
+						t.Fatalf("with %s: %#v", extra, err)
+					}
 				}
 				if after := objectFiles(t, root); !slices.Equal(after, before) {
 					t.Fatal("the diff wrote objects")
