@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -196,8 +197,8 @@ func TestSlowQuotaSourceReadDoesNotBlockRuntimeRevisionHandling(t *testing.T) {
 
 // A person's refresh runs a cycle, which ends the dashboard's notice and
 // answers `mj quota --refresh`, even when the scan it started fails: with the
-// profiles of the last scan that worked, or with none before the first one. A
-// failure is not retried until something asks for another scan.
+// profiles of the last scan that worked, or with none before the first one.
+// The retry of a failed scan is out of this test's reach (#2704).
 func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	if !isolatedDelegationTest(t, "MJ_TEST_QUOTA_SOURCE_FAILURE", "quota-source-failure-2661") {
 		return
@@ -232,7 +233,7 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	_, updates := sessionruntime.DelegationChannel()
 	stop, cancelStop := context.WithCancel(t.Context())
 	defer cancelStop()
-	services, task := spawnWithQuotaSourceReader(state, manager.Control, *updates, stop, reader)
+	services, task := spawnWithQuotaSourceRetry(state, manager.Control, *updates, stop, reader, time.Hour)
 
 	within := func(what string, done func() bool) {
 		t.Helper()
@@ -275,8 +276,9 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	refresh()
 	requireCycle(3, "a")
 
-	// A quota read that asked for other sources is not woken by the failed
-	// scan. It would ask again at once, and so on without end.
+	// A quota read that asks for other sources waits for the retry of the
+	// failed scan, and is not woken by it either. It would ask again at
+	// once, and so on without end.
 	scanned := scans.Load()
 	read, err := services.Backend.quotaReport("claude", "edited")
 	if err != nil {
@@ -286,14 +288,13 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	if !waits {
 		t.Fatalf("quota report = %T, want a pending read", read)
 	}
-	within("the requested scan", func() bool { return scans.Load() > scanned })
 	quiet, cancelQuiet := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancelQuiet()
 	if err := pending.value.wait(quiet); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the failed scan published quota reports: %v", err)
 	}
-	if got := scans.Load() - scanned; got != 1 {
-		t.Fatalf("one request ran %d scans", got)
+	if got := scans.Load() - scanned; got != 0 {
+		t.Fatalf("a read during the backoff ran %d scans", got)
 	}
 
 	// A changed configuration still scans again.
@@ -314,6 +315,144 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	}
 	if result.Err != nil {
 		t.Fatal(result.Err)
+	}
+}
+
+// A scan the daemon starts itself, at startup, for a quota read or after a
+// configuration change, runs again after a backoff when it fails, without
+// anyone asking (#2704). The retries stay spaced while it keeps failing, and
+// none runs after the daemon stops.
+func TestAFailedBackgroundQuotaSourceScanRunsAgain(t *testing.T) {
+	if !isolatedDelegationTest(t, "MJ_TEST_QUOTA_SOURCE_RETRY", "quota-source-retry-2704") {
+		return
+	}
+	installIsolatedWriter(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Shutdown.Close)
+	recovery := manager.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(manager.Control, recovery)
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	state := runtimeStateNewWithControllerLoader(
+		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(), nil,
+		func() (controller.Controller, error) {
+			return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
+		})
+
+	var scans, failed atomic.Int64
+	// The profiles the next scans find; nil makes them panic.
+	var sources atomic.Pointer[[]accounts.QuotaRefreshRequest]
+	find := func(ids ...string) {
+		requests := []accounts.QuotaRefreshRequest{}
+		for _, id := range ids {
+			requests = append(requests, probelessRequest(id))
+		}
+		sources.Store(&requests)
+	}
+	reader := func(controller.Controller) []accounts.QuotaRefreshRequest {
+		found := sources.Load()
+		scans.Add(1)
+		if found == nil {
+			failed.Add(1)
+			panic("this test's quota source scan fails")
+		}
+		return *found
+	}
+	failedSince := func(count int64) func() bool {
+		return func() bool { return failed.Load() > count }
+	}
+	_, updates := sessionruntime.DelegationChannel()
+	stop, cancelStop := context.WithCancel(t.Context())
+	defer cancelStop()
+	const base = 20 * time.Millisecond
+	began := time.Now()
+	services, task := spawnWithQuotaSourceRetry(state, manager.Control, *updates, stop, reader, base)
+
+	within := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not happen (%d scans)", what, scans.Load())
+			}
+		}
+	}
+	reported := func(ids ...string) func() bool {
+		return func() bool {
+			board := state.quota.Lock()
+			defer state.quota.Unlock()
+			got := slices.Sorted(maps.Keys(board.snapshot.Get().Reports))
+			return slices.Equal(got, ids)
+		}
+	}
+	changeConfiguration := func() {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			changed := core.DeepClone(owner.controller().Config)
+			changed.Phone.Enabled = !changed.Phone.Enabled
+			owner.installConfig(changed)
+			return struct{}{}
+		})
+		state.publishRevision()
+	}
+
+	// At startup. While the scan fails its retries stay spaced: retry k
+	// waits for base·(2^k − 1) in all, so a span of d holds at most
+	// 1 + log2(d/base + 1) scans.
+	within("the retry of the startup scan", failedSince(1))
+	time.Sleep(time.Second)
+	if got, most := failed.Load(), 1+math.Log2(float64(time.Since(began))/float64(base)+1); float64(got) > most {
+		t.Fatalf("%v of failing scans ran %d of them, more than %.1f", time.Since(began), got, most)
+	}
+	find("a")
+	within("the retried startup scan", reported("a"))
+
+	// For a quota read, which the retry wakes.
+	sources.Store(nil)
+	count := failed.Load()
+	read, err := services.Backend.quotaReport("claude", "edited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, waits := read.(quotaReadPending)
+	if !waits {
+		t.Fatalf("quota report = %T, want a pending read", read)
+	}
+	within("the read's failed scan", failedSince(count))
+	find("a", "b")
+	woken, cancelWoken := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancelWoken()
+	if err := pending.value.wait(woken); err != nil {
+		t.Fatalf("the retried scan did not wake the quota read: %v", err)
+	}
+	within("the retried scan for the read", reported("a", "b"))
+
+	// After a configuration change.
+	sources.Store(nil)
+	count = failed.Load()
+	changeConfiguration()
+	within("the changed configuration's failed scan", failedSince(count))
+	find("c")
+	within("the retried scan of the changed configuration", reported("c"))
+
+	// No retry outlives the daemon.
+	sources.Store(nil)
+	count = failed.Load()
+	changeConfiguration()
+	within("the last failed scan", failedSince(count))
+	cancelStop()
+	result, err := task.Join(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	stopped := scans.Load()
+	time.Sleep(500 * time.Millisecond)
+	if got := scans.Load(); got != stopped {
+		t.Fatalf("%d scans ran after the daemon stopped", got-stopped)
 	}
 }
 

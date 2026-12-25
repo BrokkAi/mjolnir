@@ -124,10 +124,10 @@ func dialogAnswers() map[string]coveredAnswer {
 		"target test": {func(*testing.T) *DashboardState {
 			dashboard := dashboardWithSession(runningSession())
 			dashboard.beginTargetActions()
-			testing := "podman"
+			testing := DashboardActionTestTarget{TargetID: "podman", Run: 1}
 			dashboard.mode.(ModeTargetActions).testing = &testing
 			return dashboard
-		}, func(d *DashboardState) { d.ApplyTargetTest("podman", failed) }},
+		}, func(d *DashboardState) { d.ApplyTargetTest(1, failed) }},
 		"web: access": {web, func(d *DashboardState) {
 			d.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "http://localhost:1234", ViewerCode: "123-456"})
 		}},

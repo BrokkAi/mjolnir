@@ -544,7 +544,7 @@ type dashboardContext struct {
 	// manualQuotaRefresh is the request that serves the person's refresh, until
 	// it fails or a later cycle ends (advanceQuotaRefresh).
 	manualQuotaRefresh *manualQuotaRequest
-	targetTestCancel   *atomic.Bool
+	targetTestCancel   *targetTestHandle
 	pathInputJob       *pathInputJob
 	// completionJob is the completion request in flight, with the draft it
 	// was asked for. A newer request or a changed draft cancels it.
