@@ -188,3 +188,10 @@ Usage: mj-worker
 
 For more information, try '--help'.
 exit=2
+=== worker push-branch --root r --repository p --branch b --not-an-option
+error: unexpected argument '--not-an-option' found
+
+Usage: mj-worker worker push-branch --root <ROOT> --repository <REPOSITORY> --branch <BRANCH>
+
+For more information, try '--help'.
+exit=2

@@ -6491,6 +6491,12 @@ func (a *ApiBackend) renewSessionGithubAppToken(ctx context.Context, sessionID s
 
 // Rust: `SubagentBackend::push_branch`.
 func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string) (server.PushedBranch, error) {
+	return a.pushBranch(ctx, sessionID, branch, workerstaging.ControlWorker{})
+}
+
+// pushBranch is PushBranch with the stager that installs the current build's
+// worker when the root's own cannot serve the push.
+func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
@@ -6532,7 +6538,13 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 		"--branch",
 		branch,
 	}
-	stdout, err := workerCommand(ctx, layout, sessionID, arguments, "session branch push")
+	if layout.Backend.HostOS().IsWindows() {
+		// A Windows worker from before #2639 pushes with the account's own
+		// Git sign-in, even for a credential-free session. It refuses this
+		// option, so the push runs on the current build's worker instead.
+		arguments = append(arguments, "--session-git-environment")
+	}
+	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", nil, stager)
 	if err != nil {
 		var failed server.ExportErrorFailed
 		if renewalErr != nil && errors.As(err, &failed) {

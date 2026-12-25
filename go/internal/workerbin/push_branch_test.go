@@ -121,7 +121,7 @@ fi
 				}
 			}
 
-			command := exec.Command(self, "worker", "push-branch", "--root", root, "--repository", repository, "--branch", "review/topic")
+			command := exec.Command(self, "worker", "push-branch", "--root", root, "--repository", repository, "--branch", "review/topic", "--session-git-environment")
 			command.Env = os.Environ()
 			for name, value := range hostCredentials {
 				command.Env = append(command.Env, name+"="+value)

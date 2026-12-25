@@ -528,6 +528,11 @@ type workerCommandPushBranch struct {
 	root       string
 	repository string
 	branch     string
+	// sessionGitEnvironment marks a request that needs Git to run with the
+	// session's Git setup. This worker always does, so it changes nothing;
+	// a Windows worker from before #2639 did not, and refuses the unknown
+	// option, so the daemon runs the push on its current build instead.
+	sessionGitEnvironment bool
 }
 
 func (workerCommandInspectRoot) isWorkerCommand()            {}
