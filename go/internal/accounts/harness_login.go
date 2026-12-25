@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -51,7 +52,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 		return 0, fmt.Errorf("profile %q: %w", profileID, err)
 	}
 	if options.SetupToken {
-		if err := storeClaudeSetupToken(ctx, profileID, profile); err != nil {
+		if err := storeClaudeSetupToken(ctx, os.Stdout, profileID, profile, sites); err != nil {
 			return 0, err
 		}
 		return 0, nil
@@ -268,28 +269,13 @@ func loginSpawnError(err error, program string, kind core.HarnessKind, profileID
 // container's turn dies. `claude setup-token` mints a one-year token that
 // never rotates, and Claude Code reads it from `CLAUDE_CODE_OAUTH_TOKEN`
 // ahead of the credentials file, so there is nothing left to race.
-func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.HarnessProfile) error {
+func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string, profile *core.HarnessProfile, sites []core.SessionSite) error {
 	if profile.Kind != core.HarnessKindClaude {
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
-	// Sessions keep these profile variables beside the stored token, and
-	// Claude Code 2.1.354 uses each of them ahead of it: a CLAUDE_CODE_OAUTH_TOKEN
-	// of the profile's own replaces the stored one (ApplyClaudeSetupToken),
-	// and the API key, its file descriptor and ANTHROPIC_AUTH_TOKEN take
-	// precedence over CLAUDE_CODE_OAUTH_TOKEN. A blank entry clears the
-	// variable, so it is no credential (#2844).
-	profileEnvironment := profile.Environment.Resolved(core.ThisMachineOS())
-	for _, name := range []string{core.ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_AUTH_TOKEN"} {
-		if value, ok := core.LookupEnvironmentForTarget(profileEnvironment, name, core.ThisMachineOS()); ok && strings.TrimSpace(value) != "" {
-			return fmt.Errorf(
-				"profile %s sets %s in its environment, which takes precedence over a stored setup token; remove %s from the profile before running `mj login --setup-token`",
-				profileID, name, name,
-			)
-		}
-	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
-	fmt.Printf("Running `claude setup-token` against %s.\n", profile.Home)
+	fmt.Fprintf(out, "Running `claude setup-token` against %s.\n", profile.Home)
 	program, environment, release := setupTokenProgram(ctx, profile)
 	defer release()
 	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(core.HarnessKindClaude, environment, nil))
@@ -350,9 +336,48 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 		)
 	}
 
-	fmt.Printf("Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
-	fmt.Printf("New and resumed sessions of this profile run with %s set, so they no longer race the host over a rotating login.\n", core.ClaudeOauthTokenEnv)
+	fmt.Fprintf(out, "Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
+	for _, line := range setupTokenReach(profile, sites) {
+		fmt.Fprintln(out, line)
+	}
 	return nil
+}
+
+// setupTokenReach says where new and resumed sessions of profile use the
+// stored setup token, and where a credential of their launch environment
+// goes ahead of it: a token variable or a cloud provider switch that
+// core.ClaudeEnvironmentAuthFromForTarget finds at the site, as the launch
+// does. The login leaves those settings as they are (#2844).
+func setupTokenReach(profile *core.HarnessProfile, sites []core.SessionSite) []string {
+	if len(sites) == 0 {
+		sites = []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}
+	}
+	var lines, unaffected []string
+	for _, site := range sites {
+		auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site.LaunchSite), site.OS)
+		if !ok {
+			unaffected = append(unaffected, site.TargetIDs...)
+			continue
+		}
+		// Only the site that stands for this machine when no runtime takes
+		// a session names no target, and it is then the only site.
+		where := "of this profile"
+		if len(site.TargetIDs) > 0 {
+			where = "on " + strings.Join(site.TargetIDs, ", ")
+		}
+		credential := auth.Token
+		if auth.Kind != core.ClaudeEnvironmentAuthToken {
+			credential = auth.Switch
+		}
+		lines = append(lines, fmt.Sprintf("Sessions %s have %s set, which goes ahead of the stored token; this login left it unchanged.", where, credential))
+	}
+	switch {
+	case len(lines) == 0:
+		lines = append(lines, fmt.Sprintf("New and resumed sessions of this profile run with %s set, so they no longer race the host over a rotating login.", core.ClaudeOauthTokenEnv))
+	case len(unaffected) > 0:
+		lines = append(lines, fmt.Sprintf("New and resumed sessions on %s run with %s set, so they no longer race the host over a rotating login.", strings.Join(unaffected, ", "), core.ClaudeOauthTokenEnv))
+	}
+	return lines
 }
 
 // reportedAuthMethod is how `claude auth status --json` says it

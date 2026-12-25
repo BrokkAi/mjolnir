@@ -5,6 +5,7 @@ package accounts
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,5 +64,66 @@ func TestACloudClaudeProfileHasNoLoginToRun(t *testing.T) {
 		if err == nil || err.Error() != `profile "cloud": this profile authenticates with Google Vertex AI, so it has no interactive login` {
 			t.Fatalf("%+v: %v", options, err)
 		}
+	}
+}
+
+// After a setup token is stored, `mj login` says where sessions use it. A
+// session takes the credential its site's launch environment selects, by
+// that site's name rules and with the target's variables under the
+// profile's, so a credential found there goes ahead of the stored token
+// (#2844).
+func TestTheSetupTokenLoginNamesTheSitesWhereAnotherCredentialGoesAhead(t *testing.T) {
+	for _, check := range []struct {
+		name    string
+		profile map[string]string
+		sites   []core.SessionSite
+		want    []string
+	}{
+		{
+			// Names ignore case on Windows only.
+			name:    "lowercase profile key",
+			profile: map[string]string{"anthropic_api_key": "sk-ant-api03-configured"},
+			sites: []core.SessionSite{
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix}, TargetIDs: []string{"linux-box"}},
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsWindows}, TargetIDs: []string{"win-box"}},
+			},
+			want: []string{
+				"Sessions on win-box have ANTHROPIC_API_KEY set, which goes ahead of the stored token; this login left it unchanged.",
+				"New and resumed sessions on linux-box run with CLAUDE_CODE_OAUTH_TOKEN set, so they no longer race the host over a rotating login.",
+			},
+		},
+		{
+			name: "key set by one target",
+			sites: []core.SessionSite{
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix, Environment: map[string]string{"ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"}}, TargetIDs: []string{"keyed", "keyed-too"}},
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix}, TargetIDs: []string{"plain"}},
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix, Environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}}, TargetIDs: []string{"vertex"}},
+			},
+			want: []string{
+				"Sessions on keyed, keyed-too have ANTHROPIC_AUTH_TOKEN set, which goes ahead of the stored token; this login left it unchanged.",
+				"Sessions on vertex have CLAUDE_CODE_USE_VERTEX set, which goes ahead of the stored token; this login left it unchanged.",
+				"New and resumed sessions on plain run with CLAUDE_CODE_OAUTH_TOKEN set, so they no longer race the host over a rotating login.",
+			},
+		},
+		{
+			// A blank profile entry clears the target's variable.
+			name:    "profile clears a target key",
+			profile: map[string]string{"ANTHROPIC_API_KEY": ""},
+			sites: []core.SessionSite{
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix, Environment: map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-target"}}, TargetIDs: []string{"keyed"}},
+			},
+			want: []string{
+				"New and resumed sessions of this profile run with CLAUDE_CODE_OAUTH_TOKEN set, so they no longer race the host over a rotating login.",
+			},
+		},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(check.profile)
+
+			if got := setupTokenReach(&profile, check.sites); !slices.Equal(got, check.want) {
+				t.Fatalf("got\n%s", strings.Join(got, "\n"))
+			}
+		})
 	}
 }
