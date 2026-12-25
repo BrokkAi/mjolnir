@@ -408,7 +408,8 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 // and then a full scan lists the worker under targetID (#2863). So that target's
 // own scan is asked, and it must list the instance with the marker read through
 // it, which mergeRecoveryEC2 ranks first. A scan that fails lists nothing there,
-// as in a full scan. listings keeps each answer for the rest of the command.
+// as in a full scan, unless the command was stopped, which the executor says.
+// listings keeps each answer for the rest of the command.
 // A bare machine has one worker for each session, which all its targets share.
 func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID string, listings map[string][]core.RecoveryCandidate, executor core.CommandExecutor) (bool, error) {
 	if candidate.Ownership == nil || candidate.Resource() == "" {
@@ -425,8 +426,8 @@ func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID
 	if !asked {
 		var err error
 		rows, err = scanTargetWorkers([]string{other}, c.Config.Targets, executor, candidate.SessionID)
-		if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
-			return false, err
+		if stopped := scanStopped(executor); stopped != nil {
+			return false, stopped
 		}
 		if err != nil {
 			slog.Warn("recovery could not ask another target whether it lists a worker; the worker stays with the requested target",

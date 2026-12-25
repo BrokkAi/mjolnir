@@ -2232,23 +2232,31 @@ aws_secret_access_key = fixture
 						t.Errorf("a cancelled command asking target b: %v", err)
 					}
 				}
-				// A cancel that cuts short b's marker read, after b listed its
-				// instances, is no answer that b lacks the marker.
-				if test.asks && test.denyDescribe == "" {
+				// A cancel or a deadline that cuts short b's marker read, after b
+				// listed its instances, is no answer that b lacks the marker.
+				for _, deadline := range []bool{false, true} {
+					if !test.asks || test.denyDescribe != "" {
+						break
+					}
 					var stopped atomic.Bool
-					cancelled := hosts.executor(t)
-					listed := cancelled.execute
-					cancelled.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+					cut := hosts.executor(t)
+					listed := cut.execute
+					cut.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 						if strings.Contains(strings.Join(command.Args, " "), "ownership.json") {
 							stopped.Store(true)
-							return core.CommandOutput{}, core.OperationCancelled("operation cancelled while reading the marker")
+							return core.CommandOutput{}, errors.New("the marker read was cut short")
 						}
 						return listed(command)
 					}
-					cancelled.cancelled = stopped.Load
-					_, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, cancelled)
-					if !stopped.Load() || !errors.Is(err, core.ErrOperationCancelled) {
-						t.Errorf("a command cancelled while target b read the marker: %v", err)
+					want := core.ErrOperationCancelled
+					if deadline {
+						cut.expired, want = stopped.Load, context.DeadlineExceeded
+					} else {
+						cut.cancelled = stopped.Load
+					}
+					chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, cut)
+					if !stopped.Load() || !errors.Is(err, want) || chosen.Locator != nil {
+						t.Errorf("a command stopped (deadline %t) while target b read the marker chose %+v: %v", deadline, chosen, err)
 					}
 				}
 				resource := named.Candidates[0].Resource()
