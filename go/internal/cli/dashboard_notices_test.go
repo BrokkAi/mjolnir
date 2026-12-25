@@ -696,28 +696,9 @@ func TestAQuotaRefreshWaitsForACycleLaterThanThoseAlreadyPublished(t *testing.T)
 	}
 	const opening = 4
 	quotas := async.NewWatchCell(quotaPublication("daemon", opening))
-	loaded := loadedDashboard{
-		workspaceID: core.DefaultWorkspaceID,
-		controller:  controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-	}
-	loaded.bootstrap.Projection.Metadata.DefaultWorkspaceExists = true
-	c, err := openDashboardContext(loaded, nil, nil, async.NewWatchCell[DaemonPresence](nil), async.NewWatchCell(""), DaemonHooks{
-		SpawnRemoteDashboardWorkerPoller: func(string, wiretypes.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
-			return daemonfeed.RemoteDashboardWorkerPoller{
-				Alerts:              async.NewUnbounded[daemonfeed.AlertBatch](),
-				State:               async.NewWatchCell(daemonfeed.RuntimeStateUpdate{}),
-				Reviews:             async.NewWatchCell[[]wiretypes.RuntimeReviewView](nil),
-				Notices:             async.NewWatchCell[[]wiretypes.RuntimeNotice](nil),
-				DecisionCards:       async.NewWatchCell[[]core.DecisionCard](nil),
-				UIRequests:          async.NewWatchCell[[]wiretypes.UiRequest](nil),
-				Quotas:              quotas,
-				ProfileCapabilities: async.NewWatchCell(core.ProfileCapabilitiesSnapshot{}),
-				Config:              async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: core.DefaultConfig()}),
-				Health:              async.NewWatchCell(daemonfeed.RuntimeFeedHealth{}),
-			}, nil
-		},
-	})
-	check(t, err)
+	worker := idleRemoteDashboardWorker()
+	worker.Quotas = quotas
+	c := openDashboardOver(t, worker)
 
 	for _, published := range []uint64{opening, opening + 2} {
 		quotas.SendReplace(quotaPublication("daemon", published))
@@ -729,4 +710,51 @@ func TestAQuotaRefreshWaitsForACycleLaterThanThoseAlreadyPublished(t *testing.T)
 		c.drainQuotaUpdates()
 		requireNotice(t, c.dashboard, quotaRefreshedNotice)
 	}
+}
+
+// The runtime feed can fail before the dashboard opens on it. The failure is
+// on screen from the first frame rather than once the feed's health changes.
+func TestAFeedFailurePublishedBeforeTheDashboardOpensIsShown(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_OPENING_FEED_FAILURE_CHILD") {
+		return
+	}
+	failure := "Could not follow the daemon: connection refused"
+	worker := idleRemoteDashboardWorker()
+	worker.Health = async.NewWatchCell(daemonfeed.RuntimeFeedHealth{RefreshError: &failure})
+	c := openDashboardOver(t, worker)
+	requireNotice(t, c.dashboard, failure)
+}
+
+// idleRemoteDashboardWorker is a remote worker poller whose feeds hold
+// nothing and never change unless a test sends to them.
+func idleRemoteDashboardWorker() daemonfeed.RemoteDashboardWorkerPoller {
+	return daemonfeed.RemoteDashboardWorkerPoller{
+		Alerts:              async.NewUnbounded[daemonfeed.AlertBatch](),
+		State:               async.NewWatchCell(daemonfeed.RuntimeStateUpdate{}),
+		Reviews:             async.NewWatchCell[[]wiretypes.RuntimeReviewView](nil),
+		Notices:             async.NewWatchCell[[]wiretypes.RuntimeNotice](nil),
+		DecisionCards:       async.NewWatchCell[[]core.DecisionCard](nil),
+		UIRequests:          async.NewWatchCell[[]wiretypes.UiRequest](nil),
+		Quotas:              async.NewWatchCell(daemonfeed.QuotaPublication{}),
+		ProfileCapabilities: async.NewWatchCell(core.ProfileCapabilitiesSnapshot{}),
+		Config:              async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: core.DefaultConfig()}),
+		Health:              async.NewWatchCell(daemonfeed.RuntimeFeedHealth{}),
+	}
+}
+
+// openDashboardOver opens the default workspace's dashboard on worker.
+func openDashboardOver(t *testing.T, worker daemonfeed.RemoteDashboardWorkerPoller) *dashboardContext {
+	t.Helper()
+	loaded := loadedDashboard{
+		workspaceID: core.DefaultWorkspaceID,
+		controller:  controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
+	}
+	loaded.bootstrap.Projection.Metadata.DefaultWorkspaceExists = true
+	c, err := openDashboardContext(loaded, nil, nil, async.NewWatchCell[DaemonPresence](nil), async.NewWatchCell(""), DaemonHooks{
+		SpawnRemoteDashboardWorkerPoller: func(string, wiretypes.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
+			return worker, nil
+		},
+	})
+	check(t, err)
+	return c
 }
