@@ -901,14 +901,17 @@ func (f *formCore) keepsPageKeys(id any) bool {
 }
 
 // withholdsInput reports whether event would act on what the last frame had no
-// room for: a focused text field, or anything while the form shows no control
-// or its scrolling body has no rows. Tab and Escape still work. The keys of any
-// other control pass, because the dialog may have uses of its own for them.
+// room for. While the focused control was hidden, that is Enter and Space for
+// every kind of control, and everything but Tab and Escape for a text or path
+// field, a form that shows no control, or a scrolling body without rows. The
+// other keys pass, because the dialog may have uses of its own for them.
 func (f *formCore) withholdsInput(event tea.Msg) bool {
+	var code rune
 	switch event := event.(type) {
 	case tea.PasteMsg:
 	case tea.KeyPressMsg:
-		if code := componentKeyCode(tea.Key(event)); code == tea.KeyTab || code == tea.KeyEscape {
+		code = componentKeyCode(tea.Key(event))
+		if code == tea.KeyTab || code == tea.KeyEscape {
 			return false
 		}
 	default:
@@ -922,7 +925,8 @@ func (f *formCore) withholdsInput(event tea.Msg) bool {
 		return false
 	}
 	shows := func(control scopeControl) bool { return control.active && !control.hidden }
-	return controlKindIsField(f.kind(id)) || !slices.ContainsFunc(f.controls, shows) ||
+	return code == tea.KeyEnter || code == ' ' ||
+		controlKindIsField(f.kind(id)) || !slices.ContainsFunc(f.controls, shows) ||
 		f.viewportActive && f.viewport.viewport.areaRect().Dy() == 0
 }
 

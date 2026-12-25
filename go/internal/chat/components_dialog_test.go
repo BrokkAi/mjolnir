@@ -187,8 +187,8 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		want(name, true)
 	}
 
-	// The keys of a control that holds no text may be the dialog's own, so they
-	// pass unless the dialog shows no control at all.
+	// Enter and Space would act on the hidden control. Its other keys may be the
+	// dialog's own, so they pass unless the dialog shows no control at all.
 	for name, kind := range map[string]ControlKind{
 		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2}, "list": ControlKindChoiceList{Len: 2},
 	} {
@@ -199,6 +199,9 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.Register(field, ControlKindTextField{}, other, true)
 			dialog.EndFrame(button)
 			want(fmt.Sprintf("a hidden %s beside a field at %v", name, other), other.Empty())
+			if !dialog.WithholdsInput(key(tea.KeyEnter)) || !dialog.WithholdsInput(key(' ')) {
+				t.Fatalf("a hidden %s beside a field at %v takes Enter or Space", name, other)
+			}
 			if dialog.WithholdsInput(key(tea.KeyTab)) || dialog.WithholdsInput(key(tea.KeyEscape)) {
 				t.Fatalf("a hidden %s beside a field at %v withholds Tab or Escape", name, other)
 			}

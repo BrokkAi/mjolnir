@@ -858,6 +858,44 @@ func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
 	}
 }
 
+// Enter and Space change the search only while the focused control is on
+// screen. The arrows are the dialog's own and switch tabs either way. Below 10
+// rows the dialog shows no control, so nothing works but Tab and Escape.
+func TestAShortSessionsDialogChangesTheSearchOnlyFromAControlItShows(t *testing.T) {
+	for focus, label := range map[ResumeFocus]string{ResumeFocusSort: "Sort: Best match", ResumeFocusUserOnly: "User messages only"} {
+		seen := map[bool]bool{}
+		for rows := 10; rows <= 20; rows++ {
+			for _, press := range []rune{tea.KeyEnter, ' ', tea.KeyLeft, tea.KeyRight} {
+				dashboard := openedSessions(t)
+				dialog := resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(ResumeFocusSearch)
+				dashboard.HandleKey(key('x'))
+				drawn(dashboard, 100, 40)
+				dialog = resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(focus)
+				shown := strings.Contains(strings.Join(drawn(dashboard, 100, rows), "\n"), label)
+				if dialog.focused() != focus {
+					t.Fatalf("at 100x%d: focus moved from %q to %v", rows, label, dialog.focused())
+				}
+				seen[shown] = true
+				tab, recent, userOnly := dialog.tab, dialog.mostRecent, dialog.userOnly
+				dashboard.HandleKey(key(press))
+				dialog = resumeOpenDialog(t, dashboard)
+				arrow := press == tea.KeyLeft || press == tea.KeyRight
+				if switched := dialog.tab != tab; switched != arrow {
+					t.Fatalf("at 100x%d: %v on %q switched tabs %t, want %t", rows, press, label, switched, arrow)
+				}
+				if changed := dialog.mostRecent != recent || dialog.userOnly != userOnly; changed != (shown && !arrow) {
+					t.Fatalf("at 100x%d: %v on %q changed the search %t, the control was shown %t", rows, press, label, changed, shown)
+				}
+			}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%q was expected on screen at some heights and not at others: %v", label, seen)
+		}
+	}
+}
+
 func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {
 	for rows := 5; rows <= 12; rows++ {
 		dashboard := setupAt(t)
