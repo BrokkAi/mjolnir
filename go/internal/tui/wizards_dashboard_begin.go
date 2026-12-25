@@ -111,7 +111,7 @@ func (d *DashboardState) beginNew() DashboardAction {
 	}
 	if mode := d.goMode; mode != nil {
 		if mode.Recipe != nil {
-			return DashboardActionGoLaunch{Recipe: *mode.Recipe}
+			return d.goLaunch(mode)
 		}
 		return d.changeGoSetup()
 	}

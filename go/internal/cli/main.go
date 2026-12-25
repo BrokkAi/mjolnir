@@ -3316,7 +3316,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}, func(event client.RecoveryAdoptionProgress) {
 			switch event := event.(type) {
 			case client.RecoveryAdoptionProgressWaiting:
-				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Waiting for %s.", core.SanitizeTerminalText(strings.Join(event.Blockers, "; ")))))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Waiting for %s.", strings.Join(event.Blockers, "; "))))
 				if event.DestroyCommand != nil {
 					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("If the worker never becomes idle, the only way forward is to destroy it: %s", *event.DestroyCommand)))
 				}
@@ -3329,7 +3329,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 					// The guess is the adoption's own: on a retry the setting can
 					// have changed since.
 					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
-						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target))))
+						event.SessionID, core.VisiblePath(event.GuessedWorkspace), command.target))))
 				}
 			}
 		})
@@ -3373,7 +3373,7 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 // warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
 	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
-		sessionID, core.SanitizeTerminalText(workspace), targetID))))
+		sessionID, core.VisiblePath(workspace), targetID))))
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for

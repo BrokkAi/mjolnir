@@ -384,6 +384,17 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	if intent.Phase == store.SessionRestartPhaseFallback {
 		slog.Info("Restart selected suspend-and-resume fallback", "session_id", sessionID)
 		if err := r.restartFallback(ctx, sessionAdmission, sessionID, intent.OperationID, &loaded, &executor, cancelled); err != nil {
+			// Only older daemons wrote this phase, and its intent is all that
+			// would retry it. A final refusal's guidance replaces that retry,
+			// so completion retires the intent once it has saved the refusal.
+			if refusal, refused := core.RefusalOf(err); refused && refusal.IsFinal() {
+				withOwner(r, func(owner *runtimeStateOwner) struct{} {
+					if active, ok := owner.lifecycle[sessionID]; ok && active.restartIntent != nil && *active.restartIntent == intent.OperationID {
+						active.retireRefusedRestart = true
+					}
+					return struct{}{}
+				})
+			}
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {

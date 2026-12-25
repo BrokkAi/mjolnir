@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -285,6 +286,43 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	want := "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
 	if got := SanitizeTerminalLine(xpc); got != want {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// A bidirectional control written raw reorders the text around it: U+202E
+// shows a title "abc\u202etxt.exe" as "abcexe.txt". Every way Mjolnir draws
+// text must remove or escape each one, as it does a C0 or C1 control, while
+// prose keeps the joiners, variation selectors and spaces emoji and
+// translations need.
+func TestNoDrawingPathWritesABidiControlRaw(t *testing.T) {
+	var controls []rune
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r') || unicode.Is(unicode.Bidi_Control, r) {
+			controls = append(controls, r)
+		}
+	}
+	for _, r := range controls {
+		raw := "a" + string(r) + "b"
+		draws := map[string]string{
+			"SanitizeTerminalText": SanitizeTerminalText(raw),
+			"SanitizeTerminalLine": SanitizeTerminalLine(raw),
+			"VisibleText":          VisibleText(raw),
+			"VisiblePath":          VisiblePath(raw),
+			"VisibleReport":        VisibleReport(raw),
+		}
+		for name, got := range draws {
+			if strings.ContainsRune(got, r) {
+				t.Errorf("%s(%q) = %q keeps U+%04X raw", name, raw, got, r)
+			}
+		}
+	}
+	prose := "A\x1b[31mred\x1b[0m \x1b]0;title\x07\u200e\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200f\u061c" +
+		"\U0001F469\u200d\U0001F4BB \u2764\ufe0f 65\u00a0536 caract\u00e8res\u202f: \ue0a0\tend\r\nnext"
+	if got, want := SanitizeTerminalText(prose), "Ared \U0001F469\u200d\U0001F4BB \u2764\ufe0f 65\u00a0536 caract\u00e8res\u202f: \ue0a0\tend\nnext"; got != want {
+		t.Errorf("SanitizeTerminalText(%q) = %q, want %q", prose, got, want)
+	}
+	if got, want := SanitizeTerminalLine("  title \u202eexe.txt\u2066 x\u2069\n"), "title exe.txt x"; got != want {
+		t.Errorf("SanitizeTerminalLine = %q, want %q", got, want)
 	}
 }
 

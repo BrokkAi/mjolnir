@@ -756,9 +756,12 @@ type activeLifecycle struct {
 	moveOperationID *string
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
-	upgradeWork   *async.Mutex[*core.UpgradeWork]
-	phase         lifecyclePhase
-	operationID   string
+	// The bound intent is a legacy Restart fallback that a final refusal
+	// ended. Completion retires it once the refusal is saved.
+	retireRefusedRestart bool
+	upgradeWork          *async.Mutex[*core.UpgradeWork]
+	phase                lifecyclePhase
+	operationID          string
 	// The one owner of whether this operation may still be cancelled.
 	control               LifecycleControl
 	kind                  lifecycleKind
