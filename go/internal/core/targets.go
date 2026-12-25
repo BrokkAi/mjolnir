@@ -5519,16 +5519,18 @@ func ContainerExec(engine, containerID string, args []string) CommandSpec {
 // every daemon command in a container starts. The engine does not pass the
 // caller's environment on, so a shell in the container sees the image's ENV
 // and the target's --env settings, which may set bash's options; a shell, or
-// env (which may start one), starts under WithoutBashOptions. A program
-// started directly does not, so the engine still reports a missing one as
-// "not found", as launchfence expects.
+// env (which may start one), starts without them, as WithoutBashOptions
+// does. Its env is the one on the container's PATH, as InEnglish's is: an
+// image need not have /usr/bin/env, and the image sets PATH. A program
+// started directly is left alone, so the engine still reports a missing one
+// as "not found", as launchfence expects.
 func InContainerArgs(args []string) []string {
 	if len(args) == 0 {
 		return args
 	}
 	switch program := args[0]; program[strings.LastIndexByte(program, '/')+1:] {
 	case "sh", "bash", "env":
-		return WithoutBashOptions(args)
+		return withoutBashOptionsBy("env", args)
 	}
 	return args
 }
