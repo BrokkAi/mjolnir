@@ -817,7 +817,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// The remote answers when the cache does not show its default branch.
 	if defaultBranch == "" {
-		branch, err := DefaultBranch(&NetworkGitSource{FetchURL: initialURL}, executor)
+		branch, err := defaultBranchIn(path, &NetworkGitSource{FetchURL: initialURL}, executor)
 		if err != nil {
 			return nil, err
 		}

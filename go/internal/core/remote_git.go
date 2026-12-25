@@ -167,6 +167,13 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // owns its timeout, cancellation, and subprocess supervision; this function
 // only makes the command noninteractive and parses its bounded result.
 func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
+	return defaultBranchIn("", source, executor)
+}
+
+// defaultBranchIn is DefaultBranch run in checkout, when it is not empty, so
+// that the checkout's own Git configuration, such as an `http.extraHeader`
+// that holds its credentials, applies as it does to a fetch there.
+func defaultBranchIn(checkout string, source *NetworkGitSource, executor CommandExecutor) (string, error) {
 	if err := ValidateNetworkURL(source.FetchURL); err != nil {
 		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
 	}
@@ -176,6 +183,9 @@ func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, 
 
 	command := UnattendedRemoteGit(source.FetchURL, []string{"ls-remote", "--symref", "--", source.FetchURL, "HEAD"}).
 		WithPurpose("resolve remote default branch")
+	if checkout != "" {
+		command.Args = append([]string{"-C", checkout}, command.Args...)
+	}
 
 	output, err := executor.Execute(&command)
 	if err != nil {
