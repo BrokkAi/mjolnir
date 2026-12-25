@@ -8,7 +8,6 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -620,29 +619,35 @@ func renderSubagentValue(frame *chat.Frame, bounds uv.Rectangle, fieldArea uv.Re
 
 // renderManagedKey draws the key page: what the key is for, the typed key
 // masked, a refusal if the last save had one, and the page's buttons.
-func renderManagedKey(frame *chat.Frame, inner uv.Rectangle, dialog *SetupDialog) {
+func renderManagedKey(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle, title chat.Line, dialog *SetupDialog) {
 	entry := dialog.managedKey
 	envKey, _ := entry.kind.APIKeyVariable()
 	message := l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey)
 	if entry.kind == core.HarnessKindVibe {
 		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `mj login --profile <id>` to sign in to Mistral instead.", envKey)
 	}
-	intro := chat.NewParagraph(chat.RawText(message)).
-		WithWrap(chat.Wrap{Trim: false}).
-		WithStyle(chat.Muted())
-	introHeight := intro.LineCount(inner.Dx())
-	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
-	fieldY := inner.Min.Y + introHeight + 1
-	// The caret marks where the next character goes, and only dots show the key.
-	masked := strings.Repeat("•", utf8.RuneCountInString(entry.input.Value())) + "▏"
-	frame.RenderWidget(chat.RawLine(masked), uv.Rect(inner.Min.X, fieldY, inner.Dx(), 1))
-	if entry.err != nil {
-		frame.RenderWidget(chat.StyledLine(*entry.err, setupWarning()), uv.Rect(inner.Min.X, fieldY+2, inner.Dx(), 1))
+	paragraph := func(text string, style chat.Style) (chat.Paragraph, int) {
+		wrapped := chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false}).WithStyle(style)
+		return wrapped, wrapped.LineCount(max(inner.Dx(), 1))
 	}
-	footer := chat.DialogShellLayout(inner, 0).Actions
+	intro, introRows := paragraph(message, chat.Muted())
+	var refusal chat.Paragraph
+	refusalRows := 0
+	if entry.err != nil {
+		refusal, refusalRows = paragraph(*entry.err, setupWarning())
+	}
+	fieldRow := introRows + 1
+	rows := fieldRow + 1 + refusalRows
+	layout := chat.DialogShellLayout(inner, 0)
 	form := &dialog.form
-	form.RenderActions(frame, footer, dialog.actions())
-	form.EndFrame(SetupControlManagedContinue)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), layout.Body, rows, &chat.RowRange{Start: fieldRow, End: rows})
+	renderViewportText(frame, viewport, intro, 0, introRows)
+	field := viewport.Row(fieldRow, 1)
+	form.Register(SetupControlField, chat.ControlKindTextField{}, field, true)
+	chat.TextFieldRenderInline(frame, field, &entry.input, true, true, &form.Form, SetupControlField)
+	renderViewportText(frame, viewport, refusal, fieldRow+1, refusalRows)
+	form.RenderActions(frame, layout.Actions, dialog.actions())
+	form.EndFrame(SetupControlField)
 }
 
 // setupSubagentBlock is one inline subagent row and the notes under it.
@@ -928,11 +933,11 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	form := &dialog.form
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, " "+l10n.T("Set up a managed agent")+" ", chat.Title(true), !dialog.saving)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	if dialog.managedKey != nil {
-		renderManagedKey(frame, inner, dialog)
+		renderManagedKey(frame, popup, inner, title, dialog)
 		return
 	}
+	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	intro := chat.NewParagraph(chat.RawText(l10n.T("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
