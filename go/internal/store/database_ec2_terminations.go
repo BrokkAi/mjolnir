@@ -16,6 +16,7 @@ var ErrEc2TerminationConflict = errors.New("conflicting EC2 instance, region or 
 // Ec2TerminatedOperationRecord survives removal of the provisioning directory.
 type Ec2TerminatedOperationRecord struct {
 	Operation, InstanceID, Region, Account, TargetName, RecordedAt string
+	ReplacementFenced                                              bool
 }
 
 func RecordEc2Termination(record Ec2TerminatedOperationRecord) error {
@@ -64,20 +65,29 @@ func recordEc2TerminationWith(c *Connection, record Ec2TerminatedOperationRecord
 	if err != nil {
 		return err
 	}
+	// Cancellation can release a replacement before termination is recorded.
+	if !old.ReplacementFenced && !record.ReplacementFenced {
+		live, err := liveReleasedEc2Operations(tx, record.Operation)
+		if err != nil {
+			return err
+		}
+		record.ReplacementFenced = len(live) > 0
+	}
 	if !found {
-		_, err = tx.Exec(`INSERT INTO ec2_terminated_operations(operation,instance_id,region,account,target_name,recorded_at) VALUES (?,?,?,?,?,?)`, record.Operation, record.InstanceID, record.Region, record.Account, record.TargetName, record.RecordedAt)
+		_, err = tx.Exec(`INSERT INTO ec2_terminated_operations(operation,instance_id,region,account,target_name,recorded_at,replacement_fenced) VALUES (?,?,?,?,?,?,?)`, record.Operation, record.InstanceID, record.Region, record.Account, record.TargetName, record.RecordedAt, record.ReplacementFenced)
 	} else {
 		conflicts := func(a, b string) bool { return a != "" && b != "" && a != b }
 		if conflicts(old.InstanceID, record.InstanceID) || conflicts(old.Region, record.Region) || conflicts(old.Account, record.Account) {
 			return fmt.Errorf("%w %s", ErrEc2TerminationConflict, record.Operation)
 		}
 		enriched := old
+		enriched.ReplacementFenced = old.ReplacementFenced || record.ReplacementFenced
 		enriched.InstanceID = cmp.Or(old.InstanceID, record.InstanceID)
 		enriched.Region = cmp.Or(old.Region, record.Region)
 		enriched.Account = cmp.Or(old.Account, record.Account)
 		enriched.TargetName = cmp.Or(old.TargetName, record.TargetName)
 		if enriched != old {
-			_, err = tx.Exec(`UPDATE ec2_terminated_operations SET instance_id=?, region=?, account=?, target_name=? WHERE operation=?`, enriched.InstanceID, enriched.Region, enriched.Account, enriched.TargetName, record.Operation)
+			_, err = tx.Exec(`UPDATE ec2_terminated_operations SET instance_id=?, region=?, account=?, target_name=?, replacement_fenced=? WHERE operation=?`, enriched.InstanceID, enriched.Region, enriched.Account, enriched.TargetName, enriched.ReplacementFenced, record.Operation)
 		}
 	}
 	if err != nil {
@@ -88,7 +98,7 @@ func recordEc2TerminationWith(c *Connection, record Ec2TerminatedOperationRecord
 
 func loadEc2TerminatedOperationWith(c Queryer, operation string) (Ec2TerminatedOperationRecord, bool, error) {
 	var record Ec2TerminatedOperationRecord
-	err := c.QueryRow(`SELECT operation,instance_id,region,account,target_name,recorded_at FROM ec2_terminated_operations WHERE operation=?`, operation).Scan(&record.Operation, &record.InstanceID, &record.Region, &record.Account, &record.TargetName, &record.RecordedAt)
+	err := c.QueryRow(`SELECT operation,instance_id,region,account,target_name,recorded_at,replacement_fenced FROM ec2_terminated_operations WHERE operation=?`, operation).Scan(&record.Operation, &record.InstanceID, &record.Region, &record.Account, &record.TargetName, &record.RecordedAt, &record.ReplacementFenced)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ec2TerminatedOperationRecord{}, false, nil
 	}

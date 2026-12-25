@@ -1267,17 +1267,18 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 	return info.ModTime().After(started), nil
 }
 
-// The targets the profile, build-cache and worker-binary checks cover: every
-// target the user configured, plus each standard local target
-// ([`Config::with_local_targets`]) whose engine check in `engine_checks`
-// passed. That is the set a new session can use. With no target blocks in
-// config.toml, the built-in `podman` target on a host with working Podman
-// still needs a worker (launch finding R5-2). A standard target whose
-// engine is unavailable is shown as unavailable and needs none.
+// The targets the profile, build-cache and worker-binary checks cover
+// (core.Config.OfferedTargets): every target the user configured, plus each
+// standard local target whose engine check in `engine_checks` passed (the
+// rule RuntimeProbe.Usable states). That is the set a new session can use.
+// With no target blocks in config.toml, the built-in `podman` target on a
+// host with working Podman still needs a worker (launch finding R5-2). A
+// standard target whose engine is unavailable is shown as unavailable and
+// needs none.
 func offeredTargets(config *core.Config, engineChecks []*DoctorCheck) core.Config {
 	ready := map[string]struct{}{}
 	for _, check := range engineChecks {
-		if check.Status == CheckStatusReady || check.Status == CheckStatusWarning {
+		if (&RuntimeProbe{Status: check.Status}).Usable() {
 			ready[check.ID] = struct{}{}
 		}
 	}
@@ -1296,13 +1297,7 @@ func offeredTargets(config *core.Config, engineChecks []*DoctorCheck) core.Confi
 		_, ok := ready[engine]
 		return ok
 	}
-	offered := config.WithLocalTargets()
-	for id := range offered.Targets {
-		if !config.ConfiguresTarget(id) && !engineReady(id) {
-			delete(offered.Targets, id)
-		}
-	}
-	return offered
+	return config.OfferedTargets(func(id string) bool { return !engineReady(id) })
 }
 
 // workerContainer is one container target of `worker_binary_checks`:

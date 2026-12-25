@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -372,8 +373,10 @@ func TestMbxPreparationCancelsOnHandoffAndDisconnectBeforeRemovingStaging(t *tes
 		// The client response and shutdown need not wait for the disposable
 		// blocking probe. Wait for it to close the download and clean staging.
 		staging := filepath.Join(core.CurrentDataLayout().Root(), "mbx-download")
-		// `download.read_to_end` ends at the daemon's close and fails on a
-		// reset.
+		// The read ends when the daemon closes its end of the download. Linux
+		// answers a close with a reset instead of an end of stream when the
+		// closing socket has received data it never read, which is likely
+		// when the daemon cancels while bytes are still in flight (#2668).
 		readDone := make(chan error, 1)
 		go func() {
 			_, err := io.Copy(io.Discard, download)
@@ -381,7 +384,7 @@ func TestMbxPreparationCancelsOnHandoffAndDisconnectBeforeRemovingStaging(t *tes
 		}()
 		select {
 		case err := <-readDone:
-			if err != nil {
+			if err != nil && !errors.Is(err, syscall.ECONNRESET) {
 				t.Fatalf("read the rest of the download: %v", err)
 			}
 		case <-time.After(30 * time.Second):
