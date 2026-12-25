@@ -431,8 +431,7 @@ func MainWorktreeRoot(root string) (string, error) {
 		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
 	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
-		command := exec.Command("git", args...)
-		command.Dir = directory
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 		output, err := RunWithInput(command, nil)
 		if err != nil {
 			return "", err
@@ -465,7 +464,7 @@ func MainWorktreeRoot(root string) (string, error) {
 //
 // git runs Git with args in directory on that machine and returns its
 // standard output; it is called only for a linked worktree of a `.git`
-// directory.
+// directory, with that worktree as directory.
 func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
 	if name, ok := ProjectFileName(common); !ok || name != ".git" {
 		return checkoutRoot, nil
@@ -474,10 +473,12 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 	if !ok || parent == checkoutRoot {
 		return checkoutRoot, nil
 	}
-	// Asked in the common directory: inside a linked worktree Git reports
-	// that worktree, and `core.bare` may sit in the main `config.worktree`,
-	// which a linked worktree does not read.
-	output, err := git(common, []string{"rev-parse", "--is-bare-repository"})
+	// The repository is named explicitly: inside a linked worktree Git
+	// reports that worktree, `core.bare` may sit in the main
+	// `config.worktree`, which a linked worktree does not read, and
+	// `safe.bareRepository=explicit` refuses to discover a repository from
+	// inside its Git directory.
+	output, err := git(checkoutRoot, []string{"--git-dir=" + common, "rev-parse", "--is-bare-repository"})
 	if err != nil {
 		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
 	}
