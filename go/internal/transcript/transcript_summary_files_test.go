@@ -168,13 +168,20 @@ func TestFilePresentationLiveParity(t *testing.T) {
 		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker")}, true, "Read"},
 		{acp.ToolCallUpdate{Kind: new(acp.ToolKindExecute), Title: new("Bash"), RawInput: json.RawMessage(`{"command":"cat src/script"}`)}, true, "Bash"},
 		{acp.ToolCallUpdate{Name: new("bash")}, true, "cat script"},
+		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker"), RawInput: json.RawMessage("{}"), RawOutput: json.RawMessage(`{"command":"cat src/from_out.go"}`)}, true, "Bash"},
+		{acp.ToolCallUpdate{Name: new("bash")}, true, "cat from_out.go"},
+		{acp.ToolCallUpdate{RawOutput: json.RawMessage("{}")}, true, "Bash"},
 	} {
 		tc.update.ToolCallID = call.ToolCallID
 		if ToolCallUpdateChangesPresentation(call, &tc.update) != tc.changed {
 			t.Errorf("step %d change detection", i+1)
 		}
+		prevPtr := entries[0].ToolPresentation
 		UpdateToolCall(call, &tc.update)
 		ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &tc.update})
+		if !tc.changed && entries[0].ToolPresentation != prevPtr {
+			t.Errorf("step %d recomputed presentation on unchanged update", i+1)
+		}
 		check(i+1, tc.want)
 	}
 }
@@ -331,6 +338,10 @@ func TestFileSummaryOperandSelection(t *testing.T) {
 		{"ssh builder 'cat > report' > local.log", "ssh builder { cat > report } > local.log"},
 		{"cmd >& out.log", "cmd >& out.log"},
 		{"cmd >&2; cmd >&-; cmd 2>&1", "cmd ; cmd ; cmd"},
+		{"cat 'a|b'", `cat a\|b`},
+		{"echo > 'a;b'", `echo > a\;b`},
+		{"cat 'a&b' 'a<b' 'a>b'", `cat a\&b a\<b +1`},
+		{"cat 'a(b)'", `cat a\(b\)`},
 	})
 	if got := transcriptExecuteSummary(transcriptCommand([]string{"cat", "dir/{a,b}"})); got != "cat {a,b}" {
 		t.Errorf("argv %q", got)

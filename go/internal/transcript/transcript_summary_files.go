@@ -41,7 +41,18 @@ func summaryFileName(raw string) (string, bool) {
 	return b, true
 }
 
-func formatShellFileName(base string) string { return strings.ReplaceAll(base, " ", `\ `) }
+var shellFileNameEscaper = strings.NewReplacer(
+	" ", `\ `,
+	"|", `\|`,
+	";", `\;`,
+	"&", `\&`,
+	"<", `\<`,
+	">", `\>`,
+	"(", `\(`,
+	")", `\)`,
+)
+
+func formatShellFileName(base string) string { return shellFileNameEscaper.Replace(base) }
 
 func balancedFileBraces(name string) bool {
 	depth := 0

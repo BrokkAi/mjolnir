@@ -1567,11 +1567,13 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	return transcriptMarshal(p)
 }
 
-// ToolUpdateState keeps the original identity and paths for partial ACP
-// updates. Rendered location details may include a line number.
+// ToolUpdateState keeps the original identity, raw location paths, and parsed
+// output command for partial ACP updates. Rendered location details may include
+// a line number.
 type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
+	OutputCommand any
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }

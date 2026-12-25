@@ -693,11 +693,15 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 			return presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
 		}
 	}
-	if rawOutput != nil {
-		if source := commandSource(rawOutput); source != nil &&
-			(rawInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
-			return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, nextKind, title)
-		}
+	var outputSource toolSummarySource
+	if retained, ok := state.OutputCommand.(toolSummarySource); ok {
+		outputSource = retained
+	} else if rawOutput != nil {
+		outputSource = commandSource(rawOutput)
+	}
+	if outputSource != nil &&
+		(effectiveInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
+		return presentationFromSource(outputSource, core.ToolSummarySourceKindRawOutput, nextKind, title)
 	}
 	if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
 		((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
@@ -2374,7 +2378,16 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 		entry.ToolContent = ToolContentDetails(call.Content, nil, call.RawOutput, status)
 		entry.ToolDiffstats = ToolDiffPaths(call.Content)
 		entry.ToolLocations = ToolLocationDetails(call.Locations)
-		entry.ToolUpdateState = core.ToolUpdateState{Name: call.Name, LocationPaths: toolLocationPaths(call.Locations)}
+		var callName *string
+		if call.Name != nil {
+			name := *call.Name
+			callName = &name
+		}
+		entry.ToolUpdateState = core.ToolUpdateState{
+			Name:          callName,
+			LocationPaths: toolLocationPaths(call.Locations),
+			OutputCommand: commandSource(call.RawOutput),
+		}
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2391,15 +2404,29 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			return acp.SessionUpdate{}, false
 		}
 		entry.Touch(seq)
+		presentationChanged := entry.ToolPresentation == nil || entry.ToolSummary == nil
 		rawInput, rawOutput := fields.RawInput, fields.RawOutput
 		if rawInput != nil {
 			entry.ToolInput = normalizedRaw(rawInput)
+			presentationChanged = true
 		}
 		if rawOutput != nil {
 			entry.ToolError = ToolErrorDetail(rawOutput)
+			oldOut := entry.ToolUpdateState.OutputCommand
+			entry.ToolUpdateState.OutputCommand = commandSource(rawOutput)
+			if oldOut != nil || entry.ToolUpdateState.OutputCommand != nil {
+				presentationChanged = true
+			}
 		}
 		if fields.Title != nil {
-			entry.Text = core.SanitizeTerminalText(*fields.Title)
+			nextTitle := core.SanitizeTerminalText(*fields.Title)
+			if nextTitle != entry.Text {
+				entry.Text = nextTitle
+				presentationChanged = true
+			}
+		}
+		if fields.Kind != nil && (entry.ToolPresentation == nil || *fields.Kind != entry.ToolPresentation.ToolKind) {
+			presentationChanged = true
 		}
 		if fields.Status != nil {
 			status := core.ToolStatusOf(*fields.Status)
@@ -2412,19 +2439,33 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 				status = *entry.ToolStatus
 			}
 			entry.ToolContent = ToolContentDetails(fields.Content, nil, rawOutput, status)
-			entry.ToolDiffstats = ToolDiffPaths(fields.Content)
+			nextDiffs := ToolDiffPaths(fields.Content)
+			if !slices.Equal(entry.ToolDiffstats, nextDiffs) {
+				presentationChanged = true
+			}
+			entry.ToolDiffstats = nextDiffs
 		}
 		if fields.Locations != nil {
 			entry.ToolLocations = ToolLocationDetails(fields.Locations)
-			entry.ToolUpdateState.LocationPaths = toolLocationPaths(fields.Locations)
+			nextPaths := toolLocationPaths(fields.Locations)
+			if !slices.Equal(entry.ToolUpdateState.LocationPaths, nextPaths) {
+				presentationChanged = true
+			}
+			entry.ToolUpdateState.LocationPaths = nextPaths
 		}
 		if fields.Name != nil {
-			entry.ToolUpdateState.Name = fields.Name
+			if stringValue(fields.Name) != stringValue(entry.ToolUpdateState.Name) {
+				presentationChanged = true
+			}
+			name := *fields.Name
+			entry.ToolUpdateState.Name = &name
 		}
-		presentation := updateToolCallPresentation(entry.ToolPresentation, entry.Text, fields.Kind, rawInput, rawOutput, entry.ToolUpdateState, entry.ToolInput, entry.ToolDiffstats)
-		summary := presentation.Summary
-		entry.ToolSummary = &summary
-		entry.ToolPresentation = &presentation
+		if presentationChanged {
+			presentation := updateToolCallPresentation(entry.ToolPresentation, entry.Text, fields.Kind, rawInput, rawOutput, entry.ToolUpdateState, entry.ToolInput, entry.ToolDiffstats)
+			summary := presentation.Summary
+			entry.ToolSummary = &summary
+			entry.ToolPresentation = &presentation
+		}
 	case update.Plan != nil:
 		lines := make([]core.PlanLine, len(update.Plan.Entries))
 		for i, entry := range update.Plan.Entries {
