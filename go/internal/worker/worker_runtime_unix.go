@@ -3649,8 +3649,9 @@ func prepareHarnessPrivateWith(
 		}
 	}
 	noGithubCredentials := config.NoGithubCredentials
+	config.ExcludedEnvironment = gitConfigExclusions(config.ExcludedEnvironment, sessionEnvironment)
 	if noGithubCredentials {
-		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment, sessionEnvironment)
+		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment)
 	}
 	var gitConfigInclude *string
 	if include, ok := core.LookupEnvironment(config.TargetEnvironment, core.SessionGitConfigIncludePath); ok {

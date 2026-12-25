@@ -1171,6 +1171,9 @@ fi
 		"GIT_CONFIG_COUNT":   "1",
 		"GIT_CONFIG_KEY_0":   "user.email",
 		"GIT_CONFIG_VALUE_0": "harness@example.test",
+		// Git applies these after the session's configuration file: the reset
+		// would drop its helper unless they move into that file first.
+		"GIT_CONFIG_PARAMETERS": `'credential.helper'='' 'credential.helper'='!f() { echo password=host-secret; }; f' 'user.name'='Param'\''s User'`,
 	}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	configuredOnce := maps.Clone(environment)
@@ -1186,7 +1189,7 @@ fi
 		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", got, gitConfigPath)
 	}
 	for name := range environment {
-		if name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			t.Fatalf("%v", environment)
 		}
 	}
@@ -1219,9 +1222,10 @@ fi
 	const identity = "printf '%s|%s\\n' \"$(git config --get user.name)\" \"$(git config --get user.email)\""
 	const credentials = "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill"
 
-	// The included home file supplies the name, the inherited entry supplies
-	// the email, and the worker's wrapper outranks the home helper.
-	if got := runWith(environment, identity); got != "Home User|harness@example.test\n" {
+	// The inherited parameters outrank the included home file's name, the
+	// inherited entry supplies the email, and the worker's wrapper outranks the
+	// home helper and the inherited ones.
+	if got := runWith(environment, identity); got != "Param's User|harness@example.test\n" {
 		t.Fatalf("identity = %q", got)
 	}
 	filled := runWith(environment, credentials)
@@ -1242,7 +1246,7 @@ fi
 			scrubbed[name] = value
 		}
 	}
-	if got := runWith(scrubbed, identity); got != "Home User|harness@example.test\n" {
+	if got := runWith(scrubbed, identity); got != "Param's User|harness@example.test\n" {
 		t.Fatalf("scrubbed identity = %q", got)
 	}
 	filled = runWith(scrubbed, credentials)
@@ -6151,7 +6155,7 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 
 	spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
 	runtimeRelayMust(t, err)
-	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
+	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
 		t.Fatalf("excluded = %q, want %q", spec.ExcludedEnvironment, want)
 	}
 	for _, name := range []string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {
