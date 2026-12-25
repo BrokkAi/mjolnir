@@ -437,6 +437,46 @@ func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
 	}
 }
 
+// A remote session that is not connected is refused a Resume when its host can
+// be reached. During an outage of the daemon's store, that is not because of
+// the worker, and there is no worker connection to restore.
+func TestRemoteResumeDuringAStoreOutageDoesNotBlameTheWorker(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "ssh", "exit 0\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["remote"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession("11111111111111111111111111111111", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.TargetTemplateID = "remote"
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
+	for _, test := range []struct {
+		kind    wiretypes.ViewErrorKind
+		refusal string
+	}{
+		{wiretypes.ViewErrorKindUnreachable, "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"},
+		{wiretypes.ViewErrorKindStoreFailed, "Mjolnir cannot use its database: disk I/O error; run the command again once the database works"},
+	} {
+		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: test.kind, Message: "disk I/O error"}})
+		err := state.ResumeSession(t.Context(), resumeRequest(session.ID, core.DefaultWorkspaceID, "codex", "remote"))
+		if err == nil || !strings.HasSuffix(err.Error(), test.refusal) {
+			t.Errorf("%s: Resume = %v, want %q", test.kind, err, test.refusal)
+		}
+	}
+}
+
 func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
@@ -2261,7 +2301,7 @@ func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing
 printf '%s\n' "$*" >> "$MJ_TEST_QUEUED_RESUME_PODMAN_LOG"
 case "$*" in
     *".State.Running"*) printf 'false\n' ;;
-    "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME\n' ;;
+    "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME|exited\n' ;;
     "volume ls "*) ;;
     "container inspect --format "*|"volume inspect --format "*) printf 'true|queued-resume\n' ;;
     "container inspect "*|"container exists "*) [ ! -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] ;;

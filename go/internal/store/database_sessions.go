@@ -4386,6 +4386,7 @@ func dismissRecordedFailureWith(connection Queryer, sessionID string, failure co
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
 	RequireVerifiedMirror bool
+	FromHostReplacement   bool
 	AdditionalMounts      *[]core.AdditionalMount
 	ResourceAllocation    core.SessionResourceAllocation
 	DiscardQueue          bool

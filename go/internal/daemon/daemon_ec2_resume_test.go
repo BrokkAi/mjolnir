@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -133,5 +134,14 @@ func TestEc2ReplacementResumeOriginRejectsArchiveFallback(t *testing.T) {
 	err = try()
 	if err == nil || !strings.Contains(err.Error(), "failed verification") {
 		t.Fatalf("corrupt mirror fell back to archive: %v", err)
+	}
+}
+
+func TestEc2ResumeOptionsOnlyContinueOnReplacement(t *testing.T) {
+	request := client.ResumeSessionRequest{}
+	manual := resumeOptions(request, nil, nil)
+	replacement := resumeOptions(request, nil, &hostReplacementResume{})
+	if manual.FromHostReplacement || manual.RequireVerifiedMirror || !replacement.FromHostReplacement || !replacement.RequireVerifiedMirror {
+		t.Fatalf("manual options %+v, host replacement options %+v", manual, replacement)
 	}
 }

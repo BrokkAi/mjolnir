@@ -164,7 +164,7 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	case "podman":
 		exists = core.NewCommandSpec("sh", []string{
 			"-c",
-			podmanResourceExistsScript + "\npodman_resource_exists container \"$1\"",
+			podmanResourceExistsScript + fmt.Sprintf("podman_resource_exists container \"$1\" || exit\n[ \"$mj_state\" != removing ] || exit %d\n", core.ContainerExistsRemovalInterrupted),
 			"mj-podman-exists",
 			containerID,
 		}).
@@ -345,8 +345,11 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 }
 
 // State inspects the container without starting it. It serializes behind any
-// in-flight recovery of the same container so callers do not observe transient
-// states such as "stopping" during stale-container reconciliation.
+// in-flight recovery of the same container so callers do not observe the
+// transient states of stale-container reconciliation. A container whose stop
+// was interrupted counts as stopped: Start finishes the stop. As with any
+// stopped container, the caller may start it only while it owns the session's
+// lifecycle, which excludes a stop by Mjolnir that is still running.
 func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
 	if p.plan == nil {
 		return appleContainerState(p.endpoint, executor)
@@ -380,6 +383,9 @@ type ContainerState int
 
 const (
 	ContainerStateMissing ContainerState = iota
+	// ContainerStateRemovalInterrupted: Podman still lists the container, but
+	// its files may be gone.
+	ContainerStateRemovalInterrupted
 	ContainerStateStopped
 	ContainerStateRunning
 )
@@ -391,16 +397,28 @@ type recoveryInspectState int
 
 const (
 	recoveryInspectMissing recoveryInspectState = iota
+	recoveryInspectRemovalInterrupted
 	recoveryInspectStopped
+	// recoveryInspectStopping is a Podman container whose stop was interrupted
+	// or is made by someone else. It never runs again by itself, and Podman
+	// refuses to start it until the stop is finished.
+	recoveryInspectStopping
 	recoveryInspectStaleRunning
 	recoveryInspectRunning
 )
+
+// ErrContainerRemovalInterrupted reports a container that Mjolnir neither
+// starts nor removes by itself. Finishing the removal can lose files, so it
+// needs the user's Resume or Destroy.
+var ErrContainerRemovalInterrupted = errors.New("the removal of this session's container was interrupted, so files in it may be gone; Mjolnir kept what is left of it")
 
 // EnsureRecoveryTargetRunning starts a confirmed stopped container target
 // and verifies it reached `running`. Missing or foreign containers,
 // transport failures, and transitional states fail without running the
 // start command. When Podman still reports "running" for a container whose
-// conmon died prematurely, it reconciles the stale state via Stop first.
+// conmon died prematurely, or "stopping" after an interrupted stop, it
+// reconciles the state via Stop first. The caller owns the session's lifecycle,
+// so no stop by Mjolnir is still running.
 func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.TargetRecoveryOutcome, error) {
 	if plan == nil {
 		return core.TargetRecoveryOutcomeNotRequired, nil
@@ -417,9 +435,11 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	switch state {
 	case recoveryInspectMissing:
 		return core.TargetRecoveryOutcomeMissing, nil
+	case recoveryInspectRemovalInterrupted:
+		return 0, ErrContainerRemovalInterrupted
 	case recoveryInspectRunning:
 		return core.TargetRecoveryOutcomeAlreadyRunning, nil
-	case recoveryInspectStaleRunning:
+	case recoveryInspectStaleRunning, recoveryInspectStopping:
 		if err := reconcileStaleRunningTarget(executor, plan); err != nil {
 			return 0, err
 		}
@@ -453,8 +473,9 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 
 // recoveryTargetState checks that the container exists and belongs to the
 // plan's session, and fails for a state that cannot be started. A stale
-// reported-running Podman container maps to ContainerStateStopped without
-// mutating it so callers decide whether to start it.
+// reported-running or a stopping Podman container maps to
+// ContainerStateStopped without mutating it so callers decide whether to start
+// it.
 func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (ContainerState, error) {
 	state, err := recoveryTargetDetailedState(executor, plan)
 	if err != nil {
@@ -463,6 +484,8 @@ func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecover
 	switch state {
 	case recoveryInspectMissing:
 		return ContainerStateMissing, nil
+	case recoveryInspectRemovalInterrupted:
+		return ContainerStateRemovalInterrupted, nil
 	case recoveryInspectRunning:
 		return ContainerStateRunning, nil
 	default:
@@ -482,6 +505,8 @@ func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.Targe
 		// listing; `podman exists` itself also returns 1 when its rootless
 		// runtime is broken (#1708). SSH preserves the remote status.
 		return recoveryInspectMissing, nil
+	case core.ContainerExistsRemovalInterrupted:
+		return recoveryInspectRemovalInterrupted, nil
 	default:
 		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {
 			return 0, fmt.Errorf("check whether container session target exists: %w", err)
@@ -491,6 +516,10 @@ func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.Targe
 	status, err := inspectRecoveryTarget(executor, plan)
 	if err != nil {
 		return 0, err
+	}
+	// Every other engine finishes a stop by itself.
+	if status == "stopping" && plan.Stop != nil {
+		return recoveryInspectStopping, nil
 	}
 	switch status {
 	case "running":
@@ -589,7 +618,8 @@ func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec)
 
 // reconcileStaleRunningTarget runs `podman stop --time 0` to make Podman check
 // conmon liveness, clean up stale runtime mounts/network, and transition the
-// container out of its stuck "running" state. Podman exits nonzero with
+// container out of its stuck "running" or "stopping" state. It keeps the
+// container's files. Podman exits nonzero with
 // ErrConmonDead ("conmon exited prematurely") even after reconciling the state,
 // so the post-stop inspection decides whether Start may proceed.
 func reconcileStaleRunningTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) error {
