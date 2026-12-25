@@ -2269,6 +2269,39 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	}
 }
 
+// Git expands a refspec destination written without `refs/`:
+// `remotes/origin/cache/main` is `refs/remotes/origin/cache/main`. A fork's
+// commit there is not origin's, so an offline capture keeps it in the pack.
+func TestForkRefspecWithShorthandDestinationKeepsForkHistoryInPack(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	root.commit("fork-only history\n")
+	tip := snapGit(root.checkout, "rev-parse", "HEAD")
+	fork := filepath.Join(root.temp, "fork.git")
+	snapGit(root.temp, "init", "--bare", "--initial-branch=main", fork)
+	snapGit(root.checkout, "push", fork, "HEAD:refs/heads/main")
+	snapGit(root.checkout, "remote", "add", "fork", fork)
+	snapGit(root.checkout, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
+	snapGit(root.checkout, "fetch", "fork")
+	if got := snapGit(root.checkout, "rev-parse", "refs/remotes/origin/cache/main"); got != tip {
+		t.Fatalf("fetch wrote %q", got)
+	}
+	evidence := snapMust(originTrackingObjects(fileGit{}, root.checkout, snapMust(readAllRefs(fileGit{}, root.checkout))))
+	if !evidence.ambiguous || slices.Contains(evidence.objects, tip) {
+		t.Fatalf("evidence %+v takes the fork's tip as origin's", evidence)
+	}
+	away := filepath.Join(root.temp, "offline.git")
+	snapMustDo(os.Rename(root.origin, away))
+	snapshot := root.capture(CheckoutOwnershipManaged())
+	snapMustDo(os.Rename(away, root.origin))
+	snapMustDo(os.RemoveAll(fork))
+	snapMustDo(os.RemoveAll(root.checkout))
+	restored := root.restore(snapshot)
+	if snapGit(restored, "rev-parse", "HEAD") != tip {
+		t.Fatal("restored HEAD differs")
+	}
+}
+
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {

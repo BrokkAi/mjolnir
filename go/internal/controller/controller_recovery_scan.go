@@ -282,10 +282,13 @@ func dropMisnamedContainers(scan *core.RecoveryScan) {
 // than one is left, only the caller can say which one is the session's work, so
 // nothing is chosen.
 //
-// Accepted limitation: the choice is among the workers that exist now. If the
-// caller's scan listed two under this target and one has gone since, a command
-// without resource acts on the other. Naming the resource rules that out.
-func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string, allInstances bool) (core.RecoveryCandidate, error) {
+// The choice is among the workers that exist now, which can differ from the
+// ones the caller's scan listed: if it listed two and one has gone since, a
+// command without resource finds the other. So removes, which says that the
+// caller removes the worker, chooses a container or an EC2 instance only when
+// resource names it (#2659). A bare machine has one worker for each session
+// and no name for it. An adoption removes nothing, and acts on what it finds.
+func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string, allInstances, removes bool) (core.RecoveryCandidate, error) {
 	var none core.RecoveryCandidate
 	var refused error
 	var found, elsewhere []core.RecoveryCandidate
@@ -304,7 +307,24 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 	if resource == nil && len(found) == 1 && c.mayBelongElsewhere(&found[0], targetID) {
 		found, elsewhere = nil, append(elsewhere, found[0])
 	}
+	// destroyCommands names each worker through targetID: its scan listed them
+	// and read their markers, while the target that a marker names may not
+	// reach them at all, as EC2 targets of one region with other accounts.
+	destroyCommands := func(workers []core.RecoveryCandidate) string {
+		commands := make([]string, len(workers))
+		for index := range workers {
+			commands[index] = RecoveryDestroyCommand(sessionID, targetID, adviceResource(workers[index].Locator), allInstances)
+		}
+		return strings.Join(commands, "\n")
+	}
 	switch {
+	// A target's workers are all of one kind, so the first one says whether
+	// they have names. A destroy offers every worker this target reaches,
+	// also those that a full scan lists under another target.
+	case removes && resource == nil && len(found) != 0 && found[0].Resource() != "":
+		return none, core.RefusalPreconditionf(
+			"`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s",
+			sessionID, targetID, destroyCommands(append(slices.Clone(found), elsewhere...)))
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
@@ -327,6 +347,13 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 			} else {
 				workers = l10n.Msg("%s, %s", workers, worker)
 			}
+		}
+		// Every worker here has a name, and a destroy removes one only when
+		// the caller names it, so a new --target alone would not do.
+		if removes {
+			return none, core.RefusalPreconditionf(
+				"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s",
+				sessionID, targetID, workers, destroyCommands(elsewhere))
 		}
 		return none, core.RefusalPreconditionf(
 			"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",
@@ -677,7 +704,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances)
+		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances, false)
 		if err != nil {
 			return err
 		}
@@ -1047,8 +1074,8 @@ func closeConfigReadGuard(guard *core.ConfigReadGuard) {
 // refuseTrackedAdoption is the refusal to adopt a session that Mjolnir already
 // has. A leftover worker cannot be adopted while its session ID is taken: the ID
 // would have to name two sessions. It can only be destroyed, and the refusal
-// suggests that for the worker that `recover destroy` would choose for the same
-// request, or gives its reason for choosing none.
+// gives the command that destroys the worker that the same request chooses, or
+// its reason for choosing none.
 func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor) error {
 	unfinished, err := adoptionUnfinished(record, record.TargetTemplateID)
 	if err != nil {
@@ -1067,7 +1094,7 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 	scan.Warnings = nil
 	var leftover core.RecoveryCandidate
 	if err == nil {
-		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances)
+		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances, false)
 	}
 	var none noOrphanError
 	switch {
@@ -1279,7 +1306,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances)
+	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances, true)
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
@@ -1292,7 +1319,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		return core.RecoveryDestroyOutcome{}, err
 	}
 	return store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
-		environments, err := store.WorkerEnvironments(sessionID)
+		environments, err := store.UnreclaimedWorkerEnvironments(sessionID)
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
@@ -1300,7 +1327,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		// what it owned, so a live resource with the same name is not its own.
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID && environment.Phase != store.EnvironmentPhaseReclaimed &&
+			if environment.OwnerSessionID == sessionID &&
 				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)

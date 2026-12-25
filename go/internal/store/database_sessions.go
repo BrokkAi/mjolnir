@@ -2255,14 +2255,14 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				return core.SessionRecord{}, err
 			}
 			if pending {
-				return core.SessionRecord{}, core.RefusalPreconditionf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+				return core.SessionRecord{}, core.InterruptSuspendRefusalf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
 			}
 			undelivered, err := sessionHasUndeliveredMailboxEventsWith(tx, sessionID)
 			if err != nil {
 				return core.SessionRecord{}, err
 			}
 			if undelivered {
-				return core.SessionRecord{}, core.RefusalPreconditionf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+				return core.SessionRecord{}, core.InterruptSuspendRefusalf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
 			}
 		}
 		loaded, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())

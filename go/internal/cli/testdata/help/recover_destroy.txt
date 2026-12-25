@@ -7,7 +7,7 @@ Options:
       --session <SESSION>    Session id of the worker, as `mj recover scan` lists it
       --no-splash            Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --target <TARGET>      Target the worker runs on, as `mj recover scan` lists it
-      --resource <RESOURCE>  The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target
+      --resource <RESOURCE>  The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither
       --confirm <CONFIRM>    The session id again, to confirm the destruction
       --all-instances        Allow destroying a worker another instance created, or one with no instance stamp
   -h, --help                 Print help

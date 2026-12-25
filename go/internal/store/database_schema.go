@@ -6668,7 +6668,7 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
                  account TEXT NOT NULL,
                  target_name TEXT NOT NULL,
                  recorded_at TEXT NOT NULL
-             ) STRICT;
+             , replacement_fenced INTEGER NOT NULL DEFAULT 0) STRICT;
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
              PRAGMA user_version=%[1]d;
@@ -6682,6 +6682,13 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 	// O(1): no existing row is touched.
 	if version < adoptedWorkspaceGuessRevision {
 		if err := migrateAdoptedWorkspaceGuess(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older writers omit the defaulted column and preserve it on enrichment.
+	if version < ec2ReplacementFencedRevision {
+		if err := migrateEc2ReplacementFenced(connection); err != nil {
 			return err
 		}
 	}
@@ -6833,6 +6840,38 @@ func migrateAdoptedWorkspaceGuess(connection *Connection) error {
 	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
              VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
          PRAGMA user_version=%[1]d;`, adoptedWorkspaceGuessRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateEc2ReplacementFenced(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "ec2_terminated_operations", "replacement_fenced")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE ec2_terminated_operations ADD COLUMN replacement_fenced INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	ops, err := liveReleasedEc2Operations(tx, "")
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if err := markEc2ReplacementFenced(tx, op); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, ec2ReplacementFencedRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

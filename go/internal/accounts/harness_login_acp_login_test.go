@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +114,132 @@ func TestPinnedCLIComesFromTheSameManagedInstallAsTheBridge(t *testing.T) {
 	if _, err := os.Lstat(bridge); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// `mj login --setup-token` confirms the minted token with `claude auth
+// status`. Claude Code 2.1.354 sends ANTHROPIC_API_KEY, its file descriptor
+// or ANTHROPIC_AUTH_TOKEN instead of CLAUDE_CODE_OAUTH_TOKEN, and reports
+// ANTHROPIC_AUTH_TOKEN as "oauth_token", so the check must run with the
+// minted token as the only credential, whatever this process exports
+// (#2844). A status that names no method confirms nothing.
+func TestTheSetupTokenCheckSeesOnlyTheMintedToken(t *testing.T) {
+	const minted = "sk-ant-oat01-minted"
+	for _, exported := range core.ClaudeEnvironmentLoginVariables {
+		t.Run(exported, func(t *testing.T) {
+			profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+			t.Setenv(exported, "sk-ant-oat01-exported")
+
+			if err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil); err != nil {
+				t.Fatal(err)
+			}
+			if sent, err := os.ReadFile(used); err != nil || strings.TrimSpace(string(sent)) != minted {
+				t.Fatalf("the check authenticated with %q (%v)", sent, err)
+			}
+		})
+	}
+	// A credential the profile sets reaches its sessions beside the stored
+	// token and goes ahead of it. The token is still stored and checked, and
+	// the login names the credential instead of saying sessions use the token.
+	for _, configured := range core.ClaudeTokenVariables {
+		t.Run("profile sets "+configured, func(t *testing.T) {
+			profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+			setProfileVariable(profile, configured, "sk-ant-oat01-configured")
+			var out strings.Builder
+
+			if err := storeClaudeSetupToken(t.Context(), &out, "claude", profile, nil); err != nil {
+				t.Fatal(err)
+			}
+			if sent, err := os.ReadFile(used); err != nil || strings.TrimSpace(string(sent)) != minted {
+				t.Fatalf("the check authenticated with %q (%v)", sent, err)
+			}
+			if stored, ok, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath("claude")); err != nil || !ok || stored != minted {
+				t.Fatalf("stored %q, %t, %v", stored, ok, err)
+			}
+			notice := "Sessions of this profile have " + configured + " set, which goes ahead of the stored token; this login left it unchanged."
+			if !strings.Contains(out.String(), notice) || strings.Contains(out.String(), "New and resumed sessions") {
+				t.Fatalf("the login said:\n%s", out.String())
+			}
+		})
+	}
+	// A blank profile entry clears the variable, so this process's value
+	// does not reach the check either.
+	t.Run("profile clears ANTHROPIC_API_KEY", func(t *testing.T) {
+		profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+		setProfileVariable(profile, "ANTHROPIC_API_KEY", "")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-exported")
+
+		if err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sent, err := os.ReadFile(used); err != nil || strings.TrimSpace(string(sent)) != minted {
+			t.Fatalf("the check authenticated with %q (%v)", sent, err)
+		}
+	})
+	t.Run("no method reported", func(t *testing.T) {
+		profile, _ := setupTokenFixture(t, minted, `{"loggedIn":true}`)
+
+		err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil)
+
+		if err == nil || !strings.Contains(err.Error(), "did not say which credential it used") {
+			t.Fatalf("a status without a method was accepted: %v", err)
+		}
+	})
+}
+
+func setProfileVariable(profile *core.HarnessProfile, name, value string) {
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
+	environment[name] = value
+	profile.Environment = core.EnvironmentFromMap(environment)
+}
+
+// setupTokenFixture is a Claude profile whose managed Claude Code mints
+// minted, then answers `auth status` with report (a format for the method)
+// and writes the credential it would send to the returned file. It follows
+// the precedence Claude Code 2.1.354 showed when its requests went to a
+// local listener.
+func setupTokenFixture(t *testing.T, minted, report string) (*core.HarnessProfile, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
+	tools := filepath.Join(root, "tools")
+	if err := os.MkdirAll(tools, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	acpWriteTools(tools)
+	xdgCache := filepath.Join(root, "cache")
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cacheRoot, core.HarnessKindClaude)
+	bin := filepath.Join(install, "node_modules", ".bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	acpWriteScript(bin, "claude-agent-acp", "#!/bin/sh\nexit 0\n")
+	used := filepath.Join(root, "used")
+	acpWriteScript(bin, "claude", fmt.Sprintf(`#!/bin/sh
+case "$1" in
+setup-token) printf 'Store this token:\n%%s\n' %s ;;
+auth)
+	if [ -n "$ANTHROPIC_API_KEY" ]; then sent="x-api-key $ANTHROPIC_API_KEY"; method=api_key
+	elif [ -n "$CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" ]; then sent="x-api-key from a descriptor"; method=api_key
+	elif [ -n "$ANTHROPIC_AUTH_TOKEN" ]; then sent="$ANTHROPIC_AUTH_TOKEN"; method=oauth_token
+	elif [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then sent="$CLAUDE_CODE_OAUTH_TOKEN"; method=oauth_token
+	elif [ -n "$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" ]; then sent="a token from a descriptor"; method=oauth_token
+	else printf '{"loggedIn":false,"authMethod":"none"}'; exit 1
+	fi
+	printf '%%s\n' "$sent" > %s
+	printf '%s' "$method" ;;
+esac
+`, core.PosixQuote(minted), core.PosixQuote(used), report))
+	acpWriteManifest(t, install, core.HarnessKindClaude)
+	environment := acpHome(root)
+	environment["PATH"] = tools + ":/usr/bin:/bin"
+	environment["XDG_CACHE_HOME"] = xdgCache
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "claude-profile"))
+	profile.Environment = core.EnvironmentFromMap(environment)
+	return &profile, used
 }
 
 // Hard-won: #1452: interactive sign-in started the account login-shell

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -17,7 +18,9 @@ type MachinesOperations interface {
 	MachineInstallMbx(ctx context.Context, request client.InstallMbxRequest) (string, error)
 	MachineValidateProjectDirectory(ctx context.Context, request client.ValidateProjectDirectoryRequest) (client.PreflightNew, error)
 	MachineCheckpointArchiveSizes(ctx context.Context, request client.CheckpointArchiveSizesRequest) (client.ArchiveSizes, error)
-	MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error)
+	// MachineTestTarget answers the target's warnings, which the route words
+	// in the request's language.
+	MachineTestTarget(ctx context.Context, request client.TestTargetRequest) ([]l10n.Message, error)
 	MachineProfileLoginStatuses(ctx context.Context) (client.ProfileLoginStatuses, error)
 	MachineDiscoverSetup(ctx context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error)
 	// MachineCheckProjectDirectories answers (path, exists) pairs.
@@ -129,8 +132,14 @@ func testTarget(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if err != nil {
 		return nil, err
 	}
+	localizer := requestLocalizer(ctx)
 	return runTerminalRead(ctx, state, func(ctx context.Context) (client.TargetTestResult, error) {
-		return backend.MachineTestTarget(ctx, request)
+		warnings, err := backend.MachineTestTarget(ctx, request)
+		var result client.TargetTestResult
+		for _, warning := range warnings {
+			result.Warnings = append(result.Warnings, warning.In(localizer))
+		}
+		return result, err
 	})
 }
 

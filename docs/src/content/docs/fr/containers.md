@@ -500,13 +500,14 @@ Mjolnir. Utilisez `mj recover` pour les retrouver et les récupérer :
 ```console
 mj recover scan --json
 mj recover adopt --session <session-id> --target <target-id>
-mj recover destroy --session <session-id> --target <target-id> --confirm <session-id>
+mj recover destroy --session <session-id> --target <target-id> --resource <container> --confirm <session-id>
 ```
 
 `scan` liste les conteneurs gérés qui existent mais ne figurent pas dans l'état
 de Mjolnir. `adopt` en reconnecte un à Mjolnir comme session suivie ; ajoutez
 `--profile` et `--bundle` lorsque l'orphelin est antérieur aux marqueurs de
 propriété de Mjolnir et ne peut pas être associé automatiquement à un profil et
-à un bundle. `destroy` en supprime un sans l'adopter d'abord ; `--confirm` doit
+à un bundle. `destroy` en supprime un sans l'adopter d'abord. Il faut lui passer `--resource` avec le nom du conteneur, indiqué dans la dernière colonne de `mj recover scan`. Sans `--resource`, `destroy` ne change rien et affiche la commande complète pour chaque conteneur qu'il pourrait supprimer. La valeur de `--confirm` doit
 répéter exactement l'ID de session, par précaution contre la destruction du
 mauvais conteneur.
+Si une session a plusieurs conteneurs sur la cible, `adopt` a aussi besoin de `--resource`.

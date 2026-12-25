@@ -151,6 +151,28 @@ func TestBedrockKeepsItsAWSFilesOutOfTheEmptyHomeAndOtherAuthDoesNot(t *testing.
 	if want := map[string]string{"PATH": "/bin"}; !maps.Equal(token, want) {
 		t.Fatalf("token profile inherits %v", token)
 	}
+
+	// Gateway mode wins over a Bedrock switch beside it: Claude Code sends
+	// every request to the gateway, so the host's AWS files stay out (#2856).
+	gateway := claudeInheritedEnvironment(host, map[string]string{
+		"CLAUDE_CODE_USE_GATEWAY": "1",
+		"ANTHROPIC_BASE_URL":      "https://gateway.example",
+		"ANTHROPIC_AUTH_TOKEN":    "token",
+		"CLAUDE_CODE_USE_BEDROCK": "1",
+	})
+	if want := map[string]string{"PATH": "/bin"}; !maps.Equal(gateway, want) {
+		t.Fatalf("gateway profile beside Bedrock inherits %v", gateway)
+	}
+	// Without the token, the gateway switch changes nothing and Bedrock
+	// stays selected.
+	if _, ok := claudeInheritedEnvironment(host, map[string]string{
+		"CLAUDE_CODE_USE_GATEWAY": "1",
+		"ANTHROPIC_BASE_URL":      "https://gateway.example",
+		"ANTHROPIC_AUTH_TOKEN":    " ",
+		"CLAUDE_CODE_USE_BEDROCK": "1",
+	})["AWS_SHARED_CREDENTIALS_FILE"]; !ok {
+		t.Fatal("a gateway switch without a token took Bedrock's AWS files away")
+	}
 }
 
 func claudeTestBedrock() map[string]string {
@@ -280,6 +302,18 @@ func TestVertexFindsTheHostsApplicationDefaultCredentialsAndAPIKeyProfilesGetNon
 				t.Fatalf("%v: a Claude Platform on Google Cloud profile got %s", googleCloud, name)
 			}
 		}
+	}
+
+	// Gateway mode wins over a Vertex switch beside it, so the host's Google
+	// credentials stay out (#2856).
+	gateway := map[string]string{
+		"CLAUDE_CODE_USE_GATEWAY": "true",
+		"ANTHROPIC_BASE_URL":      "https://gateway.example",
+		"ANTHROPIC_AUTH_TOKEN":    "token",
+		"CLAUDE_CODE_USE_VERTEX":  "1",
+	}
+	if inherited := claudeInheritedEnvironment(host, gateway); len(inherited) != 0 {
+		t.Fatalf("a gateway profile beside Vertex inherits %v", inherited)
 	}
 
 	// A Foundry profile gets the Azure variables and none of Google's, also

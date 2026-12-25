@@ -2393,7 +2393,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		}
 		switch {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
-			showSuspensionFailure(c.dashboard, sessionID, message, operation)
+			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
 			var retry tui.DashboardAction
 			if !c.controller.State.Sessions.ContainsKey(sessionID) {
@@ -2537,15 +2537,16 @@ func workspaceRefreshFailureNotice(after tui.WorkspaceMutation) string {
 	}
 }
 
-// showSuspensionFailure shows a failed suspend: an interrupt refusal offers
-// the interrupt confirmation with the consent the operation was submitted
-// with, and any other failure the close-failure choices.
-func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, operation *activeLifecycleOperation) {
+// showSuspensionFailure shows a failed suspend: a refusal whose code says
+// interrupt consent clears it offers the interrupt confirmation with the
+// consent the operation was submitted with, and any other failure the
+// close-failure choices.
+func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, code string, operation *activeLifecycleOperation) {
 	var consent core.SuspendConsent
 	if operation != nil && operation.suspendConsent != nil {
 		consent = *operation.suspendConsent
 	}
-	if !consent.Interrupt && core.IsInterruptSuspendRefusal(err) {
+	if !consent.Interrupt && code == core.InterruptSuspendRefusalCode {
 		dashboard.ShowSuspendInterruptConfirmation(sessionID, err, consent)
 	} else {
 		dashboard.ShowCloseFailure(sessionID, err)

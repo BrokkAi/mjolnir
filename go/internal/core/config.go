@@ -3030,6 +3030,37 @@ func (c Config) ConfiguresTarget(id string) bool {
 	return !isStandard || !serdeEqual(standard, target)
 }
 
+// OfferedTargets is the configuration with the runtimes a new session can
+// use, as far as is known, which is what a profile is judged by before a
+// session's target is chosen (SessionSites): every runtime the user
+// configured (ConfiguresTarget), and each standard local one
+// (WithLocalTargets) unless unusable reports that its engine is known not to
+// work, for example installed but stopped. Doctor and the daemon's
+// availability both ask this, each with its own evidence, and then
+// ProfileSites, so they judge a profile by the same runtimes.
+func (c Config) OfferedTargets(unusable func(id string) bool) Config {
+	offered := c.WithLocalTargets()
+	for id := range offered.Targets {
+		if !offered.ConfiguresTarget(id) && unusable(id) {
+			delete(offered.Targets, id)
+		}
+	}
+	return offered
+}
+
+// ProfileSites is where a profile of harness is judged before a session's
+// target is chosen. offered is c.OfferedTargets: the profile is judged at the
+// runtimes a new session can use now, and when none of them can take one, at
+// every runtime c gives a session, the sites `mj login` asks about, where
+// sessions start once a runtime is back, not on this machine with no runtime
+// (#2796).
+func (c Config) ProfileSites(harness HarnessKind, offered Config) []SessionSite {
+	for range offered.SessionTargets(harness) {
+		return offered.SessionSites(harness)
+	}
+	return c.WithLocalTargets().SessionSites(harness)
+}
+
 // warnedYoloPaths is the config files already warned about for removed
 // `[subagents.yolo.*]` settings, so each is named once per process.
 var warnedYoloPaths = struct {
