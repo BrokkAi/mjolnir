@@ -2644,6 +2644,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "%s Check %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -21416,14 +21421,50 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>` prints one": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`base` must not be empty; name a branch, tag or commit, or omit `base`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` %s is not a valid Git branch name": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "`branch` cannot be HEAD; name the branch to create, or omit `branch`": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`bundle_id` is required for container targets": {
@@ -21524,11 +21565,18 @@
     },
     "`no_later_history` requires `at`: it limits the history of that checkout": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`project_directory` is required exactly for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -21898,6 +21946,7 @@
     },
     "attached directories are unsupported for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -24190,6 +24239,7 @@
     },
     "managed worktree creation requires a bare Git project": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go",
         "internal/server/server_validation.go"
       ]
@@ -27687,6 +27737,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "the session name cannot be empty; give it a name, or leave it unset": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "the session was removed": {
       "in": [
         "internal/cli/dashboard.go"
@@ -28240,6 +28295,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown bundle %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "unknown elicitation": {
       "in": [
         "internal/server/server_validation.go"
@@ -28627,6 +28687,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "withdrawing a prompt for session %s": {
