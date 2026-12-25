@@ -70,7 +70,8 @@ type HostInitHome struct {
 }
 
 // HostContainerExists ends with status 0 when the container exists, 1 when it
-// does not, and 125 when the engine cannot say.
+// does not, 125 when the engine cannot say, and
+// ContainerExistsRemovalInterrupted.
 type HostContainerExists struct {
 	Engine    string `json:"engine"`
 	Container string `json:"container"`
@@ -88,6 +89,9 @@ type HostRemoveContainer struct {
 	Engine    string `json:"engine"`
 	Session   string `json:"session"`
 	Container string `json:"container"`
+	// OnlyInterrupted leaves the container alone unless an earlier removal of
+	// it was interrupted.
+	OnlyInterrupted bool `json:"onlyInterrupted,omitempty"`
 }
 
 // HostRemoveVolume removes a volume this session owns; What names it in the
