@@ -312,7 +312,7 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 			if rootErr != nil || !info.IsDir() {
 				return core.CommandOutput{Status: 2}, true
 			}
-			return core.CommandOutput{Status: 1}, true
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, true
 		}
 		if command.Purpose == "inspect worker launch state" && err == nil {
 			return done(nil, nil)

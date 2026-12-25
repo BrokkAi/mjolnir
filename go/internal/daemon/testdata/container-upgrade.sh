@@ -96,7 +96,7 @@ case "$*" in
     *" stop "*) touch stopped ;;
     *"restore.lock"*) echo x >>restore ;;
     *" inspect "*|inspect*) echo true ;;
-    *worker-launch-state*) exit 1 ;;
+    *worker-launch-state*) echo absent; exit 1 ;;
     *"/opt/mjolnir/mj-worker worker build-id"*)
         case "$MJ_TEST_MODE" in
             release-image|development-image|no-host-worker|restored-link) echo "$MJ_TEST_BUILD" ;;
