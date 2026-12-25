@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ImportSafetyIssuesFor is Rust's `import_safety_issues` (renamed: the type
@@ -88,6 +89,7 @@ func importLines(text string) []string {
 }
 
 type ImportedClaudeSession struct {
+	Notices []l10n.Message
 	// RemappedBundle is nil unless the import relocated the project.
 	RemappedBundle  *core.ProjectBundle
 	SessionID       string
@@ -135,9 +137,11 @@ type ImportControl struct {
 	IncludeUntracked bool
 }
 
+var errImportCancelled = errors.New("import cancelled")
+
 func (c *ImportControl) checkCancelled() error {
 	if c.Cancelled.Load() {
-		return errors.New("import cancelled")
+		return errImportCancelled
 	}
 	return nil
 }

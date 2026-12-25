@@ -2,14 +2,45 @@ package mjimport
 
 import (
 	"cmp"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestMain(m *testing.M) {
+	if err := os.Setenv("GIT_ALLOW_PROTOCOL", "file"); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("LC_ALL", "C"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+type importTransport struct {
+	core.ProcessExecutor
+	server    string
+	failFetch bool
+}
+
+func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.failFetch && slices.Contains(cmd.Args, "fetch") {
+		e.server += ".missing"
+	}
+	cmd.Env["GIT_CONFIG_COUNT"] = "2"
+	cmd.Env["GIT_CONFIG_KEY_1"] = "protocol.version"
+	cmd.Env["GIT_CONFIG_VALUE_1"] = "0"
+	cmd.Env["GIT_CONFIG_KEY_0"] = "url." + e.server + ".insteadOf"
+	cmd.Env["GIT_CONFIG_VALUE_0"] = "https://github.com/example/app.git"
+	return e.ProcessExecutor.ExecuteWithStdin(cmd, input)
+}
 
 // A branch with neither an upstream nor a remote HEAD imports into a
 // workspace against the nearest commit that the selected source's
@@ -35,7 +66,17 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// push is what the clone a workspace restores into gets from the
 		// checkout: the selected source's branches, by default origin's.
 		push string
+		live string
 	}{
+		{name: "live deleted", live: "delete", base: "origin/main"},
+		{name: "live rewritten", live: "rewrite", base: "origin/main"},
+		{name: "live stale upstream", live: "upstream", base: "origin/main"},
+		{name: "live failed fetch", live: "fail-fetch", base: "origin/topic"},
+		{name: "live advanced", live: "advance", base: "origin/topic"},
+		{name: "live annotated tag", live: "tag", base: "origin/topic"},
+		{name: "live unborn", live: "unborn", base: "origin/main"},
+		{name: "live unrelated", live: "unrelated", refusal: "shares no history with the branches and tags"},
+		{name: "live offline", live: "offline", base: "origin/topic"},
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
@@ -155,11 +196,26 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			directory := t.TempDir()
-			app := filepath.Join(directory, "app")
+			app := filepath.Join(directory, "app checkout")
 			importTestInitializeRepository(t, app, "app")
 			importTestGit(t, app, "switch", "-q", "--no-track", "-c", "topic")
-			test.prepare(t, app)
-			if test.refusal != "" {
+			if test.prepare != nil {
+				test.prepare(t, app)
+			} else {
+				commit(t, app, "published")
+				if test.live == "unborn" {
+					// Sort before main if both commits have the same timestamp.
+					importTestGit(t, app, "update-ref", "refs/remotes/origin/a-topic", "HEAD")
+					importTestGit(t, app, "switch", "--orphan", "pages")
+				} else {
+					importTestGit(t, app, "update-ref", "refs/remotes/origin/topic", "HEAD")
+					if test.live == "upstream" {
+						importTestGit(t, app, "branch", "--set-upstream-to", "origin/topic")
+					}
+					commit(t, app, "private")
+				}
+			}
+			if test.refusal != "" && test.live == "" {
 				_, err := importDeltaBase(app, "https://github.com/example/app.git")
 				importTestErrorContains(t, err, test.refusal, "")
 				return
@@ -168,6 +224,37 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "add", "edited")
 			importTestWrite(t, filepath.Join(app, "edited"), "unstaged")
 			importTestWrite(t, filepath.Join(app, "untracked"), "new")
+			// The clone a workspace restores into has the remote's branches.
+			origin := filepath.Join(directory, "origin.git")
+			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
+			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
+
+			server := origin
+			switch test.live {
+			case "advance", "fail-fetch", "rewrite", "unrelated":
+				other := filepath.Join(directory, "other")
+				importTestGit(t, directory, "clone", "-q", origin, other)
+				start := "origin/topic"
+				if test.live == "rewrite" {
+					start = "main"
+				}
+				importTestGit(t, other, "switch", "--detach", start)
+				if test.live == "unrelated" {
+					importTestGit(t, other, "switch", "--orphan", "new")
+					importTestGit(t, origin, "update-ref", "-d", "refs/heads/main")
+				}
+				importTestGit(t, other, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "server")
+				importTestGit(t, other, "push", "-qf", "origin", "HEAD:refs/heads/topic")
+			case "unborn":
+				importTestGit(t, origin, "update-ref", "-d", "refs/heads/a-topic")
+			case "delete", "upstream", "tag":
+				if test.live == "tag" {
+					importTestGit(t, origin, "-c", "user.name=Test", "-c", "user.email=test@example.org", "tag", "-am", "published", "release", "topic")
+				}
+				importTestGit(t, origin, "update-ref", "-d", "refs/heads/topic")
+			case "offline":
+				server = filepath.Join(directory, "missing")
+			}
 			config := core.DefaultConfig()
 			config.Bundles = map[string]core.ProjectBundle{"app": {
 				PrimaryRepo:  "app",
@@ -185,10 +272,23 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			imported, err := ImportNativeSession(&config, &state, NativeImportRequest{
 				Harness: core.HarnessKindMuse, HarnessHome: filepath.Join(directory, "muse"),
 				NativeSessionID: MuseID, SourcePath: session, Transcript: &transcript, BundleID: "app",
+				NetworkGit:       importTransport{server: server, failFetch: test.live == "fail-fetch"},
 				ArchiveDirectory: filepath.Join(directory, "archives"),
 			}, nil)
+			if test.refusal != "" {
+				importTestErrorContains(t, err, test.refusal, "")
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if test.live == "offline" || test.live == "fail-fetch" {
+				if len(imported.Notices) != 1 {
+					t.Fatalf("got notices %v", imported.Notices)
+				}
+				importTestEqual(t, imported.Notices[0].English(), "Could not verify https://github.com/example/app.git for repository app. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.")
+			} else if len(imported.Notices) != 0 {
+				t.Fatalf("unexpected notices: %v", imported.Notices)
 			}
 			verified, err := checkpoint.ReadArchiveVerified(imported.ArchivePath)
 			if err != nil {
@@ -200,13 +300,9 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				t.Fatal("bundled commits the remote already has")
 			}
 
-			// The clone a workspace restores into has the remote's branches.
-			origin := filepath.Join(directory, "origin.git")
-			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
-			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
 			workspace := filepath.Join(directory, "workspace")
 			restored := filepath.Join(workspace, "app")
-			importTestGit(t, directory, "clone", "-q", origin, restored)
+			importTestGit(t, directory, "clone", "--no-local", "-q", origin, restored)
 			if err := checkpoint.RestoreRepositories(imported.ArchivePath, workspace, checkpoint.SystemGit{}); err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +317,39 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 				return text
 			}
+			if test.live == "upstream" {
+				importTestGit(t, app, "branch", "--unset-upstream")
+			}
 			importTestEqual(t, look(restored), look(app))
 		})
 	}
+}
+
+func TestLiveImportBaseCancellation(t *testing.T) {
+	app := t.TempDir()
+	importTestInitializeRepository(t, app, "app")
+	var cancelled atomic.Bool
+	cancelled.Store(true)
+	_, err := liveImportBase(app, "https://github.com/example/app.git", strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD")), core.NewCancellableProcessExecutor(&cancelled))
+	if err != errImportCancelled {
+		t.Fatalf("got %v, want %v", err, errImportCancelled)
+	}
+}
+
+func TestLiveImportBaseInShallowCheckout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	importTestInitializeRepository(t, source, "app")
+	importTestGit(t, source, "commit", "--allow-empty", "-qm", "tip")
+	app := filepath.Join(dir, "shallow checkout")
+	importTestGit(t, dir, "clone", "--depth=1", "--no-local", source, app)
+	tip := strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD"))
+	importTestGit(t, app, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "stale")
+	stale := strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD"))
+	base, err := liveImportBase(app, "https://github.com/example/app.git", stale, importTransport{server: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	importTestEqual(t, base, tip)
 }

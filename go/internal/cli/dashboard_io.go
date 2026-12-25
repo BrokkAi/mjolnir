@@ -981,6 +981,7 @@ func (remotePreflightOutcomeReady) isRemotePreflightOutcome()  {}
 func (remotePreflightOutcomeRepair) isRemotePreflightOutcome() {}
 
 type importedDashboardSessionApply struct {
+	notices         []l10n.Message
 	verdict         wiretypes.SessionVerdict
 	harness         string
 	nativeSessionID string
@@ -1905,6 +1906,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.RememberStoppedRecord(client.SessionRecordWithVerdict{Record: applied.session, Verdict: applied.verdict})
 		c.resolveProjectSources()
 		c.dashboard.SetNotice(l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID))
+		for _, notice := range applied.notices {
+			c.dashboard.SetNotice(notice.In(l10n.Current()))
+		}
 		// Import completion can arrive after a tab switch. Keep the imported
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.

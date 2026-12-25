@@ -1789,6 +1789,7 @@
     "Could not upgrade mbx: %s": "Não foi possível fazer upgrade do mbx: %s",
     "Could not use project: %s": "Não foi possível usar o projeto: %s",
     "Could not use the daemon on %s: %s": "Não foi possível usar o daemon em %s: %s",
+    "Could not verify %s for repository %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": "Não foi possível verificar %s para o repositório %s. A importação usou as referências locais de rastreamento remoto. A retomada em um espaço de trabalho pode falhar se uma branch tiver sido excluída ou reescrita no servidor.",
     "Coverage": "Cobertura",
     "Coverage: %d/%d turns priced; %d missing usage, %d missing cost, %d unfinished": "Cobertura: %d/%d turnos precificados; %d usos ausentes, %d custos ausentes, %d turnos inacabados",
     "Create": "Criar",

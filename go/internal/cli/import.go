@@ -455,6 +455,11 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 		return nil, err
 	}
 	fmt.Println(importSuccessMessage(&imported))
+	for _, warning := range imported.Notices {
+		if err := writeStartNotice(os.Stderr, warning.In(l10n.Current())); err != nil {
+			return nil, err
+		}
+	}
 	if notice != nil {
 		if err := writeStartNotice(os.Stderr, *notice); err != nil {
 			return nil, err
@@ -594,6 +599,7 @@ type importBundlePrompt struct {
 
 // dashboardImportSuccess is a finished import.
 type dashboardImportSuccess struct {
+	notices []l10n.Message
 	harness string
 	// archiveDirectory is the temporary directory the archive was staged
 	// in, removed with the success (Rust's tempfile::TempDir).
