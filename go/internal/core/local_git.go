@@ -931,52 +931,70 @@ func (r LocalRemoteRepair) Equal(other LocalRemoteRepair) bool {
 	return true
 }
 
-// RepositoryRemoteRepairs inspects every local source without changing host
-// Git configuration.
-func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([]LocalRemoteRepair, error) {
+// ResolveBundleRepositories reads the network source of every repository in
+// the bundle, each local checkout once, without changing host Git
+// configuration. When a checkout's tracking can be repaired it returns every
+// proposal and no sources; otherwise the sources are in bundle order. Every
+// other error names its repository.
+func ResolveBundleRepositories(bundle *ProjectBundle, executor CommandExecutor) ([]NetworkGitSource, []LocalRemoteRepair, error) {
+	sources := make([]NetworkGitSource, 0, len(bundle.Repositories))
 	var repairs []LocalRemoteRepair
-	for _, repository := range bundle.Repositories {
-		if repository.Local == nil {
-			continue
-		}
-		if err := checkRepairRepository(repository, executor); err != nil {
-			var repair LocalRemoteRepair
-			if !errors.As(err, &repair) {
-				return nil, err
-			}
+	for i := range bundle.Repositories {
+		repository := &bundle.Repositories[i]
+		source, err := resolveRepository(repository, executor)
+		var repair LocalRemoteRepair
+		switch {
+		case err == nil:
+			sources = append(sources, source)
+		case errors.As(err, &repair):
 			repairs = append(repairs, repair)
+		case repository.Github != nil && repository.Local == nil && repository.GitRef == nil:
+			// Only ExpandGithubSource's errors do not name the repository.
+			return nil, nil, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+		default:
+			return nil, nil, err
 		}
 	}
-	return repairs, nil
+	if len(repairs) != 0 {
+		return nil, repairs, nil
+	}
+	return sources, nil, nil
 }
 
-// checkRepairRepository inspects a bundle's local checkout for remote repair.
+// localCheckoutSource reads the network source of a bundle's local checkout.
 // A checkout that is missing, moved or not a directory, or not a repository,
-// is the person's to fix; a filesystem or Git failure is not. Every error but
-// a repair proposal names the repository.
-func checkRepairRepository(repository ProjectRepository, executor CommandExecutor) error {
+// is the person's to fix, and so is every refusal ResolveLocalRepository
+// returns; a repair proposal is returned as it is. A filesystem or Git
+// failure, cancellation included, is not the person's and stays unmarked.
+// Every error but a repair proposal names the repository.
+func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	// A cancelled request must not read a checkout it can no longer find
+	// as the person's missing directory.
+	if executor.CancellationRequested() {
+		return NetworkGitSource{}, OperationCancelled("repository check cancelled")
+	}
 	path := *repository.Local
 	info, err := os.Stat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return err
+		return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 	}
 	if err != nil || !info.IsDir() {
-		return RefusalPreconditionf(
+		return NetworkGitSource{}, RefusalPreconditionf(
 			"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
 		)
 	}
-	_, err = ResolveLocalRepository(path, executor)
+	source, err := ResolveLocalRepository(path, executor)
 	var repair LocalRemoteRepair
 	var absent RepositoryUnavailableNotRepository
 	switch {
 	case err == nil, errors.As(err, &repair):
-		return err
+		return source, err
 	case errors.As(err, &absent):
-		return RefusalPreconditionf(
+		return NetworkGitSource{}, RefusalPreconditionf(
 			"Project %s is not a Git repository. Restore the checkout or choose another directory.", debugString(repository.ID),
 		).Wrap(err)
 	}
-	return fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+	return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 }
 
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to
@@ -995,7 +1013,7 @@ func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRe
 			return RefusalUnusablef("remote repair repository is not part of the selected bundle")
 		}
 		// A recheck that could not run is not a changed configuration.
-		err := checkRepairRepository(*selected, executor)
+		_, err := localCheckoutSource(selected, executor)
 		var current LocalRemoteRepair
 		if err != nil && !errors.As(err, &current) {
 			return err

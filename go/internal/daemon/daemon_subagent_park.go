@@ -167,7 +167,8 @@ func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, 
 
 // Publish startup failure only after the child's worker has stopped.
 // A busy worker keeps ownership of its original input.
-func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID string, groupID string, cause string) (bool, error) {
+func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID string, groupID string, refusal startupRefusal) (bool, error) {
+	cause := refusal.reason
 	var parentSessionID *string
 	isReviewer := false
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
@@ -208,7 +209,7 @@ func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID str
 		return false, err
 	}
 	if isReviewer {
-		r.reportReviewerStartupRejection(childSessionID, cause)
+		r.reportReviewerStartupRejection(childSessionID, refusal.words)
 	} else if parentSessionID != nil {
 		if err := r.reconcileParentReports(ctx, *parentSessionID); err != nil {
 			slog.Warn("could not enqueue the parent's finished child reports after startup failure", "child_session_id", childSessionID, "parent_session_id", *parentSessionID, "error", errorChainText(err))

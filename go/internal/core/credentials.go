@@ -427,6 +427,27 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 	return writeTokenFile(claudeOauthTokenLabel, path, token)
 }
 
+// PrepareClaudeOauthTokenPath runs every step of WriteClaudeOauthToken that
+// needs no token: it creates the directory, checks what is at the path,
+// stages and removes a file beside it, and syncs the directory. A sign-in
+// that mints the token runs it first, so it stops before it starts when one
+// of those steps fails. Only the final rename over the path is left to the
+// write.
+func PrepareClaudeOauthTokenPath(path string) error {
+	if err := prepareTokenFile(claudeOauthTokenLabel, path); err != nil {
+		return err
+	}
+	scratch, err := stageReplacement(path, nil, LeftoverScratch)
+	if err != nil {
+		return fmt.Errorf("%s directory %s does not accept new files: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+	}
+	if err := os.Remove(scratch); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s directory %s does not let files be removed: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+	}
+	// SyncDirectory's error names the directory.
+	return SyncDirectory(filepath.Dir(path))
+}
+
 // readTokenFile is the content of a token file Mjolnir keeps, or false when
 // there is none.
 func readTokenFile(label, path string) ([]byte, bool, error) {
@@ -446,9 +467,17 @@ func readTokenFile(label, path string) ([]byte, bool, error) {
 // writeTokenFile replaces a token file Mjolnir keeps, readable by its owner
 // only.
 func writeTokenFile(label, path, token string) error {
-	if err := refuseSymlinkedToken(label, path); err != nil {
+	if err := prepareTokenFile(label, path); err != nil {
 		return err
 	}
+	return AtomicWriteExisting(path, []byte(token+"\n"))
+}
+
+// prepareTokenFile creates the owner-only directory of a token file and
+// refuses what writeTokenFile's rename must not or cannot replace: a
+// symbolic link, which would let whatever created it choose where the secret
+// goes, and a directory. Any other file there, readable or not, is replaced.
+func prepareTokenFile(label, path string) error {
 	directory, ok := credentialParent(path)
 	if !ok {
 		return fmt.Errorf("%s path has no directory", label)
@@ -456,7 +485,18 @@ func writeTokenFile(label, path, token string) error {
 	if err := CreateOwnerOnlyDirectory(directory); err != nil {
 		return err
 	}
-	return AtomicWriteExisting(path, []byte(token+"\n"))
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspect %s destination %s: %w", label, path, err)
+	case ModeIsLink(info.Mode()):
+		return fmt.Errorf("%s destination %s is a symbolic link", label, path)
+	case info.IsDir():
+		return fmt.Errorf("%s destination %s is a directory", label, path)
+	}
+	return nil
 }
 
 // CredentialFreshness is epoch milliseconds describing how current a

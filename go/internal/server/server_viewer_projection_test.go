@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 )
 
 // firstViewerSession is `snapshot.sessions[0]`.
@@ -494,5 +495,41 @@ func TestViewerSuspendableChildrenMatchState(t *testing.T) {
 		if want := len(state.SuspendableOwnedChildIDs(session.ID)); session.owningChildrenToSuspend != want {
 			t.Fatalf("%s: got %d suspendable children, want %d", session.ID, session.owningChildrenToSuspend, want)
 		}
+	}
+}
+
+// The viewer marks a standard target as a default candidate whether config.toml
+// omits it or repeats it word for word; a target the user changed is not one
+// (#2865).
+func TestViewerDockerDefaultCandidate(t *testing.T) {
+	_, standard := setup.LocalRuntimeTarget(setup.RuntimeKindDocker, core.DefaultSessionImage)
+	custom := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "example.test/own:1"}}
+	for _, tc := range []struct {
+		name   string
+		docker core.TargetTemplate
+		want   bool
+	}{
+		{name: "omitted", want: true},
+		{name: "copy", docker: standard, want: true},
+		{name: "customized", docker: custom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			if tc.docker != nil {
+				config.Targets["docker"] = tc.docker
+			}
+			config = config.WithLocalTargets()
+			state := core.NewStateState()
+			snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+			for _, target := range snapshot.Targets {
+				if target.ID == "docker" {
+					if target.DefaultCandidate != tc.want {
+						t.Fatalf("docker DefaultCandidate = %t, want %t", target.DefaultCandidate, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("docker missing from viewer snapshot")
+		})
 	}
 }
