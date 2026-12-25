@@ -187,6 +187,27 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		want(name, true)
 	}
 
+	// A button, checkbox or tab strip leaves the dialog the keys that would not
+	// activate it, unless the dialog shows no control at all.
+	for name, kind := range map[string]ControlKind{
+		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2},
+	} {
+		for _, other := range []uv.Rectangle{row, noRow} {
+			dialog = NewDialog[uint8]()
+			dialog.BeginFrame()
+			dialog.Register(button, kind, noRow, true)
+			dialog.Register(field, ControlKindTextField{}, other, true)
+			dialog.EndFrame(button)
+			for event, activates := range map[tea.Msg]bool{
+				key(tea.KeyEnter): true, key(' '): true, key(tea.KeyLeft): false, key('x'): false, tea.PasteMsg{Content: "x"}: false,
+			} {
+				if got, withheld := dialog.WithholdsInput(event), activates || other.Empty(); got != withheld {
+					t.Fatalf("%v at a hidden %s beside a field at %v: withheld %t, want %t", event, name, other, got, withheld)
+				}
+			}
+		}
+	}
+
 	// A row of buttons scrolls to the focused one, so Tab and Enter work
 	// without a frame between them.
 	buttons := []ButtonSpec[uint8]{{ID: 1, Label: "First", Enabled: true}, {ID: 2, Label: "Second", Enabled: true}}

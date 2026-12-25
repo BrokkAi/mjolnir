@@ -1319,3 +1319,36 @@ Enter ope                                                             ? palette
      │ │                                            │ │
      │ ╰────────────────────────────────────────────╯ │
      ╰────────────────────────────────────────────────╯
+
+
+
+=== sessions: two rows of buttons (60x15) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │codex…  local/h…  just now    [unavailable] │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │   Cancel     Copy session ID                   │
+     │   Cannot import: missing Git repo              │
+     ╰────────────────────────────────────────────────╯
+
+
+
+=== sessions: a row for the buttons that work (60x14) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │codex…  local/h…  just now    [unavailable] │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │   Cancel     Copy session ID                   │
+     ╰────────────────────────────────────────────────╯

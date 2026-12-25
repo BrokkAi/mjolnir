@@ -3058,8 +3058,8 @@ func shareControlsRow(row, first, second int) (int, int) {
 // resumeBands is the dialog body split into its bands: tabs, search, the
 // search controls, list, preview, footer. The preview band is present only when the dialog has
 // something to show in it, so the list keeps the whole height when it does
-// not.
-func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
+// not. actionRows is the rows of buttons the footer holds.
+func resumeBands(inner uv.Rectangle, preview bool, actionRows int) []uv.Rectangle {
 	preview = preview && previewFits(inner)
 	// A short terminal gives the rows the list can spare to the other bands in
 	// this order, so the search and the buttons are the last to go.
@@ -3069,9 +3069,9 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 		spare -= rows
 		return rows
 	}
-	search, footer, tabs, controls := take(1), take(1), take(1), take(1)
+	search, footer, tabs, controls := take(1), take(actionRows), take(1), take(1)
 	listGap, footerGap, tabsGap := take(1), take(1), take(1)
-	footer += take(3)
+	footer += take(4 - actionRows)
 	constraints := []chat.Constraint{
 		chat.ConstraintLength(tabs), chat.ConstraintLength(tabsGap),
 		chat.ConstraintLength(search), chat.ConstraintLength(0), // directly above its controls
@@ -3090,17 +3090,38 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 	return stepped
 }
 
-func resumeSessionsPane(area uv.Rectangle, preview bool) uv.Rectangle {
-	popup := centeredRect(84, resumeDialogHeight, area)
-	return resumeBands(chat.DialogShellPaddedInner(popup), preview)[3]
+func resumeSessionsPane(area uv.Rectangle, dialog *ResumeDialog, rows []ResumeRow) uv.Rectangle {
+	inner := chat.DialogShellPaddedInner(centeredRect(84, resumeDialogHeight, area))
+	return resumeBands(inner, dialog.hasPreview(rows), dialog.actionRows(rows, inner.Dx()))[3]
+}
+
+// actionRows is how many rows of buttons the footer needs at width. An
+// unavailable import gets a second row for its explanation when the row of
+// Cancel, Copy session ID and the longest import label, one cell between
+// buttons, with two cells to spare, would overflow.
+func (d *ResumeDialog) actionRows(rows []ResumeRow, width int) int {
+	index, ok := selectedIndex(d, len(rows))
+	if !ok || rows[index].key.Kind != ResumeRowKeyKindNative || rows[index].unavailableReason == nil {
+		return 1
+	}
+	rowCells := 2 + 2
+	for _, label := range []string{l10n.T("Cancel"), l10n.T("Copy session ID"), l10n.T("Cannot import: missing Git repo")} {
+		rowCells += chat.ButtonColumnWidth([]chat.ButtonSpec[ResumeFocus]{{Label: label}})
+	}
+	if width < rowCells {
+		return 2
+	}
+	return 1
 }
 
 func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *ResumeDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModal(frame, surfaces, 84, resumeDialogHeight, area)
 	inner := chat.DialogShellPaddedInner(popup)
-	previewLines, hitLines, hasPreview := dialog.previewBody(dashboard.resumeRows())
+	listRows := dashboard.resumeRows()
+	previewLines, hitLines, hasPreview := dialog.previewBody(listRows)
 	hasPreview = hasPreview && previewFits(inner)
-	rows := resumeBands(inner, hasPreview)
+	actionRows := dialog.actionRows(listRows, inner.Dx())
+	rows := resumeBands(inner, hasPreview, actionRows)
 	// The footer is the last band whether or not a preview sits above it.
 	footerBand := rows[len(rows)-1]
 
@@ -3148,7 +3169,6 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	chat.CheckboxRender(frame, userOnlyArea, userOnlyLabel, dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
 	sortArea := uv.Rect(rows[2].Min.X+userOnlyWidth, rows[2].Min.Y, sortWidth, rows[2].Dy())
 	chat.ButtonRender(frame, sortArea, sortLabel, dialog.sortEnabled(), &form.Form, ResumeFocusSort)
-	listRows := dashboard.resumeRows()
 	sessionsFocused := form.IsFocused(ResumeFocusSessions)
 	block := chat.Panel(sessionsFocused || searchFocused).WithTitle(resumeListTitle(
 		dashboard,
@@ -3311,10 +3331,9 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		buttons = append(buttons, chat.ButtonSpec[ResumeFocus]{ID: ResumeFocusCopyID, Label: l10n.T("Copy session ID"), Enabled: true})
 	}
 	importLabel := l10n.T("Import")
-	missingRepository := l10n.T("Cannot import: missing Git repo")
 	if unavailableImport != nil {
 		if missingGitRepo {
-			importLabel = missingRepository
+			importLabel = l10n.T("Cannot import: missing Git repo")
 		} else {
 			importLabel = l10n.T("Cannot import")
 		}
@@ -3342,23 +3361,11 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		Label:   openLabel,
 		Enabled: dialog.canOpen(listRows),
 	})
-	// Keep the unavailable explanation visible when the action row would
-	// overflow: the row of Cancel, Copy session ID and the longest import
-	// label, one cell between buttons, with two cells to spare.
-	rowCells := 2 + 2
-	for _, label := range []string{l10n.T("Cancel"), l10n.T("Copy session ID"), missingRepository} {
-		rowCells += chat.ButtonColumnWidth([]chat.ButtonSpec[ResumeFocus]{{Label: label}})
-	}
-	splitActions := unavailableImport != nil && footerBand.Dx() < rowCells
-	actionHeight := 1
-	if splitActions {
-		actionHeight = 2
-	}
 	footer = chat.WrapLines(footer, footerBand.Dx())
-	noteHeight := min(len(footer), max(footerBand.Dy()-(actionHeight+1), 0))
+	noteHeight := min(len(footer), max(footerBand.Dy()-(actionRows+1), 0))
 	noteArea := uv.Rect(
 		footerBand.Min.X,
-		max(footerBand.Max.Y-(actionHeight+1+noteHeight), 0),
+		max(footerBand.Max.Y-(actionRows+1+noteHeight), 0),
 		footerBand.Dx(),
 		noteHeight,
 	)
@@ -3366,23 +3373,20 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.NewParagraph(chat.TextFrom(footer...)).WithAlignment(chat.AlignmentCenter),
 		noteArea,
 	)
-	buttonHeight := 0
-	if footerBand.Dy() > 0 {
-		buttonHeight = 1
-	}
+	// A footer without a row for the explanation keeps the buttons that work.
 	buttonArea := uv.Rect(
 		footerBand.Min.X,
-		max(footerBand.Max.Y-actionHeight, 0),
+		max(footerBand.Max.Y-actionRows, footerBand.Min.Y),
 		footerBand.Dx(),
-		buttonHeight,
+		min(footerBand.Dy(), 1),
 	)
-	if splitActions {
+	if actionRows > 1 {
 		form.RenderActions(frame, buttonArea, buttons[:2])
 		explanationArea := uv.Rect(
 			buttonArea.Min.X,
-			buttonArea.Min.Y+1,
+			buttonArea.Max.Y,
 			buttonArea.Dx(),
-			buttonArea.Dy(),
+			min(footerBand.Max.Y-buttonArea.Max.Y, 1),
 		)
 		form.RenderActions(frame, explanationArea, buttons[2:])
 	} else {

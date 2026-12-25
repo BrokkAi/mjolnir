@@ -347,6 +347,12 @@ func controlKindIsTabStrip(kind ControlKind) bool {
 	return ok
 }
 
+// controlKindTakesOnlyActivation matches the kinds that hold no text and no
+// rows, so that only Enter and Space act on what they show.
+func controlKindTakesOnlyActivation(kind ControlKind) bool {
+	return controlKindIsButton(kind) || controlKindIsCheckbox(kind) || controlKindIsTabStrip(kind)
+}
+
 func controlKindSelected(kind ControlKind) (int, bool) {
 	switch kind := kind.(type) {
 	case ControlKindChoiceList:
@@ -901,23 +907,32 @@ func (f *formCore) keepsPageKeys(id any) bool {
 }
 
 // withholdsInput reports whether event would act on a focused control that the
-// last frame had no room for. Tab and Escape still work.
+// last frame had no room for. Tab and Escape still work. A button, checkbox or
+// tab strip withholds only the keys that activate it while the form shows
+// another control, because the dialog has uses of its own for the others. With
+// no control on screen those uses are out of sight too.
 func (f *formCore) withholdsInput(event tea.Msg) bool {
-	switch event := event.(type) {
-	case tea.PasteMsg:
-	case tea.KeyPressMsg:
-		if event.Code == tea.KeyTab || event.Code == tea.KeyEscape {
-			return false
-		}
-	default:
-		return false
-	}
 	id, ok := f.Focused()
 	if !ok {
 		return false
 	}
-	control := f.control(id)
-	return control != nil && control.hidden
+	if control := f.control(id); control == nil || !control.hidden {
+		return false
+	}
+	activationOnly := controlKindTakesOnlyActivation(f.kind(id)) &&
+		slices.ContainsFunc(f.controls, func(control scopeControl) bool { return control.active && !control.hidden })
+	switch event := event.(type) {
+	case tea.PasteMsg:
+		return !activationOnly
+	case tea.KeyPressMsg:
+		code := componentKeyCode(tea.Key(event))
+		if activationOnly {
+			return code == tea.KeyEnter || code == ' '
+		}
+		return code != tea.KeyTab && code != tea.KeyEscape
+	default:
+		return false
+	}
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus

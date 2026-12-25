@@ -394,6 +394,9 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("settings: detection results", detected, 60, 10)
 	state("sessions: the bands on a short terminal", openedSessions(t), 60, 16)
 	state("sessions: the search and the list", openedSessions(t), 60, 13)
+	unavailable := unavailableImport(t)
+	state("sessions: two rows of buttons", unavailable, 60, 15)
+	state("sessions: a row for the buttons that work", unavailable, 60, 14)
 
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
 }
@@ -800,5 +803,51 @@ func TestDialogsTakeTextOnlyWhileTheirFieldIsOnScreen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// unavailableImport has the Sessions dialog open on a session that cannot be
+// imported, which gives a narrow footer two rows of buttons.
+func unavailableImport(t *testing.T) *DashboardState {
+	t.Helper()
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	session := resumeNative("native-unavailable", "Unavailable", resumeNewerThanTheCheckpoint)
+	reason := "missing Git repo"
+	session.UnavailableReason, session.MissingGitRepo = &reason, true
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{session})})
+	resumeSwitchToImport(t, dashboard)
+	return dashboard
+}
+
+func TestAShortSessionsDialogKeepsItsButtonsInTheFooter(t *testing.T) {
+	dashboard := unavailableImport(t)
+	for rows := 24; rows >= 14; rows-- {
+		lines := drawn(dashboard, 60, rows)
+		footer := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "│   Cancel     Copy session ID   ") })
+		if footer < 1 || !slices.ContainsFunc(lines[:footer], func(line string) bool {
+			return strings.Contains(line, "│ ╰─") && strings.Contains(line, "─╯ │")
+		}) {
+			t.Fatalf("at 60x%d:\n%s", rows, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// The arrows switch tabs from every control but the search text, so they must
+// not stop because the focused one has no row.
+func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
+	for rows := 12; rows <= 15; rows++ {
+		for _, focus := range []ResumeFocus{ResumeFocusTabs, ResumeFocusSessions, ResumeFocusSort, ResumeFocusCancel} {
+			for _, arrow := range []rune{tea.KeyLeft, tea.KeyRight} {
+				dashboard := openedSessions(t)
+				dialog := resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(focus)
+				drawn(dashboard, 60, rows)
+				before := dialog.tab
+				dashboard.HandleKey(key(arrow))
+				if resumeOpenDialog(t, dashboard).tab == before {
+					t.Fatalf("at 60x%d: focus %v keeps %v from switching tabs", rows, focus, arrow)
+				}
+			}
+		}
 	}
 }
