@@ -1082,13 +1082,14 @@ type RuntimeMetadata struct {
 	// Availability is the daemon's verdict on every profile and target.
 	// Absent from a daemon that predates it, which reads as nothing known.
 	Availability core.SharedSnapshot[RuntimeAvailability] `json:"availability"`
-	// DefaultTargets is the ids in Config.Targets that the daemon supplied
-	// as default candidates rather than the user's file naming them. Config
-	// never serializes this set (it is not file content), so the feed
-	// carries it beside the config. The daemon owns the origin; a client
-	// installs it with InstalledConfig and never recomputes it. A daemon
-	// that predates the field sends none, which leaves every target looking
-	// user-written.
+	// DefaultTargets is the ids in Config.Targets that hold a standard
+	// local target rather than one the user configured
+	// (core.Config.DefaultTargets): the file names no target of that id, or
+	// its entry repeats the standard one word for word. Config never
+	// serializes this set (it is not file content), so the feed carries it
+	// beside the config. The daemon owns the origin; a client installs it
+	// with InstalledConfig and never recomputes it. A daemon that predates
+	// the field sends none, which leaves every target looking user-written.
 	DefaultTargets SortedStringSet `json:"default_targets"`
 	// LaunchPreferences is the remembered new-session choices; flattened
 	// (Rust `#[serde(flatten)]`, Go's embedding) so the wire keeps its

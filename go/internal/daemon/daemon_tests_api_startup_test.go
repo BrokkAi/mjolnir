@@ -11,6 +11,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -518,7 +519,7 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 		return finished
 	}
 
-	started, err := state.failSubagentStart(t.Context(), childID, group, cause)
+	started, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +571,7 @@ esac
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	rejected, err := state.rejectStartup(t.Context(), childID, followupGroup, followupCause)
+	rejected, err := state.rejectStartup(t.Context(), childID, followupGroup, startupRefusalFrom(errors.New(followupCause)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +621,7 @@ esac
 	if failed == nil {
 		t.Fatal("the unready child was not failed")
 	}
-	_, err = state.failSubagentStart(t.Context(), childID, group, cause)
+	_, err = state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
 	if err == nil {
 		t.Fatal("a startup failure was published while the worker's stop was refused")
 	}
