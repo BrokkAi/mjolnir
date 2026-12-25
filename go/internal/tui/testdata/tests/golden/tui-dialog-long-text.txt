@@ -1282,7 +1282,7 @@ Enter ope                                                             ? palette
 
   ╭ × Settings ──────────────────────────────────────────╮
   │   hel               4 settings  ›           Create   │
-  │ The value cannot be saved because it names something │
+  │ The value cannot be saved because it names somethin… │
   │   Back     Save and Close                            │
   ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
 

@@ -226,6 +226,10 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	if noticeRows > 0 {
 		area := dialog.noticeArea
 		frame.RenderWidget(notice.WithScroll(dialog.noticeScroll, 0), uv.Rect(area.Min.X, area.Min.Y, area.Dx(), noticeTextRows))
+		if area.Dx() > 0 && noticeRows == noticeTextRows && dialog.noticeScroll < dialog.noticeMaxScroll {
+			// The one row has no room for the indicator.
+			frame.RenderWidget(chat.StyledLine("…", chat.Muted()), uv.Rect(area.Max.X-1, area.Min.Y, 1, 1)) //l10n:ignore a symbol
+		}
 		if noticeRows > noticeTextRows {
 			indicate := setupNoticeIndicator(dialog.noticeScroll, dialog.noticeMaxScroll-dialog.noticeScroll)
 			frame.RenderWidget(
