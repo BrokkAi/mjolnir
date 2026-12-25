@@ -11317,6 +11317,11 @@
         "internal/tui/notify.go"
       ]
     },
+    "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"

@@ -2593,6 +2593,7 @@
     "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": "O Mjolnir Desktop não está publicado para %s em %s. Em outro computador, instale-o e conecte-o a este daemon.",
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": "O Mjolnir não consegue determinar qual build é mais recente, então o daemon continua em execução e este cliente o usa. Execute `mj daemon restart` para substituí-lo por este build.",
     "Mjolnir cannot use its database: %s": "O Mjolnir não consegue usar seu banco de dados: %s",
+    "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.": "O Mjolnir não consegue usar seu banco de dados: %s. O trabalho de inicialização continua salvo para esta sessão e será retomado quando o banco de dados voltar a funcionar.",
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": "O Mjolnir não consegue verificar se ele terminou. Verifique se nenhum daemon de contêiner está em execução e depois execute `mj daemon stop --force` para apagar o registro obsoleto.",
     "Mjolnir configuration": "Configuração do Mjolnir",
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": "O Mjolnir não conseguiu ler a capacidade de CPU e RAM deste host; verifique o destino e tente novamente",
