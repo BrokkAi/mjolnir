@@ -6507,9 +6507,10 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	// Git decides whether this push is authorized. The App token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
 	// the repository, so failing to renew it does not stop the push. A
-	// credential-free session never holds a token.
+	// credential-free session never holds a token. A Windows push does not
+	// read the token yet (#2639), so it must not wait on renewing one.
 	var renewalErr error
-	if found && !record.NoGithubCredentials {
+	if found && !record.NoGithubCredentials && !layout.Backend.HostOS().IsWindows() {
 		renewalErr = a.renewSessionGithubAppToken(ctx, sessionID, &layout)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
