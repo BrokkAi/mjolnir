@@ -40,6 +40,10 @@ type AdoptionControl struct {
 	Progress      *async.WatchSender[*[]string]
 	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
+	// Chosen receives the adviceResource of the worker being adopted. It is
+	// stored before Progress can report, so advice given during the wait names
+	// that worker even when the request named none.
+	Chosen *atomic.Pointer[string]
 }
 
 type AdoptionPublication struct {
@@ -808,6 +812,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	if err := ensureAdoptableWorker(&operational); err != nil {
 		return err
 	}
+	control.Chosen.Store(adviceResource(locator))
 	relay.SetAdoptionWaitProgress(control.Progress)
 	var cancelled atomic.Bool
 	needsCut, stop, cutErr := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
@@ -853,7 +858,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			}
 		}
 		needsAllInstances := created == nil || *created != identity.String()
-		unsupportedError := unsupportedOrphanAdoption(sessionID, targetID, request.Resource, needsAllInstances)
+		unsupportedError := unsupportedOrphanAdoption(sessionID, targetID, adviceResource(locator), needsAllInstances)
 		if !newlyAdopted {
 			owner, err := adoptionRace(ctx, control, "adoption cancelled", "adoption cancelled for daemon handoff",
 				func(ctx context.Context) (*core.ForegroundAdmission, error) {
@@ -1286,6 +1291,15 @@ func AdoptionDestroyCommand(sessionID string, target string, resource *string, a
 		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
 	}
 	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil
+}
+
+// adviceResource is what a suggested command passes as --resource to reach the
+// worker at locator and no other. A bare machine's worker has no such name.
+func adviceResource(locator core.TargetLocator) *string {
+	if resource := core.RecoveryResource(locator); resource != "" {
+		return &resource
+	}
+	return nil
 }
 
 func recoveryCLIPrefix() string {

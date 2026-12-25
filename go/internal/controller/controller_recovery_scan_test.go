@@ -43,6 +43,7 @@ func (c *Controller) adoptOrphanWorker(ctx context.Context, sessionID string, ta
 		Progress:      nil,
 		Installed:     nil,
 		LifecycleGate: core.NewRecoveryGate(),
+		Chosen:        new(atomic.Pointer[string]),
 	})
 	// Rust drops the outcome's admission with the rest of it.
 	outcome.Admission.Release()
@@ -1003,7 +1004,7 @@ func TestAdoptionRetryWithAnotherContainerNamesBoth(t *testing.T) {
 	controller, listing := podmanScanController(record)
 	request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local", Resource: &other}
 	outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, listing.executor(t), AdoptionControl{
-		Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(),
+		Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
 	})
 	outcome.Admission.Release()
 	err := outcome.Result.Err

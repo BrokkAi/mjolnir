@@ -272,11 +272,13 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	defer waiting.Close()
 	installed, installation := async.NewOneshot[controller.AdoptionPublication]()
 	defer installation.Drop()
+	var chosen atomic.Pointer[string]
 	control := controller.AdoptionControl{
 		Cancelled:     cancellation.token,
 		Progress:      progress,
 		Installed:     installed,
 		LifecycleGate: r.sessionGate(),
+		Chosen:        &chosen,
 	}
 	executor := core.NewCancellableProcessExecutor(cancellation.processes)
 	workRequest := request
@@ -385,7 +387,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 				err     error
 			}
 			prepared, err := core.SpawnBlocking(func() destroyAdvice {
-				command, err := controller.AdoptionDestroyCommand(advice.SessionID, advice.TargetID, advice.Resource, advice.AllInstances)
+				command, err := controller.AdoptionDestroyCommand(advice.SessionID, advice.TargetID, chosen.Load(), advice.AllInstances)
 				return destroyAdvice{command: command, err: err}
 			}).Join(ctx)
 			var destroyCommand *string

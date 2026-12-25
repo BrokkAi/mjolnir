@@ -323,6 +323,78 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 	}
 }
 
+// The command that an adoption suggests, when its worker is too old to adopt or
+// stays busy, reaches that worker's container by name even when the request did
+// not name one: the session can have another container by the time it is run
+// (#2556). A bare SSH worker has no name to give.
+func TestRecoverAdoptAdviceNamesTheContainerItChose(t *testing.T) {
+	t.Parallel()
+	const sessionID = core.LatchRelaySession
+	moved, err := core.MoveResourceName(sessionID, "a-move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		target   core.TargetTemplate
+		resource string
+	}{
+		"Podman": {
+			target:   core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}},
+			resource: " --resource '" + moved + "'",
+		},
+		"bare SSH": {
+			target: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recover, mark, root := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.target})
+			stdout, _, _ := recover("scan", "--json")
+			var scan core.RecoveryScan
+			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+				t.Fatal(err)
+			}
+			mark(scan.InstanceID, true)
+			listContainers(t, root, scan.InstanceID, moved)
+			relay := func(protocol uint32) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(root, "relay-environment"), fmt.Appendf(nil, "%s=1\n%s=%d\n", core.LatchRelayLostHistory, core.LatchRelayMaxProtocol, protocol), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := "mj --instance 'upgrade-test' recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "'" + test.resource
+
+			relay(core.RelayLiveBaselineProtocol - 1)
+			if stdout, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box-a"); ok || !strings.HasSuffix(stderr, "it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: "+want+"\n") {
+				t.Errorf("adopting a worker that is too old printed %q, %q, want the command %q", stdout, stderr, want)
+			}
+
+			relay(core.RelayLiveBaselineProtocol)
+			endpoint, err := client.ReadAPIEndpointFrom(client.APIEndpointPathIn(filepath.Join(root, "data")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			daemon, err := client.NewHttpDaemonClient("http://"+endpoint.Address.String(), endpoint.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connected, disconnect := context.WithCancel(t.Context())
+			defer disconnect()
+			advice := ""
+			err = daemon.AdoptRecovery(connected, client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "box-a"},
+				func(event client.RecoveryAdoptionProgress) {
+					if waiting, ok := event.(client.RecoveryAdoptionProgressWaiting); ok && waiting.DestroyCommand != nil {
+						advice = *waiting.DestroyCommand
+					}
+					disconnect()
+				})
+			if err == nil || advice != want {
+				t.Errorf("a waiting adoption suggested %q, want %q (%v)", advice, want, err)
+			}
+		})
+	}
+}
+
 // savedContainer is the container that the fixture's session is saved with,
 // empty when the session is not saved.
 func savedContainer(t *testing.T, root string) string {
@@ -369,6 +441,11 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 	if err := os.WriteFile(listing, []byte("[]"), 0o666); err != nil {
 		t.Fatal(err)
 	}
+	// A test sets the stand-in relay's own settings here.
+	environment := filepath.Join(storage.path(), "relay-environment")
+	if err := os.WriteFile(environment, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
 	// The stand-in relay is this test binary, which must not build mj again.
 	// While the file `hold` exists, the worker answers one connection and keeps
 	// the next one waiting.
@@ -376,9 +453,9 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
   *proxy*)
     if [ -e %[2]s.used ]; then while [ -e %[2]s ]; do sleep 0.05; done; fi
     if [ -e %[2]s ]; then : > %[2]s.used; fi
-    %[3]s=1 %[4]s ;;
+    set -a; . %[5]s; %[3]s=1 %[4]s ;;
 esac
-`, core.PosixQuote(marker), core.PosixQuote(filepath.Join(storage.path(), "hold")), rerunVariable, controller.LatchRelayProxyCommand(relay))
+`, core.PosixQuote(marker), core.PosixQuote(filepath.Join(storage.path(), "hold")), rerunVariable, controller.LatchRelayProxyCommand(relay), core.PosixQuote(environment))
 	core.InstallFakeCommand(tools, "ssh", `case " $* " in *" -O "*) exit 0 ;; esac
 case "$*" in
   *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;
