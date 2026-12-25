@@ -327,30 +327,14 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 	case core.CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		originDirectory,
-		[]string{"config", "--get", "remote.origin.url"},
-		"resolve project Git origin",
-	)
-	output, err := executor.Execute(&command)
+	origin, hasOrigin, err := configuredOriginURL(executor, target, originDirectory)
 	if err != nil {
 		return core.ProjectSourceIdentity{}, err
 	}
-	switch output.Status {
-	case 0:
-		origin, err := stringFromUTF8(output.Stdout)
-		if err != nil {
-			return core.ProjectSourceIdentity{}, fmt.Errorf("project Git origin was not UTF-8: %w", err)
-		}
+	if hasOrigin {
 		if identity := core.ProjectSourceIdentityGitRemote(strings.TrimSpace(origin), core.ShorthandRejected); identity != nil {
 			return *identity, nil
 		}
-	// Git uses 1 when no origin is configured.
-	case 1:
-	default:
-		return core.ProjectSourceIdentity{}, fmt.Errorf("resolve project Git origin failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
 	root, found, err := resolveGitRoot(target, originDirectory, executor)
 	if err != nil {
@@ -3224,14 +3208,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
-			originCommand := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.SourceRepository,
-				[]string{"config", "--get", "remote.origin.url"},
-				"read source origin URL",
-			)
-			origin, err := executor.Execute(&originCommand)
+			originURL, hasOrigin, err := configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
 			if err != nil {
 				return nil, err
 			}
@@ -3245,17 +3222,14 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
 				return nil, err
 			}
-			switch origin.Status {
-			case 0:
-				url, err := stringFromUTF8(origin.Stdout)
-				if err != nil {
-					return nil, err
-				}
+			if hasOrigin {
+				// One URL: restore compares a seed's single origin with
+				// the saved one (#2810).
 				addOrigin := managedGitCommand(
 					core.SshTrafficClassControl,
 					checkout.Target,
 					staging,
-					[]string{"remote", "add", "origin", strings.TrimSpace(url)},
+					[]string{"remote", "add", "origin", originURL},
 					"set clone fetch and push remote",
 				)
 				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
@@ -3267,9 +3241,6 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if err := copySourceOriginRefs(executor, checkout, staging); err != nil {
 					return nil, err
 				}
-			case 1:
-			default:
-				return nil, fmt.Errorf("read source origin URL failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
 			}
 			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 				return nil, err
@@ -3295,7 +3266,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 					return nil, err
 				}
-				if origin.Status == 0 {
+				if hasOrigin {
 					remote := managedGitCommand(
 						core.SshTrafficClassControl,
 						checkout.Target,
@@ -3374,6 +3345,64 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		return nil, createErr
 	}
 	return notices, nil
+}
+
+// configuredOriginURL is the URL `repository` fetches origin from, as
+// configured rather than rewritten. A clone copies the source's local `url.*`
+// rewrites, which then give it the same fetch and push destinations, and a
+// project's identity does not depend on this machine's rewrites.
+func configuredOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (string, bool, error) {
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"config", "--null", "--get-all", "remote.origin.url"},
+		"read origin URLs",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", false, err
+	}
+	switch output.Status {
+	case 0:
+	// Git uses 1 when no origin URL is configured.
+	case 1:
+		return "", false, nil
+	default:
+		return "", false, fmt.Errorf("read origin URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	value, ok := firstActiveRemoteURL(output.Stdout)
+	if !ok {
+		return "", false, nil
+	}
+	url, err := stringFromUTF8(value)
+	if err != nil {
+		return "", false, fmt.Errorf("origin URL was not UTF-8: %w", err)
+	}
+	return url, true, nil
+}
+
+// firstActiveRemoteURL is the URL Git fetches from, given a remote's
+// `remote.<name>.url` values as `git config --null --get-all` prints them.
+// Git fetches from the first URL, while `git config --get` answers the last
+// value. Git 2.46 and newer start the list again after an empty value, and
+// an empty final value leaves no URL. Older Git takes an empty value as an
+// empty URL, which no fetch or push can use.
+func firstActiveRemoteURL(values []byte) ([]byte, bool) {
+	if len(values) == 0 {
+		return nil, false
+	}
+	configured := bytes.Split(bytes.TrimSuffix(values, []byte{0}), []byte{0})
+	first := 0
+	for i, value := range configured {
+		if len(value) == 0 {
+			first = i + 1
+		}
+	}
+	if first == len(configured) {
+		return nil, false
+	}
+	return configured[first], true
 }
 
 func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
