@@ -421,6 +421,18 @@ func TestFinishCheckoutPublicationLeavesADirectoryWithoutItsOwnGitAlone(t *testi
 	checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, plain))
 }
 
+// A published linked worktree whose `.git` file Git cannot follow, such as
+// a relative pointer that the rename broke, must fail recovery visibly
+// rather than finish without its repair.
+func TestFinishCheckoutPublicationReportsALinkedWorktreeGitCannotRead(t *testing.T) {
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	checkpointTestsMust(t, os.Mkdir(checkout, 0o755))
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(checkout, ".git"), []byte("gitdir: ../gone/.git/worktrees/checkout\n"), 0o644))
+	if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, checkout); err == nil {
+		t.Fatal("finishing a linked worktree Git cannot read succeeded")
+	}
+}
+
 // A Resume interrupted after recording a publication but before the rename
 // is retried after another process created the destination. The record
 // stayed with the staged checkout, so the retry must leave that destination

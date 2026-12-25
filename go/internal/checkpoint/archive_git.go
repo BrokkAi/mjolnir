@@ -2422,8 +2422,9 @@ const publicationRecordName = "mj-publication-worktrees"
 
 // publicationRecordPath is where checkout keeps its publication record: in
 // its `.git` directory, or for a linked worktree in the administrative
-// directory its `.git` file names. False when checkout has neither, or Git
-// cannot read its `.git` file, which no checkout of ours has after a rename.
+// directory its `.git` file names. False when checkout has neither. Git
+// failing to read a `.git` file is an error: it may be a checkout this
+// recovery just published.
 func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bool, error) {
 	info, err := os.Lstat(filepath.Join(checkout, ".git"))
 	switch {
@@ -2436,8 +2437,7 @@ func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bo
 	case info.Mode().IsRegular():
 		gitDir, _, err := gitDirectories(runner, checkout)
 		if err != nil {
-			slog.Debug("no publication record: Git cannot read the checkout", "checkout", checkout, "error", err)
-			return "", false, nil
+			return "", false, err
 		}
 		return filepath.Join(gitDir, publicationRecordName), true, nil
 	default:
