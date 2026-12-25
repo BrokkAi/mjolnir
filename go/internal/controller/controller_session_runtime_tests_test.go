@@ -281,7 +281,7 @@ func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.
 	disconnected := handle.CurrentView()
 	disconnected.Connected = false
 	disconnected.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "test disconnect"}
-	watch, _ := async.NewWatch(handle.CurrentView())
+	watch := async.NewWatchCell(handle.CurrentView())
 	sender, receiver := sessionruntime.CoalescedUpdateChannel()
 	sessionruntime.PublishView(core.LeasedRelaySession, disconnected, watch, sender)
 	republished, ok := receiver.TryRecv()
@@ -443,7 +443,8 @@ func harnessFailureReachesTheStore(t *testing.T, state core.SessionState, worker
 	commands, commandsRx := async.NewMpsc[sessionruntime.ActorCommand](4)
 	releases := async.NewUnbounded[sessionruntime.ReturnedConnection]()
 	retirement, retirementRx := async.NewWatch(false)
-	viewTx, views := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	views := viewTx.Reader()
 	updates, _ := sessionruntime.CoalescedUpdateChannel()
 	type attemptRecord struct{ attempt, syncs int }
 	attempts := make(chan attemptRecord, 16)

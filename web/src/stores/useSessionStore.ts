@@ -82,6 +82,12 @@ export type { PendingPriorityAction } from './priorityNotifications';
 export interface SessionState {
   auth: AuthState;
   streamStatus: StreamStatus;
+  /**
+   * Whether the stream has delivered the daemon's state since it last
+   * connected. It is `live` before that, while everything here may be out of
+   * date, and a resumed stream delivers nothing until something changes.
+   */
+  caughtUp: boolean;
   upgrading: boolean;
   bootError: string | null;
   meta: SnapshotMetadata | null;
@@ -113,6 +119,8 @@ export interface SessionState {
   boot: () => Promise<void>;
   /** Reconnect the active runtime stream after the desktop window resumes. */
   reconnectAfterResume: () => void;
+  /** Reconnect for a whole snapshot, which replaces every list even when nothing changed. */
+  requestFreshSnapshot: () => void;
   signIn: (code: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** Install a snapshot and start the stream. Public so tests and re-sync can use it. */
@@ -393,6 +401,7 @@ function clockOffset(serverTimeMs: number | undefined): number | undefined {
 export const useSessionStore = create<SessionState>((set, get) => ({
   auth: 'checking',
   streamStatus: 'idle',
+  caughtUp: false,
   upgrading: false,
   bootError: null,
   meta: null,
@@ -468,6 +477,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   reconnectAfterResume: () => {
     if (get().auth !== 'signed_in' || !stream) return;
     stream.reconnectNow();
+  },
+
+  requestFreshSnapshot: () => {
+    if (get().auth === 'signed_in') stream?.restartFresh();
   },
 
   boot: async () => {
@@ -548,6 +561,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
+      caughtUp: false,
       upgrading: false,
       bootError: null,
       meta: null,
@@ -596,6 +610,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const pendingPriorityActions = sameIncarnation ? reconcilePriorityActions(state.pendingPriorityActions, nextMeta) : {};
       return {
       ...catalog,
+      caughtUp: true,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
       meta: nextMeta,
       clockOffsetMs: clockOffset(nextMeta.server_time_ms) ?? 0,
@@ -620,7 +635,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (frame.kind === 'reset_required') {
       decisionCardBatch = null;
       // The snapshot that follows on the same stream replaces everything.
-      set({ cursor: null, decisionCardsCursor: null });
+      set({ cursor: null, decisionCardsCursor: null, caughtUp: false });
       return false;
     }
     if (frame.kind === 'decision_cards_reset' || frame.kind === 'decision_cards_batch') {
@@ -795,6 +810,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         pendingPriorityActions,
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         conversationVersions,
+        caughtUp: true,
         interned,
         meta,
         clockOffsetMs: clockOffset(frame.metadata.server_time_ms) ?? current.clockOffsetMs,
@@ -977,7 +993,7 @@ function startStream(): void {
   stream = new ViewerEventStream({
     getCursor: () => useSessionStore.getState().cursor,
     getDecisionCardsCursor: () => useSessionStore.getState().decisionCardsCursor,
-    onStatus: status => useSessionStore.setState({ streamStatus: status }),
+    onStatus: status => useSessionStore.setState(status === 'live' ? { streamStatus: status } : { streamStatus: status, caughtUp: false }),
     onFrame: frame => {
       useSessionStore.getState().applyFrame(frame);
     },

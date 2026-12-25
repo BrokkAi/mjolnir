@@ -46,6 +46,9 @@ type runtimeHistory struct {
 	pendingActivity  []wiretypes.RuntimeProjection
 	lastActivity     []core.ActivityFeedEntry
 	lastActivityFeed *core.ActivityFeed
+	// activityRows are the rows the feed was published from, never changed
+	// after they are published.
+	activityRows map[string]store.ActivityRow
 
 	workCompleteLoaded   bool
 	workCompleteStoreRev uint64
@@ -938,6 +941,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		} else if _, err := history.ensureIncarnation(); err != nil {
 			return wiretypes.RuntimeCursor{}, err
 		}
+	}
+	history.activityRows = nil
+	if activity != nil {
+		history.activityRows = activity.state.Rows
 	}
 	history.projectPriority(&full, feed)
 	history.lastActivityFeed = feed

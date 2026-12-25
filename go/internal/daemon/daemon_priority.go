@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -24,7 +25,7 @@ type prioritySources struct {
 // are read whole each time, so every ordered Activity transition in the feed
 // reaches the projection.
 func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
-	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed}
+	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed, RecordedSeq: h.recordedSeq}
 	for _, f := range p.ActivityForms {
 		if p.LiveFormSessions.ContainsKey(f.SessionID) && p.LiveFormSessions.ContainsKey(f.Holder) {
 			in.Forms = append(in.Forms, f)
@@ -59,6 +60,17 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *c
 		activity.Revision = h.priorityActivityRev
 		p.PriorityActivity = &activity
 	}
+}
+
+// recordedSeq is the sequence Activity recorded event at, including an event
+// that has left the recent window or whose session is muted. It is 0 until the
+// Activity writer commits the event.
+func (h *runtimeHistory) recordedSeq(event core.ActivityFeedEntry) uint64 {
+	row, ok := h.activityRows[activityKey(event)]
+	if !ok || replacedActivity(row, store.ActivityRow{ActivityFeedEntry: event}) {
+		return 0
+	}
+	return row.Seq
 }
 
 // refreshPrioritySessions rebuilds the cached Priority input of each session
