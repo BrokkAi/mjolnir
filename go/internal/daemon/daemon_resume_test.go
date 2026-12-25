@@ -2261,7 +2261,7 @@ func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing
 printf '%s\n' "$*" >> "$MJ_TEST_QUEUED_RESUME_PODMAN_LOG"
 case "$*" in
     *".State.Running"*) printf 'false\n' ;;
-    "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME\n' ;;
+    "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME|exited\n' ;;
     "volume ls "*) ;;
     "container inspect --format "*|"volume inspect --format "*) printf 'true|queued-resume\n' ;;
     "container inspect "*|"container exists "*) [ ! -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] ;;

@@ -462,6 +462,10 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		return "", false, err
 	}
 	if len(missing) == 0 {
+		if archived.Metadata.HeadCommit == "" {
+			// The probe below fetches HEAD, which this branch does not have.
+			return "", false, nil
+		}
 		bundle := filepath.Join(staging, "checkpoint.bundle")
 		if err := os.WriteFile(bundle, archived.CommittedBundle, 0o666); err != nil {
 			return "", false, fmt.Errorf("write self-contained checkpoint bundle for source preflight: %w", err)

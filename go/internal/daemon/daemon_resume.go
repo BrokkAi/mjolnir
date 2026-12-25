@@ -190,19 +190,7 @@ func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, session
 }
 
 func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
-	runtime, err := controller.EffectiveSessionTargetRuntime(session)
-	if err != nil || runtime == nil {
-		return false, err
-	}
-	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
-	if !ok {
-		return false, nil
-	}
-	op, ok := core.Ec2OperationOf(ssh.SSH)
-	if !ok {
-		return false, nil
-	}
-	return store.IsEc2OperationTerminated(op)
+	return controller.SessionConfirmedTerminatedEc2(session)
 }
 
 // Inspect the actor's attachment before probing a target for explicit recovery.

@@ -399,7 +399,7 @@ case "$1 $2" in
             echo "container storage unreachable" >&2
             exit 125
         fi
-        echo "fakeid CONTAINER_NAME"
+        echo "fakeid CONTAINER_NAME|running"
         ;;
     "container inspect") cat inspect.json ;;
     "exec -i")

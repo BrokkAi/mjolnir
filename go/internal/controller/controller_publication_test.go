@@ -396,6 +396,15 @@ func TestPublicationOfABranchWithNoCommitDependsOnTheOtherBranches(t *testing.T)
 	store.TestGit(source, []string{"rm", "-r", "-q", "-f", "."})
 	PublicationTestDeltaArchive(t.TempDir(), &session)
 	checkPublication(t, &session, core.PublicationStatePublished)
+	// An import writes the other archive format.
+	imported, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, source, &checkpoint.GitCollectionSpec{
+		ID: "project", RelativeDestination: "project", History: checkpoint.GitHistoryModeDeltaFrom("master"),
+	})
+	requireNoError(t, err)
+	input := CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{imported}, nil)
+	record := WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
+	session.Checkpoint = &record
+	checkPublication(t, &session, core.PublicationStatePublished)
 	commit := store.TestGit(source, []string{"commit-tree", "master^{tree}", "-p", "master", "-m", "not pushed"})
 	store.TestGit(source, []string{"branch", "topic", commit})
 	PublicationTestDeltaArchive(t.TempDir(), &session)
