@@ -4338,6 +4338,7 @@
     "This settings page no longer exists.": "Cette page de paramètres n'existe plus.",
     "This sub-agent has stopped; its conversation is read-only.": "Ce sous-agent s'est arrêté ; sa conversation est en lecture seule.",
     "This sub-agent left no transcript.": "Ce sous-agent n'a laissé aucune transcription.",
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": "Ce sous-agent travaille dans la copie de travail de sa session parente et ne peut pas être restauré seul à partir d'une copie de récupération. Sa conversation reste lisible ; demandez à la session parente de lancer un nouveau sous-agent pour poursuivre son travail.",
     "This target cannot attach directories. The session starts without these: %s": "Cette cible ne peut pas attacher de répertoires. La session démarre sans ceux-ci : %s",
     "This target kind cannot share a build cache.": "Ce type de cible ne peut pas partager de cache de compilation.",
     "This transition is owned by the daemon; select another session.": "Cette transition appartient au démon ; sélectionnez une autre session.",

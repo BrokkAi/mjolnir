@@ -2273,18 +2273,6 @@ func nameLaunchFlags(err error) error {
 	return errors.New(named)
 }
 
-// nameSuspendFlags names the `mj suspend` flag where a refusal names the API
-// field, as nameLaunchFlags does for `mj new` (launch finding R2-3).
-func nameSuspendFlags(err error) error {
-	message := err.Error()
-	named := strings.ReplaceAll(message, "acknowledge_unpublished_work=true", "--acknowledge-unpublished-work")
-	named = strings.ReplaceAll(named, "interrupt=true", "--interrupt")
-	if named == message {
-		return err
-	}
-	return errors.New(named)
-}
-
 // clearQueueArgs are the arguments of `mj clear-queue`.
 type clearQueueArgs struct {
 	// session is the session id, as `mj sessions` lists it.
@@ -3318,7 +3306,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	}
 	accepted, err := api.suspend(ctx, session, &consent)
 	if err != nil {
-		return nameSuspendFlags(err)
+		return err
 	}
 	if args.json {
 		return printJSON(jsonvalue.Object{
