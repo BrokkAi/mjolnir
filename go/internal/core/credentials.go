@@ -88,7 +88,9 @@ type ClaudeEnvironmentAuth struct {
 	// in ClaudeTokenVariables order, for ClaudeEnvironmentAuthToken.
 	Tokens []string
 	// Switch is the cloud provider switch that selected the provider, for
-	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider.
+	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider,
+	// and CLAUDE_CODE_USE_GATEWAY for a ClaudeEnvironmentAuthToken in gateway
+	// mode.
 	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
@@ -197,7 +199,7 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	tokens := ClaudeTokenVariablesSetForTarget(environment, target)
 	url, _ := LookupEnvironmentForTarget(environment, "ANTHROPIC_BASE_URL", target)
 	if claudeSwitchOn(environment, "CLAUDE_CODE_USE_GATEWAY", target) && strings.TrimSpace(url) != "" && slices.Contains(tokens, "ANTHROPIC_AUTH_TOKEN") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}}, true
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}, Switch: "CLAUDE_CODE_USE_GATEWAY"}, true
 	}
 	for _, provider := range claudeCloudProviders {
 		if claudeSwitchOn(environment, provider.Switch, target) {

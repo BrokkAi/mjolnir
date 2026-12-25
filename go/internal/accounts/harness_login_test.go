@@ -122,6 +122,17 @@ func TestTheSetupTokenLoginNamesTheSitesWhereAnotherCredentialGoesAhead(t *testi
 			},
 		},
 		{
+			// Gateway mode sends ANTHROPIC_AUTH_TOKEN and no other token.
+			name:    "gateway beside a key",
+			profile: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "sk-ant-api03-configured"},
+			sites: []core.SessionSite{
+				{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix, Environment: map[string]string{"ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"}}, TargetIDs: []string{"gateway"}},
+			},
+			want: []string{
+				"Sessions on gateway have ANTHROPIC_AUTH_TOKEN set, which goes ahead of the stored token; this login left it unchanged.",
+			},
+		},
+		{
 			// A blank profile entry clears the target's variable.
 			name:    "profile clears a target key",
 			profile: map[string]string{"ANTHROPIC_API_KEY": ""},

@@ -345,7 +345,7 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 
 // setupTokenReach says where new and resumed sessions of profile use the
 // stored setup token, and where a credential of their launch environment
-// goes ahead of it: the cloud provider switch that
+// goes ahead of it: the cloud provider switch or the gateway token that
 // core.ClaudeEnvironmentAuthFromForTarget finds at the site, as the launch
 // does, or else every token variable set there. Claude Code sends
 // ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN ahead of the stored token, and
@@ -370,8 +370,14 @@ func setupTokenReach(profile *core.HarnessProfile, sites []core.SessionSite) []s
 		if len(site.TargetIDs) > 0 {
 			where = "on " + strings.Join(site.TargetIDs, ", ")
 		}
-		credentials := []string{auth.Switch}
-		if auth.Kind == core.ClaudeEnvironmentAuthToken {
+		var credentials []string
+		switch {
+		case auth.Kind != core.ClaudeEnvironmentAuthToken:
+			credentials = []string{auth.Switch}
+		case auth.Switch != "":
+			// Gateway mode sends its token and no other.
+			credentials = auth.Tokens
+		default:
 			credentials = core.ClaudeTokenVariablesSetForTarget(environment, site.OS)
 		}
 		for _, credential := range credentials {
