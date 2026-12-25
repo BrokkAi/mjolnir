@@ -2868,6 +2868,9 @@ func directoryCompletionListsEveryCandidateAndSelectsWithKeys(t *testing.T) {
 	for index := range 12 {
 		candidates = append(candidates, fmt.Sprintf("/opt/directory-%d/", index))
 	}
+	if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+		t.Fatal("no completion")
+	}
 	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/", core.PathCompletion{
 		Candidates: slices.Clone(candidates),
 	}, nil)

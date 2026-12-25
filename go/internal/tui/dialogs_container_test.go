@@ -487,3 +487,52 @@ func TestFailedPathCompletionCanBeAskedAgain(t *testing.T) {
 		t.Fatal("the field cannot ask again after a failure")
 	}
 }
+
+// A field that stopped waiting for a completion ignores its late answer:
+// leaving the field and coming back, or dismissing the popup, ends the wait
+// while the draft stays the same.
+func TestDismissedPathCompletionIgnoresItsLateAnswer(t *testing.T) {
+	failure := errors.New("host unreachable")
+	late := core.PathCompletion{Candidates: []string{"/opt/cache/", "/opt/config/"}}
+	for _, leave := range []struct {
+		name string
+		keys []tea.KeyPressMsg
+	}{
+		{"tab away and back", []tea.KeyPressMsg{key(tea.KeyTab), {Code: tea.KeyTab, Mod: tea.ModShift}}},
+		{"escape", []tea.KeyPressMsg{key(tea.KeyEscape)}},
+	} {
+		t.Run(leave.name, func(t *testing.T) {
+			dashboard := dialogsOpenContainerEditor(t)
+			editor := containerEditor(t, dashboard)
+			editor.form.Focus(ContainerEditFocusSource)
+			editor.source.SetValue("/opt/c")
+			editor.prepare()
+			complete := dialogsControlKey(' ')
+			// An open popup makes Escape dismiss the completion rather than
+			// close the editor.
+			dashboard.HandleKey(complete)
+			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/c", late, nil)
+			if _, ok := dashboard.HandleKey(complete).(DashboardActionCompletePath); !ok {
+				t.Fatal("the field did not ask for completions again")
+			}
+			for _, event := range leave.keys {
+				dashboard.HandleKey(event)
+			}
+			if focused := containerEditor(t, dashboard).focused(); focused != ContainerEditFocusSource {
+				t.Fatalf("focus %v", focused)
+			}
+			if containerEditor(t, dashboard).source.IsCompleting() {
+				t.Fatal("the popup is still open")
+			}
+
+			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/c", core.PathCompletion{}, failure)
+			if notice, ok := dashboard.Notice(); ok {
+				t.Fatalf("notice %q", notice)
+			}
+			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/c", late, nil)
+			if containerEditor(t, dashboard).source.IsCompleting() {
+				t.Fatal("a late answer opened the popup")
+			}
+		})
+	}
+}

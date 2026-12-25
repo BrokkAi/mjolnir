@@ -124,8 +124,8 @@ func (p *PathInput) RequestCompletion() (string, bool) {
 	return value, true
 }
 
-// ApplyCompletion applies a host reply. A reply for text the field no longer
-// holds is dropped and reported as unapplied.
+// ApplyCompletion applies a host reply. A reply the field no longer waits
+// for, or for text it no longer holds, is dropped and reported as unapplied.
 func (p *PathInput) ApplyCompletion(prefix string, reply core.PathCompletion) bool {
 	if !p.EndCompletion(prefix) {
 		return false
@@ -144,8 +144,13 @@ func (p *PathInput) ApplyCompletion(prefix string, reply core.PathCompletion) bo
 }
 
 // EndCompletion ends the wait for a reply about prefix, so the field can ask
-// again for the same text, and reports whether the field still holds it.
+// again for the same text, and reports whether the reply still applies: the
+// field waited for it and still holds that text. A field that stopped
+// waiting, because the popup was dismissed or focus left it, takes no reply.
 func (p *PathInput) EndCompletion(prefix string) bool {
+	if p.completion.requested == nil || *p.completion.requested != prefix {
+		return false
+	}
 	p.completion.requested = nil
 	return p.Value() == prefix
 }
