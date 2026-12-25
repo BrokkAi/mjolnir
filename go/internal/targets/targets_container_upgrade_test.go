@@ -836,6 +836,14 @@ func trimCapPrefixes(capability string) string {
 
 // Hard-won: #1898: a parked sub-agent's wake that starts the source by name just before it is renamed must not leave every retry of the upgrade refused.
 func TestReplacementStopsASourceThatAWakeRestartedBeforeTheRename(t *testing.T) {
+	// Podman reports a container that is stopping or paused as not running,
+	// although it still has processes.
+	for _, live := range []string{"running", "stopping", "paused"} {
+		t.Run(live, func(t *testing.T) { replaceASourceThatIsLive(t, live) })
+	}
+}
+
+func replaceASourceThatIsLive(t *testing.T, live string) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	session := "0123456789abcdef0123456789abcdef"
 	plan := ContainerUpgradeTestPlan(session)
@@ -857,13 +865,17 @@ func TestReplacementStopsASourceThatAWakeRestartedBeforeTheRename(t *testing.T) 
 			if !found {
 				return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, nil
 			}
+			status := "exited"
+			if running[id] {
+				status = live
+			}
 			body, err := json.Marshal([]any{map[string]any{
 				"Id": id, "Name": name, "Image": "sha256:source",
 				"Config": map[string]any{"Image": plan.CurrentImage, "User": "0:0", "WorkingDir": "", "Env": []string{},
 					"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: session}},
 				"HostConfig": map[string]any{"NetworkMode": "bridge"},
 				"Mounts":     []any{},
-				"State":      map[string]any{"Status": "fixture", "Running": running[id]},
+				"State":      map[string]any{"Status": status, "Running": status == "running"},
 			}})
 			return core.CommandOutput{Stdout: body}, err
 		case "kill":

@@ -59,7 +59,7 @@ case "$MJ_TEST_MODE $*" in
         exit ;;
 esac
 case "$*" in
-    "container ls "*) echo "source-container $MJ_TEST_NAME" ;;
+    "container ls "*) echo "source-container $MJ_TEST_NAME|running" ;;
     "container inspect "*)
         current=source-container
         running=true status=running

@@ -1285,6 +1285,8 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 
 		executor := park(borrowed, "missing")
 		requireRefused("missing", executor, wake(executor), "no longer exists")
+		executor = park(borrowed, "removing")
+		requireRefused("removal interrupted", executor, wake(executor), "Close the sub-agent")
 
 		executor = park(borrowed, "exited")
 		executor.container.owner = "another-session"
