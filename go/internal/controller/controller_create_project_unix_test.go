@@ -44,11 +44,15 @@ esac
 `
 
 // standInSSH runs the remote command line on this computer, as sshd does,
-// with the host's own Git first on PATH.
+// with the host's own Git first on PATH and what $HOST_EXPORTS names (one
+// NAME=value) exported, as the host's login files may do.
 const standInSSH = `#!/bin/sh
 case " $* " in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac
 for line; do :; done
-PATH=$HOST_BIN:$PATH exec sh -c "$line"
+PATH=$HOST_BIN:$PATH
+export PATH
+[ -z "$HOST_EXPORTS" ] || exec /usr/bin/env "$HOST_EXPORTS" sh -c "$line"
+exec sh -c "$line"
 `
 
 // standInHostGit signs in to GitHub with the login that $GITHUB_ROOT/login
@@ -247,4 +251,32 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 	}
 	refused(core.CreateProjectRequest{Repository: "tool", TargetID: "box", Directory: "/work/tool"}, "", "clones the repository itself")
 	refused(core.CreateProjectRequest{Repository: "--public"}, "", "Enter a repository name")
+
+	// A machine whose sh is bash and whose environment exports bash's
+	// options still gets the whole clone: with noglob the clone's files were
+	// left behind while the script reported success.
+	bash, err := exec.LookPath("bash")
+	requireNoError(t, err)
+	bashAsSh := filepath.Join(root, "bash-as-sh")
+	requireNoError(t, os.Mkdir(bashAsSh, 0o755))
+	requireNoError(t, os.Symlink(bash, filepath.Join(bashAsSh, "sh")))
+	t.Setenv("PATH", bashAsSh+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, exported := range []struct{ name, value string }{
+		{"BASHOPTS", "failglob:nullglob:dotglob:nocaseglob"},
+		{"SHELLOPTS", "noglob:nounset:errexit:pipefail:noclobber"},
+	} {
+		t.Setenv(exported.name, exported.value)
+		t.Setenv("HOST_EXPORTS", exported.name+"="+exported.value)
+		for _, target := range []string{"here", "there"} {
+			folder := filepath.Join(projects, target, "with-"+exported.name)
+			_, err := create(core.CreateProjectRequest{Repository: target + "-" + exported.name, TargetID: target, Directory: folder})
+			requireNoError(t, err)
+			entries, err := os.ReadDir(folder)
+			requireNoError(t, err)
+			if len(entries) != 1 || entries[0].Name() != ".git" {
+				t.Fatalf("%s with %s=%s: folder holds %v", target, exported.name, exported.value, entries)
+			}
+		}
+		requireNoError(t, os.Unsetenv(exported.name))
+	}
 }
