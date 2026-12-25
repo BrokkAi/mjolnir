@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 
-from reliability_lab import Lab, ScenarioFailure, replace_present
+from reliability_lab import Lab, ScenarioFailure, process_is_running, replace_present
 from test_hook_chaos import wait_hook
 
 
@@ -150,8 +150,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         os.kill(pid, signal.SIGKILL)
         self.record_process("killed", hook, pid)
         (self.hooks / f"{hook}.continue").touch()
-        self.wait(lambda: not Path(f"/proc/{pid}").exists()
-                  or Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z", "isolated daemon exit")
+        self.wait(lambda: not process_is_running(pid), "isolated daemon exit")
 
     def upgrade(self, session):
         status, selection = self.request("GET", f"/api/v1/sessions/{session}/container-upgrade")

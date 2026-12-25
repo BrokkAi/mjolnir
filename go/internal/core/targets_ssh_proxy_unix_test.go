@@ -26,9 +26,8 @@ func proxyHelperAlive(t *testing.T, file string) bool {
 	if err != nil {
 		t.Fatalf("proxy helper pid %q: %v", text, err)
 	}
-	state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-	trimmed := strings.TrimSpace(string(state))
-	return trimmed != "" && !strings.HasPrefix(trimmed, "Z")
+	stat, present := testProcStat(t, pid)
+	return present && !stat.Zombie()
 }
 
 func waitForProxyHelper(t *testing.T, file string, wantAlive bool) bool {

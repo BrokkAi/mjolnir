@@ -300,8 +300,11 @@ kill_exact() {
     echo "chaos: $signal $label pid=$pid; expected markers=$expected"
     kill -"$signal" "$pid"
     for _ in $(seq 1 100); do
-        state=$(awk '{ print $3 }' "/proc/$pid/stat" 2>/dev/null || true)
-        if [[ -z $state || $state == Z ]]; then
+        # Linux shows the leader thread's state for the whole process: a
+        # process has exited at Z only once the leader is its last thread.
+        # status escapes the command name that can break a parse of stat.
+        if [[ ! -e /proc/$pid ]] || awk '/^State:/ { state = $2 } /^Threads:/ { threads = $2 }
+                END { exit !(state == "X" || state == "Z" && threads <= 1) }' "/proc/$pid/status" 2>/dev/null; then
             echo "chaos: $label pid=$pid exited"
             return 0
         fi

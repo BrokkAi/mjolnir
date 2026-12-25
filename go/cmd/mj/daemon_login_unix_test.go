@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -83,20 +82,6 @@ func TestDaemonLoginTerminalWritesDaemonProfileAndDisconnectKillsHarnessGroup(t 
 			daemonLoginCleanup(t, ending)
 		})
 	}
-}
-
-// loginChildAlive is whether the process pid is still running; on Linux a
-// zombie is not.
-func loginChildAlive(pid int) bool {
-	if runtime.GOOS == "linux" {
-		state, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return false
-		}
-		fields := strings.Fields(string(state))
-		return len(fields) <= 2 || fields[2] != "Z"
-	}
-	return syscall.Kill(pid, 0) == nil
 }
 
 func daemonLoginCleanup(t *testing.T, ending int) {
@@ -478,7 +463,7 @@ func loginMode(
 		input := terminal.Input()
 		terminal.Close()
 		note(fmt.Sprintf("fixture mode %d: terminal dropped; waiting for harness child %d to die", mode, child))
-		for loginChildAlive(child) {
+		for client.ProcessIsAlive(uint32(child)) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

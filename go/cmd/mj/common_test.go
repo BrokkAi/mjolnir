@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -252,7 +251,7 @@ func (s *daemonStorage) waitUntilOwnedWhile(deadline time.Time, poll func()) boo
 	metadata := filepath.Join(s.data, "daemon.json")
 	for {
 		poll()
-		if pid, ok := s.daemonPID(metadata); ok && processExists(pid) {
+		if pid, ok := s.daemonPID(metadata); ok && client.ProcessIsAlive(pid) {
 			return true
 		}
 		if !time.Now().Before(deadline) {
@@ -412,7 +411,7 @@ func (s *daemonStorage) waitForExit(deadline time.Time, pid *uint32) (bool, erro
 	if pid == nil {
 		return true, nil
 	}
-	for processExists(*pid) {
+	for client.ProcessIsAlive(*pid) {
 		if !time.Now().Before(deadline) {
 			return false, nil
 		}
@@ -543,27 +542,6 @@ func fileTail(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(io.LimitReader(file, limit))
-}
-
-// processExists is whether a process is still running. A zombie has exited
-// and cannot hold or write the fixture store, even when the process table
-// retains it because PID 1 does not reap.
-func processExists(pid uint32) bool {
-	if runtime.GOOS == "linux" {
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return false
-		}
-		// The state follows the parenthesised command name, which may itself
-		// contain parentheses.
-		text := string(stat)
-		end := strings.LastIndexByte(text, ')')
-		if end < 0 || end+2 >= len(text) {
-			return false
-		}
-		return text[end+2] != 'Z'
-	}
-	return processExistsOnOtherPlatform(pid)
 }
 
 // readDaemonMetadata reads the daemon metadata file at path.

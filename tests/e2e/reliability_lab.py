@@ -81,10 +81,17 @@ CODEX_ACP_VERSION = MANAGED_CODEX_INSTALL_ID.split("-acp-")[1].split("_")[0]
 
 
 def process_is_running(pid: int) -> bool:
-    """Whether a process is still running, not merely present in the process table."""
+    """Whether a process is still running, not merely present in the process table.
+
+    Linux shows the thread-group leader's state for the whole process. A
+    leader that has exited reads `Z` while the process's other threads still
+    run, so the process has exited only once the leader is its last thread.
+    This reads /proc/<pid>/status, whose name field is escaped, rather than
+    stat, whose command name can hold spaces, parentheses and newlines.
+    """
     try:
-        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+        status = pathlib.Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):
         if pathlib.Path("/proc").is_dir():
             return False
         try:
@@ -96,7 +103,13 @@ def process_is_running(pid: int) -> bool:
         return True
     except OSError:
         return True
-    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    state, threads = "X", 0
+    for line in status.splitlines():
+        if line.startswith("State:"):
+            state = line.split()[1]
+        elif line.startswith("Threads:"):
+            threads = int(line.split()[1])
+    return not (state == "X" or state == "Z" and threads <= 1)
 
 
 def process_records():
