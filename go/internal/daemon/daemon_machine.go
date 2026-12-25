@@ -155,7 +155,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 		profileReadiness := map[string]*string{}
 		for id, profile := range config.Profiles {
 			var detail *string
-			if failure := setup.ProfilePresence(id, &profile, executor); failure != nil {
+			if failure := setup.ProfilePresence(&config, id, &profile); failure != nil {
 				detail = &failure.Detail
 			}
 			profileReadiness[id] = detail

@@ -19,26 +19,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
-func HarnessIsAuthenticatedWithExecutor(profile *core.HarnessProfile, executor core.CommandExecutor) bool {
+// HarnessIsAuthenticatedWithExecutor is HarnessIsAuthenticatedWith for a
+// profile whose home may be the harness's own default.
+func HarnessIsAuthenticatedWithExecutor(profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) bool {
 	isDefaultHome := false
 	if userHome, ok := core.UserHome(); ok {
 		isDefaultHome = filepath.Clean(profile.Home) == filepath.Join(userHome, profile.Kind.DefaultHomeLeaf())
 	}
-	return HarnessIsAuthenticatedWith(profile, isDefaultHome, executor)
+	return HarnessIsAuthenticatedWith(profile, host, isDefaultHome, executor)
 }
 
 // HarnessIsAuthenticatedWith is whether this profile can talk to its
-// service without a login first.
+// service from a harness on host without a login first.
 //
 // An API-key profile is proven by its harness configuration file, because
 // its key lives in the profile's `environment` rather than in a credential
 // file; HarnessProfile.AuthenticationMarker already names the right file
 // for either case. A harness without a login or a configuration file, such
 // as DSH, is proven by its key alone.
-func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool, executor core.CommandExecutor) bool {
+func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, host core.SshHostOs, isDefaultHome bool, executor core.CommandExecutor) bool {
 	kind := profile.Kind
 	home := profile.Home
-	switch profile.AuthScheme().(type) {
+	scheme := profile.AuthSchemeForTarget(nil, host)
+	switch scheme.(type) {
 	case core.AuthSchemeAwsCredentialChain:
 		// AWS credentials can come from a role or an external credential
 		// process; there is no harness login file. Doctor probes the chain
@@ -48,25 +51,25 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool
 		// OpenCode keeps its logins in its own database, or takes a provider
 		// key from its environment; doctor reports a database it cannot read.
 		logins, err := ProfileLogins(profile)
-		return (err == nil && logins != nil) || len(profile.OpencodeEnvironmentLogins()) > 0
+		return (err == nil && logins != nil) || len(profile.OpencodeEnvironmentLogins(host)) > 0
 	default:
 	}
 	// A harness without a login reads its key from its environment, so no
 	// file can prove it; the key itself does.
 	if envKey, ok := kind.APIKeyVariable(); ok {
-		return profile.SuppliesAPIKey(envKey, core.ThisMachineOS())
+		return profile.SuppliesAPIKey(envKey, host)
 	}
 	// A token supplied in place of the harness's login proves it the same
 	// way (Copilot CLI's COPILOT_GITHUB_TOKEN).
-	if scheme, ok := profile.AuthScheme().(core.AuthSchemeApiKey); ok {
+	if scheme, ok := scheme.(core.AuthSchemeApiKey); ok {
 		if envKey, optional := kind.OptionalTokenVariable(); optional && scheme.EnvKey == envKey {
-			return profile.SuppliesAPIKey(envKey, core.ThisMachineOS())
+			return profile.SuppliesAPIKey(envKey, host)
 		}
 	}
 	// Copilot CLI writes its `config.json` from the first launch on; only
 	// its `authTokens` is a login.
 	if kind == core.HarnessKindCopilot {
-		body, err := os.ReadFile(profile.AuthenticationMarker())
+		body, err := os.ReadFile(profile.AuthenticationMarkerForTarget(nil, host))
 		return err == nil && core.CopilotConfigHasLogin(body)
 	}
 	// On a Mac the Keychain item is the only Claude login. A
@@ -77,7 +80,7 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool
 	if _, keychain := kind.LoginStore(core.HarnessHostCurrent(), home).(core.HarnessLoginStoreMacKeychain); keychain {
 		return ClaudeKeychainReportsAuthenticated(executor)
 	}
-	if harnessAuthIsFile(profile.AuthenticationMarker()) ||
+	if harnessAuthIsFile(profile.AuthenticationMarkerForTarget(nil, host)) ||
 		(kind == core.HarnessKindKimi && harnessAuthIsFile(filepath.Join(home, "credentials"))) {
 		return true
 	}

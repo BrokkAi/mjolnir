@@ -2840,7 +2840,7 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
-	// (EnsureReady, staging, doctor), not silently here.
+	// (EnsureReadyForTarget, staging, doctor), not silently here.
 	if err != nil || provider == nil {
 		return AuthSchemeNativeLogin{}
 	}
@@ -2873,7 +2873,7 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 // (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
 // variable inherited from the environment Mjolnir started with
 // (InheritProviderKey). An entry as written counts, so a secret reference
-// that did not resolve still selects the token scheme and EnsureReady
+// that did not resolve still selects the token scheme and EnsureReadyForTarget
 // reports it.
 func (h HarnessProfile) optionalTokenKey(target SshHostOs) (string, bool) {
 	envKey, ok := h.Kind.OptionalTokenVariable()
@@ -2892,7 +2892,7 @@ func (h HarnessProfile) optionalTokenKey(target SshHostOs) (string, bool) {
 // (`experimental_bearer_token`).
 //
 // False when the profile is not a Codex custom-provider profile, or when it
-// names an `env_key` whose variable has no value. EnsureReady reports the
+// names an `env_key` whose variable has no value. EnsureReadyForTarget reports the
 // missing variable before anything stages the profile.
 func (h HarnessProfile) CodexProviderAPIKey(target SshHostOs) (string, bool) {
 	provider, err := h.CodexProvider()
@@ -3021,7 +3021,7 @@ func (h HarnessProfile) validate(id string) error {
 				debugString(id), debugString(GuardianReviewNewestFlash), debugString(GuardianReviewSession))
 		}
 		// Whether a Codex profile names a custom provider is up to its home,
-		// which EnsureReady reads; another harness never does.
+		// which EnsureReadyForTarget reads; another harness never does.
 		if h.Kind != HarnessKindCodex {
 			return l10n.NewError("profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those", debugString(id))
 		}
@@ -3091,12 +3091,12 @@ func (h HarnessProfile) ModelOffer() ModelOffer {
 //
 // For Codex that is the variable its custom provider names (`env_key`), and
 // for a harness without a login its own key variable
-// (HarnessKind.APIKeyVariable); EnsureReady reports either when neither
+// (HarnessKind.APIKeyVariable); EnsureReadyForTarget reports either when neither
 // supplies it. For OpenCode it is every provider key variable OpenCode reads
 // and every variable its configuration substitutes as `{env:NAME}`.
 func (h *HarnessProfile) InheritProviderKey() {
 	// A projection reads no files, and a malformed home is reported by
-	// EnsureReady.
+	// EnsureReadyForTarget.
 	if !resolvesValues() {
 		return
 	}
@@ -3196,17 +3196,17 @@ func (h *HarnessProfile) resolveDshKey() {
 }
 
 // OpencodeEnvironmentLogins is the provider keys this OpenCode profile's
-// environment supplies on this machine, by variable name. OpenCode signs in
+// environment supplies on target, by variable name. OpenCode signs in
 // to a provider with any of them without a stored login, and prefers a stored
 // login when it has both. Empty for another harness.
-func (h HarnessProfile) OpencodeEnvironmentLogins() []string {
+func (h HarnessProfile) OpencodeEnvironmentLogins(target SshHostOs) []string {
 	logins := []string{}
 	if h.Kind != HarnessKindOpenCode {
 		return logins
 	}
 	// OpenCode tests each variable for truth, so an empty one is unset.
 	for _, name := range sortedKeys(openCodeEnvironmentRead(h.Home).keys) {
-		if value, ok := h.Environment.Get(name, ThisMachineOS()); ok && value != "" {
+		if value, ok := h.Environment.Get(name, target); ok && value != "" {
 			logins = append(logins, name)
 		}
 	}
@@ -3218,12 +3218,6 @@ func (h HarnessProfile) OpencodeEnvironmentLogins() []string {
 func (h HarnessProfile) SuppliesAPIKey(envKey string, target SshHostOs) bool {
 	value, ok := h.Environment.Get(envKey, target)
 	return ok && strings.TrimSpace(value) != ""
-}
-
-// EnsureReady is EnsureReadyForTarget for a harness on this machine, for a
-// question about the profile that names no session.
-func (h HarnessProfile) EnsureReady(id string) error {
-	return h.EnsureReadyForTarget(id, ThisMachineOS())
 }
 
 // EnsureReadyForTarget reports whether a harness on target can start from

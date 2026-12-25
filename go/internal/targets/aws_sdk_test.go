@@ -118,7 +118,7 @@ func TestAWSHelperCancellationAndDiagnosticRedaction(t *testing.T) {
 					return err
 				}},
 				{"role probe", func() error { _, err := Probe(&scoped, executor); return err }},
-				{"identity probe", func() error { return ProbeAWSIdentity(nil, executor) }},
+				{"identity probe", func() error { return ProbeAWSIdentity(&core.HarnessProfile{}, core.ThisMachineOS(), executor) }},
 			}
 			for _, check := range checks {
 				t.Run(check.name, func(t *testing.T) {
@@ -175,7 +175,9 @@ func TestAWSProfileMFAReportsActionableGuidance(t *testing.T) {
 			return err
 		}},
 		{"role probe", func() error { _, err := Probe(&source, isolatedAws); return err }},
-		{"identity probe", func() error { return ProbeAWSIdentity(env, isolatedAws) }},
+		{"identity probe", func() error {
+			return ProbeAWSIdentity(&core.HarnessProfile{Environment: core.EnvironmentFromMap(env)}, core.ThisMachineOS(), isolatedAws)
+		}},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {

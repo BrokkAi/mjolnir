@@ -36,7 +36,9 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 			defer group.Done()
 			executor := core.NewCancellableProcessExecutor(cancelled).
 				WithDeadline(10 * time.Second)
-			result := ProfileLoginStatus(id, &profile, executor)
+			// A profile that is ready nowhere still has a status: what it lacks.
+			host, _ := config.ProfileHost(id, profile)
+			result := ProfileLoginStatus(id, &profile, host, executor)
 			if executor.IsCancelled() {
 				result = core.LoginStatusUnknown{Detail: fmt.Sprintf(
 					"profile %s login probe cancelled or exceeded its 10 s deadline", id)}
@@ -54,21 +56,21 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 }
 
 // ProfileLoginStatus is whether profile has a usable harness login or needs
-// no interactive login (Rust: `profile_login::status`).
-func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
+// no interactive login for a harness on host (Rust: `profile_login::status`).
+func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
 	// A Claude setup token is Mjolnir-owned and does not live in the harness
 	// home, so check it before the ordinary login file. A token supplied by
 	// the profile's own environment is a login too.
 	if profile.Kind == core.HarnessKindClaude {
-		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN", core.ThisMachineOS())
+		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN", host)
 		if harnessAuthIsFile(core.ClaudeOauthTokenPath(profileID)) ||
 			(ok && strings.TrimSpace(token) != "") {
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	switch scheme := profile.AuthScheme().(type) {
+	switch scheme := profile.AuthSchemeForTarget(nil, host).(type) {
 	case core.AuthSchemeApiKey:
-		if profile.SuppliesAPIKey(scheme.EnvKey, core.ThisMachineOS()) {
+		if profile.SuppliesAPIKey(scheme.EnvKey, host) {
 			return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " API key"}
 		}
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
@@ -85,19 +87,19 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case len(profile.OpencodeEnvironmentLogins()) > 0:
+		case len(profile.OpencodeEnvironmentLogins(host)) > 0:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
-		return nativeLoginStatus(profile, executor)
+		return nativeLoginStatus(profile, host, executor)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthSchemeForTarget(nil, host)))
 }
 
 // nativeLoginStatus is the AuthScheme::NativeLogin arm of ProfileLoginStatus.
-func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
+func nativeLoginStatus(profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
 	//
 	// On a Mac the Keychain item is the only Claude login; a
 	// `.credentials.json` there (a profile home's, or Claude Code's
@@ -119,12 +121,12 @@ func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecut
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	if !HarnessIsAuthenticatedWithExecutor(profile, executor) {
+	if !HarnessIsAuthenticatedWithExecutor(profile, host, executor) {
 		return core.LoginStatusSignedOut{}
 	}
 	// Authenticated, but a recorded access-token expiry is worth calling
 	// out. Harnesses with no expiry record simply stay "signed in".
-	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarker())
+	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarkerForTarget(nil, host))
 	if err != nil {
 		return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read credentials: %v", err)}
 	}

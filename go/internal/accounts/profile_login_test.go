@@ -23,7 +23,7 @@ func profileLoginProfile(kind core.HarnessKind, home string) core.HarnessProfile
 func TestAProfileWithoutItsLoginFileIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -34,7 +34,7 @@ func TestAPresentLoginFileIsSignedInAndDoesNotParseSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
+	if got := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -45,7 +45,7 @@ func TestAnUnreadableLoginFileIsReportedAsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got, ok := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
+	if got, ok := ProfileLoginStatus("codex", &profile, core.ThisMachineOS(), core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindDsh, home)
 	profile.Environment.Insert("DEEPSEEK_API_KEY", "secret")
-	status := ProfileLoginStatus("dsh", &profile, core.ProcessExecutor{})
+	status := ProfileLoginStatus("dsh", &profile, core.ThisMachineOS(), core.ProcessExecutor{})
 	if status != (core.LoginStatusNotRequired{Detail: "DEEPSEEK_API_KEY API key"}) {
 		t.Fatalf("status = %#v", status)
 	}
@@ -66,7 +66,7 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindOpenCode, home)
-	if got := ProfileLoginStatus("opencode", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("opencode", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }

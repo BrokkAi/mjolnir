@@ -30,3 +30,6 @@ fixable AWS credentials for profile mixed-case on target winbox: AWS refused Ass
   remediation: Make the controller's AWS login (profile mixed) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
 warning AWS credentials for profile bedrock on target resolved: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target resolved: the target's environment sets its own AWS profile or credentials, which take precedence. Those sessions run with that target's own AWS identity, not role-scoped credentials.
   remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
+ready Harness profile copilot: Copilot CLI; quota as Copilot CLI reports it; sub-agents may use it. <home> is present and authentication is available
+warning Harness profile copilot on target podman: Sessions on podman cannot use this profile, although other targets can: No usable authentication was detected for <home>
+  remediation: Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.

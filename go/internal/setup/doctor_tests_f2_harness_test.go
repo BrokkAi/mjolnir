@@ -328,11 +328,32 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	}
 	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), references, alwaysFailingExecutor())...)
 
+	// Doctor names the targets that cannot use a profile another target can.
+	// The other local runtimes are off, so the output is the same everywhere.
+	copilot := core.NewHarnessProfile(core.HarnessKindCopilot, home)
+	copilot.Environment = core.EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": "token"})
+	mixedHosts := core.DefaultConfig()
+	mixedHosts.Targets = hosts
+	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
+	checks = append(checks, harnessProfileChecks("copilot", &copilot, &mixedHosts, alwaysFailingExecutor())...)
+
+	// The identity probe runs here and must still get the AWS profile that only
+	// a Windows harness reads.
+	mixedCase := profile(nil)
+	mixedCase.Environment = core.EnvironmentFromMap(map[string]string{"claude_code_use_bedrock": "1", "aws_profile": "mixed"})
+	identity := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
+	if check := harnessProfileCheck("mixed-case", mixedCase, core.SshHostOsWindows, identity); check.Status != CheckStatusReady {
+		t.Fatalf("%+v", check)
+	}
+	if got := identity.seen()[0].Env["AWS_PROFILE"]; got != "mixed" {
+		t.Fatalf("the identity probe used AWS profile %q", got)
+	}
+
 	var rendered strings.Builder
 	if err := RenderHuman(checks, &rendered); err != nil {
 		t.Fatalf("render doctor checks: %v", err)
 	}
-	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", rendered.String())
+	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", strings.ReplaceAll(rendered.String(), home, "<home>"))
 }
 
 func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
@@ -345,7 +366,7 @@ func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 	fixture := func() *fakeExecutor {
 		return newFakeExecutor(respondErr(fmt.Errorf("helper: %w", targets.ErrAWSProfileMFA)))
 	}
-	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, fixture())}
+	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ThisMachineOS(), fixture())}
 	checks = append(checks, awsScopeCheck("bedrock", &profile, map[string]core.TargetTemplate{
 		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
 	}, fixture())...)

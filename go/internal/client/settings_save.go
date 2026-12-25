@@ -71,12 +71,12 @@ func saveAt(path string, original, updated string, state *core.StateState, capab
 	if err != nil {
 		return core.Config{}, err
 	}
-	// A profile this edit adds or changes must be usable, so Setup reports a
-	// missing key while it is open. Any other profile's readiness is not this
+	// A profile this edit adds or changes must be usable on some runtime, so
+	// Setup reports a missing key while it is open. Any other profile's readiness is not this
 	// save's business: refusing over it would block every unrelated setting.
 	for id, profile := range updatedConfig.EnabledProfiles() {
 		if !wiretypes.SettingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
-			if err := profile.EnsureReady(id); err != nil {
+			if _, err := updatedConfig.ProfileHost(id, profile); err != nil {
 				return core.Config{}, err
 			}
 		}

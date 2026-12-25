@@ -52,14 +52,14 @@ type ProfilePresenceFailure struct {
 	BrowserReason string
 }
 
-// Why `profile` cannot be used here, or nil when it can. A profile is
-// there when a harness can start from it (`HarnessProfile.EnsureReady`,
-// which every launch asks). Harness installation is not judged here: every
+// Why no session config could start now can use `profile`, or nil when one can
+// (`Config.ProfileHost`; every launch asks again about its own target).
+// Harness installation is not judged here: every
 // target receives its harness from Mjolnir's pinned managed runtime or from
 // its container image, so a command on the controller's PATH is neither
 // required nor evidence that the selected target can run the profile.
-func ProfilePresence(id string, profile *core.HarnessProfile, _ core.CommandExecutor) *ProfilePresenceFailure {
-	if err := profile.EnsureReady(id); err != nil {
+func ProfilePresence(config *core.Config, id string, profile *core.HarnessProfile) *ProfilePresenceFailure {
+	if _, err := config.ProfileHost(id, *profile); err != nil {
 		return &ProfilePresenceFailure{
 			Detail:        alternate(err),
 			BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
@@ -113,7 +113,7 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 	}
 	profiles := map[string]ProfileCheck{}
 	for id, profile := range latest.Profiles {
-		profiles[id] = ProfileCheck{Profile: profile, Missing: ProfilePresence(id, &profile, executor)}
+		profiles[id] = ProfileCheck{Profile: profile, Missing: ProfilePresence(&latest, id, &profile)}
 	}
 	return AvailabilityReport{
 		Profiles:      profiles,

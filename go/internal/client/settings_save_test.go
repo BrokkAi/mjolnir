@@ -232,3 +232,60 @@ func TestSettingsRefuseAWorkspacePrefixNoSessionCanUse(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Only Windows ignores the case of a variable's name, and no target is chosen
+// while Settings is open, so a profile is saved when some runtime can use it
+// (#2532).
+func TestSettingsSaveAProfileThatSomeRuntimeCanUse(t *testing.T) {
+	const windows, posix = "winbox", "podman"
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		off         []string
+		saved       bool
+	}{
+		{"only Windows reads the key", map[string]string{"DeepSeek_Api_Key": "key"}, nil, true},
+		{"the Windows runtime is off", map[string]string{"DeepSeek_Api_Key": "key"}, []string{windows}, false},
+		// Windows reads the spelling that sorts last, which holds no key.
+		{"only POSIX reads the key", map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "}, nil, true},
+		{"the POSIX runtime is off", map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "}, []string{posix}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			path := filepath.Join(directory, "config.toml")
+			before := core.DefaultConfig().WithLocalTargets()
+			before.Targets = map[string]core.TargetTemplate{
+				posix:   core.DefaultConfig().WithLocalTargets().Targets["docker"],
+				windows: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `C:\work`},
+			}
+			// The other local runtimes are off, so the test does not depend on
+			// the system it runs on.
+			before.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
+			for _, id := range tc.off {
+				before.DisabledTargets[id] = struct{}{}
+			}
+			before = before.WithLocalTargets()
+			after := core.DeepClone(before)
+			profile := core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(directory, "dsh"))
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			after.Profiles = map[string]core.HarnessProfile{"dsh": profile}
+			encode := func(config core.Config) string {
+				encoded, err := json.Marshal(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(encoded)
+			}
+			if err := before.SaveTo(path); err != nil {
+				t.Fatal(err)
+			}
+			_, err := SaveAt(path, encode(before), encode(after), &core.StateState{})
+			if tc.saved && err != nil {
+				t.Errorf("the profile was refused: %v", err)
+			}
+			if !tc.saved && (err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY")) {
+				t.Errorf("a profile no runtime can use was not refused for its key: %v", err)
+			}
+		})
+	}
+}

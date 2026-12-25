@@ -47,13 +47,51 @@ func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		check := harnessProfileCheck(id, &profile, executor)
-		check.Detail = profileSummary(&profile) + " " + check.Detail
-		checks = append(checks, check)
+		checks = append(checks, harnessProfileChecks(id, &profile, cfg, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
 		}
+	}
+	return checks
+}
+
+// harnessProfileChecks checks one profile by the rules of each system its
+// sessions can run on. A profile usable on one of them is ready; the targets
+// that cannot use it are then named in a warning of their own.
+func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
+	hosts := cfg.SessionHosts()
+	byHost := make([]DoctorCheck, len(hosts))
+	usable := -1
+	for index, host := range hosts {
+		byHost[index] = harnessProfileCheck(id, profile, host, executor)
+		if usable < 0 && byHost[index].Status == CheckStatusReady {
+			usable = index
+		}
+	}
+	main := byHost[max(usable, 0)]
+	main.Detail = profileSummary(profile) + " " + main.Detail
+	checks := []DoctorCheck{main}
+	if usable < 0 {
+		return checks
+	}
+	for index, check := range byHost {
+		if check.Status == CheckStatusReady {
+			continue
+		}
+		var targetIDs []string
+		for targetID, target := range cfg.SessionTargets() {
+			if target.HostOS() == hosts[index] {
+				targetIDs = append(targetIDs, targetID)
+			}
+		}
+		names := strings.Join(targetIDs, ", ")
+		checks = append(checks, doctorCheckWarning(
+			fmt.Sprintf("harness.%s.targets", id),
+			l10n.F("Harness profile %s on target %s", id, names),
+			l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, check.Detail),
+			l10n.T("Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once."),
+		))
 	}
 	return checks
 }
@@ -299,8 +337,9 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 	return checks
 }
 
-// The readiness of one profile: its home, and whether it can authenticate.
-func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
+// The readiness of one profile for sessions on host: its home, and whether it
+// can authenticate.
+func harnessProfileCheck(id string, profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
 	checkID := fmt.Sprintf("harness.%s", id)
 	if !profile.Enabled {
@@ -334,7 +373,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 			remediation,
 		)
 	}
-	if err := profile.EnsureReady(id); err != nil {
+	if err := profile.EnsureReadyForTarget(id, host); err != nil {
 		return DoctorCheckFixable(
 			checkID,
 			title,
@@ -342,9 +381,9 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 			l10n.T("Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working."),
 		)
 	}
-	scheme := profile.AuthScheme()
+	scheme := profile.AuthSchemeForTarget(nil, host)
 	if _, chain := scheme.(core.AuthSchemeAwsCredentialChain); chain {
-		return awsHarnessAuthenticationCheck(id, profile, executor)
+		return awsHarnessAuthenticationCheck(id, profile, host, executor)
 	}
 	// OpenCode keeps its logins in its own database; a database it cannot
 	// read is reported as itself, not as a missing login.
@@ -358,7 +397,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 			)
 		}
 	}
-	if !accounts.HarnessIsAuthenticatedWithExecutor(profile, executor) {
+	if !accounts.HarnessIsAuthenticatedWithExecutor(profile, host, executor) {
 		return DoctorCheckFixable(
 			checkID,
 			title,
@@ -366,7 +405,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 			harnessLoginRemediation(id, profile),
 		)
 	}
-	environmentLogins := profile.OpencodeEnvironmentLogins()
+	environmentLogins := profile.OpencodeEnvironmentLogins(host)
 	if len(environmentLogins) != 0 {
 		return doctorCheckReady(
 			checkID,
@@ -381,15 +420,15 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 	)
 }
 
-// Probe the same AWS environment the harness uses, without requiring a native
-// Claude or Codex login.
-func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, executor core.CommandExecutor) DoctorCheck {
+// Probe the same AWS environment the harness on host uses, without requiring a
+// native Claude or Codex login.
+func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) DoctorCheck {
 	checkID := fmt.Sprintf("harness.%s", id)
 	title := l10n.F("Harness profile %s", id)
-	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK", core.ThisMachineOS()); ok && strings.TrimSpace(token) != "" {
+	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK", host); ok && strings.TrimSpace(token) != "" {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
-	if err := targets.ProbeAWSIdentity(profile.Environment.Resolved(core.ThisMachineOS()), executor); err != nil {
+	if err := targets.ProbeAWSIdentity(profile, host, executor); err != nil {
 		if errors.Is(err, targets.ErrAWSProfileMFA) {
 			return awsProfileMFACheck(checkID, title)
 		}

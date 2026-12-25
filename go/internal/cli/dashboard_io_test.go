@@ -513,7 +513,7 @@ func TestSetupSaveResolvesAPIKeyReferencesAndRejectsMissingKeysBeforeWriting(t *
 		// when it cannot start because its secret is gone.
 		check(t, os.WriteFile(filepath.Join(directory, "secrets.toml"), nil, 0o644))
 		unready := setupTestLoad(t, path)
-		if unready.Profiles["deepseek"].EnsureReady("deepseek") == nil {
+		if unready.Profiles["deepseek"].EnsureReadyForTarget("deepseek", core.ThisMachineOS()) == nil {
 			t.Fatal("a profile without its secret must not be ready")
 		}
 		unreadyJSON := setupTestJSON(t, unready)
