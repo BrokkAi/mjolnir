@@ -48,3 +48,11 @@ git delta: 64.0 KiB
 session state: unavailable
 .mj/keep/: size unknown, not saved by suspend; copy out anything you need first, for example with `mj fetch`
   - This session
+
+=== dry run with blockers from an older worker ===
+dry run for session session-4
+blockers:
+  Hidden tracked edits
+    - "a\x1b[2Jb\r\n\t\u009b\u202e"
+    - notes  draft.txt
+    fix: Clear index flags for a\x1b[2Jb\r\n\t\u009b\u202e

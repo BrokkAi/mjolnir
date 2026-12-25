@@ -91,11 +91,11 @@ func BootstrapProbePlan(boundary ExecutionBoundary, harness HarnessProbe) (core.
 // runs them inside its own script; InitializeContainerHome runs them after
 // every other way of creating a container. This is the one text of the
 // steps.
-const containerHomeInitSteps = `owner=$(mj_home_engine exec "$container" sh -c 'printf "%s:%s" "$(id -u)" "$(id -g)"')
+var containerHomeInitSteps = `owner=$(mj_home_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c 'printf "%s:%s" "$(id -u)" "$(id -g)"')
 # The slash sentinel preserves even a HOME ending with newlines through $().
-home=$(mj_home_engine exec "$container" sh -c 'printf "%s/" "${HOME:?container HOME is unset}"')
+home=$(mj_home_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c 'printf "%s/" "${HOME:?container HOME is unset}"')
 home=${home%/}
-mj_home_engine exec --user 0 "$container" sh -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"' mj-home "$home" "$owner"
+mj_home_engine exec --user 0 "$container" ` + core.ContainerShellWords("sh") + ` -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"' mj-home "$home" "$owner"
 `
 
 // InitializeContainerHome completes container creation before clone/profile

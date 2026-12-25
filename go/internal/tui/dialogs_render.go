@@ -1830,12 +1830,12 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 			limit = min(limit, 5)
 		}
 		for _, path := range blocker.Paths[:limit] {
-			lines = append(lines, chat.RawLine("  - "+path))
+			lines = append(lines, chat.RawLine("  - "+core.VisiblePath(path)))
 		}
 		if more := len(blocker.Paths) - limit; more > 0 {
 			lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
 		}
-		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
+		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", core.VisibleText(blocker.Remedy))))
 	}
 	return lines
 }

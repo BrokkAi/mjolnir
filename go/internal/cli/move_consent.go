@@ -73,7 +73,7 @@ func abortOperationsQuestion(found *core.SuspendPreflight) string {
 	operations := found.OperationsToAbort()
 	kinds := make([]string, 0, len(operations))
 	for _, operation := range operations {
-		kinds = append(kinds, core.SanitizeTerminalLine(operation.DisplayName()))
+		kinds = append(kinds, operation.DisplayName())
 	}
 	return l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")) + "\n" +
 		// The letters in brackets are the keys the answer is read from.
@@ -85,7 +85,7 @@ func discardUntrackedQuestion(found *core.SuspendPreflight) string {
 	if paths := found.UntrackedDisplayPaths(); len(paths) > 0 {
 		out.WriteString(l10n.Count(len(paths), "%d untracked item will not be kept", "%d untracked items will not be kept", len(paths)) + "\n")
 		for _, path := range paths {
-			out.WriteString("  " + core.SanitizeTerminalLine(path) + "\n")
+			out.WriteString("  " + path + "\n")
 		}
 	}
 	if len(found.KeepDirs) > 0 {

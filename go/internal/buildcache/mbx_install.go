@@ -95,8 +95,10 @@ fi
 [ "$action" = update ] || { echo 'unknown profile action' >&2; exit 2; }
 posix_block=$3
 fish_block=$4
+# The fish block written before #2753, for recognizing an interrupted copy.
+earlier_fish_block=$5
 # Local callers hold this same host lock through Rust; SSH callers acquire it here.
-lock=${5-"$HOME/.mbx.lock"}
+lock=${6-"$HOME/.mbx.lock"}
 if [ -n "$lock" ]; then
     exec 9>"$lock"
     flock -x 9
@@ -108,52 +110,98 @@ if [ -e "$profile" ]; then
     existing=$(cat -- "$profile" && printf '.')
     existing=${existing%.}
 fi
-start='# >>> mbx (added by Mjolnir) >>>'
-end='# <<< mbx <<<'
-# Inspect only the suffix after the last completed block.
-trailing=${existing##*"$end"}
-case "$trailing" in
-    *"$start"*)
-        fragment="$start${trailing#*"$start"}"
-        prefix=${existing%"$fragment"}
-        offset=$(printf '%s' "$prefix" | wc -c)
-        line=$(printf '%s' "$prefix" | wc -l)
-        line=$((line + 1))
-        # Byte comparisons also handle a write interrupted halfway through a line.
-        length=$(printf '%s' "$fragment" | wc -c)
-        matched=$(printf '%s' "$fragment" | MBX_PROFILE_BLOCK="$block" MBX_PROFILE_LENGTH="$length" LC_ALL=C awk '
-            { actual=actual $0 "\n" }
-            END {
-                actual=substr(actual, 1, ENVIRON["MBX_PROFILE_LENGTH"]+0)
-                expected=ENVIRON["MBX_PROFILE_BLOCK"]
-                n=length(actual); if (length(expected)<n) n=length(expected)
-                for (i=1; i<=n && substr(actual,i,1)==substr(expected,i,1); i++) {}
-                print i-1
-            }')
-        if [ "$matched" -ne "$length" ]; then
-            first=$((offset + 1))
-            last=$((offset + matched))
-            printf '%s\n' "$profile: incomplete Mj block at line $line is followed by other content. Delete only bytes $first through $last (the incomplete Mj block prefix beginning with '$start'); preserve subsequent content, then run Install again." >&2
-            exit 1
-        fi
-        # dd preserves the prefix and truncates in place at the seek offset,
-        # following symlinks. No copy or rename can replace unrelated contents.
-        if ! error=$(dd if=/dev/null of="$profile" bs=1 seek="$offset" 2>&1); then
-            printf '%s\n' "repair $profile at line $line failed: $error" >&2
-            exit 1
-        fi
-        existing=$prefix
-        ;;
-esac
-case "$existing" in
-    *"$block"*) status=unchanged ;;
+case "$existing" in *'
+') final_newline=1 ;; *) final_newline= ;; esac
+# Mj owns the end of the profile, from the start of its last blocks. A block
+# runs from a line that is exactly the start marker to the next line that is
+# exactly the end marker; only empty lines may stand between owned blocks. A
+# final start marker with no end marker is the rest of an interrupted append
+# when every byte from it to the end of the file begins a block Mj writes, or
+# wrote before #2753. Text before the owned end is the user's and is never
+# written, so a stale block with user lines after it stays, and the current
+# block follows those lines. The plan is:
+#   unchanged              the last block is current and the owned end holds
+#                          no other block and no incomplete block;
+#   append                 there is no owned end;
+#   truncate OFFSET LINE   replace the owned end, which begins at byte OFFSET
+#                          on line LINE;
+#   LINE FIRST LAST        (status 3) an incomplete block at LINE of which only
+#                          bytes FIRST to LAST are a block Mj writes.
+failed=0
+plan=$(printf '%s' "$existing" | MBX_PROFILE_BLOCK="$block" MBX_PROFILE_FINAL_NEWLINE="$final_newline" \
+    MBX_PROFILE_KNOWN_1="$posix_block" MBX_PROFILE_KNOWN_2="$fish_block" MBX_PROFILE_KNOWN_3="$earlier_fish_block" \
+    LC_ALL=C awk '
+    function common(a, b,    n, i) {
+        n = length(a); if (length(b) < n) n = length(b)
+        for (i = 1; i <= n && substr(a, i, 1) == substr(b, i, 1); i++) {}
+        return i - 1
+    }
+    { line[NR] = $0 }
+    END {
+        start = "# >>> mbx (added by Mjolnir) >>>"; end = "# <<< mbx <<<"
+        n = NR; open = 0; last = 0; offset[1] = 0
+        for (i = 1; i <= n; i++) {
+            offset[i + 1] = offset[i] + length(line[i]) + 1
+            if (line[i] == start) open = i
+            else if (line[i] == end && open) { opener[i] = open; open = 0; last = i }
+        }
+        owned = n + 1
+        if (open) {
+            text = line[open]
+            for (i = open + 1; i <= n; i++) text = text "\n" line[i]
+            if (ENVIRON["MBX_PROFILE_FINAL_NEWLINE"] != "") text = text "\n"
+            matched = 0
+            for (k = 1; k <= 3; k++) if ((m = common(text, ENVIRON["MBX_PROFILE_KNOWN_" k])) > matched) matched = m
+            if (matched < length(text)) { print open, offset[open] + 1, offset[open] + matched; exit 3 }
+            owned = open
+        }
+        blocks = 0
+        for (i = owned - 1; i >= 1; i--) {
+            if (line[i] == "") continue
+            if (!(i in opener)) break
+            blocks++; i = owned = opener[i]
+        }
+        current = 0
+        if (last) {
+            text = line[opener[last]]
+            for (i = opener[last] + 1; i <= last; i++) text = text "\n" line[i]
+            current = text == ENVIRON["MBX_PROFILE_BLOCK"]
+        }
+        if (current && !open && blocks <= 1) print "unchanged"
+        else if (owned > n) print "append"
+        else print "truncate", offset[owned], owned
+    }') || failed=$?
+if [ "$failed" -eq 3 ]; then
+    set -- $plan
+    printf '%s\n' "$profile: incomplete Mj block at line $1 is followed by other content. Delete only bytes $2 through $3 (the incomplete Mj block prefix beginning with '# >>> mbx (added by Mjolnir) >>>') and any rest of an older Mj block after them; preserve other content, then run Install again." >&2
+    exit 1
+fi
+[ "$failed" -eq 0 ] || { printf '%s\n' "reading $profile failed" >&2; exit 1; }
+case "$plan" in
+    unchanged) status=unchanged ;;
     *)
-        profile_dir=${profile%/*}
-        mkdir -p -- "$profile_dir"
-        # One append preserves user bytes and follows profile symlinks.
-        block="
+        if [ "$plan" = append ]; then
+            block="
 $block
 "
+        else
+            set -- $plan
+            # The shell drops NUL bytes, which would shift the offset.
+            if [ "$(($(wc -c < "$profile")))" -ne "$(($(printf '%s' "$existing" | wc -c)))" ]; then
+                printf '%s\n' "$profile has NUL bytes; remove them, then run Install again" >&2
+                exit 1
+            fi
+            # dd preserves the prefix and truncates in place at the seek offset,
+            # following symlinks. No copy or rename can replace unrelated contents.
+            if ! error=$(dd if=/dev/null of="$profile" bs=1 seek="$2" 2>&1); then
+                printf '%s\n' "repair $profile at line $3 failed: $error" >&2
+                exit 1
+            fi
+            block="$block
+"
+        fi
+        mkdir -p -- "${profile%/*}"
+        # One append preserves user bytes and follows profile symlinks.
         if ! printf '%s' "$block" >> "$profile"; then
             printf '%s\n' "append $profile failed with an I/O error; run Install again to repair the incomplete Mj block" >&2
             exit 1
@@ -547,6 +595,7 @@ func (p *preparedMbx) publishOverSSH(executor core.CommandExecutor, staged, shim
 		"probe setup " + shellQuote(core.Text(program)) + " setup --yes || exit 0\n" +
 		"probe profile sh -c " + shellQuote(profileScript) + " hel-mbx-profile update " + shellQuote(core.Text(binaryDir)) + " " +
 		shellQuote(posixProfileBlock(binaryDir, shimDir)) + " " + shellQuote(fishProfileBlock(binaryDir, shimDir)) + " " +
+		shellQuote(earlierFishProfileBlock(binaryDir, shimDir)) + " " +
 		shellQuote(core.Text(core.Join(p.home, ".mbx.lock"))) + " || exit 0\n" +
 		"probe native sh -c " + shellQuote(NativeVersionScript) + "\nexit 0"
 	command := host.ShellCommand(script, "hel-mbx-install", nil, "publish and configure the pinned mbx binary")
@@ -916,7 +965,7 @@ func updateProfile(host CacheHost, home, program string, executor core.CommandEx
 		lockArgument = core.Text(core.Join(home, ".mbx.lock"))
 	}
 	command := host.ShellCommand(profileScript, "hel-mbx-profile",
-		[]string{"update", core.Text(binaryDir), posixBlock, fishBlock, lockArgument},
+		[]string{"update", core.Text(binaryDir), posixBlock, fishBlock, earlierFishProfileBlock(binaryDir, selection.shimDir), lockArgument},
 		"add the mbx PATH block to the container host login profile")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1097,6 +1146,14 @@ end
 func fishProfileBlock(binaryDir, shimDir string) string {
 	return strings.Replace(fishProfileBlockTemplate, "DIRECTORIES",
 		fishQuote(core.Text(binaryDir))+" "+fishQuote(core.Text(shimDir)), 1)
+}
+
+// earlierFishProfileBlock is the fish block Mjolnir wrote before #2753.
+// The profile update recognizes an interrupted copy of it; when a block
+// template changes, the template it replaces belongs here.
+func earlierFishProfileBlock(binaryDir, shimDir string) string {
+	return "# >>> mbx (added by Mjolnir) >>>\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(binaryDir)) +
+		"\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(shimDir)) + "\n# <<< mbx <<<"
 }
 
 func shellQuote(value string) string {

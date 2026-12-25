@@ -130,13 +130,19 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
-func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
-	if checkpointing {
-		return core.RefusalPreconditionf(
-			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
-		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
+func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool) error {
+	if !checkpointing {
+		return errorArg
 	}
-	return errorArg
+	cause := &checkpointWorkerUpgradeContext{source: errorArg}
+	if move {
+		return core.RefusalPreconditionf(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.",
+		).Wrap(cause)
+	}
+	return core.RefusalPreconditionf(
+		"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+	).Wrap(cause)
 }
 
 // hasLifecycleFailureReason is Rust's
@@ -282,7 +288,7 @@ func deferBusySuspend(err error) error {
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend, move bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -470,7 +476,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
-							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend)
+							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move)
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
@@ -516,7 +522,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
-						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
+						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move)
 					}
 					if checkedStop {
 						if *heldRelay == nil {
@@ -818,6 +824,7 @@ func suspendResumableWork(executor core.CommandExecutor, label string, work func
 }
 
 func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
+	move := operation == "move"
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
@@ -833,6 +840,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		consent.Interrupt,
 		settlement,
 		true,
+		move,
 		idleMove,
 		relaySealed,
 	)
@@ -961,7 +969,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			true,
 		)(ctx)
 		if err != nil {
-			err = checkpointWorkerUpgradeError(err, true)
+			err = checkpointWorkerUpgradeError(err, true, move)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -969,7 +977,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
-			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -1671,7 +1679,11 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		return core.SuspendPreflight{}, core.SuspendBlockedRefusal(preflight.Blockers)
 	}
 	if !consent.AbortOperations && len(preflight.Operations) != 0 {
-		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())
+		operation := preflight.Operations[0].DisplayName()
+		if moveKeep != nil {
+			return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before moving", operation)
+		}
+		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation)
 	}
 	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
 		return preflight, nil
@@ -2328,7 +2340,7 @@ func (c *Controller) missingCheckoutRefusal(sessionID, path string, attached boo
 	if !attached {
 		return c.missingManagedCheckoutRefusal(sessionID, path)
 	}
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path)
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path)
 }
 
 // missingMoveSource is the failure of a Move whose retained source cannot

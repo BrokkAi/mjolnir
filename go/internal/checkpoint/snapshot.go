@@ -8,6 +8,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -556,40 +557,50 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `untracked`, `operation_in_progress`, `dirty_submodule`, `unreadable_checkout`, `missing_managed_origin`, `origin_removed_by_teardown`, `unrepresented_git_state`, `hidden_tracked_edits`, `intent_to_add`, `untracked_submodule_registration`, `tracked_keep_files`", kind)
 }
 
+// A remedy can have several commands but needs only one shell notice.
+type remedyQuoter struct{ ansiC bool }
+
+func (q *remedyQuoter) arg(value string) string {
+	word, ansiC := core.ShellQuoteVisible(value)
+	q.ansiC = q.ansiC || ansiC
+	return word
+}
+
+func (q *remedyQuoter) finish(text string) string {
+	if !q.ansiC {
+		return text
+	}
+	return strings.TrimSuffix(text, ".") + ". Run these commands in bash, zsh, or ksh."
+}
+
 // snapshotCheckoutDirectory is ` -C <checkout>` for a nested checkout, or
 // nothing for a repository root.
-func snapshotCheckoutDirectory(checkout CheckoutKey) string {
+func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	if checkout.CheckoutPath == "" {
 		return ""
 	}
-	return " -C " + core.PosixQuote(checkout.CheckoutPath)
+	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
-// formatCheckoutKey is a checkout's `repository:path` name, without an empty
-// half.
 func formatCheckoutKey(key CheckoutKey) string {
-	switch {
-	case key.CheckoutPath == "":
-		return key.RepositoryID
-	case key.RepositoryID == "":
-		return key.CheckoutPath
-	}
-	return key.RepositoryID + ":" + key.CheckoutPath
+	return formatScopedPath(key, "")
 }
 
-// formatScopedPath is a path inside a checkout, named after it.
+// Quote the complete repository:checkout:path label once.
 func formatScopedPath(key CheckoutKey, path string) string {
-	name := formatCheckoutKey(key)
-	if name == "" {
-		return path
+	parts := []string{}
+	for _, part := range []string{key.RepositoryID, key.CheckoutPath, path} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return name + ":" + path
+	return core.VisiblePath(strings.Join(parts, ":"))
 }
 
 // worktreeGitInvocation is the git command that addresses a worktree's
 // repository: `git -C <clone>` for a clone's `.git`, `git --git-dir` for any
 // other Git directory, never `--work-tree`.
-func worktreeGitInvocation(gitDir string) string {
+func (q *remedyQuoter) worktreeGitInvocation(gitDir string) string {
 	trimmed := strings.TrimRight(gitDir, "/")
 	if index := strings.LastIndex(trimmed, "/"); index >= 0 && trimmed[index+1:] == ".git" {
 		parent := trimmed[:index]
@@ -597,10 +608,10 @@ func worktreeGitInvocation(gitDir string) string {
 			parent = "/"
 		}
 		if parent != "" {
-			return "git -C " + core.PosixQuote(parent)
+			return "git -C " + q.arg(parent)
 		}
 	}
-	return "git --git-dir " + core.PosixQuote(gitDir)
+	return "git --git-dir " + q.arg(gitDir)
 }
 
 func (r SnapshotRefusedMissingManagedOrigin) Error() string {
@@ -609,41 +620,43 @@ func (r SnapshotRefusedMissingManagedOrigin) Error() string {
 }
 
 func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
+	var q remedyQuoter
 	var text strings.Builder
 	for index, origin := range r {
 		if index != 0 {
 			text.WriteString("; ")
 		}
 		if origin.Value.ObjectProvider != nil {
-			path := core.PosixQuote(origin.Value.CanonicalPath)
-			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates, and suspend again",
-				origin.Value.Route, *origin.Value.ObjectProvider, path)
+			path := q.arg(origin.Value.CanonicalPath)
+			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates",
+				core.VisiblePath(origin.Value.Route), core.VisiblePath(*origin.Value.ObjectProvider), path)
 			continue
 		}
-		directory := snapshotCheckoutDirectory(origin.Checkout)
-		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", origin.Value.Route, formatCheckoutKey(origin.Checkout))
+		directory := q.snapshotCheckoutDirectory(origin.Checkout)
+		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", core.VisiblePath(origin.Value.Route), formatCheckoutKey(origin.Checkout))
 		setting := "remote set-url origin"
 		if origin.Value.ModuleURLKey != nil {
-			setting = "config -f .gitmodules " + core.PosixQuote(*origin.Value.ModuleURLKey)
+			setting = "config -f .gitmodules " + q.arg(*origin.Value.ModuleURLKey)
 		}
 		if origin.Value.TargetIsRemoved {
-			fmt.Fprintf(&text, "move the mirror %s outside the clone and run `git%s %s <new path>`", origin.Value.CanonicalPath, directory, setting)
+			fmt.Fprintf(&text, "move the mirror %s outside the clone and run `git%s %s <new path>`", core.VisiblePath(origin.Value.CanonicalPath), directory, setting)
 		} else {
-			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, core.PosixQuote(origin.Value.CanonicalPath))
+			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, q.arg(origin.Value.CanonicalPath))
 		}
-		text.WriteString(", then suspend again")
 	}
-	return text.String()
+	return q.finish(text.String())
 }
 
 func (r SnapshotRefusedTrackedKeepFiles) Error() string {
-	return fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD before suspending",
-		len(r.Paths), r.KeepDir)
+	var q remedyQuoter
+	return q.finish(fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
+		len(r.Paths), q.arg(r.KeepDir)))
 }
 
 // snapshotGroupedPathsError writes one remedy per checkout for paths, in
 // the order the checkouts first appear.
 func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, directory, args string) string) string {
+	var q remedyQuoter
 	type group struct {
 		checkout CheckoutKey
 		paths    []string
@@ -667,17 +680,17 @@ func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, direct
 		quoted := make([]string, len(group.paths))
 		names := make([]string, len(group.paths))
 		for index, path := range group.paths {
-			quoted[index] = core.PosixQuote(path)
+			quoted[index] = q.arg(path)
 			names[index] = formatScopedPath(group.checkout, path)
 		}
-		items = append(items, remedy(strings.Join(names, ", "), snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
+		items = append(items, remedy(strings.Join(names, ", "), q.snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("submodule registration %s is untracked and would not survive discard; run `git%s add -- %s` to preserve it before suspending", names, directory, args)
+		return fmt.Sprintf("submodule registration %s is untracked and would not survive discard; run `git%s add -- %s` to preserve it", names, directory, args)
 	})
 }
 
@@ -689,14 +702,15 @@ func (r SnapshotRefusedIntentToAdd) Error() string {
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s` before suspending or moving", names, directory, args, directory, args)
+		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s`", names, directory, args, directory, args)
 	})
 }
 
 func (r SnapshotRefusedUnrepresentedGitState) Error() string {
+	var q remedyQuoter
 	items := make([]string, 0, len(r.Directories)+len(r.Worktrees))
 	for _, item := range r.Directories {
-		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git before suspending", item.Value))
+		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git", core.VisiblePath(item.Value)))
 	}
 	type groupKey struct {
 		gitDir  string
@@ -707,10 +721,10 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	for _, item := range r.Worktrees {
 		tree := item.Value
 		if tree.Locked {
-			git := worktreeGitInvocation(tree.GitDir)
-			path := core.PosixQuote(tree.Path)
-			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s` before suspending",
-				tree.Path, git, path, git, path))
+			git := q.worktreeGitInvocation(tree.GitDir)
+			path := q.arg(tree.Path)
+			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s`",
+				core.VisiblePath(tree.Path), git, path, git, path))
 			continue
 		}
 		key := groupKey{tree.GitDir, tree.CanMoveInside}
@@ -735,25 +749,25 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	})
 	for _, key := range keys {
 		trees := groups[key]
-		git := worktreeGitInvocation(key.gitDir)
+		git := q.worktreeGitInvocation(key.gitDir)
 		if len(trees) == 1 {
 			alternative := ""
 			if key.movable {
 				alternative = " or move it inside the clone"
 			}
-			path := core.PosixQuote(trees[0].Path)
-			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s before suspending",
-				trees[0].Path, git, path, alternative))
+			path := q.arg(trees[0].Path)
+			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s",
+				core.VisiblePath(trees[0].Path), git, path, alternative))
 		} else {
 			alternative := ""
 			if key.movable {
 				alternative = " or move each inside the clone"
 			}
-			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s before suspending",
+			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s",
 				len(trees), git, alternative))
 		}
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 // snapshotPathCompare is Rust's Path ordering: component by component.
@@ -785,7 +799,7 @@ func (r SnapshotRefusedUnreadableCheckout) Error() string {
 	if len(r.Folders) > 0 {
 		quoted := make([]string, len(r.Folders))
 		for i, dir := range r.Folders {
-			quoted[i] = strconv.Quote(dir)
+			quoted[i] = core.VisiblePath(dir)
 		}
 		where = strings.Join(quoted, ", ") + " in checkout " + formatCheckoutKey(r.Checkout)
 	}
@@ -799,7 +813,7 @@ func (r SnapshotRefusedDirtySubmodule) Error() string {
 
 func (r SnapshotRefusedOperationInProgress) Error() string {
 	arguments := abortOperationArguments(r.Kind)
-	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there before suspending",
+	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there",
 		string(r.Kind), formatCheckoutKey(r.Checkout), arguments[0], arguments[1])
 }
 
@@ -811,14 +825,14 @@ func (r SnapshotRefusedUntracked) Error() string {
 		case core.UntrackedItemPath:
 			fmt.Fprintf(&text, " %s", formatScopedPath(item.Checkout, item.Path))
 		case core.UntrackedItemNestedRepository:
-			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), item.Path)
+			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), core.VisiblePath(item.Path))
 		case core.UntrackedItemStash:
-			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, item.Message)
+			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, core.VisibleText(item.Message))
 		case core.UntrackedItemKeepDir:
 			fmt.Fprintf(&text, " %s .mj/keep/", formatCheckoutKey(item.Checkout))
 		}
 	}
-	text.WriteString(". Commit wanted files, move them outside the clone, or remove them before suspending. Preserve wanted stash contents outside the clone before dropping those stashes.")
+	text.WriteString(". Commit wanted files, move them outside the clone, or remove them. Preserve wanted stash contents outside the clone before dropping those stashes.")
 	return text.String()
 }
 
@@ -924,6 +938,13 @@ type captureGit struct {
 	// sshCommands is each repository's configured SSH command, read once
 	// per capture rather than by a Git process before every command.
 	sshCommands *repositorySSHCommands
+}
+
+func (g captureGit) runsHere() (context.Context, bool) {
+	if local, ok := g.inner.(localGitRunner); ok {
+		return local.runsHere()
+	}
+	return nil, false
 }
 
 func newCaptureGit(inner GitCommandRunner) captureGit {
@@ -5067,7 +5088,7 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 		}
 	}
 	if !snapshotValidUTF8(canonical) {
-		return "", false, false, errors.New("origin dependency must be UTF-8; rename it before suspending")
+		return "", false, false, errors.New("origin dependency must be UTF-8; rename it")
 	}
 	return canonical, targetIsRemoved, true, nil
 }
@@ -5375,7 +5396,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}
 	for _, path := range modulePaths {
 		if _, err := slashPath(path); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", path, err)
+			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", path, err)
 		}
 	}
 	paths = append(paths, submodules.untracked...)
@@ -5543,7 +5564,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	}
 	for _, tree := range nested {
 		if _, err := slashPath(tree.relative); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", tree.relative, err)
+			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", tree.relative, err)
 		}
 	}
 	var rootChildren []string

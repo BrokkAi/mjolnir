@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -30,14 +31,22 @@ func rootHelp(t *testing.T) string {
 	return stdout.String()
 }
 
+func unusualPathBlocker() core.SuspendBlocker {
+	const name = "a\x1b[2Jb\r\n\t\u009b\u202e"
+	return core.SuspendBlocker{Kind: "hidden_tracked_edits", Paths: []string{name, "notes  draft.txt"}, Remedy: "Clear index flags for " + name}
+}
+
 // Hard-won: #1659: Move dry-run discarded the inventory's outside-worktree blocker.
 func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 	preflight := core.SuspendPreflight{
 		Blockers: []core.SuspendBlocker{{
-			Kind:   "unrepresented_git_state",
-			Paths:  []string{"/workspace/outside"},
-			Remedy: "unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending",
-		}},
+			Kind:  "unrepresented_git_state",
+			Paths: []string{"/workspace/outside"},
+			// The worker writes this fix, and Suspend shows it too.
+			Remedy: checkpoint.SnapshotRefusedUnrepresentedGitState{Worktrees: []checkpoint.Scoped[checkpoint.UnrepresentedWorktree]{{
+				Value: checkpoint.UnrepresentedWorktree{CanMoveInside: true, GitDir: "/workspace/clone/.git", Path: "/workspace/outside"},
+			}}}.Error(),
+		}, unusualPathBlocker()},
 		KeepDirs: []core.KeepDir{{
 			Checkout: core.DefaultCheckoutKey(),
 			Title:    "This session", Path: "/workspace/.mj/keep/session-1",
@@ -74,7 +83,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
 	}
 	untracked := core.SuspendPreflight{
-		Untracked:          []core.UntrackedPath{path("scratch.txt"), path("evil\x1b[2K\rname.txt")},
+		Untracked:          []core.UntrackedPath{path("notes  draft.txt"), path("a\x1b[2Jb\r\n\t\u009b\u202e")},
 		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
 		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
 	}

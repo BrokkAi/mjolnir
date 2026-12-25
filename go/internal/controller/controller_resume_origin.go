@@ -101,23 +101,11 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		}
 	case app != nil:
 		if project != nil {
-			bundle := cloneBundle(project.Bundle)
-			networkSources := project.NetworkSources
-			joined, err := core.SpawnBlocking(func() async.Result[[]sessionruntime.GithubRepository] {
-				repositories, err := sessionruntime.GithubRepositories(&bundle, networkSources, core.ProcessExecutor{})
-				return async.Result[[]sessionruntime.GithubRepository]{Value: repositories, Err: err}
-			}).Join(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("replacement GitHub repository source task failed: %w", err)
-			}
-			if joined.Err != nil {
-				return nil, joined.Err
-			}
 			provider, err := sessionruntime.SharedGithubAppTokenProvider(app)
 			if err != nil {
 				return nil, err
 			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, joined.Value)
+			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, sessionruntime.ProjectGithubRepositories(project))
 			if selection != nil {
 				return nil, selection.IntoError()
 			}

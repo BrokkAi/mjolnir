@@ -1412,7 +1412,7 @@ func TestReplacingAnInstalledPodmanWorkerWritesThroughANextPath(t *testing.T) {
 	lines := renderedCommands(recorder.all())
 	ownership := lines[1]
 	lines = append(lines[:1:1], lines[2:]...)
-	if !strings.HasPrefix(ownership, "podman exec --user 0:0 "+containerID+" sh -c") ||
+	if !strings.HasPrefix(ownership, "podman exec --user 0:0 "+containerID+" "+strings.Join(core.InContainerArgs([]string{"sh", "-c"}), " ")) ||
 		!strings.Contains(ownership, "chown -R") ||
 		!strings.HasSuffix(ownership, "/var/lib/hel/workers/"+session+"/hel.private.next") {
 		t.Fatal(ownership)

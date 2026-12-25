@@ -753,17 +753,18 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			mountHistory:       action.MountHistory,
 		}, sessionName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDiscoverProjects:
-		pickerContext, request := action.Context, action.Request
-		cancelled := spawnCancellableHTTP(c.criticalOperations, l10n.T("finding projects"), c.dashboardIoTx,
+		job := &pathInputJob{draft: action.Context}
+		request := action.Request
+		job.cancelled = spawnCancellableHTTP(c.criticalOperations, l10n.T("finding projects"), c.dashboardIoTx,
 			func(ctx context.Context) (core.ProjectDiscovery, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectDiscovery, error) {
 					return api.DiscoverProjects(ctx, request)
 				})
 			},
 			func(discovery core.ProjectDiscovery, err error) dashboardIoUpdate {
-				return dashboardIoUpdateProjectDiscovery{context: pickerContext, discovery: discovery, err: err}
+				return dashboardIoUpdateProjectDiscovery{job: job, discovery: discovery, err: err}
 			})
-		c.trackCompletion(&pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: cancelled})
+		c.trackDiscovery(job)
 	case tui.DashboardActionCompletePath:
 		job := &pathInputJob{draft: c.dashboard.PathInputContext()}
 		host, kind, prefix := action.Host, action.Kind, action.Prefix

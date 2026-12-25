@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -422,8 +423,41 @@ func TestOldCheckpointWorkerUpgradeRefusalOffersWithoutCheckpoint(t *testing.T) 
 	if !ok {
 		t.Fatalf("old checkpoint worker refusal: %s", errorChainText(err))
 	}
-	if !strings.Contains(refusal.Message(), "--without-checkpoint") {
+	if refusal.Message() != "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint." {
 		t.Fatalf("refusal = %q", refusal.Message())
+	}
+	liveMust(t, parent.channels.Shutdown.Shutdown(t.Context()))
+}
+
+func TestOldCheckpointWorkerUpgradeRefusalDuringMove(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedLiveParentTest(t, "old_checkpoint_worker_upgrade_refusal_during_move") {
+		return
+	}
+	installIsolatedWriter(t)
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["other"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	liveMust(t, err)
+	parent := liveParentWithAWorkingSubAgent(t, parentRecoveryMissing)
+	ctx := liveTimeout(t, 60*time.Second)
+	liveMust(t, store.DeleteSession(workingChild))
+	parent.state.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx))
+	// The source template was removed, so this Move needs a checkpoint.
+	dest := "other"
+	prep, err := parent.state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: core.LatchRelaySession, TargetTemplateID: &dest, Consent: core.SuspendConsent{Interrupt: true}})
+	liveMust(t, err)
+	outcome, err := parent.state.MoveSession(ctx, core.MoveSessionRequest{Preparation: prep, AcknowledgeInterruption: true})
+	liveMust(t, err)
+	// An accepted Move reports its failure chain in the outcome.
+	if outcome.Outcome != "failed" || outcome.Error == nil {
+		t.Fatalf("move outcome = %+v", outcome)
+	}
+	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again."
+	// No sentence in the chain may send a Move to Suspend.
+	if !strings.Contains(*outcome.Error, want) || strings.Contains(strings.ToLower(*outcome.Error), "suspen") || strings.Contains(*outcome.Error, "--without-checkpoint") {
+		t.Fatalf("move failure = %q", *outcome.Error)
 	}
 	liveMust(t, parent.channels.Shutdown.Shutdown(t.Context()))
 }

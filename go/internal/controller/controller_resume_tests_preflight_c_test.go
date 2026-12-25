@@ -371,8 +371,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if credentialProject == nil {
 			t.Fatal("the credential state has no project snapshot")
 		}
-		repositories, err := sessionruntime.GithubRepositories(&credentialProject.Bundle, credentialProject.NetworkSources, &RefusingExecutor{Value: "unexpected source probe"})
-		requireNoError(t, err)
+		repositories := sessionruntime.ProjectGithubRepositories(credentialProject)
 		if want := []sessionruntime.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
 			t.Fatalf("repositories = %v, want %v", repositories, want)
 		}

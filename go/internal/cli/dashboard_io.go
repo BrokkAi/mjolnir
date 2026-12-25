@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -382,7 +383,10 @@ type dashboardIoUpdateConfigRename struct {
 // (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
-	err     error
+	// acceptedBy is the daemon that accepted the request, "" unless it was
+	// accepted.
+	acceptedBy string
+	err        error
 }
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
@@ -693,7 +697,9 @@ type dashboardIoUpdateWorkerDiagnosis struct {
 }
 
 type dashboardIoUpdateProjectDiscovery struct {
-	context   string
+	// job is the discovery that answers, and holds the picker context it was
+	// asked for.
+	job       *pathInputJob
 	discovery core.ProjectDiscovery
 	err       error
 }
@@ -982,11 +988,12 @@ func (remotePreflightOutcomeReady) isRemotePreflightOutcome()  {}
 func (remotePreflightOutcomeRepair) isRemotePreflightOutcome() {}
 
 type importedDashboardSessionApply struct {
-	verdict         wiretypes.SessionVerdict
-	harness         string
-	nativeSessionID string
-	session         core.SessionRecord
-	bundle          core.ProjectBundle
+	unverifiedSources []mjimport.UnverifiedImportSource
+	verdict           wiretypes.SessionVerdict
+	harness           string
+	nativeSessionID   string
+	session           core.SessionRecord
+	bundle            core.ProjectBundle
 }
 
 type createdBundleUpdate struct {
@@ -1658,8 +1665,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// the progress notice down, but the request stays: the daemon
 			// that takes over is asked again, also when it has already
 			// published.
+			c.manualQuotaRefresh.answered = true
 			c.advanceQuotaRefresh()
 		default:
+			c.manualQuotaRefresh.answered = true
+			c.manualQuotaRefresh.acceptedBy = update.acceptedBy
 			c.manualQuotaRefresh.accepted = true
 			c.advanceQuotaRefresh()
 		}
@@ -1905,7 +1915,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// wizard opens on.
 		c.dashboard.RememberStoppedRecord(client.SessionRecordWithVerdict{Record: applied.session, Verdict: applied.verdict})
 		c.resolveProjectSources()
-		c.dashboard.SetNotice(l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID))
+		c.dashboard.SetNotice(importedNotice(applied.harness, applied.nativeSessionID, applied.unverifiedSources))
 		// Import completion can arrive after a tab switch. Keep the imported
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.
@@ -2005,7 +2015,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateProfileHydration:
 		c.dashboard.ApplyProfileHydration(update.generation, update.keys, update.err)
 	case dashboardIoUpdateProjectDiscovery:
-		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
+		if update.job == nil || update.job != c.discoveryJob {
+			// A newer discovery, a picker that moved on, or the quit
+			// cancelled this one, perhaps after its answer was queued.
+			slog.Debug("ignored the answer to a cancelled project discovery", "error", update.err)
+			return
+		}
+		c.discoveryJob = nil
+		c.dashboard.ApplyProjectDiscovery(update.job.draft, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
 		if update.job == nil || update.job != c.completionJob {
 			// A newer request or a changed draft cancelled this one, perhaps

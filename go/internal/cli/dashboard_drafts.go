@@ -605,6 +605,15 @@ func (c *dashboardContext) trackCompletion(job *pathInputJob) {
 	c.completionJob = job
 }
 
+// trackDiscovery remembers the project discovery in flight. The picker waits
+// for one answer at a time, so a new discovery cancels the last.
+func (c *dashboardContext) trackDiscovery(job *pathInputJob) {
+	if previous := c.discoveryJob; previous != nil {
+		previous.cancelled.Store(true)
+	}
+	c.discoveryJob = job
+}
+
 func (c *dashboardContext) cancelStalePathInput() {
 	inputContext := c.dashboard.PathInputContext()
 	if job := c.pathInputJob; job != nil && job.draft != inputContext {
@@ -614,5 +623,12 @@ func (c *dashboardContext) cancelStalePathInput() {
 	if job := c.completionJob; job != nil && job.draft != inputContext {
 		c.completionJob = nil
 		job.cancelled.Store(true)
+	}
+	// A discovery belongs to the picker that asked, not to the path draft.
+	if job := c.discoveryJob; job != nil {
+		if current, ok := c.dashboard.ProjectDiscoveryContext(); !ok || current != job.draft {
+			c.discoveryJob = nil
+			job.cancelled.Store(true)
+		}
 	}
 }

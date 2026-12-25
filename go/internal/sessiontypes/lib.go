@@ -192,7 +192,7 @@ func (r LifecycleFailureReason) Words() l10n.Message {
 	case LifecycleFailureReasonSuspendPending:
 		return l10n.Msg("Suspension could not finish observing the accepted work. Retry Suspend to continue.")
 	case LifecycleFailureReasonCheckpoint:
-		return l10n.Msg("Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.")
+		return l10n.Msg("The recovery checkpoint could not be saved; the existing environment was kept. Try again.")
 	case LifecycleFailureReasonRestartCheckpoint:
 		return l10n.Msg("Environment kept; Restart could not save its recovery checkpoint. Retry Restart.")
 	case LifecycleFailureReasonCleanup:
@@ -215,7 +215,7 @@ func (r LifecycleFailureReason) Error() string { return r.String() }
 // UnsealedMoveSourceRemedy is how to proceed after
 // LifecycleFailureReasonUnsealedMoveSource, for the refusal and for the
 // suspend preflight that predicts it.
-const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session."
+const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session."
 
 type RegisterSubagentRequest struct {
 	ReplacesOracle      string            `json:"replaces_oracle,omitempty"`

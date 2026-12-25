@@ -2629,6 +2629,10 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s\n=== dry run during rebase in a raw checkout ===\n%s", refusal, dryRunClean, dryRunRebase, dryRunRawRebase)
 	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
 	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
+	output += "\n=== dry run with blockers from an older worker ===\n" + formatSuspendDryRun(&core.SuspendPreflight{
+		SessionID: "session-4",
+		Blockers:  []core.SuspendBlocker{unusualPathBlocker()},
+	})
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)
 }
 
@@ -2982,6 +2986,9 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 		{StableID: "system:2", Seq: 2, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings"}},
 		{StableID: "message:peer-1", Seq: 3, Role: "message", Text: "Message from Peer\n\npeer text", Body: core.TranscriptBodyMessage{Event: &peer}},
 		{StableID: "plan:4", Seq: 4, Role: "plan", Text: "[running] one", Body: plan},
+		{StableID: "tool:5", Seq: 5, Role: "tool", Text: "run\nexited 0 · output truncated", Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"run","title":"run","status":"completed"}`)), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", ExitCode: new(uint32), Truncated: true}}}},
+		{StableID: "terminal_output:6", Seq: 6, Role: "terminal_output", Text: "killed by TERM", Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "b", Signal: new("TERM")})},
+		{StableID: "tool:7", Seq: 7, Role: "tool", Text: "[invalid tool call]", Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"title":123}`))}},
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sessions/s1/transcript", func(writer http.ResponseWriter, _ *http.Request) {
@@ -2997,7 +3004,7 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	printed := captureStdout(t, func() error {
 		return printTranscript(context.Background(), api, transcriptArgs{session: "s1"}, nil)
 	})
-	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n\n[3] message\nMessage de Peer\n\npeer text\n\n[4] plan\n[en cours] one\n") {
+	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n\n[3] message\nMessage de Peer\n\npeer text\n\n[4] plan\n[en cours] one\n") || !strings.Contains(printed, "code de sortie 0 · sortie tronquée") || !strings.Contains(printed, "arrêté par TERM") || !strings.Contains(printed, "[appel d'outil invalide]") {
 		t.Errorf("printed %q", printed)
 	}
 	asJSON := captureStdout(t, func() error {
