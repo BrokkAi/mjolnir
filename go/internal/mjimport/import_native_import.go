@@ -741,18 +741,37 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 		}
 		candidates = append(candidates, target)
 	}
+	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
 	// A clone has a ref's commit when a selected remote fetches the ref from
 	// a branch or a tag. The upstream and the remote's HEAD come first when
-	// they are such refs, then the nearest of all such refs.
+	// they are such refs, then the nearest of all such refs. A candidate
+	// must share history with HEAD, or no delta can start from it; a branch
+	// with no commit has none to share.
 	revision := func(accept func(string) bool) (string, bool, error) {
 		for _, ref := range candidates {
 			if !accept(ref) {
 				continue
 			}
 			base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-			if err != nil || ok {
-				return base, ok, err
+			if err != nil {
+				return "", false, err
 			}
+			if !ok {
+				continue
+			}
+			if hasHead {
+				shared, err := sharesHistory(path, head, base)
+				if err != nil {
+					return "", false, err
+				}
+				if !shared {
+					continue
+				}
+			}
+			return base, true, nil
 		}
 		return "", false, nil
 	}
@@ -788,6 +807,22 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
 	// branches (#2726), so a fetch with the same refspec would not help.
 	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+}
+
+// sharesHistory tells whether commits a and b have a common ancestor.
+func sharesHistory(path, a, b string) (bool, error) {
+	output, err := runGit(path, nil, "merge-base", a, b)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status.ExitCode() {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("git merge-base %s %s in %s failed: %s", a, b, path, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
 }
 
 // nearestRemoteTrackingBase is the commit on HEAD's history that the
