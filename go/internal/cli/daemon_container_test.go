@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -343,6 +344,124 @@ esac
 	}
 }
 
+// A Docker container that had to start on the default network leaves it at the
+// first launch that finds it idle and Docker able to give it a network of its
+// own. Until then it stays, and every launch says so again (#2716).
+func TestAnIdleDockerContainerLeavesTheDefaultNetworkOnceItCan(t *testing.T) {
+	const network = "mj-instance-network"
+	const create, remove, start, recreate = "network create", "rm --force id", "start id", "run --network=" + network
+	for name, engine := range map[string]struct {
+		runtime core.DaemonRuntime
+		status  string // "running" or "exited"; "" when there is no container
+		joined  string // the container's HostConfig.NetworkMode
+		work    bool   // a worker runs beside the placeholder
+		pending bool   // an earlier launch's daemon may still start in it
+		refuses bool   // Docker cannot create the network
+		calls   []string
+		notice  bool
+	}{
+		// The new container already asked for the network and said why it did not join one.
+		"absent, the address pool is in use": {refuses: true, calls: []string{create, "run"}, notice: true},
+		"stopped, Docker has room again":     {status: "exited", joined: "bridge", calls: []string{start, create, remove, recreate}},
+		"stopped, the address pool is still in use": {
+			status: "exited", joined: "bridge", refuses: true, calls: []string{start, create}, notice: true,
+		},
+		"idle, Docker has room again": {status: "running", joined: "bridge", calls: []string{create, remove, recreate}},
+		"idle, the address pool is still in use": {
+			status: "running", joined: "bridge", refuses: true, calls: []string{create}, notice: true,
+		},
+		"running workers":            {status: "running", joined: "bridge", work: true, notice: true},
+		"a pending launch":           {status: "running", joined: "bridge", pending: true, notice: true},
+		"stopped on its own network": {status: "exited", joined: network, calls: []string{start}},
+		"running on its own network": {status: "running", joined: network},
+		"Podman":                     {runtime: core.DaemonRuntimePodman, status: "exited", calls: []string{start}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			spec := testContainerSpec(nil)
+			if engine.runtime != "" {
+				spec.engine = engine.runtime
+			}
+			t.Setenv("MJ_TEST_NAME", spec.name)
+			t.Setenv("MJ_TEST_PROGRAM", spec.program())
+			for variable, on := range map[string]bool{"MJ_TEST_WORK": engine.work, "MJ_TEST_REFUSES": engine.refuses} {
+				value := ""
+				if on {
+					value = "yes"
+				}
+				t.Setenv(variable, value)
+			}
+			for file, content := range map[string]string{"status": engine.status, "joined": engine.joined} {
+				check(t, os.WriteFile(filepath.Join(root, file), []byte(content), 0o600))
+			}
+			core.InstallFakeCommand(root, spec.program(), `
+cd "$MJ_TEST_ENGINE_ROOT" || exit 64
+case "$1 $2" in
+  'ps '*)
+    [ -s status ] || exit 0
+    case "$*" in
+      *'{{.State}}'*) printf '%s\t%s\n' "$(cat status)" "$MJ_TEST_NAME" ;;
+      *) printf 'id\t%s\n' "$MJ_TEST_NAME" ;;
+    esac ;;
+  'port '*) printf '8787/tcp -> 127.0.0.1:41000\n8788/tcp -> 127.0.0.1:41001\n' ;;
+  'inspect --format={{.HostConfig.NetworkMode}}') [ "$MJ_TEST_PROGRAM" = docker ] || exit 64; cat joined ;;
+  'inspect --format={{.HostConfig.Init}}') echo true ;;
+  'top '*)
+    echo 'PID STAT COMMAND'
+    echo '1 S /sbin/docker-init -- sh -c sleep'
+    echo '2 S sleep infinity'
+    [ -z "$MJ_TEST_WORK" ] || echo '3 S hel worker' ;;
+  'network inspect') [ -s network ] && cat network ;;
+  'network create')
+    echo "$1 $2" >> calls
+    [ -z "$MJ_TEST_REFUSES" ] || { echo 'simulated refusal' >&2; exit 1; }
+    echo instance > network ;;
+  'start '*) echo "$1 $2" >> calls; echo running > status ;;
+  'rm '*) echo "$*" >> calls; : > status ;;
+  'run '*)
+    joins=
+    echo bridge > joined
+    for argument in "$@"; do
+      case "$argument" in --network=*) joins=" $argument"; echo "${argument#--network=}" > joined ;; esac
+    done
+    echo "run$joins" >> calls
+    echo running > status ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+`)
+			var prior *client.ContainerDaemonRecord
+			if engine.pending {
+				prior = &client.ContainerDaemonRecord{Runtime: spec.runtime(), ContainerID: "id"}
+			}
+			noticeTestLock.Lock()
+			defer noticeTestLock.Unlock()
+			captureNoticeStderr()
+			_, apiPort, err := ensureCurrentContainer(context.Background(), spec, prior)
+			notices := strings.Join(takeNoticeStderr(), "\n")
+			check(t, err)
+			if apiPort == nil {
+				t.Fatal("the container has no API port")
+			}
+			want := 0
+			if engine.notice {
+				want = 1
+			}
+			if got := strings.Count(notices, "uses Docker's default network"); got != want {
+				t.Fatalf("notices = %q, want the default network named %d times", notices, want)
+			}
+			calls, err := os.ReadFile(filepath.Join(root, "calls"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if got, want := strings.TrimSpace(string(calls)), strings.Join(engine.calls, "\n"); got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // Podman cannot start a container whose run, start, stop or rm was cut off, and
 // a cut-off run can also take the name without listing a container. Each is
 // replaced. A container that can hold workers is not, and an ordinary failure
@@ -431,7 +550,7 @@ case "$1" in
   *) exit 64 ;;
 esac
 `)
-			err := ensureContainerRunning(context.Background(), "podman", spec)
+			_, err := ensureContainerRunning(context.Background(), "podman", spec)
 			if engine.failure == "" {
 				check(t, err)
 			} else if err == nil || !strings.Contains(err.Error(), engine.failure) {
