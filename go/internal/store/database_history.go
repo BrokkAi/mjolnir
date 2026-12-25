@@ -127,7 +127,9 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 		m.Text = transcript.UserText(core.MaterializedContentText(b.Content))
 	case core.TranscriptBodyMessage:
 		m.Role = "tool"
-		m.Text = core.RenderMailboxEvent(b.Event)
+		// A child's report reaches the parent agent as the child wrote it;
+		// the index keeps the drawn text, as for every other row.
+		m.Text = core.SanitizeTerminalText(core.RenderMailboxEvent(b.Event))
 	case core.TranscriptBodyAgent, core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal, core.TranscriptBodyThought:
 		// The index is a redacted search copy of what a reader sees, so it
 		// takes the drawn text: escape sequences removed before redaction

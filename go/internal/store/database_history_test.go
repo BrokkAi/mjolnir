@@ -88,6 +88,14 @@ func TestHistoryIndexesTheDrawnAgentTextSoRedactionAndSearchSeeWhatAReaderSees(t
 			Body: core.TranscriptBodyAgent{Chunks: chunks},
 		})
 	}
+	// A child's report in the parent's transcript carries the same text.
+	report := core.MailboxEvent{Key: "report", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "child", Title: "Child"}, Text: first + second,
+	}}
+	p.AppliedEventOrdinal = 3
+	p.Transcript = append(p.Transcript, &core.TranscriptItem{
+		StableID: core.MessageItemID(report.Key), Position: 3, Body: core.TranscriptBodyMessage{Event: &report},
+	})
 	usageMust(t, SaveMaterializedSessionTo(path, &p))
 	stored, err := LoadMaterializedSessionFrom(path, rec.ID)
 	usageMust(t, err)
@@ -97,13 +105,20 @@ func TestHistoryIndexesTheDrawnAgentTextSoRedactionAndSearchSeeWhatAReaderSees(t
 	db, err := open(path)
 	usageMust(t, err)
 	defer db.Close()
-	var count int
-	var text string
-	usageMust(t, db.QueryRow("SELECT count(*), max(text) FROM history_messages WHERE session_id = ?", rec.ID).Scan(&count, &text))
-	if count != 1 || text != "token [redacted:github] needle" {
-		t.Fatalf("indexed %d messages, text %q", count, text)
+	rows, err := db.Query("SELECT text FROM history_messages WHERE session_id = ? ORDER BY text", rec.ID)
+	usageMust(t, err)
+	var texts []string
+	for rows.Next() {
+		var text string
+		usageMust(t, rows.Scan(&text))
+		texts = append(texts, text)
 	}
-	for query, want := range map[string]int{"needle": 1, "hiddentitle": 0, "31m": 0} {
+	usageMust(t, rows.Err())
+	if len(texts) != 2 || !strings.Contains(texts[0], "\n  > token [redacted:github] needle\n") || texts[1] != "token [redacted:github] needle" {
+		t.Fatalf("indexed messages %q", texts)
+	}
+	var count int
+	for query, want := range map[string]int{"needle": 2, "hiddentitle": 0, "31m": 0} {
 		usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH ?", query).Scan(&count))
 		if count != want {
 			t.Fatalf("search for %q found %d messages, want %d", query, count, want)

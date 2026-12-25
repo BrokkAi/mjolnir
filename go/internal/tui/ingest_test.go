@@ -791,6 +791,13 @@ func TestAMessageThatDrawsNothingDoesNotReplaceTheSessionPreview(t *testing.T) {
 	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastAgentMessage); got != "The \x1b[1mchecks\x1b[0m passed" {
 		t.Fatalf("last agent message = %q", got)
 	}
+	// A line break ends a title sequence the agent left open, so the answer
+	// after it is what the Sessions row shows.
+	var preview OutputPreviewCache
+	rows := preview.rows("", "\x1b]0;title\nThe answer", 40)
+	if len(rows) != 1 || strings.TrimSpace(rows[0].String()) != "The answer" {
+		t.Fatalf("preview rows = %q", rows)
+	}
 }
 
 func TestMaterializedIdleStateClearsAStaleTurnClock(t *testing.T) {
