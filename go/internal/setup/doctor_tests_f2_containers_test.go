@@ -46,8 +46,11 @@ func f2CheckIDs(checks []DoctorCheck) []string {
 // f2LoadConfig loads a config.toml holding targetBlocks, as the daemon reads
 // one, so `enabled = false` arrives the way a user writes it.
 func f2LoadConfig(t *testing.T, targetBlocks string) core.Config {
+	return f2ConfigAt(t, targetBlocks, filepath.Join(t.TempDir(), "config.toml"))
+}
+
+func f2ConfigAt(t *testing.T, targetBlocks, path string) core.Config {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.toml")
 	body := fmt.Sprintf("version = %d\n\n%s", core.ConfigVersion, targetBlocks)
 	if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
 		t.Fatal(err)
@@ -516,5 +519,91 @@ func TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes(t *testing.T) {
 				t.Fatalf("docker counted %v, want %v; sites %+v; engine checks %v", counted, tc.counted, sites, f2CheckStatuses(checks))
 			}
 		})
+	}
+}
+
+func TestDoctorSkipsSwitchedOffRuntimes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	cfg := f2ConfigAt(t, fmt.Sprintf(`
+[profiles.bedrock]
+kind = "claude"
+home = %q
+environment.CLAUDE_CODE_USE_BEDROCK = "1"
+aws.role_arn = "arn:aws:iam::123456789012:role/mj-bedrock"
+
+[machines.idle]
+kind = "ssh"
+host = "idle.invalid"
+build_cache.remote = "s3://example"
+[machines.shared]
+kind = "ssh"
+host = "shared.invalid"
+[targets.active]
+machine = "shared"
+kind = "docker"
+image = "example.invalid/active"
+environment.AWS_PROFILE = "own"
+[targets.offshared]
+machine = "shared"
+kind = "bare"
+enabled = false
+[targets.offbare]
+machine = "idle"
+kind = "bare"
+enabled = false
+[targets.offdocker]
+machine = "idle"
+kind = "docker"
+image = "example.invalid/docker"
+enabled = false
+environment.TEST_TOKEN = "literal"
+environment.TEST_VALUE = { from_env = "MJ_DOCTOR_TEST_MISSING_2907" }
+[targets.offpodman]
+machine = "idle"
+kind = "podman"
+image = "example.invalid/podman"
+enabled = false
+[targets.offapple]
+machine = "idle"
+kind = "apple-container"
+image = "example.invalid/apple"
+enabled = false
+[targets.offnitro]
+machine = "idle"
+kind = "nitro"
+enabled = false
+[targets.localhost]
+kind = "bare"
+enabled = false
+[targets.apple-container]
+kind = "apple-container"
+image = "example.invalid/local"
+enabled = false
+`, dir), path)
+	executor := &executorFunc{run: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if strings.Contains(strings.Join(cmd.Args, " "), "idle.invalid") || slices.Contains(cmd.Args, targets.AWSHelperArg) || cmd.Program == "container" {
+			t.Errorf("unexpected probe %s %s", cmd.Program, cmd.Purpose)
+		}
+		return core.CommandOutput{}, errors.New("offline")
+	}}
+	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformMacos, Architecture: "aarch64", MajorVersion: 26}, DoctorOptions{})
+	ids := f2CheckIDs(checks)
+	for _, check := range checks {
+		if check.ID == "targets.offdocker.secrets" {
+			continue
+		}
+		if strings.Contains(check.ID, ".off") || check.ID == "github.local-bare.localhost" || check.ID == "machine.idle" || check.ID == "runtime.apple-container" && check.Status != CheckStatusUnsupported {
+			t.Errorf("unexpected %s: %s", check.ID, check.Detail)
+		}
+	}
+	if !slices.Contains(ids, "targets.offdocker.secrets") || !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "storage.") && strings.Contains(id, "shared") }) {
+		t.Errorf("missing warning or shared host measurement: %v", ids)
+	}
+	offered := cfg.OfferedTargets(func(string) bool { return false })
+	for id := range cfg.DisabledTargets {
+		if _, ok := offered.Targets[id]; ok {
+			t.Errorf("offered %s", id)
+		}
 	}
 }

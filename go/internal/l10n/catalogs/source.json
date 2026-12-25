@@ -4711,6 +4711,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "All local Apple container runtimes are switched off.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "All off": {
       "in": [
         "internal/client/settings_schema.go"

@@ -726,7 +726,7 @@ func profileQuotaSource(profile *core.HarnessProfile) string {
 // and read by agents diagnosing a setup, so a credential in it travels with
 // it. `secrets.toml` beside it is read only when a reference names one of
 // its entries and is never copied with the configuration.
-func secretChecks(config configStatus, configPath string) []DoctorCheck {
+func secretChecks(config, runtimes configStatus, configPath string) []DoctorCheck {
 	var checks []DoctorCheck
 	secrets := core.SecretsPathBeside(configPath)
 	// Rust's `Path::exists`: false for anything that cannot be inspected.
@@ -762,9 +762,8 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 	}
 	// A profile's own references are reported with the rest of its
 	// readiness, in its harness check.
-	targetIDs := slices.Sorted(maps.Keys(cfg.Targets))
-	for _, id := range targetIDs {
-		if err := cfg.Targets[id].EnsureReady(id); err != nil {
+	for _, id := range sortedTargetIDs(runtimes.Value) {
+		if err := runtimes.Value.Targets[id].EnsureReady(id); err != nil {
 			checks = append(checks, DoctorCheckFixable(
 				fmt.Sprintf("targets.%s.environment", id),
 				l10n.F("Target %s environment", id),
@@ -779,7 +778,8 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 			checks = append(checks, check)
 		}
 	}
-	for _, id := range targetIDs {
+	// Plaintext credentials remain on disk even for switched-off runtimes.
+	for _, id := range sortedTargetIDs(cfg) {
 		container := cfg.Targets[id].Container()
 		if container == nil {
 			continue

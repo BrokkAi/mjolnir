@@ -1245,6 +1245,7 @@
     "Agent question": "Pergunta do agente",
     "Agent shutdown": "Desligamento do agente",
     "Agents: %s.": "Agentes: %s.",
+    "All local Apple container runtimes are switched off.": "Todos os ambientes de execução locais de contêineres da Apple estão desativados.",
     "All off": "Tudo desativado",
     "Allow Mjolnir to use this profile's account for handoff and compaction summaries. Off: its account is never used for those summaries.": "Permitir que o Mjolnir use a conta deste perfil para os resumos de transição e compactação. Desativado: a conta nunca é usada para esses resumos.",
     "Allow Mjolnir to use this profile's account for other utility work, such as project-memory merges. Off: its account is never used for that work.": "Permitir que o Mjolnir use a conta deste perfil para outros trabalhos utilitários, como fusões de memória do projeto. Desativado: a conta nunca é usada para esse trabalho.",

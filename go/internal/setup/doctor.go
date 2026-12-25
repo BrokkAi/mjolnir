@@ -187,7 +187,8 @@ func RunWith(executor core.CommandExecutor, applePlatform targets.ApplePlatform,
 // would print.
 func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePlatform targets.ApplePlatform, options DoctorOptions) []DoctorCheck {
 	config, results := configurationChecks(configPath)
-	results = append(results, gitChecks(config, executor)...)
+	runtimes := enabledRuntimes(config)
+	results = append(results, gitChecks(runtimes, executor)...)
 	results = append(results, harnessDiscoveryCheck(config, executor))
 	if check, ok := sessionEnvironmentCheck(); ok {
 		results = append(results, check)
@@ -197,9 +198,9 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	}
 	// The engines are checked before the profiles, which are judged by the
 	// runtimes that can be used, and reported after them.
-	podman := podmanChecks(config, executor, options.Smoke, &applePlatform)
-	docker := dockerChecks(config, executor, options.Smoke)
-	appleContainer := AppleContainerCheck(&applePlatform, executor, options.Smoke, appleContainerImage(config))
+	podman := podmanChecks(runtimes, executor, options.Smoke, &applePlatform)
+	docker := dockerChecks(runtimes, executor, options.Smoke)
+	appleContainer := doctorAppleContainerCheck(config, runtimes, &applePlatform, executor, options.Smoke)
 	offered := configStatus{Err: config.Err}
 	if config.Err == nil {
 		engines := make([]*DoctorCheck, 0, len(podman)+len(docker)+1)
@@ -210,37 +211,75 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 			engines = append(engines, &docker[index])
 		}
 		engines = append(engines, &appleContainer)
-		targetsOffered := offeredTargets(config.Value, engines)
+		targetsOffered := offeredTargets(runtimes.Value, engines)
 		offered.Value = &targetsOffered
 	}
-	results = append(results, harnessChecks(config, offered.Value, executor)...)
+	results = append(results, harnessChecks(runtimes, offered.Value, executor)...)
 	results = append(results, internalInferenceCheck(config)...)
 	results = append(results, subagentPolicyChecks(config)...)
-	results = append(results, secretChecks(config, configPath)...)
+	results = append(results, secretChecks(config, runtimes, configPath)...)
 	results = append(results, podman...)
 	results = append(results, docker...)
-	results = append(results, localBareGithubChecks(config, executor)...)
-	results = append(results, sshdChecks(config, executor)...)
-	results = append(results, sshBareChecks(config, executor)...)
-	results = append(results, sshPodmanChecks(config, executor, options.Smoke)...)
-	results = append(results, sshDockerChecks(config, executor, options.Smoke)...)
-	results = append(results, sshAppleContainerChecks(config, executor, options.Smoke)...)
-	results = append(results, sshNitroChecks(config, executor, options.Smoke)...)
-	results = append(results, remoteBuildCacheChecks(config, executor)...)
+	results = append(results, localBareGithubChecks(runtimes, executor)...)
+	results = append(results, sshdChecks(runtimes, executor)...)
+	results = append(results, sshBareChecks(runtimes, executor)...)
+	results = append(results, sshPodmanChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshDockerChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshAppleContainerChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshNitroChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, remoteBuildCacheChecks(runtimes, executor)...)
 	results = append(results, machineRuntimeChecks(config, executor)...)
-	results = append(results, storageChecks(config, executor)...)
+	results = append(results, storageChecks(runtimes, executor)...)
 	results = append(results, buildCacheChecks(offered, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)
 	}
 	results = append(results, workerBinaryChecks(offered)...)
-	results = append(results, sshBareWorkerChecks(config, executor)...)
+	results = append(results, sshBareWorkerChecks(runtimes, executor)...)
 	results = append(results, daemonBuildCheck())
 	results = append(results, workerFreshnessChecks(offered)...)
 	results = append(results, reviewResidueChecks(config)...)
 	// Reported last, where it has always been.
 	results = append(results, appleContainer)
 	return results
+}
+
+// enabledRuntimes is the configuration doctor judges readiness by: the
+// runtimes available for new work (core.Config.EnabledTargets). Checks that
+// must still see a switched-off runtime read the loaded configuration.
+func enabledRuntimes(config configStatus) configStatus {
+	raw, ok := readableConfig(config)
+	if !ok {
+		return config
+	}
+	// Keep DisabledTargets: WithLocalTargets supplies a standard runtime
+	// again under a switched-off id this copy omits, and EnabledTargets must
+	// still find it switched off.
+	cfg := *raw
+	cfg.Targets = maps.Collect(raw.EnabledTargets())
+	cfg.DefaultTargets = maps.Clone(raw.DefaultTargets)
+	maps.DeleteFunc(cfg.DefaultTargets, func(id string, _ struct{}) bool { _, ok := cfg.Targets[id]; return !ok })
+	return configStatus{Value: &cfg}
+}
+
+// The local Apple container check. When every local Apple container runtime
+// is switched off, `container` is not asked about; with none configured, the
+// platform is still observed as before.
+func doctorAppleContainerCheck(config, runtimes configStatus, platform *targets.ApplePlatform, executor core.CommandExecutor, smoke bool) DoctorCheck {
+	if raw, ok := readableConfig(config); ok {
+		configured, enabled := false, false
+		local := raw.WithLocalTargets()
+		for id, target := range local.Targets {
+			if _, apple := target.(core.TargetTemplateAppleContainer); apple {
+				_, on := local.EnabledTarget(id)
+				configured, enabled = true, enabled || on
+			}
+		}
+		if configured && !enabled {
+			return doctorCheckUnsupported("runtime.apple-container", l10n.T("Apple container runtime"), l10n.T("All local Apple container runtimes are switched off."))
+		}
+	}
+	return AppleContainerCheck(platform, executor, smoke, appleContainerImage(runtimes))
 }
 
 func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
@@ -1268,7 +1307,7 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 }
 
 // The targets the profile, build-cache and worker-binary checks cover
-// (core.Config.OfferedTargets): every target the user configured, plus each
+// (core.Config.OfferedTargets): every enabled target the user configured, plus each
 // standard local target whose engine check in `engine_checks` passed (the
 // rule RuntimeProbe.Usable states). That is the set a new session can use.
 // With no target blocks in config.toml, the built-in `podman` target on a

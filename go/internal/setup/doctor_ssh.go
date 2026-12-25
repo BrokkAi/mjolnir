@@ -212,8 +212,8 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 	// `localhost` is usually a default target rather than a saved one.
 	withLocal := loaded.WithLocalTargets()
 	found := []DoctorCheck{}
-	for _, id := range sortedTargetIDs(&withLocal) {
-		if _, ok := withLocal.Targets[id].(core.TargetTemplateLocalBare); !ok {
+	for id, target := range withLocal.EnabledTargets() {
+		if _, ok := target.(core.TargetTemplateLocalBare); !ok {
 			continue
 		}
 		found = append(found, githubAccessCheck(
@@ -676,6 +676,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 
 // One check per SSH or EC2 machine that no runtime runs on: no session can
 // use such a machine, and the check says what probing it found instead.
+// Use the original configuration because a switched-off runtime still belongs to its machine.
 func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
