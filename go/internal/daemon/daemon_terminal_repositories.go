@@ -155,7 +155,7 @@ func (r *RuntimeState) ArchiveSpacePreview(ctx context.Context, request client.A
 				// Previous versions also recorded the owner's recovery refusal
 				// on borrowers. Only owners still run that checkout check.
 				owns, _ := state.OwnsEnvironment(id)
-				if lastError := state.Sessions.GetShared(id).LastError; owns && lastError != nil && controller.IsArchiveRecoveryRefusal(*lastError) {
+				if owns && state.Sessions.GetShared(id).FailureKind() == core.SessionFailureArchiveRecovery {
 					continue
 				}
 				ready = append(ready, id)

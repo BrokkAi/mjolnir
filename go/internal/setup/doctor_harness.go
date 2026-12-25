@@ -1029,6 +1029,9 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	}
 }
 
+// The `local-podman` runtimes a session can use, in id order. One the user
+// switched off is left out: it neither makes Podman a configured engine nor
+// needs its image (#2901).
 func localPodmanTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1037,8 +1040,8 @@ func localPodmanTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalPodman); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalPodman); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string
@@ -1260,6 +1263,8 @@ func LocalDockerRuntimeCheck(executor core.CommandExecutor) DoctorCheck {
 	return check.withPreflightWarnings(preflight.Warnings)
 }
 
+// The `local-docker` runtimes a session can use, in id order, as
+// localPodmanTargets.
 func localDockerTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1268,8 +1273,8 @@ func localDockerTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalDocker); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalDocker); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string

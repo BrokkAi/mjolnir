@@ -11494,6 +11494,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Mjolnir cannot store a Mistral key for profile %[1]s, so Mistral sign-in did not start (%[2]s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"

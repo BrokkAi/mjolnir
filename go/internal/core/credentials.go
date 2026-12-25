@@ -427,22 +427,26 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 	return writeTokenFile(claudeOauthTokenLabel, path, token)
 }
 
-// PrepareClaudeOauthTokenPath runs every step of WriteClaudeOauthToken that
-// needs no token: it creates the directory, checks what is at the path,
-// stages and removes a file beside it, and syncs the directory. A sign-in
-// that mints the token runs it first, so it stops before it starts when one
-// of those steps fails. Only the final rename over the path is left to the
-// write.
+// PrepareClaudeOauthTokenPath is prepareTokenPath for a Claude setup token.
 func PrepareClaudeOauthTokenPath(path string) error {
-	if err := prepareTokenFile(claudeOauthTokenLabel, path); err != nil {
+	return prepareTokenPath(claudeOauthTokenLabel, path)
+}
+
+// prepareTokenPath runs every step of writeTokenFile that needs no token: it
+// creates the directory, checks what is at the path, stages and removes a
+// file beside it, and syncs the directory. A sign-in that mints the token
+// runs it first, so it stops before it starts when one of those steps fails.
+// Only the final rename over the path is left to the write.
+func prepareTokenPath(label, path string) error {
+	if err := prepareTokenFile(label, path); err != nil {
 		return err
 	}
 	scratch, err := stageReplacement(path, nil, LeftoverScratch)
 	if err != nil {
-		return fmt.Errorf("%s directory %s does not accept new files: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+		return fmt.Errorf("%s directory %s does not accept new files: %w", label, filepath.Dir(path), err)
 	}
 	if err := os.Remove(scratch); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s directory %s does not let files be removed: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+		return fmt.Errorf("%s directory %s does not let files be removed: %w", label, filepath.Dir(path), err)
 	}
 	// SyncDirectory's error names the directory.
 	return SyncDirectory(filepath.Dir(path))

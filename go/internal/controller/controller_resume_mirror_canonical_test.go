@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -301,6 +302,52 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		data, err := core.SerdeJSON(mirrorCanonicalText(text))
 		requireNoError(t, err)
 		return data
+	}
+
+	// CommandStarted reaches the projection before the worker claims the prompt.
+	for _, pending := range []bool{true, false} {
+		id := "claimed-at-cut"
+		if pending {
+			id = "pending-at-cut"
+		}
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		prompt := "prompt-first"
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: prompt, CreatedAtMs: 100,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: prompt, StartedAtMs: 101})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		queue := []core.CanonicalQueuedPrompt{}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal, QueuedPrompts: &queue}
+		if pending {
+			queue = append(queue, core.CanonicalQueuedPrompt{
+				CommandID: prompt, QueuedAtMs: 100,
+				Kind:    core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+				Content: []json.RawMessage{rawBlock("work")},
+			})
+			fields.Mailbox.Mailbox.QuotaInput.FrozenPromptContexts = map[string]string{prompt: "frozen"}
+		} else {
+			// Older workers also wrote this shape for unclaimed prompts.
+			fields.ActivePromptID = &prompt
+		}
+		data, err := json.Marshal(fields)
+		requireNoError(t, err)
+		var decoded core.SyncWorkerFields
+		requireNoError(t, json.Unmarshal(data, &decoded))
+		result, err := prepareMirrorCanonicalWithFields(id, decoded, false)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		got := result.Canonical.QueuedPrompts
+		if !result.SettledInterruptedTurn || (!pending && len(got) != 0) {
+			t.Fatalf("%s: settled=%v queue=%+v", id, result.SettledInterruptedTurn, got)
+		}
+		if pending && (len(got) != 1 || core.IsRestartContinuation(got[0].CommandID) || !reflect.DeepEqual(got[0].Content, queue[0].Content) || result.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[got[0].CommandID] != "frozen") {
+			t.Fatalf("%s: queue=%+v mailbox=%+v", id, got, result.Canonical.Mailbox)
+		}
 	}
 
 	// Case 1: exact #2133 active-turn prompt_contexts + all four maps across

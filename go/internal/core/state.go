@@ -3903,6 +3903,10 @@ const (
 	// Only physical loss permits automatic disposal of a retained remote target.
 	SessionFailureTargetMissing SessionFailureKind = "target_missing"
 	SessionFailureHostRemoved   SessionFailureKind = "host_removed"
+	// SessionFailureArchiveRecovery: archive kept the session and its
+	// recovery data because the recovery check refused. Cleared when that
+	// check passes again. Not public: it names repository paths.
+	SessionFailureArchiveRecovery SessionFailureKind = "archive_recovery"
 )
 
 // Public is whether the failure's text is a sentence the controller
@@ -3912,7 +3916,8 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved:
+	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+		SessionFailureArchiveRecovery:
 		return false
 	}
 	return false
@@ -3931,7 +3936,8 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved:
+	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+		SessionFailureArchiveRecovery:
 		// Not published: its text is a raw error, with no sentence to begin.
 		return l10n.Message{}
 	}
