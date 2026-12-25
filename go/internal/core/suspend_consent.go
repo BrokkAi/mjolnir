@@ -758,8 +758,9 @@ func (p *SuspendPreflight) UntrackedDiscardCount() int {
 	return p.UntrackedCount()
 }
 
-// OperationsToAbort are the Git operations a suspend or Move would abort. A
-// raw checkout stays as it is, with its operation still in progress.
+// OperationsToAbort lists operations that need consent because suspend or Move
+// saves tracked changes without keeping the operations. Raw checkouts retain
+// their operations in place and need no consent.
 func (p *SuspendPreflight) OperationsToAbort() []GitOperation {
 	if p.Raw {
 		return nil
@@ -767,9 +768,8 @@ func (p *SuspendPreflight) OperationsToAbort() []GitOperation {
 	return p.Operations
 }
 
-// DisplayOperationsLeftBehind tells a person which Git operations stay in a
-// raw checkout, and that the capture leaves out the tracked changes there. It
-// is in the interface's language, for the terminal.
+// DisplayOperationsLeftBehind names the Git operations that stay in a raw
+// checkout. The snapshot saves tracked changes without the operations.
 func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
 	if !p.Raw || len(p.Operations) == 0 {
 		return "", false
@@ -778,7 +778,7 @@ func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
 	for _, operation := range p.Operations {
 		names = append(names, SanitizeTerminalLine(operation.DisplayName()))
 	}
-	return l10n.F("In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.", strings.Join(names, ", ")), true
+	return l10n.F("In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.", strings.Join(names, ", ")), true
 }
 
 func (p *SuspendPreflight) HasWarnings() bool {

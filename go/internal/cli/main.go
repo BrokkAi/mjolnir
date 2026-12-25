@@ -348,7 +348,7 @@ type moveArgs struct {
 	// discardUntracked discards untracked files, nested repositories, and
 	// untracked stashes on cross-target Move.
 	discardUntracked bool
-	// abortOperation aborts any in-progress Git operation before moving.
+	// abortOperation allows moving without keeping in-progress Git operations.
 	abortOperation bool
 	// dryRun inspects what would be moved and what would be lost without
 	// changing anything.
@@ -395,7 +395,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("subagents", "Destination delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move", storeOptional(&args.subagents))
 	args.subagentArgs.bind(meta)
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, and untracked stashes on cross-target Move")
-	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation before moving")
+	meta.flag(&args.abortOperation, "abort_operation", "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
 	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
 	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())

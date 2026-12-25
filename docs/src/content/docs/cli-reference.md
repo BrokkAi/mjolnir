@@ -282,8 +282,10 @@ moves:
   without moving anything.
 - `--discard-untracked` consents to dropping untracked files when moving a
   managed checkout.
-- `--abort-operation` consents to aborting an in-progress Git operation
-  (merge, rebase, cherry-pick, revert, `am`, or bisect) before capture.
+- `--abort-operation` allows the move to continue with a Git operation in
+  progress (merge, rebase, cherry-pick, revert, `am`, or bisect). The operation
+  is not kept. Uncommitted changes to tracked files are saved, with conflicts
+  as ordinary edits.
 - `--skip <path>` omits a path inside `$MJ_KEEP_DIR` from the transfer. Repeat
   it for each path. Skipped paths are deleted when a managed source is retired
   and remain on disk in a raw checkout.
