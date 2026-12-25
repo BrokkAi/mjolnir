@@ -360,6 +360,30 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 	return nil
 }
 
+// ConfigureGitSetupGeneration writes and publishes a new generation of the
+// Git setup of the worker at root, which reads the session token in root, as
+// a worker's launch does. savedHome and extraGlobalInclude are nil when
+// absent.
+func ConfigureGitSetupGeneration(root string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
+	setup, err := newGitSetup(root)
+	if err != nil {
+		return err
+	}
+	token := filepath.Join(root, "github-token")
+	if err := configureGitSetup(setup.path, token, environment, savedHome, extraGlobalInclude, noGithubCredentials); err != nil {
+		setup.remove()
+		return err
+	}
+	if err := publishGitSetup(root, setup); err != nil {
+		setup.remove()
+		return err
+	}
+	if noGithubCredentials {
+		return core.RemoveGithubToken(token)
+	}
+	return nil
+}
+
 // configureGitSetup writes a launch's Git setup at root without mutating
 // the separate session token at tokenPath.
 type launcherInstaller func(bin string, names ...string) error

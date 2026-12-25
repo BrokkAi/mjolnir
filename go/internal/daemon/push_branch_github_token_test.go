@@ -70,8 +70,8 @@ func configureTestGithubApp(t *testing.T) *githubAppTransport {
 
 // A session in Error has no actor, so a branch push writes the renewed App
 // token itself (#2600). The token travels on stdin, never in the command
-// line. A Windows push does not read the file yet (#2639), so it must not
-// wait on renewing it; a credential-free session must never hold the token.
+// line, on a Windows target as on POSIX; a credential-free session must never
+// hold the token.
 func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T) {
 	const child = "MJ_TEST_PUSH_BRANCH_GITHUB_TOKEN"
 	if os.Getenv(child) == "" {
@@ -106,7 +106,7 @@ esac
 		credentialFree bool
 		writesToken    bool
 	}{
-		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, false},
+		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, true},
 		{"POSIX", strings.Repeat("b", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", false, true},
 		{"POSIX without GitHub credentials", strings.Repeat("c", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", true, false},
 	} {
