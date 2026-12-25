@@ -138,8 +138,11 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		}
 		hasGeneration = generation != nil
 	}
+	// A source whose directory is gone has nothing left to reconcile.
+	var missing *missingMoveSource
+	errors.As(result.Err, &missing)
 	if result.Err != nil {
-		awaiting := core.MoveAwaitsSourceStopReconciliation(
+		awaiting := missing == nil && core.MoveAwaitsSourceStopReconciliation(
 			operation.InPlace,
 			operation.Phase,
 			operation.QueueAdmissionStarted,
@@ -209,7 +212,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		session.State,
 		resultErr != nil,
 		settledCancellation != nil,
-	)
+	) || (missing != nil && session.State == core.SessionStateClosing)
 	var lastError *string
 	if session.LastError != nil {
 		lastError = moveFinishPtr(*session.LastError)
@@ -275,8 +278,8 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			return core.MoveOutcome{}, err
 		}
 		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
-		if refusal, ok := core.RefusalOf(resultErr); ok && errors.Is(resultErr, errMoveSourceCheckoutMissing) {
-			recoveryWords = refusal.Words()
+		if missing != nil {
+			recoveryWords = missing.refusal.Words()
 		}
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
@@ -317,6 +320,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
 	if err != nil {
 		return core.MoveOutcome{}, err
+	}
+	// Records left by a handoff here name a worker that is gone, and the
+	// next stop replaces them.
+	if missing != nil && failedClosingSource {
+		if err := controllerClearSuspendRecords(missing.attempt, executor, core.NewShutdownOnly(executor)); err != nil && !executor.ShutdownInterrupted() {
+			slog.Warn("could not clear worker suspend records", "session_id", sessionID, "failure", err)
+		}
 	}
 	// Every terminal result releases the process-local queue hold before
 	// `MoveMutationGuard::drop` can turn it back into a pending hold.
