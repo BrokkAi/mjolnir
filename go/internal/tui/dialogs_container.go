@@ -334,14 +334,14 @@ func (e *ContainerEditor) fail(message string) {
 // first frame.
 func (e *ContainerEditor) prepare() {
 	form := &e.form
-	form.BeginFrame()
+	form.BeginUpdate()
 	for _, row := range e.rows() {
 		if id, kind, ok := containerRowControl(row, e); ok {
-			form.Register(id, kind, uv.Rectangle{}, true)
+			form.Declare(id, kind)
 		}
 	}
-	form.Register(ContainerEditFocusCancel, chat.ControlKindButton{}, uv.Rectangle{}, true)
-	form.Register(ContainerEditFocusSave, chat.ControlKindButton{}, uv.Rectangle{}, true)
+	form.Declare(ContainerEditFocusCancel, chat.ControlKindButton{})
+	form.Declare(ContainerEditFocusSave, chat.ControlKindButton{})
 	form.EndFrame(ContainerEditFocusCpus)
 }
 

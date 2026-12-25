@@ -114,15 +114,16 @@ func renderReport(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle, dia
 			WithTitleBottom(chat.RawLine(l10n.T(" ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back "))),
 		popup,
 	)
+	footerRow := chat.DialogShellLayout(inner, 0).Actions
+	introRows, gap := setupHeaderRows(footerRow.Min.Y-inner.Min.Y, 2, 1)
 	frame.RenderWidget(
 		chat.NewParagraph(chat.RawText(l10n.T("Why the last Detect runtimes left each one out. Esc returns to Runtimes."))).
 			WithWrap(chat.Wrap{Trim: false}).
 			WithStyle(chat.Muted()),
-		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 2),
+		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introRows),
 	)
-	footerRow := chat.DialogShellLayout(inner, 0).Actions
-	top := inner.Min.Y + 3
-	body := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-top, 1))
+	top := inner.Min.Y + introRows + gap
+	body := uv.Rect(inner.Min.X, top, inner.Dx(), footerRow.Min.Y-top)
 	blocks := chat.NewParagraph(chat.TextFrom(setupReportLines(dialog.detectionRejected)...)).
 		WithWrap(chat.Wrap{Trim: false})
 	total := min(blocks.LineCount(max(body.Dx(), 1)), math.MaxUint16)

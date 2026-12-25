@@ -435,6 +435,17 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 	}
 }
 
+func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *string, replacement *hostReplacementResume) store.SessionResumeOptions {
+	return store.SessionResumeOptions{
+		RequireVerifiedMirror: replacement != nil,
+		FromHostReplacement:   replacement != nil,
+		AdditionalMounts:      request.AdditionalMounts,
+		ResourceAllocation:    request.ResourceAllocation,
+		DiscardQueue:          request.DiscardQueue,
+		RebindWorkspaceID:     rebindWorkspaceID,
+	}
+}
+
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
@@ -743,13 +754,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				sessionID,
 				request.ProfileID,
 				request.TargetTemplateID,
-				store.SessionResumeOptions{
-					RequireVerifiedMirror: replacement != nil,
-					AdditionalMounts:      request.AdditionalMounts,
-					ResourceAllocation:    request.ResourceAllocation,
-					DiscardQueue:          request.DiscardQueue,
-					RebindWorkspaceID:     rebindWorkspaceID,
-				},
+				resumeOptions(request, rebindWorkspaceID, replacement),
 				request.RepositoryPreflight,
 				loss,
 				&executor,
