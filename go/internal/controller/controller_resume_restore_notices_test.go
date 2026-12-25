@@ -22,6 +22,8 @@ func TestTheRestoreCommandsNoticesReachTheResume(t *testing.T) {
 	origin, work := filepath.Join(temp, "origin.git"), filepath.Join(temp, "work")
 	store.TestGit(temp, []string{"init", "-q", "--bare", "--initial-branch=main", origin})
 	store.TestGit(temp, []string{"clone", "-q", origin, work})
+	store.TestGit(work, []string{"config", "user.name", "Test"})
+	store.TestGit(work, []string{"config", "user.email", "test@example.com"})
 	write := func(name, content string) {
 		requireNoError(t, os.WriteFile(filepath.Join(work, name), []byte(content), 0o666))
 	}

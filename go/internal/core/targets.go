@@ -360,8 +360,8 @@ type CommandSpec struct {
 	// supplied environment.
 	ClearEnv bool
 	// SensitiveOutput: output carries credentials and must not be inspected
-	// by diagnostic observers. Executor-local, never persisted in command
-	// plans.
+	// by diagnostic observers. A full disk it reports is still recorded, with
+	// none of its words. Executor-local, never persisted in command plans.
 	SensitiveOutput bool
 	// WarnOnStderr logs non-empty stderr at WARN even when the command exits
 	// 0. Executor-local, never persisted in command plans.
@@ -2020,7 +2020,7 @@ func gzipSSHLine(line string, stdin bool, stdout bool) string {
 	}
 	if stdin || stdout {
 		// The wrappers are POSIX sh; the remote login shell may not be.
-		return "sh -c " + PosixQuote(line)
+		return JoinRemoteCommand(WithoutBashOptions([]string{"sh", "-c", line}))
 	}
 	return line
 }
@@ -2126,9 +2126,7 @@ func FinishedCommand(command *CommandSpec, started time.Time, status int, stdout
 		"elapsed_ms", uint64(time.Since(started).Milliseconds()),
 	)
 	output := CommandOutput{Status: status, Stdout: stdout, Stderr: stderr}
-	if !command.SensitiveOutput {
-		observeCommandOutput(command, &output)
-	}
+	observeCommandOutput(command, &output)
 	return output
 }
 
@@ -2271,7 +2269,10 @@ func streamCommandWithStdin(
 		return CommandOutput{}, ErrOperationCancelled
 	}
 	ownTree := !command.Detaches
-	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree)
+	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree, isCancelled)
+	if errors.Is(err, ErrOperationCancelled) {
+		return CommandOutput{}, ErrOperationCancelled
+	}
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
@@ -2943,8 +2944,10 @@ type targetChild struct {
 // spawnTargetChild starts process with piped stdout and stderr, and piped
 // stdin when stdin is true (otherwise the null device). It returns the
 // parent's ends of the pipes. With ownTree the caller stops whatever the
-// command starts, through child.killTree and child.releaseTree.
-func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+// command starts, through child.killTree and child.releaseTree. A start that
+// is still entering its working directory when isCancelled turns true fails
+// with ErrOperationCancelled, and the command does not run.
+func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
@@ -2983,7 +2986,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 	process.Stdout = stdoutWrite
 	process.Stderr = stderrWrite
 	childEnds = append(childEnds, stdoutWrite, stderrWrite)
-	tree, err := startTargetProcess(process, ownTree)
+	tree, err := startTargetProcess(process, ownTree, isCancelled)
 	if err != nil {
 		return fail(err)
 	}
@@ -3351,7 +3354,10 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 		return FinishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
 	}
 	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
-	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)
+	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree, e.IsCancelled)
+	if errors.Is(err, ErrOperationCancelled) {
+		return CommandOutput{}, e.cancellationError(command.Purpose)
+	}
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}

@@ -643,10 +643,11 @@ type DashboardActionRenameTarget struct {
 }
 
 type DashboardActionTestTarget struct {
+	Run      uint64
 	TargetID string
 }
 
-type DashboardActionCancelTargetTest struct{}
+type DashboardActionCancelTargetTest struct{ Run uint64 }
 
 // DashboardActionCheckAvailability asks the daemon to check launch
 // availability and publish it on the feed.
@@ -1729,6 +1730,7 @@ type DashboardState struct {
 	lastRowClick           *rowClick
 	mode                   Mode
 	usageRequestGeneration uint64
+	targetTestRun          uint64
 	// containerSaveID is the id of the last save of container settings. It is
 	// kept outside the editor, so a late answer cannot match one opened later.
 	containerSaveID uint64

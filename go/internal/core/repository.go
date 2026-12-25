@@ -536,13 +536,21 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	if len(roots) > 2 {
 		return directoryRoots{}, fmt.Errorf("Git returned unexpected project roots: %s", debugString(text))
 	}
-	root := checkoutRoot
-	if name, ok := ProjectFileName(common); ok && name == ".git" {
-		parent, ok := ProjectParent(common)
-		if !ok {
-			return directoryRoots{}, errors.New("Git common directory has no parent")
+	root, err := MainWorkingTree(roots[0], common, func(directory string, args []string) (string, error) {
+		command := NewCommandSpec("git", append([]string{"-C", directory}, args...)).
+			WithPurpose("check whether the project repository is bare")
+		command.Env["LC_ALL"] = "C"
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return "", err
 		}
-		root = parent
+		if output.Status != 0 {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if err != nil {
+		return directoryRoots{}, err
 	}
 	repositoryRoot := root
 	if host == nil {

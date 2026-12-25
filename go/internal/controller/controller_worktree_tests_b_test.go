@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -479,6 +481,61 @@ func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
 	// A path in the container, which is POSIX on every controller.
 	if want := core.Join(workspace, sessionID); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
+	}
+}
+
+// A history-only Suspend removes a managed clone and saves no Git, so moving
+// the session into a container takes the network remotes of the repository
+// the clone was made from (#2657).
+func TestAHistoryOnlyManagedCloneConvertsWithItsSourceRepositoryRemotes(t *testing.T) {
+	repository, _, _ := CheckoutWithNetworkRemote(t)
+	const pushURL = "https://push.example.test/repo.git"
+	store.TestGit(repository, []string{"remote", "set-url", "--push", "origin", pushURL})
+	session := ManagedCloneSession(repository, "0123456789abcdef0123456789abcdef")
+	project, err := mjimport.Snapshot(&core.ProjectBundle{
+		PrimaryRepo:  "project",
+		Repositories: []core.ProjectRepository{{ID: "project", Local: &repository, Destination: "project"}},
+	}, core.ProcessExecutor{}, false)
+	requireNoError(t, err)
+	session.Project = &project
+	clone := session.ManagedWorktree.WorktreeRoot
+	requireNoError(t, os.RemoveAll(clone))
+	checkout := session.RecordCheckout()
+	config := core.Config{}
+	// The clone copied only origin. The source checkout has since moved to a
+	// branch that tracks a fork and pushes there.
+	const forkURL = "https://fork.example.test/repo.git"
+	store.TestGit(repository, []string{"remote", "add", "fork", forkURL})
+	store.TestGit(repository, []string{"checkout", "-q", "-b", "feature"})
+	store.TestGit(repository, []string{"config", "branch.feature.remote", "fork"})
+	store.TestGit(repository, []string{"config", "branch.feature.merge", "refs/heads/feature"})
+	store.TestGit(repository, []string{"config", "remote.pushDefault", "fork"})
+	if live, err := core.ResolveLocalRepository(repository, core.ProcessExecutor{}); err != nil || live.FetchURL != forkURL {
+		t.Fatalf("the source checkout's own remote = %+v, %v; want the fork", live, err)
+	}
+
+	// A live conversion reads the clone itself, which is gone.
+	if _, err := planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{}); err == nil {
+		t.Fatal("a live conversion planned without the clone")
+	}
+	conversion, err := planHistoryOnlyRawConversion(&session, checkout, client.ResumePlanRawToWorkspace, &config, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if conversion.source.FetchURL != FixtureFetchURL || !slices.Equal(conversion.source.PushURLs, []string{pushURL}) {
+		t.Fatalf("source = %+v, want fetch %s and push %s", conversion.source, FixtureFetchURL, pushURL)
+	}
+	if conversion.repositoryID != "project" || conversion.destination != "project" || conversion.checkout != clone {
+		t.Fatalf("conversion = %s %s %s", conversion.repositoryID, conversion.destination, conversion.checkout)
+	}
+	if conversion.retire == nil || conversion.retire.WorktreeRoot != clone {
+		t.Fatal("the session's managed clone is not retired with the conversion")
+	}
+
+	// Without origin the clone would have had no network remote at all.
+	store.TestGit(repository, []string{"remote", "remove", "origin"})
+	_, err = planHistoryOnlyRawConversion(&session, checkout, client.ResumePlanRawToWorkspace, &config, core.ProcessExecutor{})
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Error(), "no remote named origin") {
+		t.Fatalf("without origin: %v", err)
 	}
 }
 

@@ -852,11 +852,17 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if !ok {
 		return nil, errors.New("harness profile disappeared before provisioning")
 	}
-	if err := profile.EnsureReadyForTarget(session.LastProfile, selected.HostOS()); err != nil {
-		return nil, err
-	}
 	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
 	if err != nil {
+		return nil, err
+	}
+	// The target's environment is part of what the harness reads, so it can
+	// supply what the profile needs.
+	site, err := runtime.LaunchSite()
+	if err != nil {
+		return nil, err
+	}
+	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
 		return nil, err
 	}
 	// The placement saved once the target exists records the machine
@@ -1562,22 +1568,64 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	if !typed && !reported {
 		return detail
 	}
-	// The session's host decided which of the profile's variables counted.
-	target := session.HostOS(config)
-	updateKey := func(envKey string) string {
-		return fmt.Sprintf("Update %s in Settings > Agent Profiles > %s > Environment variables", envKey, profileID)
+	// The session's host decided which of the profile's variables counted, and
+	// its target's environment can supply or override them. When the target's
+	// environment cannot be read again, which layer the launch used is unknown
+	// and the advice names neither.
+	site := core.ProfileOnlySite(session.HostOS(config))
+	siteKnown := false
+	if runtime, err := session.TargetRuntimeSettings(config); err == nil {
+		site = core.ProfileOnlySite(runtime.HostOS())
+		if launch, err := runtime.LaunchSite(); err == nil {
+			site, siteKnown = launch, true
+		}
 	}
+	profileSettings := fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
+	// Where to change envKey: the layer that supplies it. The profile's own
+	// entry wins when both do.
+	where := func(envKey string) string {
+		if !siteKnown {
+			return profileSettings + ", or in the target's environment in Settings > Runtimes"
+		}
+		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
+			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
+				return "the target's environment in Settings > Runtimes"
+			}
+		}
+		return profileSettings
+	}
+	// Whose credentials a cloud provider uses: the profile's when it selects
+	// that provider itself; otherwise only where the session runs is known.
+	selectedByTarget, targetSelects := profile.TargetSelectedClaudeProvider(site)
+	used := "used by the profile"
+	if !siteKnown {
+		used = "the session uses"
+	}
+	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
 	var remedy string
-	switch scheme := profile.AuthSchemeForTarget(nil, target).(type) {
+	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
 		remedy = updateKey(scheme.EnvKey)
 	case core.AuthSchemeInlineApiKey:
 		remedy = fmt.Sprintf("Update the selected provider's experimental_bearer_token in %s",
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
 	case core.AuthSchemeAwsCredentialChain:
-		remedy = "Refresh the AWS credentials used by the profile"
+		switch {
+		case profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site):
+			remedy = updateKey("AWS_BEARER_TOKEN_BEDROCK")
+		case targetSelects:
+			remedy = "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"
+		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
+			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"
+		default:
+			remedy = "Refresh the AWS credentials " + used
+		}
 	case core.AuthSchemeCloudProvider:
-		remedy = fmt.Sprintf("Refresh the %s credentials used by the profile", scheme.Provider)
+		if targetSelects {
+			remedy = fmt.Sprintf("The target's environment selects %[1]s. Refresh the %[1]s credentials where the session runs", selectedByTarget.Provider)
+		} else {
+			remedy = fmt.Sprintf("Refresh the %s credentials %s", scheme.Provider, used)
+		}
 	case core.AuthSchemeNoAuthentication:
 		return detail
 	default:
@@ -1585,7 +1633,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		// environment names here is a token.
 		var claudeToken string
 		if profile.Kind == core.HarnessKindClaude {
-			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(target), target); ok {
+			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site), site.OS); ok {
 				claudeToken = auth.Token
 			}
 		}
@@ -1595,8 +1643,8 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		}
 		switch {
 		case claudeToken != "":
-			remedy = fmt.Sprintf("If the launch uses %s, refresh it in Settings > Agent Profiles > %s > Environment variables. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
-				claudeToken, profileID, storedLogin)
+			remedy = fmt.Sprintf("If the launch uses %s, refresh it in %s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
+				claudeToken, where(claudeToken), storedLogin)
 		case profile.Kind == core.HarnessKindClaude:
 			remedy = fmt.Sprintf("%s. For credentials supplied by the profile or target, update ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN where it is set, or refresh the selected Claude cloud provider's credentials", storedLogin)
 		case profile.Kind == core.HarnessKindCodex:

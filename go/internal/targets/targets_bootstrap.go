@@ -12,7 +12,8 @@ import (
 // as POSIX sh. User shells such as zsh have reserved variables and different
 // syntax.
 func SSHLoginScript(ssh *core.SshTarget, script string) core.CommandSpec {
-	loginCommand := "exec /bin/sh -c " + core.PosixQuote(script)
+	// The login files may export bash's options again.
+	loginCommand := "exec " + core.JoinRemoteCommand(core.WithoutBashOptions([]string{"/bin/sh", "-c", script}))
 	return core.SSHCommand(core.SshTrafficClassControl, ssh, []string{
 		"sh",
 		"-c",

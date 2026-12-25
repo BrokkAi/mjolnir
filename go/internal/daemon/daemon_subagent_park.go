@@ -477,11 +477,42 @@ func (r *RuntimeState) wakeParkedSession(ctx context.Context, sessionID string, 
 	admitted.destroyAdmission.Release()
 	watch := admitted.result
 	defer watch.Close()
-	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+	if _, err := waitWakeUnlessDraining(ctx, watch); err != nil {
 		return false, err
 	}
 	r.publishRevision()
 	return true, nil
+}
+
+// waitWakeUnlessDraining waits for a wake's result until a handoff drains,
+// then ends with the handoff refusal. Whoever waits for a wake may hold
+// handoff admission (a web action, a dashboard command), and the wake waits
+// for the drain to end before it launches (EndResumableWork), so a wait that
+// outlasted the drain would hold the gate open for the wake that waits for it
+// (#2560). The waiter answers and lets the gate close; the wake goes on by
+// itself and is refused at launch if the gate closes first.
+func waitWakeUnlessDraining(ctx context.Context, watch lifecycleWatch) (daemonLifecycleResult, error) {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	draining, stop := cancelOnDrain(waitCtx, cancel)
+	defer stop()
+	result, err := runtimeStateWaitLifecycleResult(waitCtx, watch)
+	if err == nil || ctx.Err() != nil {
+		return result, err
+	}
+	select {
+	case <-draining:
+		// A wake that ended as the drain began reports its own outcome.
+		if published := watch.BorrowAndUpdate(); published != nil {
+			if published.Err != nil {
+				return nil, lifecycleResultError(published.Err)
+			}
+			return published.Value, nil
+		}
+		return nil, core.UpgradeHandoffWaitingRefusal()
+	default:
+		return result, err
+	}
 }
 
 // unparkWork accepts a durable wake and launches the worker. Its actor observes

@@ -1462,55 +1462,83 @@ func spawnConfigRename(
 // quota, to probe now. The request returns once the daemon has accepted it;
 // the reports arrive through the runtime feed. The answer names request.
 func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
-		"asking the daemon to refresh quota",
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.RefreshQuota(ctx))
-			})
-		},
-		func(_ struct{}, err error) dashboardIoUpdate {
+	spawnRefreshRequest("asking the daemon to refresh quota", updates, (*client.DaemonClient).RefreshQuota,
+		func(err error) dashboardIoUpdate {
 			return dashboardIoUpdateQuotaRefreshRequested{request: request, err: err}
-		},
-	)
+		})
 }
 
 func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
-		"asking the daemon to refresh capacity",
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.RefreshCapacity(ctx))
-			})
-		},
-		func(_ struct{}, err error) dashboardIoUpdate {
+	spawnRefreshRequest("asking the daemon to refresh capacity", updates, (*client.DaemonClient).RefreshCapacity,
+		func(err error) dashboardIoUpdate {
 			return dashboardIoUpdateCapacityRefreshRequested{err: err}
+		})
+}
+
+// spawnRefreshRequest makes one of a Refresh's requests, which are
+// independent work: each has its own connection, its own acknowledgement
+// deadline and its own answer. The deadline holds even while connecting
+// blocks without watching the context, and its expiry counts as no answer
+// (daemonAnswered). The daemon's answer is a value, not the task's failure,
+// so a daemon that could not be reached is not logged as a failed save; the
+// dashboard decides what it means (logRefreshFailure).
+func spawnRefreshRequest(
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	ask func(*client.DaemonClient, context.Context) error,
+	toUpdate func(error) dashboardIoUpdate,
+) {
+	spawnBackgroundAsync(label, updates, saveAckTimeout,
+		// The first error is the daemon's answer, a value; the second fails the task.
+		func(ctx context.Context) (error, error) {
+			_, err := actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
+				return unit(ask(daemonClient, ctx))
+			})
+			return err, nil
+		},
+		func(answer, failed error) dashboardIoUpdate {
+			if failed != nil {
+				return toUpdate(failed)
+			}
+			return toUpdate(answer)
 		},
 	)
 }
 
+// daemonAnswered is whether err is a daemon's answer to a request: none, or
+// a refusal it sent. Anything else means no daemon answered: it could not be
+// reached, the connection dropped, it was shutting down, or it refused with
+// 503 while it was being replaced. Treating an unknown failure as unanswered
+// costs at most one more read-only request to the next daemon.
+func daemonAnswered(err error) bool {
+	var refusal *client.HttpApiError
+	return err == nil || errors.As(err, &refusal) && refusal.Status != http.StatusServiceUnavailable
+}
+
+// logRefreshFailure logs a failed refresh request as what it is. A daemon's
+// refusal that is not about the request itself needs a person; a daemon that
+// did not answer is the ordinary sign of a stop or a handoff.
+func logRefreshFailure(err error) {
+	switch {
+	case !daemonAnswered(err):
+		slog.Debug("no daemon answered a refresh request", "error", err.Error())
+	case !isConfirmedRefusal(err):
+		slog.Error("the daemon refused a refresh request", "error", err.Error())
+	}
+}
+
 // spawnQuotaProbeRequest asks the daemon to probe one profile's quota now,
-// even a disabled profile's. The answer arrives through the runtime feed
-// like any other.
-func spawnQuotaProbeRequest(progress progressNotice, profileID string, updates *async.Unbounded[dashboardIoUpdate]) {
-	completion := profileID
-	spawnBackgroundAsync(
-		fmt.Sprintf("asking the daemon to refresh %s's quota", profileID),
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true))
-			})
+// even a disabled profile's. The request returns once the daemon has
+// accepted it; the report arrives through the runtime feed like any other.
+// The answer names request.
+func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *quotaProbeRequest, updates *async.Unbounded[dashboardIoUpdate]) {
+	spawnRefreshRequest(fmt.Sprintf("asking the daemon to refresh %s's quota", profileID), updates,
+		func(daemonClient *client.DaemonClient, ctx context.Context) error {
+			return daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true)
 		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: completion, err: err}
-		},
-	)
+		func(err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, err: err}
+		})
 }
 
 // containerSettingsRequest is what the container editor asks the

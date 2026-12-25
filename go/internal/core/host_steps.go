@@ -205,13 +205,11 @@ func (c *CommandSpec) WindowsHostSteps() []HostStep {
 }
 
 // OnThisHost is the command as this computer starts it: with its secret
-// environment in place and, on Windows, its host steps instead of its script.
-// Every place that starts a CommandSpec's process calls it.
+// environment in place, without bashOptionVariables (see WithoutBashOptions),
+// and, on Windows, its host steps instead of its script. Every place that
+// starts a CommandSpec's process calls it.
 func (c *CommandSpec) OnThisHost() *CommandSpec {
 	steps := runtime.GOOS == "windows" && len(c.windowsHost) > 0
-	if !steps && len(c.sensitiveEnv) == 0 {
-		return c
-	}
 	local := c.Clone()
 	if local.Env == nil {
 		local.Env = map[string]string{}
@@ -220,6 +218,12 @@ func (c *CommandSpec) OnThisHost() *CommandSpec {
 		local.Env[name] = string(value.bytes)
 	}
 	local.sensitiveEnv = nil
+	for _, name := range bashOptionVariables {
+		RemoveEnvironmentForTarget(local.Env, name, ThisMachineOS())
+		if !slices.Contains(local.EnvRemove, name) {
+			local.EnvRemove = append(local.EnvRemove, name)
+		}
+	}
 	if steps {
 		local.Program = "powershell.exe"
 		local.Args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsHostBootstrap}

@@ -297,8 +297,7 @@ func DirtyLocalRepositories(bundle *ProjectBundle) ([]DirtyLocalRepository, erro
 // runGit runs `git args...` in `directory` on this machine, capturing its
 // output as Rust's `Command::output` does.
 func runGit(directory string, args ...string) (ProcessOutput, error) {
-	command := exec.Command("git", args...)
-	command.Dir = directory
+	command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 	return Capture(context.Background(), command)
 }
 
@@ -407,8 +406,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve Git working directory %s: %w", root, err)
 	}
-	command := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-	command.Dir = directory
+	command := exec.Command("git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	output, err := RunWithInput(command, nil)
 	if err != nil {
 		return "", fmt.Errorf("start git in %s: %w", root, err)
@@ -424,25 +422,71 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A bare or otherwise unusual layout has no `.git` parent to fall back to.
-	if name, ok := pathFileName(common); !ok || name != ".git" {
-		return root, nil
-	}
-	parent, ok := pathParent(common)
-	if !ok {
-		return root, nil
-	}
-	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
-		return root, nil
-	}
-	canonicalParent, err := Canonicalize(parent)
+	// Spelled like directory, so MainWorkingTree recognizes a main working
+	// tree without asking Git again.
+	canonicalCommon, err := Canonicalize(common)
 	if err != nil {
-		return "", fmt.Errorf("canonicalize main worktree %s: %w", parent, err)
+		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	if comparePaths(canonicalParent, root) == 0 {
+	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+		output, err := RunWithInput(command, nil)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if err != nil {
+		return "", err
+	}
+	if main == directory {
 		return root, nil
 	}
-	return canonicalParent, nil
+	return main, nil
+}
+
+// MainWorkingTree is the top level of the main working tree of the repository
+// checked out at checkoutRoot, whose common Git directory is common. Both are
+// spelled as Git printed them on the machine that holds the repository.
+//
+// A repository with a main working tree keeps its Git directory in `.git` at
+// that tree's top level, so a linked worktree stands for the parent of a
+// common directory named `.git`. A bare repository has no main working tree,
+// whatever its directory is called (`git clone --bare <url> .git` is a common
+// layout for keeping worktrees side by side), so each of its worktrees stands
+// for itself, as with a bare `app.git`. Any other common directory, such as a
+// submodule's, leaves checkoutRoot as it is.
+//
+// git runs Git with args in directory on that machine and returns its
+// standard output; it is called only for a linked worktree of a `.git`
+// directory, with that worktree as directory.
+func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
+	if name, ok := ProjectFileName(common); !ok || name != ".git" {
+		return checkoutRoot, nil
+	}
+	parent, ok := ProjectParent(common)
+	if !ok || parent == checkoutRoot {
+		return checkoutRoot, nil
+	}
+	// The repository is named explicitly: inside a linked worktree Git
+	// reports that worktree, `core.bare` may sit in the main
+	// `config.worktree`, which a linked worktree does not read, and
+	// `safe.bareRepository=explicit` refuses to discover a repository from
+	// inside its Git directory.
+	output, err := git(checkoutRoot, []string{"--git-dir=" + common, "rev-parse", "--is-bare-repository"})
+	if err != nil {
+		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
+	}
+	switch strings.TrimSpace(output) {
+	case "true":
+		return checkoutRoot, nil
+	case "false":
+		return parent, nil
+	}
+	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
@@ -917,6 +961,33 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		}
 	}
 
+	return remoteNetworkSource(path, fetchRemote, pushRemote, executor)
+}
+
+// ResolveRepositoryOrigin reads the fetch and push URLs of the origin remote
+// of the repository at path, as Git resolves them now. The current branch's
+// remote and push settings do not apply.
+func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitSource, error) {
+	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
+	if err != nil {
+		return NetworkGitSource{}, err
+	}
+	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	if err != nil {
+		return NetworkGitSource{}, err
+	}
+	switch {
+	case len(remotes) == 0:
+		return NetworkGitSource{}, RefusalUnusablef(noNetworkRemote)
+	case !containsString(remotes, "origin"):
+		return NetworkGitSource{}, RefusalUnusablef("The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.")
+	}
+	return remoteNetworkSource(path, "origin", "origin", executor)
+}
+
+// remoteNetworkSource reads the fetch URL of fetchRemote and the push URLs of
+// pushRemote, and refuses any that a target cannot reach over the network.
+func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandExecutor) (NetworkGitSource, error) {
 	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
 	if err != nil {
 		return NetworkGitSource{}, err

@@ -8,6 +8,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -57,7 +58,9 @@ type policy struct {
 	RefreshRx      *async.Unbounded[quotaRefreshIntent]
 	batch          QuotaRefreshBatch
 	quotaSources   quotaSourceScan
-	catalogConfig  *core.Config
+	// The first wait before a failed quota source scan runs again.
+	sourceRetryBase time.Duration
+	catalogConfig   *core.Config
 	// Profiles the poller is asking a provider about right now.
 	probing map[string]struct{}
 	// Profiles with an immediate fault-triggered probe scheduled as
@@ -78,7 +81,8 @@ type policy struct {
 }
 
 // quotaSourceScan is Rust's `QuotaSourceScan`; its default is `Idle`, which a
-// nil value stands for as well.
+// nil value stands for as well. It alone decides when a scan runs, including
+// the retry of one that failed (#2704).
 //
 //sumtype:decl
 type quotaSourceScan interface{ isQuotaSourceScan() }
@@ -90,15 +94,39 @@ type quotaSourceScanQueued struct {
 }
 
 type quotaSourceScanRunning struct {
-	task      *uint64
-	config    *core.Config
-	intent    quotaRefreshIntent
+	task   *uint64
+	config *core.Config
+	intent quotaRefreshIntent
+	// The requests that arrived while the scan ran, nil for none.
 	successor quotaRefreshIntent
+	// The scans that failed before this one, since the last that worked.
+	failures uint32
 }
 
-func (quotaSourceScanIdle) isQuotaSourceScan()    {}
-func (quotaSourceScanQueued) isQuotaSourceScan()  {}
-func (quotaSourceScanRunning) isQuotaSourceScan() {}
+// quotaSourceScanRetrying holds a scan that failed until its retry is due. A
+// person's refresh or a changed configuration starts it at once; any other
+// request waits with it, so a quota read that asks again and again cannot
+// turn a failing scan into a loop.
+type quotaSourceScanRetrying struct {
+	value    quotaRefreshIntent
+	config   *core.Config
+	at       time.Time
+	failures uint32
+}
+
+func (quotaSourceScanIdle) isQuotaSourceScan()     {}
+func (quotaSourceScanQueued) isQuotaSourceScan()   {}
+func (quotaSourceScanRunning) isQuotaSourceScan()  {}
+func (quotaSourceScanRetrying) isQuotaSourceScan() {}
+
+// The first retry of a failed scan waits as long as the first retry of a
+// child's completion (completionRetryBase), and each further failure doubles
+// the wait.
+const quotaSourceRetryBase = time.Second
+
+// The wait stops growing at the interval of the poller's checks, the only
+// reader of the profile list the scan makes.
+const quotaSourceRetryCap = accounts.QuotaRefreshInterval
 
 // Rust: `QuotaSourceScan::request`.
 func quotaSourceScanRequest(self *quotaSourceScan, intent quotaRefreshIntent) {
@@ -108,23 +136,34 @@ func quotaSourceScanRequest(self *quotaSourceScan, intent quotaRefreshIntent) {
 	case quotaSourceScanQueued:
 		*self = quotaSourceScanQueued{value: coalesceIntent(scan.value, intent)}
 	case quotaSourceScanRunning:
-		pending := scan.successor
-		if pending == nil {
-			pending = scan.intent
-		}
-		scan.successor = coalesceIntent(pending, intent)
+		scan.successor = coalesceIntent(scan.successor, intent)
+		*self = scan
+	case quotaSourceScanRetrying:
+		scan.value = coalesceIntent(scan.value, intent)
 		*self = scan
 	}
 }
 
-// Rust: `QuotaSourceScan::start`. A nil result is `None`.
-func quotaSourceScanStart(self *quotaSourceScan, config core.Config) quotaRefreshIntent {
-	queued, ok := (*self).(quotaSourceScanQueued)
-	if !ok {
+// Rust: `QuotaSourceScan::start`. A nil result is `None`. A failed scan
+// starts again once its retry is due, when a person asks for a refresh, or
+// when the configuration it read has changed.
+func quotaSourceScanStart(self *quotaSourceScan, config core.Config, now time.Time) quotaRefreshIntent {
+	var intent quotaRefreshIntent
+	var failures uint32
+	switch scan := (*self).(type) {
+	case quotaSourceScanQueued:
+		intent = scan.value
+	case quotaSourceScanRetrying:
+		_, force := scan.value.(quotaRefreshIntentForce)
+		if !force && now.Before(scan.at) && configsEqual(scan.config, &config) {
+			return nil
+		}
+		intent, failures = scan.value, scan.failures
+	default:
 		return nil
 	}
-	*self = quotaSourceScanRunning{task: nil, config: &config, intent: queued.value, successor: nil}
-	return queued.value
+	*self = quotaSourceScanRunning{task: nil, config: &config, intent: intent, successor: nil, failures: failures}
+	return intent
 }
 
 // Rust: `QuotaSourceScan::task_started`.
@@ -141,39 +180,62 @@ func policyQuotaSourceScanRunning(self quotaSourceScan, task uint64) bool {
 	return ok && scan.task != nil && *scan.task == task
 }
 
-// Rust: `QuotaSourceScan::finish`. It answers the intent to apply or run
-// next, whether that scan is obsolete (a rerun is owed), and whether `task`
-// was the running scan at all (`None` is false).
+// owed is what a rerun of the running scan owes: its own intent and every
+// request that arrived while it ran.
+func (scan quotaSourceScanRunning) owed() quotaRefreshIntent {
+	if scan.successor == nil {
+		return scan.intent
+	}
+	return coalesceIntent(scan.successor, scan.intent)
+}
+
+// Rust: `QuotaSourceScan::finish`, for a scan that worked. It answers the
+// intent to apply or run next, whether that scan is obsolete (a rerun is
+// owed), and whether `task` was the running scan at all (`None` is false).
 func quotaSourceScanFinish(self *quotaSourceScan, task uint64, currentConfig *core.Config) (quotaRefreshIntent, bool, bool) {
 	scan, ok := (*self).(quotaSourceScanRunning)
 	if !ok || scan.task == nil || *scan.task != task {
 		return nil, false, false
 	}
-	runningIntent := scan.intent
-	successor := scan.successor
-	stale := !configsEqual(scan.config, currentConfig)
-	rerun := stale || successor != nil
-	var nextIntent quotaRefreshIntent
-	if rerun {
-		followup := successor
-		if followup == nil {
-			followup = runningIntent
-		}
-		if stale {
-			nextIntent = coalesceIntent(followup, runningIntent)
-		} else {
-			nextIntent = followup
-		}
-	} else {
-		nextIntent = runningIntent
-	}
-	next := nextIntent
-	if rerun {
-		*self = quotaSourceScanQueued{value: nextIntent}
-	} else {
+	if configsEqual(scan.config, currentConfig) && scan.successor == nil {
 		*self = quotaSourceScanIdle{}
+		return scan.intent, false, true
 	}
-	return next, rerun, true
+	next := scan.owed()
+	*self = quotaSourceScanQueued{value: next}
+	return next, true, true
+}
+
+// quotaSourceScanFail ends the running scan `task`, which failed, and holds
+// the next one until its retry is due. It answers whether the caller must
+// answer a person's refresh with the profiles the poller already has (#2661),
+// how many scans have failed in a row, and whether `task` was the running
+// scan at all.
+//
+// A changed configuration, or a person's refresh that arrived during the
+// scan, starts the next scan at once and carries what the failed one owed.
+// Otherwise the retry only reconciles the sources: the refresh the failed
+// scan ran for is answered now.
+func quotaSourceScanFail(self *quotaSourceScan, task uint64, currentConfig *core.Config, now time.Time, base time.Duration) (refresh bool, failures uint32, found bool) {
+	scan, ok := (*self).(quotaSourceScanRunning)
+	if !ok || scan.task == nil || *scan.task != task {
+		return false, 0, false
+	}
+	failures = min(scan.failures, math.MaxUint32-1) + 1
+	_, forced := scan.successor.(quotaRefreshIntentForce)
+	next := quotaRefreshIntent(quotaRefreshIntentReconcileSources{})
+	if forced || !configsEqual(scan.config, currentConfig) {
+		next = scan.owed()
+	} else {
+		_, refresh = scan.intent.(quotaRefreshIntentForce)
+	}
+	*self = quotaSourceScanRetrying{
+		value:    next,
+		config:   scan.config,
+		at:       now.Add(core.BackoffDelay(base, quotaSourceRetryCap, failures)),
+		failures: failures,
+	}
+	return refresh, failures, true
 }
 
 // configsEqual is Rust's `==` on two configurations.
@@ -347,6 +409,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 		RefreshRx:          refresh,
 		batch:              QuotaRefreshBatch{},
 		quotaSources:       quotaSourceScanIdle{},
+		sourceRetryBase:    quotaSourceRetryBase,
 		catalogConfig:      nil,
 		probing:            map[string]struct{}{},
 		pendingFaultProbes: map[string]struct{ V0, V1 uint64 }{},
@@ -488,11 +551,14 @@ func (p *policy) probeProfiles(requests []struct {
 	p.reconcilePublications(slices.Clone(p.batch.Profiles))
 }
 
+// StartQuotaSourceScan starts the scan that is owed now, if any. The
+// delegation loop asks at every turn, and its tick makes a turn at least
+// every 250 ms, which is when a retry that came due starts.
 func (p *policy) StartQuotaSourceScan() (core.Config, bool) {
 	config := withOwner(p.state, func(owner *runtimeStateOwner) core.Config {
 		return owner.controller().Config
 	})
-	if quotaSourceScanStart(&p.quotaSources, config) == nil {
+	if quotaSourceScanStart(&p.quotaSources, config, time.Now()) == nil {
 		return core.Config{}, false
 	}
 	return config, true
@@ -507,12 +573,13 @@ func (p *policy) IsQuotaSourceTask(task uint64) bool {
 }
 
 func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]accounts.QuotaRefreshRequest]) {
-	if result.Err != nil {
-		slog.Warn("quota source scan task failed", "error", result.Err)
-	}
 	currentConfig := withOwner(p.state, func(owner *runtimeStateOwner) core.Config {
 		return owner.controller().Config
 	})
+	if result.Err != nil {
+		p.quotaSourcesFailed(task, result.Err, &currentConfig)
+		return
+	}
 	intent, obsolete, found := quotaSourceScanFinish(&p.quotaSources, task, &currentConfig)
 	if !found {
 		return
@@ -521,18 +588,27 @@ func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]account
 		slog.Debug("discarding obsolete quota source scan and reconciling current sources")
 		return
 	}
-	if result.Err != nil {
-		// Only a scan decides which profiles are checked, so a failed one
-		// changes neither them nor their reports (#2704). Publishing those
-		// would wake a quota read waiting for other sources, which would ask
-		// for another scan and see it fail, without end. A person's refresh
-		// still gets its cycle, for the profiles the poller already has.
-		if _, force := intent.(quotaRefreshIntentForce); force {
-			p.refreshAll()
-		}
+	p.applySourceScan(intent, result.Value)
+}
+
+// Only a scan decides which profiles are checked, so a failed one changes
+// neither them nor their reports. Publishing those would wake a quota read
+// waiting for other sources, which would ask for another scan at once; the
+// scan is retried after a backoff instead (#2704). A person's refresh still
+// gets its cycle, for the profiles the poller already has (#2661).
+func (p *policy) quotaSourcesFailed(task uint64, err error, currentConfig *core.Config) {
+	refresh, failures, found := quotaSourceScanFail(&p.quotaSources, task, currentConfig, time.Now(), p.sourceRetryBase)
+	if !found {
 		return
 	}
-	p.applySourceScan(intent, result.Value)
+	if failures == 1 {
+		slog.Warn("quota source scan task failed; retrying with backoff", "error", err)
+	} else {
+		slog.Debug("quota source scan task failed again; retrying with backoff", "failures", failures, "error", err)
+	}
+	if refresh {
+		p.refreshAll()
+	}
 }
 
 // refreshAll asks the poller for one check of every profile in the batch.

@@ -1259,7 +1259,7 @@ type TargetTemplate interface {
 	LaunchRefusal() (string, bool)
 	// EnsureReady reports whether a session can start on this target: every
 	// environment reference its container names resolved. Like
-	// HarnessProfile.EnsureReadyForTarget, this is not part of configuration
+	// HarnessProfile.EnsureReadyAt, this is not part of configuration
 	// validation, so a missing secret stops only this target's sessions.
 	EnsureReady(id string) error
 	// Container is the container this runtime starts, for the container

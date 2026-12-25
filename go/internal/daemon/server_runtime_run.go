@@ -259,6 +259,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionCancellations := map[uint64]phoneActionControl{}
 		actionSessions := map[uint64]string{}
 		actionReplies := pendingActionReplies{}
+		defer actionReplies.releaseAll()
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
 		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
@@ -606,25 +607,16 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					heldSession = &held
 				}
 				action, reply := request.Action, request.Reply
-				// A destroy holds admission as a destroy from the moment it is accepted, so a stop right after "accepted" waits for it (#1191).
-				var upgradeWork *core.UpgradeWork
-				var admissionErr error
-				switch action := action.(type) {
-				case server.ControllerActionSetOperatorAway:
-					upgradeWork, admissionErr = core.UpgradeActivity("operator away setting")
-				case server.ControllerActionMove, server.ControllerActionResume:
-					// Registration holds "session admission"; the create wait holds no daemon work.
-				case server.ControllerActionNew:
-				case server.ControllerActionDestroy:
-					upgradeWork, admissionErr = core.UpgradeDestroyActivity(action.SessionID)
-				default:
-					upgradeWork, admissionErr = core.UpgradeActivity("web action")
-				}
+				upgradeWork, admissionErr := phoneActionAdmission(action)
 				if admissionErr != nil {
 					if suspend, isSuspend := action.(server.ControllerActionSuspend); isSuspend {
 						slog.Info("suspend refused", "session_id", suspend.SessionID, "error", admissionErr)
 					}
-					reply.Send(server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(admissionErr.Error())})
+					refusal, coded := core.RefusalOf(admissionErr)
+					if !coded {
+						refusal = core.RefusalUnusable(admissionErr.Error())
+					}
+					reply.Send(server.ActionOutcomeRefused{Refusal: refusal})
 					continue
 				}
 				actionID := nextPhoneActionID()
@@ -647,14 +639,10 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					actionSessions[actionID] = *heldSession
 				}
 				var admissionReply *async.OneshotSender[server.ActionOutcome]
-				switch action.(type) {
-				case server.ControllerActionSuspend, server.ControllerActionMove, server.ControllerActionResume,
-					server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
-					server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
-					server.ControllerActionUpgradeContainer:
+				if phoneActionAnswersItself(action) {
 					admissionReply = reply
-				default:
-					actionReplies.accept(actionID, action, reply)
+				} else {
+					actionReplies.accept(actionID, action, reply, upgradeWork)
 				}
 				noticeAction := phoneNoticeNone
 				switch action.(type) {
@@ -919,6 +907,45 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	}
 }
 
+// phoneActionAdmission is the handoff admission a phone action holds until it
+// ends, or nil. A lifecycle request holds none: its registration owns
+// admission, refuses it while a handoff drains, and gives it up while its
+// resumable work runs, so a hold kept here while the action waits for the
+// lifecycle would keep the handoff waiting for the lifecycle that waits for
+// the handoff (#2560). A destroy holds admission as a destroy from the moment
+// it is accepted, so a stop right after "accepted" waits for it (#1191).
+func phoneActionAdmission(action server.ControllerAction) (*core.UpgradeWork, error) {
+	switch action := action.(type) {
+	case server.ControllerActionSetOperatorAway:
+		return core.UpgradeActivity("operator away setting")
+	case server.ControllerActionMove, server.ControllerActionResume, server.ControllerActionSuspend, server.ControllerActionRestart:
+		return nil, nil
+	case server.ControllerActionNew:
+		// Registration holds "session admission"; the create wait holds no daemon work.
+		return nil, nil
+	case server.ControllerActionDestroy:
+		return core.UpgradeDestroyActivity(action.SessionID)
+	default:
+		return core.UpgradeActivity("web action")
+	}
+}
+
+// phoneActionAnswersItself reports whether the action's task sends its reply:
+// a lifecycle once the daemon has accepted it, which may be a refusal, so a
+// client is never told a request was accepted that a handoff then refused.
+// Other actions are answered by the control loop (pendingActionReplies).
+func phoneActionAnswersItself(action server.ControllerAction) bool {
+	switch action.(type) {
+	case server.ControllerActionSuspend, server.ControllerActionMove, server.ControllerActionResume,
+		server.ControllerActionRestart, server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
+		server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
+		server.ControllerActionUpgradeContainer:
+		return true
+	default:
+		return false
+	}
+}
+
 // spawnPhoneAction runs an admitted phone action without blocking the control loop.
 func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 	// The action outlives the control loop's turn, and a daemon shutdown
@@ -1015,7 +1042,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 }
 
 // runPhoneAction is the body one phone action runs on the blocking pool.
-// A lifecycle action (Move, Resume, Suspend) acknowledges its admission reply
+// A lifecycle action (Move, Resume, Suspend, Restart) acknowledges its admission reply
 // once the daemon accepted it, so `admissionReply` is cleared there.
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
@@ -1080,6 +1107,15 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		lifecycle = &suspend
+	case server.ControllerActionRestart:
+		if control.lifecycle == nil {
+			panic("Restart has a lifecycle control")
+		}
+		restart, err := spawn.daemonRuntime.startRestartSession(ctx, action.SessionID, action.AcknowledgeContainerRecreation, control.lifecycle)
+		if err != nil {
+			return err
+		}
+		lifecycle = &restart
 	default:
 	}
 	if lifecycle != nil {

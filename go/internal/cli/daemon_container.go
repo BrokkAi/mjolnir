@@ -130,45 +130,9 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 	if err := removeIdlePredecessors(ctx, program, spec); err != nil {
 		return nil, err
 	}
-	if err := ensureContainerRunning(ctx, program, spec); err != nil {
-		return nil, err
-	}
-	containerID, err := launchContainerID(ctx, spec)
+	containerID, apiPort, err := ensureCurrentContainer(ctx, spec, priorUnpublished)
 	if err != nil {
 		return nil, err
-	}
-	apiPort, err := publishedPortOptional(ctx, program, spec.name, containerAPIPort)
-	if err != nil {
-		return nil, err
-	}
-	if apiPort == nil {
-		pendingPrior := priorUnpublished != nil && priorUnpublished.Runtime == spec.runtime() &&
-			priorUnpublished.ContainerID == containerID
-		keep := pendingPrior
-		if !keep {
-			if keep, err = containerHoldsWork(ctx, program, containerID); err != nil {
-				return nil, err
-			}
-		}
-		if keep {
-			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
-				"container", spec.name, "pending_prior", pendingPrior)
-		} else {
-			if err := removeContainer(ctx, program, containerID); err != nil {
-				return nil, err
-			}
-			if err := ensureContainerRunning(ctx, program, spec); err != nil {
-				return nil, err
-			}
-			if containerID, err = launchContainerID(ctx, spec); err != nil {
-				return nil, err
-			}
-			published, err := publishedPort(ctx, program, spec.name, containerAPIPort)
-			if err != nil {
-				return nil, err
-			}
-			apiPort = &published
-		}
 	}
 	port, err := publishedPort(ctx, program, spec.name, containerPort)
 	if err != nil {
@@ -249,6 +213,91 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 		apiAddress:    apiAddress,
 		apiToken:      apiToken,
 	}, nil
+}
+
+// ensureCurrentContainer is the running container a daemon launch uses, and
+// its published API port. An idle container made in an earlier way is replaced:
+// one without the API port, or one on Docker's default network, where other
+// containers can connect to it (#2615). Its data is in the volume. A container
+// that holds workers or a pending daemon launch stays as it is: moving a running
+// container to another network changed its published port on Docker 29 and cut
+// its open connections. Such a container then has no API port, or says again
+// that it is on the default network (#2716).
+func ensureCurrentContainer(ctx context.Context, spec *containerSpec, priorUnpublished *client.ContainerDaemonRecord) (string, *uint16, error) {
+	program := spec.program()
+	created, err := ensureContainerRunning(ctx, program, spec)
+	if err != nil {
+		return "", nil, err
+	}
+	containerID, err := launchContainerID(ctx, spec)
+	if err != nil {
+		return "", nil, err
+	}
+	apiPort, err := publishedPortOptional(ctx, program, spec.name, containerAPIPort)
+	if err != nil {
+		return "", nil, err
+	}
+	// A container made just now already asked for its network, and said so
+	// when Docker could not create it.
+	shared := false
+	if !created && spec.engine == core.DaemonRuntimeDocker {
+		joined, err := inspectContainer(ctx, program, containerID, "{{.HostConfig.NetworkMode}}")
+		if err != nil {
+			return "", nil, err
+		}
+		shared = joined != spec.network()
+	}
+	if apiPort != nil && !shared {
+		return containerID, apiPort, nil
+	}
+	pendingPrior := priorUnpublished != nil && priorUnpublished.Runtime == spec.runtime() &&
+		priorUnpublished.ContainerID == containerID
+	keep := pendingPrior
+	if !keep {
+		if keep, err = containerHoldsWork(ctx, program, containerID); err != nil {
+			return "", nil, err
+		}
+	}
+	var notice string
+	switch {
+	case keep:
+		slog.Info("kept an existing daemon container to preserve active workers or a pending daemon launch",
+			"container", spec.name, "pending_prior", pendingPrior, "api_port", apiPort != nil, "default_network", shared)
+		if shared {
+			notice = l10n.T("The daemon container uses Docker's default network, where other containers can connect to it. " +
+				"Mjolnir moves it to a network of its own when the daemon starts while nothing runs in the container.")
+		}
+	case apiPort != nil:
+		// Only for a network of its own: a full address pool would otherwise
+		// replace the container at every start.
+		var network string
+		if network, notice, err = ensureContainerNetwork(ctx, program, spec); err != nil {
+			return "", nil, err
+		}
+		keep = network == ""
+	}
+	if notice != "" {
+		startupNotice(notice)
+	}
+	if keep {
+		return containerID, apiPort, nil
+	}
+	slog.Info("replacing an idle daemon container made in an earlier way",
+		"container", spec.name, "api_port", apiPort != nil, "default_network", shared)
+	if err := removeContainer(ctx, program, containerID); err != nil {
+		return "", nil, err
+	}
+	if _, err := ensureContainerRunning(ctx, program, spec); err != nil {
+		return "", nil, err
+	}
+	if containerID, err = launchContainerID(ctx, spec); err != nil {
+		return "", nil, err
+	}
+	published, err := publishedPort(ctx, program, spec.name, containerAPIPort)
+	if err != nil {
+		return "", nil, err
+	}
+	return containerID, &published, nil
 }
 
 // sameOptionalAddress is Rust's Option<SocketAddr> equality.
@@ -1079,35 +1128,38 @@ func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 // starts again. If the container ended, its status does not tell whether that
 // is so, and the engine's answer to start decides. Such a container is
 // replaced: no daemon could have used it again, and its data is in the volume.
-func ensureContainerRunning(ctx context.Context, program string, spec *containerSpec) error {
+//
+// created is whether it made the container now, on the network that
+// ensureContainerNetwork chose.
+func ensureContainerRunning(ctx context.Context, program string, spec *containerSpec) (created bool, err error) {
 	id, found, err := resolveContainerIDByName(ctx, program, spec.name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return createContainer(ctx, program, spec)
+		return true, createContainer(ctx, program, spec)
 	}
 	phase, err := containerPhaseOf(ctx, program, id)
 	if err != nil || phase == containerRunning {
-		return err
+		return false, err
 	}
 	reason := "it was being stopped or removed"
 	if phase == containerEnded {
 		started, err := changeContainer(ctx, program, []string{"start", id}, nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if started.Status.Success() {
 			slog.Info("restarted the daemon container", "container", spec.name)
-			return nil
+			return false, nil
 		}
 		_, reason = engineExit(&started)
 	}
 	slog.Warn("replacing a daemon container that cannot start again", "container", spec.name, "reason", reason)
 	if err := removeContainer(ctx, program, id); err != nil {
-		return err
+		return false, err
 	}
-	return createContainer(ctx, program, spec)
+	return true, createContainer(ctx, program, spec)
 }
 
 // createContainer creates and starts the container spec describes. No

@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -350,6 +351,32 @@ func TestASessionStartedBeforeTheFirstCommitStillShowsItsChangesAfterIt(t *testi
 		}
 	}
 	local.storage.close()
+}
+
+// A worker outlives its daemon, so the fixture's teardown has to stop it
+// before it removes the storage the worker runs in.
+func TestFixtureTeardownStopsALocalWorkerBeforeRemovingItsStorage(t *testing.T) {
+	t.Parallel()
+	local := newLocalSession(t, nil)
+	worker := workerExecutable(t)
+	liveness := ""
+	// afterStop runs once the daemon has stopped, just before the storage is
+	// removed.
+	local.storage.onceStopped(func() error {
+		output, err := core.RunWithInput(newCommand(worker, "worker", "liveness", "--root", local.workerRoot), nil)
+		if err != nil {
+			return err
+		}
+		if !output.Status.Success() {
+			return fmt.Errorf("worker liveness: %s: %s", output.Status, output.Stderr)
+		}
+		liveness = strings.TrimSpace(string(output.Stdout))
+		return nil
+	})
+	local.storage.close()
+	if liveness != "dead" {
+		t.Fatalf("the worker was %q when its storage was about to be removed", liveness)
+	}
 }
 
 // installStandInHarness puts this test binary into tools under the stand-in

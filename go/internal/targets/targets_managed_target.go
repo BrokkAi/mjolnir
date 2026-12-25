@@ -176,11 +176,20 @@ fi`
 func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string, purpose string) ([]string, error) {
 	var found []string
 	if isLocalManagedTarget(target) {
-		root = filepath.Clean(root)
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if path == root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
+		// The system resolves root as the shell's `cd -P` does: a link before a
+		// `..` is followed first, and so is a link that a separator ends. Lexical
+		// cleaning would name a different directory (#2699).
+		info, err := os.Lstat(root)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			return nil, nil
+		}
+		if err == nil {
+			root, err = core.Canonicalize(root)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}

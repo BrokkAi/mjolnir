@@ -204,7 +204,7 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 	}
 	// Git answers on both kinds of host, and shows that the machine can be
 	// reached and can clone.
-	output, err := f.hostGit([]string{"--version"}, "check Git on the project machine")
+	output, err := f.hostGit([]string{"--version"}, "check Git on the project machine", "")
 	if err != nil {
 		return false, err
 	}
@@ -248,7 +248,7 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 func (f *projectFolder) findRemotes(repository string, exists bool) error {
 	remotes := []string{"https://github.com/" + repository + ".git", "git@github.com:" + repository + ".git"}
 	for index, remote := range remotes {
-		output, err := f.hostGit([]string{"ls-remote", "--", remote, "HEAD"}, "check GitHub access of the project machine")
+		output, err := f.hostGit([]string{"ls-remote", "--", remote, "HEAD"}, "check GitHub access of the project machine", "")
 		if err != nil {
 			return core.RefusalPreconditionf("Could not check %s: %s", f.path, err).Wrap(err)
 		}
@@ -285,7 +285,7 @@ func (f *projectFolder) clone(repository string) error {
 	}
 	var failed error
 	for _, remote := range f.remotes {
-		output, err := f.hostGit([]string{"clone", "--", remote, clone}, "clone new GitHub repository")
+		output, err := f.hostGit([]string{"clone", "--", remote, clone}, "clone new GitHub repository", clone)
 		if err != nil {
 			return err
 		}
@@ -358,9 +358,10 @@ func (f *projectFolder) hostScript(script, purpose string, args ...string) (core
 }
 
 // hostGit runs Git on the SSH host with that host's own configuration, and
-// never waits for someone to sign in there.
-func (f *projectFolder) hostGit(args []string, purpose string) (core.CommandOutput, error) {
-	command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+// never waits for someone to sign in there. writes is the one folder the
+// command writes, or empty for one that writes nothing.
+func (f *projectFolder) hostGit(args []string, purpose, writes string) (core.CommandOutput, error) {
+	command := core.NewCommandSpec("git", args).WithPurpose(purpose).WithWritesPath(writes)
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
 	command.Env["GCM_INTERACTIVE"] = "never"
 	command.Env["LC_ALL"] = "C"

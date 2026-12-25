@@ -1093,7 +1093,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 	// profile environment variable the provider names.
 	if provider, err := profile.CodexProvider(); err == nil && provider != nil && provider.Kind() == core.CodexProviderKindDeepSeek {
 		if custom := provider.Custom(); custom != nil {
-			key, ok := profile.CodexProviderAPIKey(core.ThisMachineOS())
+			key, ok := profile.CodexProviderAPIKey(core.ProfileOnlySite(core.ThisMachineOS()))
 			key = strings.TrimSpace(key)
 			if !ok || key == "" {
 				return nil, nil
@@ -1162,7 +1162,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 		// DSH reaches the same chat-completions endpoint with the key its
 		// sessions read, when the profile has one.
 		var key *string
-		if envKey, ok := profile.Kind.APIKeyVariable(); ok && profile.SuppliesAPIKey(envKey, core.ThisMachineOS()) {
+		if envKey, ok := profile.Kind.APIKeyVariable(); ok && profile.SuppliesAPIKey(envKey, core.ProfileOnlySite(core.ThisMachineOS())) {
 			if value, ok := profile.Environment.Get(envKey, core.ThisMachineOS()); ok {
 				trimmed := strings.TrimSpace(value)
 				key = &trimmed

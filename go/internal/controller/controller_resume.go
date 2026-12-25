@@ -461,13 +461,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 				return isGitPart && id == HostCheckoutRepository && partName == name
 			}
 			if manifest.HistoryOnly {
-				var conversion rawToWorkspaceConversion
-				var err error
-				if plan == client.ResumePlanNeedsDaemonDecision {
-					conversion, err = planRawHistoryOnlyMirror(session, &c.Config, executor)
-				} else {
-					conversion, err = planRawToWorkspaceForSession(session, checkout, &c.Config, executor)
-				}
+				conversion, err := planHistoryOnlyRawConversion(session, checkout, plan, &c.Config, executor)
 				if err != nil {
 					return nil, err
 				}

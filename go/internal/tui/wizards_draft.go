@@ -1077,7 +1077,9 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 	}
 	switch chat.KeyPressCode(press) {
 	case 'q':
-		w.toggleQueue(dashboard)
+		if w.form.Shows(WizardControlDiscardQueue) {
+			w.toggleQueue(dashboard)
+		}
 	case 'v':
 		w.consent.viewingAll = !w.consent.viewingAll
 	}

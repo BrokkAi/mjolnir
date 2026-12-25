@@ -294,6 +294,7 @@ describe('resume and session history', () => {
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
     expect(urls()).toContain('/api/v1/sessions/s1/row');
     expect(await screen.findByText(/Unpushed commits/)).toBeInTheDocument();
+    expect(screen.getByText('This local checkout will move into an isolated workspace.')).toBeInTheDocument();
     expect(screen.getByText(/Host checkout retained/)).toBeInTheDocument();
 
     const resumeButton = screen.getByRole('button', { name: 'Resume session' });

@@ -177,6 +177,7 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 			rect = uv.Rect(area.Min.X+(visibleStart-scroll), area.Min.Y, visibleEnd-visibleStart, area.Dy())
 		}
 		buttonRender(frame, rect, button.Label, button.Enabled, form, button.ID)
+		form.scrollsTo(button.ID)
 		start = end + 1
 	}
 }
@@ -334,6 +335,7 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 		// Every row shares one width, so labels line up on the left the way
 		// the rows of a table align.
 		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft)
+		form.scrollsTo(button.ID)
 	}
 }
 

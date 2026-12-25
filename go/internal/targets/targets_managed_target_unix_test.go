@@ -56,7 +56,6 @@ func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 	if err := os.Symlink("foo", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	// The host follows a link before the `..` after it.
 	elsewhere := t.TempDir()
 	if err := os.Symlink(filepath.Join(root, "foo"), filepath.Join(elsewhere, "link")); err != nil {
 		t.Fatal(err)
@@ -79,22 +78,24 @@ func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 		slices.Sort(found)
 		return found, err
 	}
+	foo := []string{".", "src/modules/bar", "worktrees/side/modules/in ner"}
 	remote := core.ManagedWorktreeTargetSsh{Destination: "host.test"}
 	for _, target := range []core.ManagedWorktreeTarget{core.ManagedWorktreeTargetLocal{}, remote} {
 		for path, want := range map[string][]string{
 			root:                             want,
-			filepath.Join(root, "foo") + "/": {".", "src/modules/bar", "worktrees/side/modules/in ner"},
+			filepath.Join(root, "foo") + "/": foo,
 			filepath.Join(root, "missing"):   nil,
 			filepath.Join(root, "link"):      nil,
 			filepath.Join(root, "foo/HEAD"):  nil,
+			// The host follows a link before the `..` after it, and a link
+			// that a separator ends (#2699).
+			elsewhere + "/link/../foo":        foo,
+			filepath.Join(root, "link") + "/": foo,
 		} {
 			if found, err := find(target, path); err != nil || !slices.Equal(found, want) {
 				t.Fatalf("%T %q: %q, %v; want %q", target, path, found, err, want)
 			}
 		}
-	}
-	if found, err := find(remote, elsewhere+"/link/../foo"); err != nil || len(found) != 3 {
-		t.Fatalf("through a link and `..`: %q, %v", found, err)
 	}
 	if err := os.Chmod(unreadable, 0o111); err != nil {
 		t.Fatal(err)

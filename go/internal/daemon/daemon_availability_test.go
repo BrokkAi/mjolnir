@@ -199,9 +199,9 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			held.report = &setup.AvailabilityReport{
 				Profiles: map[string]setup.ProfileCheck{"agent": {
 					Profile: profile,
-					Missing: map[core.SshHostOs]setup.ProfilePresenceFailure{
-						core.SshHostOsPosix:   {Detail: "daemon credential missing", BrowserReason: "Verify the profile."},
-						core.SshHostOsWindows: {Detail: "daemon credential missing", BrowserReason: "Verify the profile."},
+					Sites: []setup.SiteCheck{
+						{Site: core.ProfileOnlySite(core.SshHostOsPosix), Failure: &setup.ProfilePresenceFailure{Detail: "daemon credential missing", BrowserReason: "Verify the profile."}},
+						{Site: core.ProfileOnlySite(core.SshHostOsWindows), Failure: &setup.ProfilePresenceFailure{Detail: "daemon credential missing", BrowserReason: "Verify the profile."}},
 					},
 				}},
 				Targets:       config.Targets,
@@ -259,23 +259,36 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 	})
 }
 
-// A profile can be ready by one system's rules alone, and which systems count
-// changes as runtimes are switched on and off, or an engine is installed,
-// without the profile being checked again (#2532).
+// A profile can be ready by one launch site alone, and which sites count
+// changes as runtimes are switched on and off, an engine is installed, or a
+// runtime's environment is edited, without the profile being checked again
+// (#2532, #2649). A site the check did not cover leaves the answer unknown
+// unless a covered site passed.
 func TestACheckedProfileIsJudgedByTheRuntimesAsTheyAreNow(t *testing.T) {
-	failure := setup.ProfilePresenceFailure{Detail: "no key", BrowserReason: "Verify the profile."}
+	failure := &setup.ProfilePresenceFailure{Detail: "no key", BrowserReason: "Verify the profile."}
 	profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
 	path := os.Getenv("PATH")
+	boxEnvironment := map[string]string{"MINIMAX_API_KEY": "key"}
+	// A system no site has, for the cases where none passes by its system.
+	const nowhere = core.SshHostOs("nowhere")
 	for _, tc := range []struct {
-		name         string
-		readyOn      core.SshHostOs
-		off          []string
-		engine, want bool
+		name    string
+		readyOn core.SshHostOs
+		off     []string
+		engine  bool
+		// box adds a runtime with its own environment; boxChecked says the
+		// check covered it, and boxReady that the profile passed there.
+		box, boxChecked, boxReady bool
+		want                      wiretypes.AvailabilityVerdictKind
 	}{
-		{name: "Windows runtime on", readyOn: core.SshHostOsWindows, engine: true, want: true},
-		{name: "Windows runtime off", readyOn: core.SshHostOsWindows, off: []string{"winbox"}, engine: true},
-		{name: "engine installed", readyOn: core.SshHostOsPosix, engine: true, want: true},
-		{name: "engine not installed", readyOn: core.SshHostOsPosix},
+		{name: "Windows runtime on", readyOn: core.SshHostOsWindows, engine: true, want: wiretypes.AvailabilityVerdictAvailable},
+		{name: "Windows runtime off", readyOn: core.SshHostOsWindows, off: []string{"winbox"}, engine: true, want: wiretypes.AvailabilityVerdictMissing},
+		{name: "engine installed", readyOn: core.SshHostOsPosix, engine: true, want: wiretypes.AvailabilityVerdictAvailable},
+		{name: "engine not installed", readyOn: core.SshHostOsPosix, want: wiretypes.AvailabilityVerdictMissing},
+		{name: "a runtime whose environment supplies the key", readyOn: nowhere, box: true, boxChecked: true, boxReady: true, engine: true, want: wiretypes.AvailabilityVerdictAvailable},
+		{name: "a runtime whose environment does not", readyOn: nowhere, box: true, boxChecked: true, engine: true, want: wiretypes.AvailabilityVerdictMissing},
+		{name: "a runtime added after the check", readyOn: nowhere, box: true, engine: true, want: wiretypes.AvailabilityVerdictUnknown},
+		{name: "a runtime added after the check, beside a passing one", readyOn: core.SshHostOsPosix, box: true, engine: true, want: wiretypes.AvailabilityVerdictAvailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := core.DefaultConfig()
@@ -283,21 +296,39 @@ func TestACheckedProfileIsJudgedByTheRuntimesAsTheyAreNow(t *testing.T) {
 			config.Targets = map[string]core.TargetTemplate{
 				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
 			}
+			boxTemplate := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(boxEnvironment)}}
+			if tc.box {
+				config.Targets["box"] = boxTemplate
+			}
 			config = config.WithLocalTargets()
 			config.DisabledTargets = map[string]struct{}{"localhost": {}}
 			for _, id := range tc.off {
 				config.DisabledTargets[id] = struct{}{}
 			}
-			missing := map[core.SshHostOs]setup.ProfilePresenceFailure{core.SshHostOsPosix: failure, core.SshHostOsWindows: failure}
-			delete(missing, tc.readyOn)
-			report := setup.AvailabilityReport{Profiles: map[string]setup.ProfileCheck{"agent": {Profile: profile, Missing: missing}}}
+			sites := []setup.SiteCheck{
+				{Site: core.ProfileOnlySite(core.SshHostOsPosix), Failure: failure},
+				{Site: core.ProfileOnlySite(core.SshHostOsWindows), Failure: failure},
+			}
+			for index := range sites {
+				if sites[index].Site.OS == tc.readyOn {
+					sites[index].Failure = nil
+				}
+			}
+			if tc.boxChecked {
+				boxSite := core.LaunchSite{OS: core.SshHostOsPosix, Environment: boxEnvironment}
+				sites = append(sites, setup.SiteCheck{Site: boxSite, Failure: failure})
+				if tc.boxReady {
+					sites[len(sites)-1].Failure = nil
+				}
+			}
+			report := setup.AvailabilityReport{Profiles: map[string]setup.ProfileCheck{"agent": {Profile: profile, Sites: sites}}}
 			now := time.Now()
 			engines := installedEngines{checkedAt: &now, path: &path, checkedReport: &report, missing: map[string]bool{
 				"podman": !tc.engine, "docker": !tc.engine, "container": !tc.engine,
 			}}
-			verdict := project(&report, &config, &engines).Profiles["agent"]
-			if _, refused := verdict.MissingReason(); refused == tc.want {
-				t.Fatalf("the profile is %+v", verdict)
+			if verdict := project(&report, &config, &engines).Profiles["agent"]; verdict.Kind != tc.want {
+				t.Fatalf("the profile is %+v, want kind %v", verdict, tc.want)
 			}
 		})
 	}

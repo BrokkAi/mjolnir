@@ -4420,7 +4420,7 @@ func sessionBaseArguments(layout *controller.SessionExportLayout, requested *str
 	if requested != nil {
 		return []string{"--base=" + *requested}
 	}
-	if worktree := layout.ManagedWorktree; worktree != nil {
+	if worktree := layout.BaseWorktree; worktree != nil {
 		if worktree.BaseCommit != nil {
 			return []string{"--base", *worktree.BaseCommit}
 		}

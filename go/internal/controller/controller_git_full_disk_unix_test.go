@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // fillingExecutor fills the host's disk just before the command with purpose.
@@ -54,27 +55,37 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		// wholeHost is for a command that writes the user's repository, whose
 		// Git directory can be on another file system.
 		wholeHost bool
+		// private is for Git that can print a credential: its error and the
+		// storage board keep back what it printed.
+		private bool
 	}{
 		"clone cache": {"", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
 			_, err := loadPackReaderIntoBareRepo(hostCacheTargetSsh{value: *host.SSH}, project, strings.NewReader("pack"), executor)
 			return err
-		}, false},
-		"managed clone":            {"seed independent managed clone", clone, false},
-		"managed clone's origin":   {"preserve cached origin branches", clone, false},
-		"managed clone's checkout": {"select managed clone starting branch", clone, false},
+		}, false, false},
+		"managed clone":            {"seed independent managed clone", clone, false, false},
+		"managed clone's origin":   {"preserve cached origin branches", clone, false, false},
+		"managed clone's checkout": {"select managed clone starting branch", clone, false, false},
 		"managed worktree": {"create managed raw-session worktree", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
 			worktree := managed(host, project)
 			worktree.Kind = core.ManagedCheckoutKindWorktree
 			return createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementClean)
-		}, true},
-		"source repository":              {"fetch origin", refresh("file:///origin", nil), true},
-		"source repository with a token": {"fetch origin", refresh("https://github.com/example/app.git", &token), true},
+		}, true, false},
+		"source repository":              {"fetch origin", refresh("file:///origin", nil), true, false},
+		"source repository with a token": {"fetch origin", refresh("https://github.com/example/app.git", &token), true, false},
 		"new workspace": {"", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
 			return initializeFreshWorkspace(executor, host.Bare(), targets.FullDiskSession, project, nil, nil)
-		}, false},
+		}, false, false},
 		"exact checkout": {"", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
 			return initializeWorkspace(executor, host.Bare(), targets.FullDiskSession, project, nil, nil, &core.ExactCheckout{RepositoryID: "app", Commit: sha})
-		}, false},
+		}, false, false},
+		"new project": {"", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
+			folder := &projectFolder{
+				path: filepath.Join(host.Home, "new"), staging: filepath.Join(host.Home, "new", projectStagingPrefix+"1"), ssh: host.SSH,
+				git: workerstaging.NewProjectGit(executor, host.SSH), executor: executor, remotes: []string{project},
+			}
+			return folder.clone("me/app")
+		}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := targets.NewFullDiskHost(t)
@@ -98,7 +109,19 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 			if test.wholeHost {
 				full = targets.WholeHost
 			}
-			host.CheckRecorded(t, test.write(fillingExecutor{fill: fill, purpose: test.purpose}, host, project), full)
+			err := test.write(fillingExecutor{fill: fill, purpose: test.purpose}, host, project)
+			if !test.private {
+				host.CheckRecorded(t, err, full)
+				return
+			}
+			if err == nil || strings.Contains(err.Error(), "write error") {
+				t.Fatalf("error = %v, want a failure that does not repeat what Git printed", err)
+			}
+			for _, filesystem := range host.CheckHeld(t, full).Filesystems {
+				if detail := filesystem.NoSpaceDetail; detail != nil && *detail != "No space left on device" {
+					t.Errorf("%s is held for %q, want no word of what Git printed", filesystem.Mount, *detail)
+				}
+			}
 		})
 	}
 }
