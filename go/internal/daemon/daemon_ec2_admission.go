@@ -260,6 +260,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 	root := core.Ec2RecordsDir()
 	if err := controller.CheckEc2RecordsOwner(root); err != nil {
 		slog.Warn("EC2 records ownership warning", "error", err)
+		r.pushNotice("", err.Error())
 	}
 	records, failures, err := controller.Ec2RecordsTolerant(root)
 	if err != nil {

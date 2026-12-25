@@ -81,22 +81,20 @@ func TestEc2RecordsOwner(t *testing.T) {
 			t.Fatalf("owner = %q, want %q", body, want)
 		}
 	}
-	useStore := func() string {
+	useStore := func(createDB bool) string {
 		t.Helper()
 		t.Setenv("MJ_DATA_DIR", t.TempDir())
 		db := store.DatabasePath()
-		must(os.MkdirAll(filepath.Dir(db), 0700))
-		must(os.WriteFile(db, nil, 0600))
-		path, err := core.Canonicalize(db)
+		if createDB {
+			must(os.MkdirAll(filepath.Dir(db), 0700))
+			must(os.WriteFile(db, nil, 0600))
+		}
+		abs, err := filepath.Abs(db)
 		must(err)
-		return path
+		return canonicalizeMissingPath(abs)
 	}
-	first := useStore()
-	must(CheckEc2RecordsOwner(root))
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("unexpected EC2 directory: %v", err)
-	}
-	must(os.Mkdir(root, 0700))
+	// Ownership is recorded even before the EC2 directory or database exists.
+	first := useStore(false)
 	must(CheckEc2RecordsOwner(root))
 	checkOwner(first)
 	must(CheckEc2RecordsOwner(root))
@@ -108,15 +106,23 @@ func TestEc2RecordsOwner(t *testing.T) {
 	if _, ok := core.Ec2IdentityOperation(marker, root); ok {
 		t.Fatal("owner interpreted as operation")
 	}
-	second := useStore()
+	// A second store before either database exists must warn and preserve first.
+	second := useStore(false)
 	err = CheckEc2RecordsOwner(root)
-	for _, want := range []string{first, second, root, "MJ_CONFIG_DIR", "mj --instance"} {
+	for _, want := range []string{first, second, root, marker, "MJ_CONFIG_DIR", "mj --instance"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("warning %v missing %q", err, want)
 		}
 	}
 	checkOwner(first)
-	must(os.Remove(first))
+	// Creating the second database while the first is still absent must not adopt.
+	third := useStore(true)
+	if err := CheckEc2RecordsOwner(root); err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), third) {
+		t.Fatalf("expected mismatch against pre-DB claim, got %v", err)
+	}
+	checkOwner(first)
+	// Removing the marker after retiring the old store allows clean adoption.
+	must(os.Remove(marker))
 	must(CheckEc2RecordsOwner(root))
-	checkOwner(second)
+	checkOwner(third)
 }

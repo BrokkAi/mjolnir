@@ -606,3 +606,58 @@ func TestEc2StartupImportConflictAndConfiguredAdmission(t *testing.T) {
 		t.Fatalf("Ec2OperationOf accepted traversal %q -> %q", traversal, op)
 	}
 }
+
+func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
+	sharedConfig := t.TempDir()
+	t.Setenv("MJ_CONFIG_DIR", sharedConfig)
+	root := core.Ec2RecordsDir()
+	marker := filepath.Join(root, ".owner")
+
+	var firstDB string
+	t.Run("first_store", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		installIsolatedWriter(t)
+		first := testRuntimeState(t)
+		if err := first.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+			t.Fatalf("first startup hydration: %v", err)
+		}
+		body, err := os.ReadFile(marker)
+		if err != nil || strings.TrimSpace(string(body)) == "" {
+			t.Fatalf("first startup did not record owner before first EC2 host: %q %v", body, err)
+		}
+		firstDB = strings.TrimSpace(string(body))
+		notices := first.notices.Lock()
+		got := append([]surfaceNotice(nil), (*notices)...)
+		first.notices.Unlock()
+		if len(got) != 0 {
+			t.Fatalf("unexpected notices on first store: %+v", got)
+		}
+	})
+
+	// Second store sharing the same MJ_CONFIG_DIR before any EC2 host exists
+	// must surface a user-visible startup notice without overwriting .owner.
+	t.Run("second_store", func(t *testing.T) {
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		installIsolatedWriter(t)
+		second := testRuntimeState(t)
+		if err := second.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+			t.Fatalf("second startup hydration: %v", err)
+		}
+		if body, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(body)) != firstDB {
+			t.Fatalf("second startup overwrote owner: got %q (%v), want %q", body, err, firstDB)
+		}
+		notices := second.notices.Lock()
+		found := false
+		for _, n := range *notices {
+			if strings.Contains(n.notice.Text, firstDB) && strings.Contains(n.notice.Text, root) && strings.Contains(n.notice.Text, marker) {
+				found = true
+				break
+			}
+		}
+		got := append([]surfaceNotice(nil), (*notices)...)
+		second.notices.Unlock()
+		if !found {
+			t.Fatalf("missing startup ownership notice for %q in %+v", firstDB, got)
+		}
+	})
+}

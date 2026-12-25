@@ -8530,7 +8530,7 @@
         "internal/controller/ec2_record.go"
       ]
     },
-    "EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR or unset MJ_CONFIG_DIR and use mj --instance.": {
+    "EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.": {
       "in": [
         "internal/controller/ec2_record.go"
       ]
