@@ -420,10 +420,15 @@ type CommandSpec struct {
 	// whose full-disk error does not name it, such as `cat > path`; empty
 	// means unknown. Executor-local, never persisted in command plans.
 	writesPath string
+	// errorPaths says whose paths this command's errors name. Executor-local,
+	// never persisted in command plans.
+	errorPaths errorPaths
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
 	// Executor-local, never persisted in command plans.
 	stderrPeer string
+	// peerErrorPaths is errorPaths for the second host's errors.
+	peerErrorPaths errorPaths
 	// SSHSession is the shared SSH connection this command runs on as one
 	// session, when it does. Just before spawning, the executor leases a
 	// session on one of the connection's masters with SshSessionsLease and
@@ -3587,11 +3592,23 @@ type CommandStep struct {
 	acceptedStatuses []int
 	cleanup          bool
 	bestEffort       bool
+	// copiesIntoContainer: the step is a command marked IntoContainer.
+	copiesIntoContainer bool
 }
 
 // NewCommandStep runs argv for purpose, accepting status 0.
 func NewCommandStep(purpose string, argv []string) CommandStep {
 	return CommandStep{argv: append([]string{}, argv...), purpose: purpose, acceptedStatuses: []int{0}}
+}
+
+// CommandStepOf is command as a step of a script on a container's host. When a
+// copy into the container fails, the script ends with 1, so that the status 125
+// of a script marked InContainer still says that the engine failed.
+// StepScriptError reports the copy's own status.
+func CommandStepOf(purpose string, command CommandSpec) CommandStep {
+	step := NewCommandStep(purpose, WithEngineArgv(append([]string{command.Program}, command.Args...)))
+	step.copiesIntoContainer = command.errorPaths == containerErrorPaths
+	return step
 }
 
 // AcceptedStatuses replaces the statuses that count as success.
@@ -3631,6 +3648,9 @@ func StepScript(steps []CommandStep) []string {
 		purpose := targetsJSONString(step.purpose)
 		marker := "MJ_STEP_FAILED"
 		returned := `"$mj_status"`
+		if step.copiesIntoContainer {
+			returned = "1"
+		}
 		if step.bestEffort {
 			marker = "MJ_STEP_WARNING"
 			returned = "0"
@@ -5440,7 +5460,7 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 		engine, _ := locator.ContainerEngine()
 		remote := DrainedContainerExec(engine, locator.ContainerID, args)
 		argv := append([]string{remote.Program}, remote.Args...)
-		return SSHCommandOwned(class, locator.SSH, argv)
+		return SSHCommandOwned(class, locator.SSH, argv).InContainer()
 	}
 }
 
@@ -5485,7 +5505,14 @@ func SshBareWorkerRoot(os SshHostOs, workerID string) string {
 
 // ContainerExec runs args in a container with stdin attached.
 func ContainerExec(engine, containerID string, args []string) CommandSpec {
-	return EngineCommand(engine, append([]string{"exec", "-i", containerID}, args...))
+	return EngineCommand(engine, append([]string{"exec", "-i", containerID}, args...)).InContainer()
+}
+
+// ContainerUpload copies source, a path of the engine's host, to destination in
+// a container. The engine writes there with the container's files as its root, so
+// its errors name the container's paths.
+func ContainerUpload(engine, source, containerID, destination string) CommandSpec {
+	return EngineCommand(engine, []string{"cp", source, containerID + ":" + destination}).IntoContainer()
 }
 
 // DrainedContainerExec is a container exec run on a remote host over SSH,
@@ -5504,24 +5531,28 @@ func DrainedContainerExec(engine, containerID string, args []string) CommandSpec
 // broken SSH output pipe kills it with SIGPIPE and leaks that record. The
 // host-side POSIX drain preserved both streams and status and prevented
 // leaks in all 40 cancellation trials on morannon (2026-11-07). Keep
-// draining after EPIPE. An infinite command retains its temporary status
-// directory until it ends.
-const containerExecDrain = `status_dir=$(mktemp -d) || exit 125
-trap 'rm -rf "$status_dir"' 0
+// draining after EPIPE.
+//
+// It writes no file, so a full disk on the host does not stop commands in its
+// containers. The status travels on descriptor 4 and the output on 5 and 3.
+// Both drains keep 4 open, so the script ends only after they have written
+// everything.
+// The engine answers in English, for ReportsNoSpace; it does not pass its
+// environment to the container.
+const containerExecDrain = `export LC_ALL=C
 drain() {
     trap '' PIPE
     cat
     cat >/dev/null
 }
-{
+exec 3>&1
+status=$({
     {
-        "$@"
-        printf '%s\n' "$?" >"$status_dir/status"
-    } 2>&1 1>&3 | drain >&2
-} 3>&1 | drain
-if [ -r "$status_dir/status" ]; then
-    read -r status <"$status_dir/status"
-    exit "$status"
-fi
-exit 125
+        {
+            "$@" 3>&- 4>&- 5>&-
+            printf '%s\n' "$?" >&4
+        } 2>&1 1>&5 | drain 3>&- 5>&- >&2
+    } 5>&1 | drain >&3
+} 4>&1)
+exit "${status:-125}"
 `

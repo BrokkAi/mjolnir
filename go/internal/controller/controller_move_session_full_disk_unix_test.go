@@ -52,17 +52,25 @@ func TestMoveOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 }
 
 // The reader of a same-host transfer can fail for lack of space too, and its
-// error is not about the destination.
+// error is not about the destination, even when that is a container as well.
 func TestSameHostMoveOutOfAContainerRecordsTheFullEngineStorage(t *testing.T) {
-	host := targets.NewFullDiskHost(t)
-	host.SetRoom(t, true)
-	bin := t.TempDir()
-	core.InstallScriptOnlyFake(bin, "podman", `echo "Error: open $HOME/`+core.ContainerStoragePodman.Path()+`/exec: no space left on device" >&2
+	for name, destination := range map[string]func(host *targets.FullDiskHost) *core.TargetsTargetLocator{
+		"to the host": (*targets.FullDiskHost).Bare, "to a container": (*targets.FullDiskHost).Container,
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			bin := t.TempDir()
+			// Only the writer has `-i`.
+			core.InstallScriptOnlyFake(bin, "podman", `[ "$2" != -i ] || { cat >/dev/null; exit 1; }
+echo "Error: open $HOME/`+core.ContainerStoragePodman.Path()+`/exec: no space left on device" >&2
 exit 125
 `)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	err := transferSameHost(host.Container(), "/var/lib/hel/archive", host.Bare(), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
-	host.CheckRecorded(t, err, targets.EngineStorageMount)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			err := transferSameHost(host.Container(), "/var/lib/hel/archive", destination(host), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
+			host.CheckRecorded(t, err, targets.EngineStorageMount)
+		})
+	}
 }
 
 // `cp` translates the full disk too (#2599).
@@ -94,6 +102,29 @@ func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 			core.InstallScriptOnlyFake(bin, "ln", "exit 1\n")
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			host.CheckRecorded(t, write(host, archive), host.Home)
+		})
+	}
+}
+
+// `podman cp` names the container's path, and its status is the engine's own
+// whatever failed.
+func TestCheckpointIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
+	for name, write := range map[string]func(locator *core.TargetsTargetLocator, archive string) error{
+		"specification": func(locator *core.TargetsTargetLocator, archive string) error {
+			return uploadCheckpointSpec(core.ProcessExecutor{}, locator, targets.FullDiskSession, archive, "/var/lib/hel/spec.json")
+		},
+		"cached snapshot": func(locator *core.TargetsTargetLocator, archive string) error {
+			return stageVerifiedHostCacheToTarget(core.ProcessExecutor{}, locator, targets.FullDiskSession, archive, "/var/lib/hel/archive.hel.zip")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			archive := filepath.Join(host.Home, "archive")
+			if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			host.CheckRecorded(t, write(host.Container(), archive), targets.WholeHost)
 		})
 	}
 }
