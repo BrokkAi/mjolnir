@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Mjolnir's own MCP tools render through the allowlist in every harness
@@ -235,5 +236,18 @@ func TestImportedMjolnirPresentation(t *testing.T) {
 	p := input.presentation
 	if !input.protected || input.title != "mj-agents.spawn_worker" || p.Summary != "mj_spawn_worker map-mcp" || p.Source.Len() != 0 || !p.DetailTrimmed || p.CommandPreview != nil || len(p.RetainedParams) == 0 {
 		t.Fatalf("imported %+v", input)
+	}
+	dsh := ToolSummary{Name: "mcp  mj-agents  read remote /repo/big.go"}
+	body, err := dsh.CompactNativeTool(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := body.Call.Decode()
+	if err != nil || call.Title != "mj-agents.read_remote" || body.Presentation.SourceKind != core.ToolSummarySourceKindRawInput {
+		t.Fatalf("dsh imported call=%+v pres=%+v err=%v", call, body.Presentation, err)
+	}
+	body.Presentation.SummaryVersion--
+	if got := transcript.MaterializedToolCallPresentation(body.Presentation, &call); got.Summary != "mj_read_remote big.go" {
+		t.Fatalf("dsh imported after bump: %+v", got)
 	}
 }

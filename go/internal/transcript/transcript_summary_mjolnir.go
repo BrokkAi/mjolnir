@@ -91,6 +91,18 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, suffix str
 	return p
 }
 
+// TrimProtectedPresentation prepares a protected Mjolnir presentation for
+// retention once call.Title is scrubbed to the canonical tool name. A target
+// extracted from a DSH title suffix cannot be rebuilt from the scrubbed title
+// on a later summary-version bump, so mark its source trimmed.
+func TrimProtectedPresentation(p *core.ToolCallPresentation, tool core.MjolnirMCPTool) {
+	p.Source = core.PackedText{}
+	p.DetailTrimmed = true
+	if p.SourceKind == core.ToolSummarySourceKindTitle && p.Summary != tool.DisplayName() {
+		p.SourceKind = core.ToolSummarySourceKindRawInput
+	}
+}
+
 func safeLabel(s string, n int) string {
 	s = core.SanitizeTerminalText(strings.TrimSpace(s))
 	if _, secret := redactCommand(s); secret {

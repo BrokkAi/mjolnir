@@ -89,6 +89,30 @@ func TestMjolnirRetention(t *testing.T) {
 			t.Fatal(p)
 		}
 	}
+	for _, tc := range []struct {
+		title, canonical, want string
+		wantSourceKind         core.ToolSummarySourceKind
+	}{
+		{"mcp  mj-agents  read remote /repo/big.go", "mj-agents.read_remote", "mj_read_remote big.go", core.ToolSummarySourceKindRawInput},
+		{"mcp  mj-agents  fetch /repo/report.txt", "mj-agents.fetch", "mj_fetch report.txt", core.ToolSummarySourceKindRawInput},
+		{"mcp  mj-agents  list agents", "mj-agents.list_agents", "mj_list_agents", core.ToolSummarySourceKindTitle},
+	} {
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
+			"toolCallId": "dsh", "title": tc.title, "status": "completed",
+		}))})
+		if !CompactToolCallForRetention(&body) {
+			t.Fatalf("%s: not compacted", tc.title)
+		}
+		tool := body.(core.TranscriptBodyTool)
+		call, err := tool.Call.Decode()
+		if err != nil || call.Title != tc.canonical || tool.Presentation.SourceKind != tc.wantSourceKind {
+			t.Fatalf("%s: call=%+v pres=%+v err=%v", tc.title, call, tool.Presentation, err)
+		}
+		tool.Presentation.SummaryVersion--
+		if p := MaterializedToolCallPresentation(tool.Presentation, &call); p.Summary != tc.want || p.Source.Len() != 0 {
+			t.Fatalf("%s after version bump: got %+v want %q", tc.title, p, tc.want)
+		}
+	}
 }
 
 func TestMjolnirLiveParity(t *testing.T) {

@@ -309,8 +309,12 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		return false
 	}
 	presentation := *tool.Presentation
-	presentation.Source = core.PackedText{}
-	presentation.DetailTrimmed = true
+	if protected {
+		TrimProtectedPresentation(&presentation, identity)
+	} else {
+		presentation.Source = core.PackedText{}
+		presentation.DetailTrimmed = true
+	}
 	tool.Presentation = &presentation
 	refs := slices.Clone(tool.TerminalRefs)
 	ids := slices.Clone(tool.Call.TerminalIDs())

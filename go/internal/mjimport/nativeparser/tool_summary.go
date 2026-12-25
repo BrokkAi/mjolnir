@@ -522,11 +522,11 @@ func prepareInput(label string, args []byte) *historyInput {
 		tool, _, _ := transcript.ResolveMjolnirMCPCall(&call)
 		title = tool.CanonicalTitle()
 		p = transcript.ToolCallPresentation(&call)
-		p.Source = core.PackedText{}
+		transcript.TrimProtectedPresentation(&p, tool)
 	} else {
 		p.Summary = name
+		p.DetailTrimmed = true
 	}
-	p.DetailTrimmed = true
 	if strings.HasPrefix(name, "spawn_") {
 		p.RetainedParams = core.HistorySpawnParams(args)
 	} else if !protected {
