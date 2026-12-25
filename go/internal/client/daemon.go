@@ -1364,8 +1364,11 @@ func (v *WorkspaceDrafts) UnmarshalJSON(data []byte) error {
 }
 
 type RecoveryAdoptionRequest struct {
-	SessionID    string  `json:"session_id"`
-	TargetID     string  `json:"target_id"`
+	SessionID string `json:"session_id"`
+	TargetID  string `json:"target_id"`
+	// Resource is the worker's core.RecoveryCandidate.Resource, needed only
+	// when the session has more than one worker on the target.
+	Resource     *string `json:"resource,omitempty"`
 	Profile      *string `json:"profile"`
 	Bundle       *string `json:"bundle"`
 	AllInstances bool    `json:"all_instances"`
@@ -2793,12 +2796,12 @@ func (c *DaemonClient) AdoptRecovery(
 	return api.AdoptRecovery(ctx, adoption, progress)
 }
 
-func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID, confirmation string, allInstances bool) error {
+func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	return api.DestroyRecovery(ctx, sessionID, targetID, confirmation, allInstances)
+	return api.DestroyRecovery(ctx, sessionID, targetID, resource, confirmation, allInstances)
 }
 
 func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {
@@ -3372,8 +3375,11 @@ const (
 	// StoreFailedViewProtocol adds the store_failed view error, which older
 	// clients reject.
 	StoreFailedViewProtocol = PriorityOnlyProtocol + 1
-	ProtocolVersion         = StoreFailedViewProtocol
-	MaxFrameBytes           = 8 * 1024 * 1024
+	// Older daemons silently ignore the resource of a recovery request, and
+	// adopt or destroy whichever of the session's containers they find first.
+	recoveryResourceProtocol = StoreFailedViewProtocol + 1
+	ProtocolVersion          = recoveryResourceProtocol
+	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

@@ -470,6 +470,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}
 		active.ResetComponentGeometry()
 	}
+	dashboard.tooSmall = nil
 	dashboard.paneAreas = nil
 	dashboard.notificationsArea = nil
 	dashboard.inlineDecisions.area = uv.Rectangle{}
@@ -512,9 +513,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	if area.Dx() < narrowTerminalWidth {
 		dashboard.workspaceScrollbar.Clear()
-		renderTerminalTooSmall(frame, area, TerminalSizeRequirementWidth{Value: narrowTerminalWidth})
+		renderTerminalTooSmall(frame, area, dashboard, TerminalSizeRequirementWidth{Value: narrowTerminalWidth})
 		dashboard.endSurfaceFrame()
-		if dashboard.awayDialog() != nil {
+		if !dashboard.OnlyTooSmallShown() {
 			renderModal(frame, area, dashboard)
 		}
 		return nil
@@ -659,7 +660,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		heights = CombinedHeights(allocation)
 	case CombinedAllocationTooSmall:
 		dashboard.workspaceScrollbar.Clear()
-		renderTerminalTooSmall(frame, area, TerminalSizeRequirementHeight{Value: allocation.RequiredFrameHeight})
+		renderTerminalTooSmall(frame, area, dashboard, TerminalSizeRequirementHeight{Value: allocation.RequiredFrameHeight})
 		dashboard.endSurfaceFrame()
 		// A support-pane minimum must not prevent the user from using an
 		// already open dialog that fits this terminal.

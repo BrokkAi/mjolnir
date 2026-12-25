@@ -9,6 +9,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -678,5 +679,176 @@ func TestHandleInputBatchClampsPriorityWheelAcrossDirectionReversal(t *testing.T
 	}
 	if slices.Equal(bottomLines, afterLines) {
 		t.Fatal("queued MouseWheelDown + MouseWheelUp at bottom left Priority pinned at the bottom instead of moving up")
+	}
+}
+
+// tooSmallDashboard is a dashboard whose input goes through the same batch
+// handling, router and frames as the running terminal.
+type tooSmallDashboard struct {
+	*dashboardContext
+	t *testing.T
+}
+
+func newTooSmallDashboard(t *testing.T, chats map[string]*chat.ActiveChat, dashboard *tui.DashboardState) tooSmallDashboard {
+	guard := &terminalGuard{}
+	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)
+	d := tooSmallDashboard{t: t, dashboardContext: &dashboardContext{
+		dashboard: dashboard,
+		chats:     chats,
+		events:    make(chan terminalEvent),
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+		notices:   chat.NewNotices(),
+		terminal:  guard,
+	}}
+	return d
+}
+
+// screen is everything drawn on a terminal resized to width by height.
+func (d tooSmallDashboard) screen(width, height int) string {
+	d.t.Helper()
+	d.terminal.console = stubBatchConsole{cols: width, rows: height}
+	d.terminal.resize(width, height)
+	if err := d.draw(); err != nil {
+		d.t.Fatal(err)
+	}
+	return d.terminal.frame.String()
+}
+
+// row is the first drawn row that holds text.
+func (d tooSmallDashboard) row(text string) int {
+	return slices.IndexFunc(strings.Split(d.terminal.frame.String(), "\n"), func(line string) bool { return strings.Contains(line, text) })
+}
+
+// send handles one event and returns the work it asked for.
+func (d tooSmallDashboard) send(event tea.Msg) (tui.DashboardAction, chat.ChatEventOutcome) {
+	d.t.Helper()
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var outcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := d.handleInputBatch(event, &action, &outcome); err != nil {
+		d.t.Fatal(err)
+	}
+	return action, outcome
+}
+
+// While "Terminal too small" is all there is to see, keys, pastes and clicks must
+// not reach the Sessions filter, the composer or anything else behind it (#2681).
+func TestInputDoesNothingWhileOnlyTerminalTooSmallIsShown(t *testing.T) {
+	inputs := []tea.Msg{tea.PasteMsg{Content: "pasted"}, controlKey('v'), controlKey('c')}
+	for _, letter := range "/zqx1ndw? " {
+		inputs = append(inputs, tea.KeyPressMsg{Code: letter, Text: string(letter)})
+	}
+	for _, code := range []rune{tea.KeyBackspace, tea.KeyUp, tea.KeyDown, tea.KeyTab, tea.KeyEnter, tea.KeyEscape} {
+		inputs = append(inputs, plainKey(code))
+	}
+	for _, y := range []int{5, 9} {
+		inputs = append(inputs, leftMouseDown(5, y), leftMouseUp(5, y), tea.MouseWheelMsg{X: 5, Y: y, Button: tea.MouseWheelDown})
+	}
+	surfaces := map[string]func(d tooSmallDashboard){
+		"sessions":     func(tooSmallDashboard) {},
+		"open filter":  func(d tooSmallDashboard) { d.send(plainKey('/')); d.send(plainKey('F')) },
+		"composer":     func(d tooSmallDashboard) { d.dashboard.FocusPrompt(); d.send(plainKey('h')) },
+		"session menu": func(d tooSmallDashboard) { d.send(tea.MouseClickMsg{X: 5, Y: d.row("First"), Button: tea.MouseRight}) },
+	}
+	for name, open := range surfaces {
+		for _, small := range [][2]int{{100, 12}, {50, 40}} {
+			t.Run(fmt.Sprintf("%s at %dx%d", name, small[0], small[1]), func(t *testing.T) {
+				dashboard := populatedDashboard()
+				chats := focusedChats(dashboard, titledPaneChat())
+				dashboard.FocusSessions()
+				d := newTooSmallDashboard(t, chats, dashboard)
+				sessions := d.screen(100, 40)
+				open(d)
+				before := d.screen(100, 40)
+				if (name == "sessions") != (before == sessions) {
+					t.Fatalf("setup:\n%s", before)
+				}
+				if screen := d.screen(small[0], small[1]); !strings.Contains(screen, "Terminal too small") {
+					t.Fatal(screen)
+				}
+				for _, input := range inputs {
+					action, outcome := d.send(input)
+					if action != (tui.DashboardActionNone{}) || outcome != (chat.ChatEventOutcomeNone{}) {
+						t.Errorf("%#v asked for %#v, %#v", input, action, outcome)
+					}
+				}
+				if after := d.screen(100, 40); after != before {
+					t.Errorf("before:\n%s\nafter:\n%s", before, after)
+				}
+			})
+		}
+	}
+}
+
+// A menu row pressed before the terminal shrank must not run on release.
+func TestTerminalTooSmallDropsAPressedMenuRow(t *testing.T) {
+	for _, width := range []int{100, 50} {
+		dashboard := populatedDashboard()
+		dashboard.SelectActiveSession("session-1")
+		d := newTooSmallDashboard(t, map[string]*chat.ActiveChat{}, dashboard)
+		d.screen(100, 40)
+		d.send(tea.MouseClickMsg{X: 5, Y: d.row("First"), Button: tea.MouseRight})
+		d.screen(100, 40)
+		copyRow := d.row("Copy")
+		d.send(leftMouseDown(7, copyRow))
+		d.screen(width, 40)
+		action, _ := d.send(leftMouseUp(7, copyRow))
+		if _, ran := action.(tui.DashboardActionCopySessionId); ran != (width == 100) {
+			t.Fatalf("release at %d columns asked for %#v", width, action)
+		}
+	}
+}
+
+// The person can always leave, and what they can see still answers.
+func TestTerminalTooSmallStillAnswersWhatThePersonCanUse(t *testing.T) {
+	prefix := controlKey('b')
+	for _, small := range [][2]int{{100, 12}, {50, 40}} {
+		for _, dialog := range []bool{false, true} {
+			d := newTooSmallDashboard(t, map[string]*chat.ActiveChat{}, populatedDashboard())
+			d.screen(100, 40)
+			if dialog {
+				d.dashboard.SelectActiveSession("session-1")
+				d.dashboard.DispatchCommand(tui.CommandIdRenameSession)
+			}
+			if d.dashboard.ModalOpen() != dialog {
+				t.Fatal("the rename dialog is not open")
+			}
+			d.screen(small[0], small[1])
+			d.send(prefix)
+			if action, _ := d.send(plainKey('q')); action != (tui.DashboardActionQuitDetach{}) {
+				t.Errorf("detach at %v, dialog open %t: %#v", small, dialog, action)
+			}
+		}
+	}
+
+	d := newTooSmallDashboard(t, map[string]*chat.ActiveChat{}, populatedDashboard())
+	d.openingChatSessions = map[tui.PaneId]string{d.dashboard.FocusedPane(): "session-1"}
+	d.screen(100, 12)
+	d.send(escape())
+	if len(d.openingChatSessions) == 0 {
+		t.Error("Escape cancelled an attach that was not on screen")
+	}
+	d.send(prefix)
+	d.send(plainKey('b'))
+	if screen := d.screen(100, 12); strings.Contains(screen, "Terminal too small") {
+		t.Errorf("the pane preset did not make the dashboard fit:\n%s", screen)
+	}
+
+	// A dialog that fits is drawn over the height notice and keeps its keys.
+	d = newTooSmallDashboard(t, map[string]*chat.ActiveChat{}, populatedDashboard())
+	d.screen(100, 40)
+	d.dashboard.SelectActiveSession("session-1")
+	d.dashboard.DispatchCommand(tui.CommandIdRenameSession)
+	d.screen(100, 12)
+	d.send(plainKey('Z'))
+	if screen := d.screen(100, 12); !strings.Contains(screen, "Z") {
+		t.Errorf("the rename dialog did not take the key:\n%s", screen)
+	}
+	// The key after the one that closes it finds only the notice.
+	d.send(escape())
+	d.send(plainKey('/'))
+	d.send(plainKey('Q'))
+	if screen := d.screen(100, 40); strings.Contains(screen, "/Q") {
+		t.Errorf("the filter took a key behind the notice:\n%s", screen)
 	}
 }
