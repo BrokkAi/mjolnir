@@ -5148,7 +5148,7 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 	}
 	if recorded != nil {
 		_, commit, exportErr := resolveCommit(runner, topLevel, *recorded)
-		if _, refused := exportErr.(SessionExportErrorRefused); refused {
+		if refusal, refused := exportErr.(SessionExportErrorRefused); refused {
 			empty, err := EmptyTreeID(runner, topLevel)
 			if err != nil {
 				return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
@@ -5156,6 +5156,9 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 			if *recorded == empty {
 				return sessionDiffStart{topLevel: topLevel, tree: empty, recorded: true}, nil
 			}
+			// Git removes a commit no ref or reflog reaches, such as the
+			// launch commit of a branch since rewritten (#2712).
+			exportErr = SessionExportErrorRefused(string(refusal) + "; choose one with `mj diff --base <commit>`")
 		}
 		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}

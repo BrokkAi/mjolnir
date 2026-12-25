@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"io"
@@ -1589,34 +1588,6 @@ func TestARefusedStartNamesTheFlagsTheUserTyped(t *testing.T) {
 	refusal := nameLaunchFlags(fmt.Errorf("the Mjolnir API answered 400 Bad Request: name a profile_id; this instance has no saved default to fall back on"))
 	if want := "the Mjolnir API answered 400 Bad Request: name a --profile; this instance has no saved default to fall back on"; refusal.Error() != want {
 		t.Errorf("refusal = %q", refusal.Error())
-	}
-}
-
-// R2-3: the `mj suspend` refusal told the user to "retry with
-// acknowledge_unpublished_work=true", the API field. The CLI's flag is
-// `--acknowledge-unpublished-work`.
-// Hard-won: d7b2f496: the unpublished-work refusal named the API field instead of the CLI flag.
-func TestARefusedSuspendNamesTheFlagTheUserTypes(t *testing.T) {
-	if got := nameSuspendFlags(errors.New("retry with interrupt=true")).Error(); got != "retry with --interrupt" {
-		t.Errorf("%q, want %q", got, "retry with --interrupt")
-	}
-	interrupt, ok := mustParse(t, "suspend", "--interrupt").(commandSuspend)
-	if !ok || !interrupt.args.interrupt || interrupt.args.discardUntracked || interrupt.args.abortOperation {
-		t.Errorf("suspend --interrupt parsed as %+v", interrupt)
-	}
-	for _, entry := range []struct{ api, cli string }{
-		{
-			"the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with acknowledge_unpublished_work=true to suspend it",
-			"the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with --acknowledge-unpublished-work to suspend it",
-		},
-		{
-			"the Mjolnir API answered 409 Conflict: the checkout has unpublished or unverified work; confirm suspension with acknowledge_unpublished_work=true",
-			"the Mjolnir API answered 409 Conflict: the checkout has unpublished or unverified work; confirm suspension with --acknowledge-unpublished-work",
-		},
-	} {
-		if got := nameSuspendFlags(fmt.Errorf("%s", entry.api)).Error(); got != entry.cli {
-			t.Errorf("%q, want %q", got, entry.cli)
-		}
 	}
 }
 

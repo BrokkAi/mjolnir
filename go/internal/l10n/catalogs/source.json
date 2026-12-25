@@ -10184,6 +10184,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
       "in": [
         "internal/setup/doctor_sshd.go"
@@ -16513,6 +16518,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Session %s is missing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "Session %s is reachable again.": {
       "in": [
         "internal/tui/notify.go"
@@ -19884,6 +19894,11 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

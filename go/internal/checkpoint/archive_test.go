@@ -3839,6 +3839,30 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 	}
 }
 
+// Git prunes a session's launch commit once a rewrite leaves no ref or reflog
+// reaching it (#2712). A diff can compare with another commit instead, so its
+// refusal says how to choose one; `mj export` takes no base, so a bundle's
+// refusal does not offer that.
+func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	initializeRepository(t, root)
+	commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
+	base := gitLine(root, "rev-parse", "HEAD")
+	git(root, "commit", "-q", "--amend", "-m", "rewritten")
+	git(root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	git(root, "gc", "-q", "--prune=now")
+
+	_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
+	if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(string(refusal), "mj diff --base") {
+		t.Fatalf("diff failure = %#v", diffFailure)
+	}
+	_, bundleFailure := SessionBundleBytes(SystemGit{}, root, &base, nil, true, nil)
+	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(string(refusal), "mj diff --base") {
+		t.Fatalf("bundle failure = %#v", bundleFailure)
+	}
+}
+
 // A zero-length ref, as a crash leaves, also has no commit to read. Taking it
 // for a branch without commits would show every file as new.
 func TestASessionDiffRefusesADamagedBranch(t *testing.T) {

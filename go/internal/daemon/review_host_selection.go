@@ -43,7 +43,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 	if !ok {
 		return nil, fmt.Errorf("the review settings of session %s cannot be resolved: its parent is missing or the parent chain repeats", failed)
 	}
-	choices, autoconfigured, err := configuredChoices(ctx, review, &controllerArg.Config, backend)
+	choices, autoconfigured, err := configuredChoices(ctx, server.CandidateHost{SessionID: handle.SessionID}, review, &controllerArg.Config, backend)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 			pinnedProfile = review.Legacy.Profile
 		}
 	}
-	return resolveReviewers(ctx, backend, choices, pinnedProfile, pinnedHarness, autoconfigured)
+	return resolveReviewers(ctx, server.CandidateHost{SessionID: handle.SessionID}, backend, choices, pinnedProfile, pinnedHarness, autoconfigured)
 }
 
 // resolveReviewers resolves each choice to a profile, reserving a placement
@@ -68,7 +68,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 // placements reserved for the choices before it go back: Rust drops the
 // vector of them, and a Go slice has no drop. The one deferred release
 // covers every exit that does not hand the reviewers on, a panic included.
-func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, pinnedHarness core.HarnessKind, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
+func resolveReviewers(ctx context.Context, host server.CandidateHost, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, pinnedHarness core.HarnessKind, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
 	selections := make([]core.ResolvedReviewSettings, 0, len(choices))
 	handedOn := false
 	defer func() {
@@ -84,7 +84,7 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 		if pinnedProfile != nil {
 			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, pinnedHarness, choice.Model, choice.Effort)
 		} else {
-			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "reviewer")
+			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "reviewer")
 		}
 		if selectErr != nil {
 			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
@@ -119,8 +119,8 @@ func apiFailureMessage(err error) string {
 
 // Resolves one model choice, such as the brief writer's, to a profile the
 // way every reviewer is resolved.
-func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
-	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "brief_writer")
+func resolveChoice(ctx context.Context, host server.CandidateHost, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
+	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "brief_writer")
 	if err != nil {
 		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
 	}
@@ -140,7 +140,7 @@ func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice c
 	}, nil
 }
 
-func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *core.Config, backend server.SubagentBackend) ([]core.SubagentChoice, bool, error) {
+func configuredChoices(ctx context.Context, host server.CandidateHost, settings core.ReviewConfig, config *core.Config, backend server.SubagentBackend) ([]core.SubagentChoice, bool, error) {
 	autoconfigured := settings.IsLegacy()
 	// Profiles automatic selection could not check, for the refusal below.
 	var unavailableProfiles [][2]string
@@ -171,7 +171,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 			}
 			available = []accounts.AvailableProfile{{ID: *pinned, Harness: pinnedHarness, Choices: discovered}}
 		} else {
-			ready, err := backend.ReviewerReadyCandidates(ctx, "", nil)
+			ready, err := backend.ReviewerReadyCandidates(ctx, host, "", nil)
 			if err != nil {
 				return nil, false, err
 			}
@@ -185,7 +185,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 			candidates := ready
 			noEfforts := func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) { return nil, false }
 			if _, ok := core.Autoconfigure(core.ModelOffers(profiles), noEfforts); !ok {
-				candidates, err = backend.ReviewerAutoconfigureCandidates(ctx)
+				candidates, err = backend.ReviewerAutoconfigureCandidates(ctx, host)
 				if err != nil {
 					return nil, false, err
 				}

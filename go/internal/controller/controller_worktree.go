@@ -3275,6 +3275,20 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 					return nil, err
 				}
+				// The session's changes are compared with this start, which
+				// no branch keeps once the session rewrites its own, so Git
+				// would prune it as it does in a workspace (#2712). The clone
+				// is this session's alone and goes with it.
+				retainBase := managedGitCommand(
+					core.SshTrafficClassControl,
+					checkout.Target,
+					staging,
+					[]string{"update-ref", core.HistoryCutoffBaseRef, "HEAD"},
+					"keep managed clone starting commit",
+				)
+				if _, err := targets.ExecuteChecked(executor, retainBase); err != nil {
+					return nil, err
+				}
 				if hasOrigin {
 					remote := managedGitCommand(
 						core.SshTrafficClassControl,

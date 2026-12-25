@@ -132,7 +132,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				}
 				config.Profiles = pinned
 			}
-			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, config.Targets[request.TargetTemplateID])
+			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, request.TargetTemplateID)
 			if err != nil {
 				return client.RegisteredSession{}, err
 			}
@@ -143,7 +143,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
 			}
-			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
+			selected, err := server.ResolvePrimarySessionSelection(ctx, server.CandidateHost{TargetTemplateID: request.TargetTemplateID}, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
 			if err != nil {
 				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
 			}
@@ -355,7 +355,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		selected, err := server.ResolveSubagentPolicySelection(ctx, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
+		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
 			return core.SubagentRecord{}, errors.New(apiFailureMessage(err))
 		}

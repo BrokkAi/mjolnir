@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1104,7 +1105,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	var candidates []accounts.SubagentCandidate
 	var haveCandidates bool
 	if backend := state.quotaReportBackend(); backend != nil {
-		offered, err := backend.SessionProfileCandidates(ctx, []core.HarnessKind{harness})
+		offered, err := backend.SessionProfileCandidates(ctx, server.CandidateHost{SessionID: id}, []core.HarnessKind{harness})
 		if err != nil {
 			slog.Warn("quota Move candidates unavailable", "session_id", id, "error", err.Error())
 		} else {
