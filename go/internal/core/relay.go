@@ -411,7 +411,11 @@ const (
 	// RelayOperationEditsProtocol: a live sync keeps the uncommitted changes to
 	// tracked files of a checkout with a Git operation in progress.
 	RelayOperationEditsProtocol uint32 = 131
-	RelayProtocolVersion               = RelayOperationEditsProtocol
+	// RelayParkCommitProtocol: request_quiesce with Park is the last step of
+	// every park. The worker refuses it because work arrived, or accepts no
+	// new work from then on. An older worker is stopped without being asked.
+	RelayParkCommitProtocol uint32 = 132
+	RelayProtocolVersion           = RelayParkCommitProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

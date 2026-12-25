@@ -115,14 +115,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 		}
 	}
 	if push, ok := command.(workerCommandPushBranch); ok {
-		launch, err := branchExportSettings(push.root)
-		if err != nil {
-			return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
-		}
-		for name, value := range launch.TargetEnvironment {
-			environment[name] = value
-		}
-		if err := worker.AttachSessionGitEnvironment(push.root, environment, launch.NoGithubCredentials); err != nil {
+		if err := applyBranchPushSettings(environment, push.root); err != nil {
 			return err
 		}
 	}
@@ -130,13 +123,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 	// The reliability lab's crash hooks run inside the worker after this
 	// environment-isolating re-exec. Carry only those feature-gated test
 	// controls across; ordinary launcher variables must stay excluded.
-	if testHooksFeature {
-		for _, name := range testHookEnvironment {
-			if value, ok := os.LookupEnv(name); ok {
-				environment[name] = value
-			}
-		}
-	}
+	keepTestHookEnvironment(environment)
 	executable := "/proc/self/exe"
 	if runtime.GOOS != "linux" {
 		executable, err = os.Executable()
@@ -171,15 +158,4 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 		}
 	}
 	return fmt.Errorf("start worker with target login environment: %w", execErr)
-}
-
-func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
-	if err := worker.SettleStandaloneRoot(root); err != nil {
-		return core.WorkerLaunchConfig{}, err
-	}
-	path, err := core.CurrentLocalWorkerSettingsPath(root)
-	if err != nil {
-		return core.WorkerLaunchConfig{}, err
-	}
-	return core.WorkerLaunchConfigRead(path)
 }

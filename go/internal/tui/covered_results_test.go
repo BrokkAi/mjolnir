@@ -201,7 +201,7 @@ func dialogAnswers() map[string]coveredAnswer {
 			dashboard.ShowImportProgress("Chosen session")
 			return dashboard
 		}, func(d *DashboardState) {
-			d.ShowImportBundleConfirmation(nil, nil, nil, core.ManagedWorktreeOptions{}, "/work/repo")
+			d.ShowImportBundleConfirmation(nil, nil, nil, nil, core.ManagedWorktreeOptions{}, "/work/repo")
 		}},
 		"import: finished": {func(*testing.T) *DashboardState {
 			dashboard := dashboardWithSession(runningSession())

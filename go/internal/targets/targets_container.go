@@ -1095,10 +1095,7 @@ func atBoundary(class core.SshTrafficClass, boundary ExecutionBoundary, args []s
 	case ExecutionBoundarySsh:
 		return core.SSHCommandOwned(class, boundary.SSH, args)
 	case ExecutionBoundarySshContainer:
-		remote := core.EngineArgv(boundary.Engine)
-		remote = append(remote, "exec", "-i", boundary.ContainerID)
-		remote = append(remote, args...)
-		return core.SSHCommandOwned(class, boundary.SSH, remote)
+		return core.CommandOverSSH(class, core.ContainerExec(boundary.Engine, boundary.ContainerID, args), boundary.SSH)
 	default:
 		return core.NewCommandSpec(args[0], slices.Clone(args[1:]))
 	}

@@ -289,6 +289,69 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 	local.storage.close()
 }
 
+// A session that started on a branch with no commit keeps comparing with the empty
+// tree after it makes the first one.
+func TestASessionStartedBeforeTheFirstCommitStillShowsItsChangesAfterIt(t *testing.T) {
+	git := func(project string, args ...string) string {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-c", "user.name=Mjolnir Test", "-c", "user.email=test@example.invalid"}, args...)...)
+		command.Dir = project
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	local := newLocalSession(t, func(_, project string) (string, string) {
+		git(project, "init", "-q")
+		return project, ""
+	})
+	mustWrite(t, filepath.Join(local.project, "first.txt"), []byte("one\n"), 0o666)
+	git(local.project, "add", "first.txt")
+	git(local.project, "commit", "-q", "-m", "first")
+
+	var diff struct {
+		Base         string `json:"base"`
+		Head         string `json:"head"`
+		TrackedFiles []struct {
+			Path string `json:"path"`
+		} `json:"tracked_files"`
+	}
+	if err := json.Unmarshal(local.succeed("diff", "--session", local.session, "--json"), &diff); err != nil {
+		t.Fatal(err)
+	}
+	if diff.Base != "" || diff.Head != git(local.project, "rev-parse", "HEAD") || len(diff.TrackedFiles) != 1 || diff.TrackedFiles[0].Path != "first.txt" {
+		t.Fatalf("diff = %+v", diff)
+	}
+	if patch := local.succeed("export", "--session", local.session, "--kind", "patch"); !strings.Contains(string(patch), "+one\n") {
+		t.Fatalf("patch = %s", patch)
+	}
+	record := filepath.Join(local.project, ".git", "mj", "sessions", local.session, "launch")
+	if _, err := os.Stat(record); err != nil {
+		t.Fatal(err)
+	}
+
+	local.succeed("destroy", "--session", local.session, "--json")
+	deadline := time.Now().Add(localSessionWait)
+	for {
+		if _, err := os.Stat(record); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("the destroy left the session's launch record in the checkout")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	for listed := true; listed; {
+		listing := local.mj("sessions", "--all", "--json")
+		listed = !listing.Status.Success() || strings.Contains(string(listing.Stdout), local.session)
+		if listed && !time.Now().Before(deadline) {
+			t.Fatal("the destroy did not finish")
+		}
+	}
+	local.storage.close()
+}
+
 // installStandInHarness puts this test binary into tools under the stand-in
 // harness's program name.
 func installStandInHarness(t *testing.T, tools string) {

@@ -219,10 +219,7 @@ func (d *SessionCpuReportDialog) Clone() SessionCpuReportDialog {
 // overlay is open, or after it closed, lands in the same place.
 type ChangedFilesDialog struct {
 	sessionID string
-	// scroll is the first listed file drawn, for a list longer than the
-	// overlay.
-	scroll int
-	form   chat.Dialog[DialogControl]
+	form      chat.Dialog[DialogControl]
 }
 
 // Clone is Rust's derived Clone: the form is copied, not shared.
@@ -716,6 +713,7 @@ type ImportBundleConfirmation struct {
 	dirtyGitRoots         []string
 	omittedNonGitDirs     []string
 	scratchGitRoots       []string
+	leftOutCheckouts      []string
 	form                  chat.Dialog[DialogControl]
 }
 
@@ -779,9 +777,12 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 		Len:      len(dialog.targetIDs),
 		Selected: dialog.targetIndex,
 	})
-	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
+	// Rename, Test and Settings wait for a running test: the dialog on screen
+	// is the only place its result can land, and the only place it can be
+	// cancelled.
+	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.testing == nil)
 	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.testing == nil)
-	form.Declare(DialogControlTargetSettings, chat.ControlKindButton{})
+	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.testing == nil)
 	form.EndFrame(DialogControlTargetList)
 }
 
@@ -1154,7 +1155,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 		case interaction.ID == DialogControlTargetSettings && dialog.testing == nil:
 			d.beginSettingsSection("targets", &targetID)
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetRename:
+		case interaction.ID == DialogControlTargetRename && dialog.testing == nil:
 			parent := dialog
 			d.mode = ModeConfigId{&ConfigIdEditor{
 				kind:     ConfigEntryKindTarget,
@@ -1474,7 +1475,7 @@ func (d *DashboardState) UpdateImportProgress(step int, total *int, message stri
 // ShowImportBundleConfirmation asks what an import needs to know, in place of
 // the import's progress. It reports false, asking nothing, when the person has
 // left the import: another screen must not be replaced by its question.
-func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
+func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, leftOutCheckouts []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
 	form := dialogForm(
 		[]DialogControl{DialogControlField, DialogControlImportCancel, DialogControlImportContinue},
 		DialogControlImportContinue,
@@ -1490,6 +1491,7 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 			dirtyGitRoots:         dirtyGitRoots,
 			omittedNonGitDirs:     omittedNonGitDirs,
 			scratchGitRoots:       scratchGitRoots,
+			leftOutCheckouts:      leftOutCheckouts,
 			form:                  form,
 		}}
 	})
@@ -1738,35 +1740,24 @@ func (d *DashboardState) beginChangedFiles() DashboardAction {
 }
 
 func (d *DashboardState) handleChangedFilesEvent(event tea.Msg, dialog ChangedFilesDialog) DashboardAction {
-	files := 0
-	if status, ok := d.gitStatus[dialog.sessionID]; ok && status.Err == nil {
-		files = len(status.Ok.Changed)
-	}
 	if press, ok := event.(tea.KeyPressMsg); ok {
-		last := max(files-1, 0)
-		scroll, scrolled := 0, true
+		rows := 0
 		switch chat.KeyPressCode(press) {
 		case tea.KeyDown, 'j':
-			scroll = dialog.scroll + 1
+			rows = 1
 		case tea.KeyUp, 'k':
-			scroll = max(dialog.scroll-1, 0)
+			rows = -1
 		case tea.KeyPgDown:
-			scroll = dialog.scroll + 10
+			rows = 10
 		case tea.KeyPgUp:
-			scroll = max(dialog.scroll-10, 0)
-		case tea.KeyHome:
-			scroll = 0
-		case tea.KeyEnd:
-			scroll = last
+			rows = -10
 		case 'r':
 			sessionID := dialog.sessionID
 			d.mode = ModeChangedFiles{&dialog}
 			return d.requestGitProbe(sessionID)
-		default:
-			scrolled = false
 		}
-		if scrolled {
-			dialog.scroll = min(scroll, last)
+		if rows != 0 {
+			dialog.form.ScrollViewport(rows)
 			d.recordEventHandled()
 			d.mode = ModeChangedFiles{&dialog}
 			return DashboardActionNone{}

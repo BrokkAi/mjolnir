@@ -2233,23 +2233,32 @@ func (e *SubagentEndpoint) beginUnavailableMutation() (*requestMutationGuard, er
 	return guard, nil
 }
 
-// SubagentEndpointOpen opens the queue in a worker root, importing results
-// an older worker kept inline.
-func SubagentEndpointOpen(root string) (*SubagentEndpoint, error) {
+// readQueueState is the queue a worker root holds, empty without a file.
+func readQueueState(root string) (queueState, error) {
 	path := filepath.Join(root, subagentQueue)
 	state := defaultQueueState()
 	body, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		if err := json.Unmarshal(body, &state); err != nil {
-			return nil, fmt.Errorf("parse sub-agent queue %s: %w", path, err)
+			return queueState{}, fmt.Errorf("parse sub-agent queue %s: %w", path, err)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
-		return nil, fmt.Errorf("read sub-agent queue %s: %w", path, err)
+		return queueState{}, fmt.Errorf("read sub-agent queue %s: %w", path, err)
+	}
+	return state, nil
+}
+
+// SubagentEndpointOpen opens the queue in a worker root, importing results
+// an older worker kept inline.
+func SubagentEndpointOpen(root string) (*SubagentEndpoint, error) {
+	state, err := readQueueState(root)
+	if err != nil {
+		return nil, err
 	}
 	endpoint := &SubagentEndpoint{
-		path:            path,
+		path:            filepath.Join(root, subagentQueue),
 		admission:       defaultSocketAdmission(),
 		handbackGate:    newSubagentHandbackGate(),
 		state:           &queueStateCell{state: state},
@@ -2393,8 +2402,12 @@ func (e *SubagentEndpoint) hasPendingLocalReviewRequests() bool {
 func (e *SubagentEndpoint) unfinishedEffects() int {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
+	return e.state.state.unfinishedEffects()
+}
+
+func (s *queueState) unfinishedEffects() int {
 	count := 0
-	for _, request := range e.state.state.requests {
+	for _, request := range s.requests {
 		if !request.Action.SideEffectFree() {
 			count++
 		}

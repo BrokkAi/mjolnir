@@ -1,5 +1,4 @@
 Route: direct host-to-host (or daemon stream fallback)
-Untracked files: 0, nested repositories: 0, untracked stashes: 0
 Keep directory contents to discard (8 B):
   - This session
 Blockers:
@@ -16,13 +15,11 @@ Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw che
   models (at least 1.99 GB)
   open (2.0 KB)
   sealed (size unknown)
-Untracked files: 0, nested repositories: 0, untracked stashes: 0
 Keep directory contents to discard (at least 12.0 MB):
   - This session
 
 === the Move cannot copy a keep file ===
 Route: direct host-to-host (or daemon stream fallback)
-Untracked files: 0, nested repositories: 0, untracked stashes: 0
 Blockers:
   .mj/keep files that cannot be copied
     - /workspace/.mj/keep/session-1/sealed
@@ -30,12 +27,31 @@ Blockers:
 
 === Git operations in progress ===
 Route: direct host-to-host (or daemon stream fallback)
-Untracked files: 0, nested repositories: 0, untracked stashes: 0
 in-progress operations (would not be kept):
   - rebase (workspace)
   - linked: merge (workspace)
 
 === Git operations in progress in a raw checkout ===
 Route: direct host-to-host (or daemon stream fallback)
-Untracked files: 0, nested repositories: 0, untracked stashes: 0
 In-progress Git operation (rebase, linked: merge) stays in the raw checkout and does not travel with the session.
+
+=== untracked items, and two working sub-agents ===
+Route: direct host-to-host (or daemon stream fallback)
+2 working sub-agents will be stopped; the session is told which when it resumes.
+would be lost (ignored files are never kept):
+  - scratch.txt
+  - evil name.txt
+  - vendor/tool (nested repository)
+  - stash 01234567 (WIP)
+
+=== the count of working sub-agents cannot be read ===
+Route: direct host-to-host (or daemon stream fallback)
+This Move stops the session's sub-agents, but how many of them are working could not be read: HTTP 500 Internal Server Error: capture runtime: notices unavailable
+
+=== untracked items in a raw checkout ===
+Route: direct host-to-host (or daemon stream fallback)
+untracked items staying in the raw checkout:
+  - scratch.txt
+  - evil name.txt
+  - vendor/tool (nested repository)
+  - stash 01234567 (WIP)

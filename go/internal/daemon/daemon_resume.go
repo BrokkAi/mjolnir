@@ -200,6 +200,9 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 		return controller.ConfirmedTargetLoss{}, false, err
 	}
 	var outage error
+	// The daemon's first attach to the worker has not ended, for example just
+	// after a daemon restart: the worker may be fine and needs no restoring.
+	connecting := false
 	// A relay can still publish Connected after AWS confirmed termination.
 	if !terminatedEc2 {
 		handle, err := r.sessionManager.FindSession(ctx, session.ID)
@@ -212,6 +215,7 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 				return controller.ConfirmedTargetLoss{}, false, nil
 			}
 			outage = sessionruntime.StoreOutage(view.Error)
+			connecting = view.Connectivity() == client.RelayConnecting
 		}
 		attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
 		if err != nil {
@@ -247,6 +251,9 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 		if session.State != core.SessionStateError && session.State != core.SessionStateDisconnected && session.State != core.SessionStateStopped {
 			if outage != nil {
 				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("%w; run the command again once the database works", outage)
+			}
+			if connecting {
+				return controller.ConfirmedTargetLoss{}, false, errors.New("Mjolnir is still connecting to the session's worker; run the command again once it has connected")
 			}
 			return controller.ConfirmedTargetLoss{}, false, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
 		}

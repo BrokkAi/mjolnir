@@ -166,6 +166,7 @@ func (d *DashboardState) applyCreatedProjectDirectory(wizard *NewWizard, reposit
 	wizard.step = WizardStepReview
 	if wizard.SkipsReview() {
 		wizard.step = WizardStepLaunching
+		wizard.form.RevealTop()
 	}
 	wizard.form.Focus(WizardControlSubmit)
 }

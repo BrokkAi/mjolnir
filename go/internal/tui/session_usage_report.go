@@ -1769,8 +1769,9 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	form := &dialog.form
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Usage Dashboard"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	modal := chat.Modal().WithTitle(title)
 	if inner.Dy() < 9 {
+		frame.RenderWidget(modal, popup)
 		form.EndFrame(UsageControlClose)
 		return
 	}
@@ -1796,6 +1797,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	type usageFilter struct {
 		control  UsageControl
 		label    string
+		labelAt  uv.Rectangle
 		field    uv.Rectangle
 		options  []string
 		value    string
@@ -1826,7 +1828,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			Expanded: expanded,
 		})
 		labelWidth := min(cellWidth(filter.label)+1, filter.width)
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), uv.Rect(filter.x, filter.y, labelWidth, 1))
+		labelAt := uv.Rect(filter.x, filter.y, labelWidth, 1)
 		trailing := 1
 		if stacked {
 			trailing = 0
@@ -1841,17 +1843,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		if value != nil {
 			shown = *value
 		}
-		filters = append(filters, usageFilter{filter.control, filter.label, field, options, shown, selected, expanded})
+		filters = append(filters, usageFilter{filter.control, filter.label, labelAt, field, options, shown, selected, expanded})
 	}
-	chat.CheckboxRender(
-		frame,
-		uv.Rect(inner.Min.X, inner.Min.Y+usageCheckboxRow(compact, stacked), inner.Dx(), 1),
-		l10n.T("Include suspended sessions"),
-		dialog.query.IncludeSuspended,
-		true,
-		&form.Form,
-		UsageControlSuspended,
-	)
 	window := l10n.T("last 24 clock hours")
 	switch hours := dialog.query.HourStartsMs; {
 	case hours == nil:
@@ -1916,6 +1909,32 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	providerY := totalY + 1 + sectionGap
 	providerCount := len(providerKeys)
 	dialog.providerKeys = providerKeys
+	rowsY := totalY + 1
+	if providerHeight > 0 {
+		rowsY = providerY + providerHeight + sectionGap
+	}
+	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
+	var failure chat.Paragraph
+	failureRows := 0
+	if dialog.report != nil && dialog.report.Error != nil {
+		failure = chat.NewParagraph(chat.RawText(l10n.F("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
+			WithWrap(chat.Wrap{Trim: false}).
+			WithStyle(chat.Muted())
+		failureRows = failure.LineCount(max(rowsArea.Dx(), 1))
+	}
+	viewport := renderScrollingModal(frame, form, popup, modal, rowsArea, failureRows, nil)
+	for _, filter := range filters {
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), filter.labelAt)
+	}
+	chat.CheckboxRender(
+		frame,
+		uv.Rect(inner.Min.X, inner.Min.Y+usageCheckboxRow(compact, stacked), inner.Dx(), 1),
+		l10n.T("Include suspended sessions"),
+		dialog.query.IncludeSuspended,
+		true,
+		&form.Form,
+		UsageControlSuspended,
+	)
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+2), dialog, barRows, form)
 	if changesHeight > 0 {
 		frame.RenderWidget(
@@ -1957,21 +1976,11 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			UsageControlProviders,
 		)
 	}
-	rowsY := totalY + 1
-	if providerHeight > 0 {
-		rowsY = providerY + providerHeight + sectionGap
-	}
-	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("Loading usage…"))).WithStyle(chat.Muted()), rowsArea)
 	case dialog.report.Error != nil:
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(l10n.F("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
-				WithWrap(chat.Wrap{Trim: false}).
-				WithStyle(chat.Muted()),
-			rowsArea,
-		)
+		renderViewportText(frame, viewport, failure, 0, failureRows)
 	default:
 		report := &dialog.report.Report
 		partial := false

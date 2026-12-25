@@ -325,6 +325,13 @@ func (d *ProviderDiscovery) settle() {
 	}
 }
 
+// SettleQuotaProvidersForTest waits for the quota providers being read in
+// the background and publishes them, so every later draw places each
+// profile under the same provider. Only tests use this.
+func (d *DashboardState) SettleQuotaProvidersForTest() {
+	d.quotaProviders.settle()
+}
+
 // PoolKey identifies one pooled allowance. It is comparable, so it can key a
 // map or set (Rust keeps it in a BTreeSet): Rust's `scope: Option<String>`
 // is Scope with HasScope.

@@ -183,7 +183,7 @@ database, and DSH imports dsh-acp session records.
 | `--title <text>` | Set the title displayed in the dashboard. |
 | `--allow-dirty` | Proceed when the source Git checkouts have uncommitted changes. |
 | `--allow-dirty-local` | Compatibility alias for `--allow-dirty`. |
-| `--allow-omitted-non-git` | Acknowledge that modified non-Git or scratch directories will be omitted. |
+| `--allow-omitted-non-git` | Acknowledge that modified non-Git directories, scratch repositories and other checkouts of an imported repository will be omitted. |
 | `--review <off\|push>` | Set the imported session's review mode, overriding global reviewers. |
 | `--reviewer [HARNESS:]MODEL[:EFFORT]` | Add a reviewer choice; repeat up to three times. The final colon is an effort separator only for `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (for example, `x:0:high` uses model `x:0` and effort `high`). A trailing colon means no effort and removes that colon, so `foo:high:` selects model `foo:high`. Prefix a literal model beginning with a harness name with `:`, for example `:claude:private`. Other suffixes, such as `:free` or `:latest`, remain part of the model ID. |
 | `--workspace <name>` | Workspace to put the imported session in. Needed when the instance has more than one workspace. |
@@ -279,7 +279,9 @@ moves:
 
 - `--dry-run` inspects the workspace, reports the transfer route, and prints
   any untracked files, in-progress Git operations, or `$MJ_KEEP_DIR` sizes
-  without moving anything.
+  without moving anything. It says whether untracked files would be lost (a
+  managed checkout) or stay in a raw checkout, and how many working sub-agents
+  the move would stop.
 - `--discard-untracked` consents to dropping untracked files when moving a
   managed checkout.
 - `--abort-operation` allows the move to continue with a Git operation in

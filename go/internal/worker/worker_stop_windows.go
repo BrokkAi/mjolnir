@@ -42,6 +42,11 @@ func rawWorkerStartupRecord(root string) *rawWorkerRecord {
 	return &rawWorkerRecord{pid: pid, birth: birth}
 }
 
+// stopThisWorker leaves the end to the worker. Every worker run is in a job of
+// its own that allows no breakaway and ends with the worker, so the session's
+// processes end with it. A stop would end in that job too.
+func stopThisWorker(string) error { return nil }
+
 // WorkerStopStop is worker_stop::stop: stop the worker for root and
 // everything it started, then return. The worker's named job is terminated,
 // and the stop returns once its lock is free.

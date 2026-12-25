@@ -12,7 +12,8 @@ import (
 )
 
 // populatedDashboard is a dashboard with profiles and a target, so the
-// adaptive layout draws its three panes with text in them.
+// adaptive layout draws its three panes with text in them. The Codex
+// profile's provider is already read, so no draw finds it changed.
 func populatedDashboard() *tui.DashboardState {
 	return populatedDashboardWith(func(*core.StateState) {})
 }
@@ -59,5 +60,7 @@ func populatedDashboardWith(adjust func(*core.StateState)) *tui.DashboardState {
 		})
 	}
 	adjust(&state)
-	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SettleQuotaProvidersForTest()
+	return dashboard
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -68,10 +69,21 @@ func configureTestGithubApp(t *testing.T) *githubAppTransport {
 	return github
 }
 
+// stagingCounter stands in for staging the current build's worker on a fake
+// SSH host: it only counts.
+type stagingCounter struct{ controlStager }
+
+func (s stagingCounter) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
+	s.staged.Add(1)
+	return nil
+}
+
 // A session in Error has no actor, so a branch push writes the renewed App
-// token itself, with a POSIX script (#2600). A Windows host cannot run that
-// script and its push does not read the file; a credential-free session must
-// never hold the token.
+// token itself (#2600). The token travels on stdin, never in the command
+// line, on a Windows target as on POSIX; a credential-free session must never
+// hold the token. A Windows worker from before #2639 pushed with the
+// account's Git sign-in; it refuses the option that asks for the session's,
+// so the push runs on the current build's worker instead (#2639).
 func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T) {
 	const child = "MJ_TEST_PUSH_BRANCH_GITHUB_TOKEN"
 	if os.Getenv(child) == "" {
@@ -83,12 +95,18 @@ func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T)
 	github := configureTestGithubApp(t)
 	log := filepath.Join(t.TempDir(), "commands")
 	t.Setenv("MJ_TEST_PUSH_BRANCH_LOG", log)
+	stdin := filepath.Join(t.TempDir(), "token input")
+	t.Setenv("MJ_TEST_PUSH_BRANCH_STDIN", stdin)
 	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
 for last; do :; done
 printf '%s\n' "$last" >> "$MJ_TEST_PUSH_BRANCH_LOG"
 case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
 case "$last" in
-  *mj-session-github-token*) cat >> "$MJ_TEST_PUSH_BRANCH_LOG" ;;
+  *mj-session-github-token*|*write-private-file*) cat >> "$MJ_TEST_PUSH_BRANCH_STDIN" ;;
+  *hel-control*push-branch*) echo '{"remote":"origin","branch":"topic"}' ;;
+  *push-branch*--session-git-environment*)
+    echo "error: unexpected argument '--session-git-environment' found" >&2
+    exit 2 ;;
   *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;;
 esac
 `)
@@ -104,7 +122,7 @@ esac
 		credentialFree bool
 		writesToken    bool
 	}{
-		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, false},
+		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, true},
 		{"POSIX", strings.Repeat("b", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", false, true},
 		{"POSIX without GitHub credentials", strings.Repeat("c", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", true, false},
 	} {
@@ -129,10 +147,12 @@ esac
 			}
 			liveMust(t, store.SaveSession(&session))
 			liveMust(t, os.WriteFile(log, nil, 0o600))
+			liveMust(t, os.WriteFile(stdin, nil, 0o600))
 			github.minted = 0
 
 			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
-			pushed, err := backend.PushBranch(t.Context(), test.id, "topic")
+			stager := stagingCounter{controlStager{staged: new(atomic.Int64)}}
+			pushed, err := backend.pushBranch(t.Context(), test.id, "topic", stager)
 			commands, readErr := os.ReadFile(log)
 			liveMust(t, readErr)
 			if err != nil {
@@ -141,8 +161,20 @@ esac
 			if pushed.Branch != "topic" || !strings.Contains(string(commands), "push-branch") {
 				t.Fatalf("pushed %+v; target commands:\n%s", pushed, commands)
 			}
-			if wrote := strings.Contains(string(commands), "renewed-app-token\n"); wrote != test.writesToken {
-				t.Errorf("wrote the token = %v, want %v; target commands:\n%s", wrote, test.writesToken, commands)
+			input, readErr := os.ReadFile(stdin)
+			liveMust(t, readErr)
+			if wrote := string(input) == "renewed-app-token\n"; wrote != test.writesToken {
+				t.Errorf("wrote the token = %v (input %q), want %v; target commands:\n%s", wrote, input, test.writesToken, commands)
+			}
+			windows := test.os.IsWindows()
+			if asked := strings.Contains(string(commands), "--session-git-environment"); asked != windows {
+				t.Errorf("asked for the session's Git setup = %v, want %v; target commands:\n%s", asked, windows, commands)
+			}
+			if staged, want := stager.staged.Load(), map[bool]int64{true: 1}[windows]; staged != want {
+				t.Errorf("staged the current worker %d times, want %d; target commands:\n%s", staged, want, commands)
+			}
+			if strings.Contains(string(commands), "renewed-app-token") {
+				t.Errorf("a target command line holds the token:\n%s", commands)
 			}
 			if !test.writesToken && github.minted != 0 {
 				t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)

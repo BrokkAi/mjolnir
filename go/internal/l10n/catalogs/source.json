@@ -2323,7 +2323,7 @@
     },
     "%d working sub-agent will be stopped; the session is told which when it resumes.": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/core/state_session_move.go"
       ],
       "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
     },
@@ -2488,6 +2488,7 @@
     },
     "%s\n%s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go"
       ]
     },
@@ -2509,6 +2510,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
@@ -3558,6 +3560,11 @@
     "%s · sidebar %s": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "%s — the import uses %s": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "%s › %s": {
@@ -11322,6 +11329,11 @@
         "internal/cli/app_command.go"
       ]
     },
+    "Mjolnir already has session %s, in state %s. Nothing was changed.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
@@ -11499,6 +11511,11 @@
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir looked for a worker that the session left behind: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Mjolnir never destroys a harness's own session.": {
@@ -12714,6 +12731,12 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:": {
+      "in": [
+        "internal/cli/import.go",
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Only the harness and profile are replaced; the environment and workspace are kept.": {
       "in": [
         "internal/cli/main.go",
@@ -13819,7 +13842,7 @@
         "internal/cli/import.go"
       ]
     },
-    "Proceed after acknowledging edited non-Git or scratch directories will be omitted": {
+    "Proceed after acknowledging edited non-Git directories, scratch repositories and other checkouts of an imported repository will be omitted": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -16397,6 +16420,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Session %s is already being adopted on target %s. Nothing was changed. To finish that adoption, run the command again with --target %s.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -18597,6 +18625,11 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "The daemon container uses Docker's default network, where other containers can connect to it, because Docker could not create a network for it: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "The daemon container's image. Blank uses this build's daemon image.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -18640,6 +18673,16 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The drafts were discarded, but the list could not be refreshed.": {
@@ -18984,6 +19027,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "The session placement changed during suspension preparation; retry the suspension.": {
       "in": [
         "internal/daemon/daemon_close.go"
@@ -19220,6 +19268,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19283,6 +19341,11 @@
     "This Grok Build version does not expose compatible plan/default modes.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
@@ -19959,11 +20022,6 @@
     "Untracked files were not copied and remain in %s: %s": {
       "in": [
         "internal/controller/controller_resume_session.go"
-      ]
-    },
-    "Untracked files: %d, nested repositories: %d, untracked stashes: %d": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Untracked items": {
@@ -28251,6 +28309,7 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go",
+        "internal/controller/controller_recovery_scan.go",
         "internal/transcript/transcript.go"
       ]
     },
@@ -28296,7 +28355,8 @@
     },
     "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {

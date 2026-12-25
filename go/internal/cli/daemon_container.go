@@ -61,6 +61,9 @@ const containerRevisionLabel = "org.brokk.mjolnir.revision"
 // instance uses.
 const containerVolumeMount = "/var/lib/mjolnir"
 
+// dockerMTUOption is the MTU of a Docker network.
+const dockerMTUOption = "com.docker.network.driver.mtu"
+
 // containerPort is the port the daemon listens on inside its own network
 // namespace. The host publishes it on a random loopback port, so containers
 // never collide.
@@ -853,7 +856,14 @@ func (s *containerSpec) containerName() string {
 	return "mj-daemon-" + s.instance + "-" + hex[:12]
 }
 
-func (s *containerSpec) runCommand() []string {
+// network is the engine network that only this instance's containers join.
+func (s *containerSpec) network() string {
+	return "mj-" + s.instance + "-network"
+}
+
+// runCommand creates the container on network, or on the engine's default
+// network when it is empty.
+func (s *containerSpec) runCommand(network string) []string {
 	args := []string{
 		"run",
 		"--detach",
@@ -874,6 +884,9 @@ func (s *containerSpec) runCommand() []string {
 		"--init",
 		"--stop-signal=KILL",
 		"--entrypoint=sh",
+	}
+	if network != "" {
+		args = append(args, "--network="+network)
 	}
 	for _, mount := range s.mounts {
 		args = append(args, "--volume="+mount+":"+mount)
@@ -1100,19 +1113,85 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 // createContainer creates and starts the container spec describes. No
 // container of that name is listed.
 func createContainer(ctx context.Context, program string, spec *containerSpec) error {
-	err := runContainer(ctx, program, spec)
+	network, notice, err := ensureContainerNetwork(ctx, program, spec)
+	if err != nil {
+		return err
+	}
+	err = runContainer(ctx, program, spec, network)
 	if err != nil && freeUnlistedName(ctx, program, spec.name) {
-		err = runContainer(ctx, program, spec)
+		err = runContainer(ctx, program, spec, network)
 	}
 	if err != nil {
 		return err
+	}
+	if notice != "" {
+		startupNotice(notice)
 	}
 	slog.Info("created the daemon container", "container", spec.name, "image", spec.image)
 	return nil
 }
 
-func runContainer(ctx context.Context, program string, spec *containerSpec) error {
-	created, err := changeContainer(ctx, program, spec.runCommand(), nil)
+// ensureContainerNetwork is the network a new container joins, created when it
+// does not exist. On a network that other containers share, such as Docker's
+// default bridge, they can connect to the daemon's ports and may read its
+// traffic (#2615). The network stays, like the volume, for the next container.
+// The caller holds the startup lock.
+//
+// It is empty for Podman's default network. Rootless Podman connects each
+// container on that to the host alone, but routes between the bridge networks
+// that it creates.
+//
+// It is empty too when Docker cannot create the network: its address pool has
+// room for about 30, and something else can have the name. A daemon that others
+// can reach is better than none.
+// The notice then says so, for the caller to show once the container runs.
+func ensureContainerNetwork(ctx context.Context, program string, spec *containerSpec) (network, notice string, err error) {
+	if spec.engine != core.DaemonRuntimeDocker {
+		return "", "", nil
+	}
+	network = spec.network()
+	owner, err := containerEngine(ctx, program, []string{"network", "inspect",
+		`--format={{index .Labels "` + containerInstanceLabel + `"}}`, network})
+	if err != nil {
+		return "", "", err
+	}
+	// Docker refuses below to create a network whose name something else has.
+	if owner.Status.Success() && strings.TrimSpace(core.LossyUTF8(owner.Stdout)) == spec.instance {
+		return network, "", nil
+	}
+	create := []string{"network", "create", "--label=" + containerInstanceLabel + "=" + spec.instance}
+	// Docker applies its configured MTU and IPv6 to its default network only.
+	// Without them, connections that worked there can fail on a new network.
+	settings, err := containerEngine(ctx, program, []string{"network", "inspect",
+		`--format={{.EnableIPv6}} {{index .Options "` + dockerMTUOption + `"}}`, "bridge"})
+	if err != nil {
+		return "", "", err
+	}
+	if settings.Status.Success() {
+		ipv6, mtu, _ := strings.Cut(strings.TrimSpace(core.LossyUTF8(settings.Stdout)), " ")
+		if ipv6 == "true" {
+			create = append(create, "--ipv6")
+		}
+		// Some templates print a missing option as "<no value>".
+		if mtu != "" && mtu != "<no value>" {
+			create = append(create, "--opt="+dockerMTUOption+"="+mtu)
+		}
+	}
+	created, err := changeContainer(ctx, program, append(create, network), nil)
+	if err != nil {
+		return "", "", err
+	}
+	if !created.Status.Success() {
+		_, stderr := engineExit(&created)
+		return "", l10n.F("The daemon container uses Docker's default network, where other containers can connect to it, "+
+			"because Docker could not create a network for it: %s", stderr), nil
+	}
+	slog.Info("created the daemon container's network", "network", network)
+	return network, "", nil
+}
+
+func runContainer(ctx context.Context, program string, spec *containerSpec, network string) error {
+	created, err := changeContainer(ctx, program, spec.runCommand(network), nil)
 	if err != nil {
 		return err
 	}

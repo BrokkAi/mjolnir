@@ -33,6 +33,10 @@ type SessionExportLayout struct {
 	// checkout, which is what records the branch and base commit an export
 	// compares against.
 	ManagedWorktree *core.ManagedWorktree
+	// Set when the session works in the user's own checkout: the session whose
+	// launch record there names the base an export compares against. For a
+	// sub-agent that is the session that owns its workspace.
+	LaunchRecordSession string
 }
 
 // The id a host checkout's layout gives its one repository, whatever the
