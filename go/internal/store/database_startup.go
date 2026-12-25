@@ -307,7 +307,7 @@ func LoadStartupDeliveries() ([]StartupDelivery, error) {
 
 func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 	_, failure := submitDatabaseWrite("settle startup delivery", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase=?2,error=?3 WHERE command_id=?1 AND (
+		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase=?2,error=?3,error_words=NULL WHERE command_id=?1 AND (
                     (?2='delivering' AND phase IN ('pending','delivering')) OR
                     (?2='done' AND phase IN ('accepted','done')) OR
                     (?2='failed' AND phase IN ('pending','delivering','rejecting','failed')) OR
@@ -344,7 +344,7 @@ func FailSessionMessageStep(commandID, reason, eventKey, senderID, eventJSON str
 		if err != nil {
 			return nil, err
 		}
-		changed, err := startupRowsAffected(tx.Exec(`UPDATE startup_steps SET phase='failed',error=?2
+		changed, err := startupRowsAffected(tx.Exec(`UPDATE startup_steps SET phase='failed',error=?2,error_words=NULL
                  WHERE command_id=?1 AND phase IN ('pending','delivering','rejecting')`, commandID, reason))
 		if err != nil {
 			return nil, err
@@ -361,7 +361,7 @@ func FailSessionMessageStep(commandID, reason, eventKey, senderID, eventJSON str
 // drain reads the queue again and settles it.
 func ClaimStartupDelivery(commandID string) (bool, error) {
 	return submitDatabaseWrite("claim startup delivery", func(connection *Connection) (bool, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL WHERE command_id=?1 AND phase IN ('pending','delivering')", commandID))
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL,error_words=NULL WHERE command_id=?1 AND phase IN ('pending','delivering')", commandID))
 		return changed == 1, err
 	})
 }
@@ -370,7 +370,7 @@ func ClaimStartupDelivery(commandID string) (bool, error) {
 // worker delivery claims it.
 func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 	return submitDatabaseWrite("withdraw startup prompt", func(connection *Connection) (bool, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL
+		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL,error_words=NULL
              WHERE session_id=?1 AND command_id=?2 AND group_id IS NULL AND phase='pending'
              AND `+startupStepIsPrompt, sessionID, commandID))
 		return changed == 1, err
@@ -392,14 +392,17 @@ type StartupRefusal struct {
 // input that cannot join the session's draft is saved beside it as a detached
 // draft. An error is therefore a failed write that changed nothing, and the
 // caller can ask again.
-func RefuseStartupPrompt(commandID, reason string) (*StartupRefusal, error) {
+//
+// reason is the English diagnostic that API clients and parent agents read;
+// words is the refusal as a person is told it, worded by each reader.
+func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	return submitDatabaseWrite("refuse startup prompt", func(connection *Connection) (*StartupRefusal, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return nil, err
 		}
 		defer tx.Rollback()
-		refusal, err := refuseStartupPromptWith(tx, commandID, reason)
+		refusal, err := refuseStartupPromptWith(tx, commandID, reason, words)
 		if err != nil {
 			return nil, err
 		}
@@ -407,7 +410,7 @@ func RefuseStartupPrompt(commandID, reason string) (*StartupRefusal, error) {
 	})
 }
 
-func refuseStartupPromptWith(conn Queryer, commandID, reason string) (*StartupRefusal, error) {
+func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	var sessionID, stepJSON string
 	found, err := valuesOptional(conn.QueryRow(`SELECT session_id,step_json FROM startup_steps
              WHERE command_id=?1 AND group_id IS NULL AND phase IN ('pending','delivering','rejecting')`, commandID).Scan(&sessionID, &stepJSON))
@@ -437,17 +440,22 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string) (*StartupRe
 		// the terminal that queued it does not restore a second copy.
 		phase = "dismissed"
 		reason = fmt.Sprintf("%s; it was saved as a detached draft because %s", reason, unmerged)
+		words = l10n.Msg("%s; it was saved as a detached draft because %s", words, unmerged.Error())
 		if _, err := insertDetachedDraft(conn, sessionID, "queued prompt", nil, input, nil); err != nil {
 			return nil, err
 		}
-		words := l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", unmerged.Error())
-		notice, err := insertSessionNotice(conn, sessionID, words.English(), &words)
+		notice := l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", unmerged.Error())
+		recorded, err := insertSessionNotice(conn, sessionID, notice.English(), &notice)
 		if err != nil {
 			return nil, err
 		}
-		refusal.Notice = &notice
+		refusal.Notice = &recorded
 	}
-	if _, err := conn.Exec("UPDATE startup_steps SET phase=?2,error=?3 WHERE command_id=?1", commandID, phase, reason); err != nil {
+	encodedWords, err := databaseMarshalJSON(words)
+	if err != nil {
+		return nil, fmt.Errorf("encode startup refusal words: %w", err)
+	}
+	if _, err := conn.Exec("UPDATE startup_steps SET phase=?2,error=?3,error_words=?4 WHERE command_id=?1", commandID, phase, reason, string(encodedWords)); err != nil {
 		return nil, err
 	}
 	if _, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1 AND "+startupStepIsNoReceipt, commandID); err != nil {
@@ -531,18 +539,19 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	if operation.Phase != core.MovePhaseFailed && operation.Phase != core.MovePhaseCancelled {
 		return nil
 	}
-	outcome := "failed"
-	if operation.Phase == core.MovePhaseCancelled {
-		outcome = "was cancelled"
-	}
-	detail := "the destination was not ready"
+	// The Move's error is stored in English only.
+	detail := l10n.Msg("the destination was not ready")
 	if operation.Error != nil {
-		detail = *operation.Error
+		detail = l10n.Msg("%s", *operation.Error)
 	}
-	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, fmt.Sprintf("Move %s: %s", outcome, detail))
+	words := l10n.Msg("Move failed: %s", detail)
+	if operation.Phase == core.MovePhaseCancelled {
+		words = l10n.Msg("Move was cancelled: %s", detail)
+	}
+	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
 }
 
-func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string) error {
+func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) error {
 	pending, err := valuesQueryMap(conn, "SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='pending' ORDER BY sequence",
 		[]any{sessionID}, scanStartupDeliveryRows)
 	if err != nil {
@@ -558,21 +567,21 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 		if !ok || prompt.MoveOperationID == nil || *prompt.MoveOperationID != moveOperationID {
 			continue
 		}
-		if _, err := refuseStartupPromptWith(conn, delivery.CommandID, reason); err != nil {
+		if _, err := refuseStartupPromptWith(conn, delivery.CommandID, reason, words); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func RefusePendingMoveStartupPrompts(sessionID, moveOperationID, reason string) error {
+func RefusePendingMoveStartupPrompts(sessionID, moveOperationID, reason string, words l10n.Message) error {
 	_, err := submitDatabaseWrite("refuse pending Move startup prompts", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		if err := refusePendingMoveStartupPromptsWith(tx, sessionID, moveOperationID, reason); err != nil {
+		if err := refusePendingMoveStartupPromptsWith(tx, sessionID, moveOperationID, reason, words); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -602,11 +611,12 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 	type outcomeRow struct {
 		id, phase, step string
 		err             *string
+		words           sql.NullString
 	}
-	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error FROM startup_steps WHERE session_id=?1 AND command_id IN (SELECT value FROM json_each(?2)) AND group_id IS NULL AND "+startupStepIsPrompt,
+	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error,error_words FROM startup_steps WHERE session_id=?1 AND command_id IN (SELECT value FROM json_each(?2)) AND group_id IS NULL AND "+startupStepIsPrompt,
 		[]any{sessionID, string(encodedIDs)}, func(rows *sql.Rows) (outcomeRow, error) {
 			var row outcomeRow
-			err := rows.Scan(&row.id, &row.phase, &row.step, &row.err)
+			err := rows.Scan(&row.id, &row.phase, &row.step, &row.err, &row.words)
 			return row, err
 		})
 	if err != nil {
@@ -623,7 +633,7 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 			if row.err != nil {
 				// Refused, with its input saved as a detached draft. The empty
 				// draft leaves the asking terminal nothing to restore.
-				outcome = wiretypes.StartupPromptOutcomeRefused{Reason: *row.err}
+				outcome = wiretypes.StartupPromptOutcomeRefused{Reason: *row.err, Words: decodeSessionNoticeWords(row.words)}
 			}
 		case "failed":
 			step, err := containerSizeDecode([]byte(row.step))
@@ -639,11 +649,11 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 			if !ok {
 				return nil, errors.New("refused startup prompt is missing its draft")
 			}
-			reason := "prompt refused"
+			refused := wiretypes.StartupPromptOutcomeRefused{EncodedDraft: draft, Reason: "prompt refused"}
 			if row.err != nil {
-				reason = *row.err
+				refused.Reason, refused.Words = *row.err, decodeSessionNoticeWords(row.words)
 			}
-			outcome = wiretypes.StartupPromptOutcomeRefused{EncodedDraft: draft, Reason: reason}
+			outcome = refused
 		default:
 			continue
 		}
@@ -729,7 +739,7 @@ func acceptStartupDeliveryWith(conn Queryer, commandID string, ordinal *uint64) 
 	case phase == "accepted":
 		return nil
 	}
-	if _, err := conn.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL WHERE command_id=?1",
+	if _, err := conn.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL,error_words=NULL WHERE command_id=?1",
 		commandID, startupOptionalOrdinal(ordinal)); err != nil {
 		return err
 	}
@@ -754,7 +764,7 @@ func acceptStartupDeliveryWith(conn Queryer, commandID string, ordinal *uint64) 
 
 func FailStartupGroup(sessionID, groupID, err string) error {
 	_, failure := submitDatabaseWrite("record startup rejection", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?3
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?3,error_words=NULL
              WHERE session_id=?1 AND group_id=?2
                AND phase IN ('pending','delivering','accepted','rejecting')`,
 			sessionID, groupID, err)
@@ -765,7 +775,7 @@ func FailStartupGroup(sessionID, groupID, err string) error {
 
 func CancelStartupGroups(sessionID string) error {
 	_, err := submitDatabaseWrite("cancel API startup delivery", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL WHERE session_id=?1 AND group_id IS NOT NULL",
+		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL,error_words=NULL WHERE session_id=?1 AND group_id IS NOT NULL",
 			sessionID)
 		return struct{}{}, err
 	})
@@ -782,7 +792,7 @@ func DismissStartupGroup(sessionID, groupID string) error {
 func dismissStartupGroupWith(conn Queryer, sessionID, groupID string) error {
 	// A group that is still being rejected settles through the drain; a
 	// finished group has been read by its API client and can go.
-	if _, err := conn.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL
+	if _, err := conn.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL,error_words=NULL
          WHERE session_id=?1 AND group_id=?2 AND phase='rejecting'`, sessionID, groupID); err != nil {
 		return err
 	}
@@ -856,7 +866,7 @@ func PruneSettledStartupDeliveries() (int, error) {
 // delivering rows may be accepted.
 func FailUnavailableStartupGroups(sessionID, err string) error {
 	_, failure := submitDatabaseWrite("reject unavailable API startup", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2,error_words=NULL
              WHERE session_id=?1 AND group_id IS NOT NULL AND phase='pending'
                AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=?1
                  AND state IN ('provisioning','startup-cleanup','running','disconnected',

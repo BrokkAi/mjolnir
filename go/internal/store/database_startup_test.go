@@ -14,7 +14,9 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func startupTestDelivery(commandID string, groupID *string) StartupDelivery {
@@ -257,7 +259,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			// same call can be repeated.
 			dtMust(raw.Exec(`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
 				WHEN NEW.phase IN ('failed','dismissed') BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`))
-			if _, err := RefuseStartupPrompt("command-"+tc.name, "refused"); err == nil {
+			if _, err := RefuseStartupPrompt("command-"+tc.name, "refused", l10n.Msg("%s", "refused")); err == nil {
 				t.Fatal("a refusal that could not be saved reported success")
 			}
 			dtMust(raw.Exec("DROP TRIGGER refuse_settlement"))
@@ -276,7 +278,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 				t.Fatalf("a failed refusal saved %q", saved)
 			}
 
-			refusal := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused"))
+			refusal := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused", l10n.Msg("%s", "refused")))
 			wantDraft, wantSaved := tc.sessionDraft, []string{}
 			switch {
 			case tc.saved != "":
@@ -301,7 +303,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 				t.Fatalf("the refused step is still queued: %+v", next)
 			}
 			// Another caller that decided the same thing finds it done.
-			if again := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused")); again != nil {
+			if again := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused", l10n.Msg("%s", "refused"))); again != nil {
 				t.Fatalf("a settled step was refused again: %+v", again)
 			}
 			dtEqual(t, drafts(), wantSaved)
@@ -309,7 +311,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 	// A step whose session is gone has nobody to return its input to.
 	enqueue("deleted-session", "orphan", promptJSON("queued", "queued"))
-	if refusal := dtMust(RefuseStartupPrompt("orphan", "refused")); refusal != nil {
+	if refusal := dtMust(RefuseStartupPrompt("orphan", "refused", l10n.Msg("%s", "refused"))); refusal != nil {
 		t.Fatalf("an orphaned step was refused: %+v", refusal)
 	}
 	if next := dtMust(NextStartupDelivery("deleted-session")); next != nil {
@@ -347,7 +349,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	operation.Phase = core.MovePhaseFailed
 	for range 2 {
 		dtOK(t, SaveMoveOperation(&operation))
-		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed"))
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
 		saved := dtMust(ListAllDetachedDrafts())
 		if len(saved) != 1 || saved[0].Text != "for the destination" {
 			t.Fatalf("detached drafts = %+v, want the Move's prompt once", saved)
@@ -386,4 +388,92 @@ func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
 		t.Fatalf("pruned %d malformed steps, want 4", removed)
 	}
 	dtEqual(t, startupTestRemaining(t), []string{"still-pending"})
+}
+
+// A refused prompt stored before revision 231 reads in English. A Move that
+// fails or is cancelled now records its refusal's words beside the unchanged
+// English error, so the terminal words it in its own language.
+func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_REFUSAL_WORDS"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestRefusedStartupPromptWordsForwardMigration",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run(t)
+		return
+	}
+	promptJSON := func(text string, origin *string) string {
+		return string(dtMust(json.Marshal(StartupStepPrompt{
+			Text:            text,
+			Prompt:          []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}},
+			EncodedDraft:    &text,
+			MoveOperationID: origin,
+		})))
+	}
+	const oldReason = "Move failed: the destination was not ready"
+	previous, err := openWriter(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dtMust(previous.Exec("INSERT INTO startup_steps(session_id,command_id,step_json,phase,error) VALUES('old','old-refused',?1,'failed',?2)",
+		promptJSON("before the upgrade", nil), oldReason))
+	dtMust(previous.Exec(fmt.Sprintf("ALTER TABLE startup_steps DROP COLUMN error_words; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", startupRefusalWordsRevision-1)))
+	dtOK(t, previous.Close())
+
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	french := l10n.For("fr")
+	refused := func(sessionID, commandID string) wiretypes.StartupPromptOutcomeRefused {
+		t.Helper()
+		outcome := dtMust(StartupPromptOutcomes(sessionID, []string{commandID}))[commandID]
+		decoded := dtMust(wiretypes.UnmarshalStartupPromptOutcomeJSON(dtMust(json.Marshal(outcome))))
+		refused, ok := decoded.(wiretypes.StartupPromptOutcomeRefused)
+		if !ok {
+			t.Fatalf("%s outcome = %#v", commandID, decoded)
+		}
+		return refused
+	}
+	if old := refused("old", "old-refused"); old.Reason != oldReason || old.Words != nil || old.ReasonIn(french) != oldReason {
+		t.Fatalf("a refusal stored before the migration = %#v", old)
+	}
+
+	failedMove := func(sessionID, draft string, phase core.MovePhase, failure *string) string {
+		t.Helper()
+		record := session(sessionID, "project")
+		record.DraftInput = draft
+		dtOK(t, SaveSession(&record))
+		operation := moveTestOperation(&record)
+		operation.OperationID = sessionID + "-move"
+		commandID := sessionID + "-prompt"
+		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: sessionID, CommandID: commandID, StepJSON: promptJSON("for the destination", &operation.OperationID)}}))
+		operation.Phase, operation.Error = phase, failure
+		dtOK(t, SaveMoveOperation(&operation))
+		return commandID
+	}
+
+	failed := refused("failed", failedMove("failed", "", core.MovePhaseFailed, nil))
+	if failed.Reason != oldReason || failed.EncodedDraft == "" {
+		t.Fatalf("a failed Move's refusal = %#v", failed)
+	}
+	if want := french.F("Move failed: %s", french.T("the destination was not ready")); failed.ReasonIn(french) != want {
+		t.Fatalf("a failed Move's refusal reads %q in French, want %q", failed.ReasonIn(french), want)
+	}
+
+	// The input could not join the session's draft, so the receipt is
+	// dismissed and says where the input went.
+	cause := "the destination profile was refused"
+	cancelled := refused("cancelled", failedMove("cancelled", core.ChatDraftPrefix+"broken", core.MovePhaseCancelled, &cause))
+	prefix := "Move was cancelled: " + cause + "; it was saved as a detached draft because "
+	unmerged, ok := strings.CutPrefix(cancelled.Reason, prefix)
+	if !ok || unmerged == "" || cancelled.EncodedDraft != "" {
+		t.Fatalf("a cancelled Move's refusal = %#v, want reason starting %q", cancelled, prefix)
+	}
+	want := french.F("%s; it was saved as a detached draft because %s", french.F("Move was cancelled: %s", cause), unmerged)
+	if got := cancelled.ReasonIn(french); got != want || strings.Contains(got, "Move was cancelled") {
+		t.Fatalf("a cancelled Move's refusal reads %q in French, want %q", got, want)
+	}
 }
