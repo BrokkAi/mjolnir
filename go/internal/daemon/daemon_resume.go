@@ -253,7 +253,7 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("%w; run the command again once the database works", outage)
 			}
 			if connecting {
-				return controller.ConfirmedTargetLoss{}, false, errors.New("Mjolnir is still connecting to the session's worker; run the command again in a moment")
+				return controller.ConfirmedTargetLoss{}, false, errors.New("Mjolnir is still connecting to the session's worker; run the command again once it has connected")
 			}
 			return controller.ConfirmedTargetLoss{}, false, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
 		}

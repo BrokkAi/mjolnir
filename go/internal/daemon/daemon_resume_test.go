@@ -469,7 +469,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	}{
 		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "disk I/O error"}, "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"},
 		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}, "Mjolnir cannot use its database: disk I/O error; run the command again once the database works"},
-		{nil, "Mjolnir is still connecting to the session's worker; run the command again in a moment"},
+		{nil, "Mjolnir is still connecting to the session's worker; run the command again once it has connected"},
 	} {
 		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{Error: test.view})
 		err := state.ResumeSession(t.Context(), resumeRequest(session.ID, core.DefaultWorkspaceID, "codex", "remote"))

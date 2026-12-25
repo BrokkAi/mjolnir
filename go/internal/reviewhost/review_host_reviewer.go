@@ -172,55 +172,12 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 	return nil
 }
 
-// connectedView is the session's view once the daemon has connected to its
-// worker. Until the daemon's first attach ends, for example just after a daemon
-// restart, the view is still connecting and the worker may be fine, so this
-// waits for the attach, which ends connected or with an error. The view's
-// connectivity and sessionruntime.StoreOutage decide each case; only a worker
-// that really cannot be reached needs a Resume.
-//
-// The wait has a bound of its own, as each step of preparation does (#1503):
-// the requester stops waiting for the reply without cancelling preparation,
-// and an attach that has not ended by then would open a review long after the
-// requester left.
-func connectedView(ctx context.Context, handle *sessionruntime.ManagedSessionHandle) (client.ManagedSessionView, error) {
-	waiting, stop := context.WithTimeout(ctx, ConnectionWait)
-	defer stop()
-	view := handle.CurrentView()
-	for {
-		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
-			return view, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
-		}
-		switch view.Connectivity() {
-		case client.RelayConnected:
-			return view, nil
-		case client.RelayUnreachable:
-			return view, StartRefusal("this session is not connected; resume it before requesting review")
-		case client.RelayConnecting:
-		}
-		next, err := handle.Changed(waiting)
-		if ctx.Err() != nil {
-			// The caller words a cancellation by the stage it stopped.
-			return view, ctx.Err()
-		}
-		if waiting.Err() != nil {
-			return view, StartRefusal("Mjolnir is still connecting to the session's worker; request the review again in a moment")
-		}
-		if err != nil {
-			// The session's actor retired: the session stopped, or a new actor
-			// took over after a change of its target.
-			return view, StartRefusal("Mjolnir stopped connecting to this session before it connected; request the review again, and resume the session if it has stopped")
-		}
-		view = next
-	}
-}
-
 // Prepare gathers everything a review needs that only the database and the
 // worker can answer. chainHeads is the commit each tracked review chain last
 // reported; the worker checks whether it landed on the remote default branch.
 //
 // The caller cancels preparation by cancelling ctx. The error is a
-// StartRefusal, or ctx's error once ctx is cancelled.
+// StartRefusal.
 func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool, chainHeads map[string]string) (prepared Prepared, failure error) {
 	{
 		stage := stages.enter(sessionID, "checking the session's project source")
@@ -239,11 +196,20 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// Capture actions and primary prompt submissions are serialized by the
 	// same session actor. Anything accepted before the admission hold is
 	// reflected here; anything after it was refused by the actor.
-	stage = stages.enter(sessionID, "waiting for Mjolnir to connect to the session's worker")
-	view, err := connectedView(ctx, handle)
-	stage.release()
-	if err != nil {
-		return Prepared{}, err
+	view := handle.CurrentView()
+	// A store outage reads as connecting too, so it is asked first. Until the
+	// daemon's first attach to the worker ends, for example just after a daemon
+	// restart, the worker may be fine: only one that cannot be reached needs a
+	// Resume.
+	if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
+		return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
+	}
+	switch view.Connectivity() {
+	case client.RelayConnected:
+	case client.RelayConnecting:
+		return Prepared{}, StartRefusal("Mjolnir is still connecting to the session's worker; request the review again once it has connected")
+	case client.RelayUnreachable:
+		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
 	}
 	snapshot := view.Snapshot
 	var protocol uint32
@@ -405,11 +371,6 @@ func sameOptional(left, right *string) bool {
 // session, such as the automatic recovery copy the same finished turn starts,
 // before it gives up.
 const BackgroundWorkWait = 120 * time.Second
-
-// ConnectionWait is how long a review waits for the daemon's first attach to
-// the session's worker. It is the same length as BackgroundWorkWait, the
-// longest a review already waits for its session.
-const ConnectionWait = BackgroundWorkWait
 
 // HoldBackgroundWork holds the session's background work off its worker until
 // the returned hold is released, waiting until deadline for work already

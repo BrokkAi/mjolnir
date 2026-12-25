@@ -1832,28 +1832,33 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 }
 
 // A session whose worker is gone has to be resumed before a review. While the
-// daemon cannot use its own store the session is not connected either, but
-// resuming it does not help, and the same request works after the outage.
-// Before the daemon's first attach to the worker ends, the review waits for it.
+// daemon cannot use its own store, or before its first attach to the worker
+// ends, the session is not connected either, but resuming it does not help,
+// and the same request works once the daemon is connected.
 func TestAReviewAsksForAResumeOnlyWhenTheWorkerIsUnreachable(t *testing.T) {
 	session := testSessionID("storeoutage")
 	manager := newFakeManager(t, session)
 	host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
 	live := view(t, session, core.MaterializedExecutionStateIdle{})
+	failed := func(kind wiretypes.ViewErrorKind) client.ManagedSessionView {
+		shown := live
+		shown.Connected, shown.ConnectionGeneration = false, 0
+		shown.Error = &wiretypes.ViewError{Kind: kind, Message: "disk I/O error"}
+		return shown
+	}
 	for _, test := range []struct {
-		kind    wiretypes.ViewErrorKind
+		name    string
+		shown   client.ManagedSessionView
 		refusal string
 	}{
-		{wiretypes.ViewErrorKindUnreachable, "this session is not connected; resume it before requesting review"},
-		{wiretypes.ViewErrorKindStoreFailed, "Mjolnir cannot use its database: disk I/O error; request the review again once the database works"},
+		{"unreachable", failed(wiretypes.ViewErrorKindUnreachable), "this session is not connected; resume it before requesting review"},
+		{"store failed", failed(wiretypes.ViewErrorKindStoreFailed), "Mjolnir cannot use its database: disk I/O error; request the review again once the database works"},
+		{"connecting", client.ManagedSessionView{}, "Mjolnir is still connecting to the session's worker; request the review again once it has connected"},
 	} {
-		failed := live
-		failed.Connected, failed.ConnectionGeneration = false, 0
-		failed.Error = &wiretypes.ViewError{Kind: test.kind, Message: "disk I/O error"}
-		groupCPublish(t, manager, session, failed)
+		groupCPublish(t, manager, session, test.shown)
 		_, err := host.BeginPush(testContext(t), session, ReviewScopeWorkingDirectory{})
 		if refusal := groupCRefusal(t, err); refusal != test.refusal {
-			t.Errorf("%s: refused with %q, want %q", test.kind, refusal, test.refusal)
+			t.Errorf("%s: refused with %q, want %q", test.name, refusal, test.refusal)
 		}
 	}
 	groupCPublish(t, manager, session, live)
@@ -1861,46 +1866,6 @@ func TestAReviewAsksForAResumeOnlyWhenTheWorkerIsUnreachable(t *testing.T) {
 	_, reply := groupCNextCapture(manager)
 	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
 	groupCShutdown(t, host)
-
-	// waitingForTheConnection prepares a review of the session while the daemon
-	// is still connecting to its worker, and returns once the preparation waits
-	// for the connection.
-	waitingForTheConnection := func(ctx context.Context) <-chan error {
-		groupCPublish(t, manager, session, client.ManagedSessionView{})
-		stages := &PreparationStages{}
-		result := make(chan error, 1)
-		go func() {
-			prepared, err := Prepare(ctx, manager.control, newFakeEnvironment(), session, pushConfig()(session), stages, ReviewScopeWorkingDirectory{}, false, nil)
-			prepared.release()
-			result <- err
-		}()
-		groupCWaitFor(t, "the review to wait for the connection", testWait, func() bool {
-			select {
-			case err := <-result:
-				t.Fatalf("a review was refused while the daemon was connecting: %v", err)
-			default:
-			}
-			stages.mu.Lock()
-			defer stages.mu.Unlock()
-			return stages.current != nil && stages.current.stage == "waiting for Mjolnir to connect to the session's worker"
-		})
-		return result
-	}
-	result := waitingForTheConnection(testContext(t))
-	groupCPublish(t, manager, session, live)
-	_, reply = groupCNextCapture(manager)
-	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
-	if refusal := groupCRefusal(t, <-result); refusal != "nothing to review because base == HEAD" {
-		t.Errorf("once connected, the review was refused with %q", refusal)
-	}
-	// A cancelled wait is a cancellation, which the caller words by the stage
-	// it stopped, and not advice to resume the session.
-	ctx, cancel := context.WithCancel(testContext(t))
-	result = waitingForTheConnection(ctx)
-	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Errorf("a review cancelled while waiting for the connection returned %v", err)
-	}
 }
 
 func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
