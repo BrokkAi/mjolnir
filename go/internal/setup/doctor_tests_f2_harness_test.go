@@ -472,6 +472,8 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
 		{"another target does not", claude(token), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
 			[]string{"ready harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+		{"a target selects Bedrock where another needs a login", claude(nil), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
+			[]string{"fixable harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
 		{"a target supplies the key", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "authentication is available"},

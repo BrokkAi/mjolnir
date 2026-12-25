@@ -1600,9 +1600,21 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		remedy = fmt.Sprintf("Update the selected provider's experimental_bearer_token in %s",
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
 	case core.AuthSchemeAwsCredentialChain:
-		remedy = "Refresh the AWS credentials used by the profile"
+		_, profileSelects := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeAwsCredentialChain)
+		switch {
+		case profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site):
+			remedy = updateKey("AWS_BEARER_TOKEN_BEDROCK")
+		case !profileSelects || targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
+			remedy = "Refresh the AWS credentials the target's environment gives its sessions, in Settings > Runtimes"
+		default:
+			remedy = "Refresh the AWS credentials used by the profile"
+		}
 	case core.AuthSchemeCloudProvider:
-		remedy = fmt.Sprintf("Refresh the %s credentials used by the profile", scheme.Provider)
+		if _, profileSelects := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeCloudProvider); profileSelects {
+			remedy = fmt.Sprintf("Refresh the %s credentials used by the profile", scheme.Provider)
+		} else {
+			remedy = fmt.Sprintf("Refresh the %s credentials the target's environment gives its sessions, in Settings > Runtimes", scheme.Provider)
+		}
 	case core.AuthSchemeNoAuthentication:
 		return detail
 	default:

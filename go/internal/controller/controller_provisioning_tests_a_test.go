@@ -1069,16 +1069,24 @@ func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvi
 // profile's own entry wins over the target's, as in a launch (#2649).
 func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	t.Setenv("MINIMAX_API_KEY", "")
+	bedrock, vertex := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}
 	for _, tc := range []struct {
 		name            string
+		kind            core.HarnessKind
 		profile, target map[string]string
 		want            string
 	}{
-		{"the target", nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
-		{"the profile", map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
+		{"the target", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
+		{"the profile", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
+		{"a provider the target selects", core.HarnessKindClaude, nil, vertex, "Refresh the Google Vertex AI credentials the target's environment gives its sessions"},
+		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
+		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "Refresh the AWS credentials the target's environment gives its sessions"},
+		{"a Bedrock key in the target", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-target"}, "Update AWS_BEARER_TOKEN_BEDROCK in the target's environment in Settings > Runtimes"},
+		{"AWS credentials of the target's own", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Refresh the AWS credentials the target's environment gives its sessions"},
+		{"Bedrock the profile selects", core.HarnessKindClaude, bedrock, nil, "Refresh the AWS credentials used by the profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
 			profile.Environment = core.EnvironmentFromMap(tc.profile)
 			config := core.DefaultConfig()
 			config.Profiles = map[string]core.HarnessProfile{"mcode": profile}

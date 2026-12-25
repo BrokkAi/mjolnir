@@ -82,12 +82,19 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 	}
 	main.Detail = profileSummary(profile) + " " + main.Detail
 	checks := []DoctorCheck{main}
-	if !profile.Enabled || main.Status == CheckStatusFixable {
+	if !profile.Enabled {
 		return checks
 	}
+	// A failure comes first (#2656), but it must not hide a target whose own
+	// environment lets its sessions start some other way.
+	failed := main.Status == CheckStatusFixable
 	for _, site := range sites {
 		names := strings.Join(site.TargetIDs, ", ")
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
+			if failed {
+				// The main check already reports why sessions are refused.
+				continue
+			}
 			// The main site passed. When the same environment passes under its
 			// system's rules, the system's name rules are the cause.
 			remediation := l10n.T("Make the change named above in the profile's `environment`, or in the target's.")
