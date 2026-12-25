@@ -4298,26 +4298,28 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	if !removal.locked && removal.submodules == "" {
 		return nil
 	}
-	// Git finds a worktree by the last part of its path, so the commands below
-	// need no quoting, which differs between shells.
+	// Every managed worktree is at this path in its repository. Unlike the full
+	// path, it needs no quoting, which differs between shells. The name alone can
+	// also match another worktree.
 	name, ok := core.ProjectFileName(worktree.WorktreeRoot)
 	if !ok {
 		return errors.New("checkout has no name")
 	}
+	relative := ".mj/worktrees/" + name
 	ssh := targets.ManagedTargetSSH(worktree.Target)
 	switch {
 	case removal.locked && ssh != nil:
 		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, ssh.Destination, worktree.SourceRepository, name).Final()
+			worktree.WorktreeRoot, ssh.Destination, worktree.SourceRepository, relative).Final()
 	case removal.locked:
 		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, worktree.SourceRepository, name).Final()
+			worktree.WorktreeRoot, worktree.SourceRepository, relative).Final()
 	case ssh != nil:
 		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, ssh.Destination, worktree.SourceRepository, name).Final()
+			worktree.WorktreeRoot, removal.submodules, ssh.Destination, worktree.SourceRepository, relative).Final()
 	default:
 		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, worktree.SourceRepository, name).Final()
+			worktree.WorktreeRoot, removal.submodules, worktree.SourceRepository, relative).Final()
 	}
 }
 
