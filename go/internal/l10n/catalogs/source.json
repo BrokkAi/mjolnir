@@ -2475,6 +2475,7 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
