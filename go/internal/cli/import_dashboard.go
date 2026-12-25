@@ -424,7 +424,7 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 	if err != nil {
 		return backgroundBundleResolution{}, err
 	}
-	resolution, err := mjimport.ResolveBundle(config, transcript.Cwd, &targets, nil)
+	resolution, err := mjimport.ResolveBundle(config, &targets, nil)
 	if err != nil {
 		return backgroundBundleResolution{}, err
 	}

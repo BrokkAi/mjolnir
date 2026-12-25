@@ -157,6 +157,8 @@ func (BundleResolutionExisting) isBundleResolution()    {}
 func (BundleResolutionSynthesized) isBundleResolution() {}
 
 type SessionEditTargets struct {
+	// CwdRoot is the checkout the conversation ran in, one of GitRoots.
+	CwdRoot  string
 	GitRoots []string
 	// ScratchGitRoots are Git roots under a temporary directory. They are
 	// throwaway workspaces rather than project repositories, so the import
