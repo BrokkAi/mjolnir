@@ -1476,9 +1476,11 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 }
 
 // spawnRefreshRequest makes one of a Refresh's requests, which are
-// independent work: each has its own connection, its own deadline and its
-// own answer. The daemon's answer is a value, not the task's failure, so a
-// daemon that could not be reached is not logged as a failed operation; the
+// independent work: each has its own connection, its own acknowledgement
+// deadline and its own answer. The deadline holds even while connecting
+// blocks without watching the context, and its expiry counts as no answer
+// (daemonAnswered). The daemon's answer is a value, not the task's failure,
+// so a daemon that could not be reached is not logged as a failed save; the
 // dashboard decides what it means (logRefreshFailure).
 func spawnRefreshRequest(
 	label string,
@@ -1486,11 +1488,9 @@ func spawnRefreshRequest(
 	ask func(*client.DaemonClient, context.Context) error,
 	toUpdate func(error) dashboardIoUpdate,
 ) {
-	spawnAsyncIO(label, updates,
+	spawnBackgroundAsync(label, updates, saveAckTimeout,
 		// The first error is the daemon's answer, a value; the second fails the task.
 		func(ctx context.Context) (error, error) {
-			ctx, cancel := context.WithTimeout(ctx, saveAckTimeout)
-			defer cancel()
 			_, err := actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
 				return unit(ask(daemonClient, ctx))
 			})
