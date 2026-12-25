@@ -1318,6 +1318,11 @@ func RestoreSingleRepositoryOntoBranch(archivePath string, repositoryPath string
 	if err != nil {
 		return nil, err
 	}
+	if !snapshot.Metadata.ReviewRefsMetadataOnly {
+		if err := requireSavedHead(&snapshot.Metadata); err != nil {
+			return nil, fmt.Errorf("restore repository %s: %w", checkpointDebugString(repository.Metadata.ID), err)
+		}
+	}
 	snapshot.Metadata.Branch = &branch
 	// This explicit host restore uses a linked worktree whose local Git
 	// configuration is shared with the user's main checkout; keep managed
