@@ -84,12 +84,20 @@ fi
 			if _, err := core.WriteGithubToken(filepath.Join(root, "github-token"), []byte("session-token")); err != nil {
 				t.Fatal(err)
 			}
+			// Git applies GIT_CONFIG_PARAMETERS after the session's
+			// configuration file, so its reset would drop the session's helper.
+			// Windows spells a variable in any case.
+			parameters := "GIT_CONFIG_PARAMETERS"
+			if runtime.GOOS == "windows" {
+				parameters = "Git_Config_Parameters"
+			}
 			hostCredentials := map[string]string{
 				"GH_TOKEN":           "host-secret",
 				"GITHUB_TOKEN":       "host-secret",
 				"GIT_CONFIG_COUNT":   "1",
 				"GIT_CONFIG_KEY_0":   "credential.helper",
 				"GIT_CONFIG_VALUE_0": hostHelper,
+				parameters:           "'credential.helper'='' 'credential.helper'='" + hostHelper + "'",
 			}
 			target := map[string]string{"HOME": home, "PATH": path}
 			for name, value := range hostCredentials {
