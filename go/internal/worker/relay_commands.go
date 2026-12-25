@@ -1648,6 +1648,27 @@ func (r *DurableRelay) isQueuedRecoveryCancel(commandID string) bool {
 	return false
 }
 
+// finishQueuedRecoveryCancels finishes an accepted cancel of a queued
+// restart recovery that a failed write left unfinished: the recovery is
+// still queued although the journal holds the user's cancel. Reopening the
+// relay finishes it (recoverNonterminalCommands). A live relay finishes it
+// before it dispatches, cuts or captures its queue, or the claim rejects the
+// cancel as stale and runs the recovery, and a mirror restores it.
+func (r *DurableRelay) finishQueuedRecoveryCancels() error {
+	unfinished := r.acceptedCommandIDs(func(commandID string, dispatch core.RelayDispatchRecord) bool {
+		return dispatch.State == core.RelayDispatchStateQueued && r.isQueuedRecoveryCancel(commandID)
+	})
+	if len(unfinished) != 0 && r.isQuiesced() {
+		return errors.New("a cancelled restart recovery is unfinished in a sealed relay")
+	}
+	for _, commandID := range unfinished {
+		if err := r.finishRelayLocalCommand(commandID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *DurableRelay) isRelayLocalInterrupt(commandID string) bool {
 	if r.isQueuedRecoveryCancel(commandID) {
 		return true
@@ -1844,6 +1865,9 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 		return nil, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
+		return nil, err
+	}
+	if err := r.finishQueuedRecoveryCancels(); err != nil {
 		return nil, err
 	}
 	// Reject controls whose targets settled between admission and dispatch.
@@ -2253,6 +2277,10 @@ func (r *DurableRelay) DispatchPreparationLifecycle() error {
 }
 
 func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
+	// A cut must not hold a cancelled recovery as queued work.
+	if err := r.finishQueuedRecoveryCancels(); err != nil {
+		return err
+	}
 	type lifecycleCommand struct {
 		accepted uint64
 		id       string
