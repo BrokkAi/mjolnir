@@ -2629,6 +2629,10 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s\n=== dry run during rebase in a raw checkout ===\n%s", refusal, dryRunClean, dryRunRebase, dryRunRawRebase)
 	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
 	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
+	output += "\n=== dry run with blockers from an older worker ===\n" + formatSuspendDryRun(&core.SuspendPreflight{
+		SessionID: "session-4",
+		Blockers:  []core.SuspendBlocker{unusualPathBlocker()},
+	})
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)
 }
 

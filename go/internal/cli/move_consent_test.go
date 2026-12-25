@@ -19,7 +19,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
 	}
 	untracked := core.SuspendPreflight{
-		Untracked:          []core.UntrackedPath{path("scratch.txt"), path("evil\x1b[2K\rname.txt")},
+		Untracked:          []core.UntrackedPath{path("notes  draft.txt"), path("a\x1b[2Jb\r\n\t\u009b\u202e")},
 		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
 		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
 		KeepDirs:           []core.KeepDir{{Checkout: core.DefaultCheckoutKey(), Title: "Loose files in .mj/keep"}},

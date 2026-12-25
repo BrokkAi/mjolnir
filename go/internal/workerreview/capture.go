@@ -1666,10 +1666,14 @@ func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, 
 	}
 	// The repository is only out of reach, so its work must not go unreviewed
 	// without a word.
-	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryGone {
+	absence, err := checkpoint.ReadGitRepositoryAbsence(git, directory, output.Status, output.Stderr)
+	if err != nil {
+		return "", false, err
+	}
+	if absence == core.GitRepositoryGone {
 		return "", false, fmt.Errorf("resolve checkout %s: %s", directory, strings.TrimSpace(captureLossy(output.Stderr)))
 	}
-	root, found, err := core.InterpretCheckoutTopLevel(directory, &output.Status, output.Stdout, output.Stderr)
+	root, found, err := core.InterpretCheckoutTopLevel(directory, output.Status, output.Stdout, output.Stderr, absence)
 	if err != nil || !found {
 		return "", false, err
 	}

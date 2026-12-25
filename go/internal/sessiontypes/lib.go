@@ -192,7 +192,7 @@ func (r LifecycleFailureReason) Words() l10n.Message {
 	case LifecycleFailureReasonSuspendPending:
 		return l10n.Msg("Suspension could not finish observing the accepted work. Retry Suspend to continue.")
 	case LifecycleFailureReasonCheckpoint:
-		return l10n.Msg("Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.")
+		return l10n.Msg("The recovery checkpoint could not be saved; the existing environment was kept. Try again.")
 	case LifecycleFailureReasonRestartCheckpoint:
 		return l10n.Msg("Environment kept; Restart could not save its recovery checkpoint. Retry Restart.")
 	case LifecycleFailureReasonCleanup:
