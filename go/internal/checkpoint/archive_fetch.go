@@ -499,7 +499,8 @@ func resolveFetchPath(path string, roots []string, temp bool) (string, string, e
 // refuseOutsideKeep accepts a path that resolved to itself from its first
 // `.mj/keep` down. A link there makes the two differ: Suspend deletes such a
 // link and not what it leads to, so its contents are not a preview of what is
-// lost. Links above `.mj` lead to the same keep directory.
+// lost. Links above `.mj` lead to the same keep directory. Windows resolves a
+// name to the letter case it is stored in, so case does not count there.
 func refuseOutsideKeep(path, resolved string) error {
 	shown := strings.ToValidUTF8(path, "�")
 	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", shown))
@@ -511,9 +512,12 @@ func refuseOutsideKeep(path, resolved string) error {
 	if err != nil {
 		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
+	same := func(a, b string) bool {
+		return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+	}
 	checkout := ""
 	for at := absolute; filepath.Dir(at) != at; at = filepath.Dir(at) {
-		if parent := filepath.Dir(at); filepath.Base(at) == "keep" && filepath.Base(parent) == ".mj" {
+		if parent := filepath.Dir(at); same(filepath.Base(at), "keep") && same(filepath.Base(parent), ".mj") {
 			checkout = filepath.Dir(parent)
 		}
 	}
@@ -528,7 +532,7 @@ func refuseOutsideKeep(path, resolved string) error {
 	if err != nil {
 		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", checkout, err)}
 	}
-	if !core.PathEqual(resolved, filepath.Join(canonical, within)) {
+	if !slices.EqualFunc(core.PathComponents(resolved), core.PathComponents(filepath.Join(canonical, within)), same) {
 		return SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", shown))
 	}
 	return nil
