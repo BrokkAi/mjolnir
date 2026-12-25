@@ -1037,7 +1037,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 	for range count {
 		result := <-results
 		if result.err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %s", result.name, nameSuspendFlags(result.err)))
+			failures = append(failures, fmt.Sprintf("%s: %s", result.name, result.err))
 			continue
 		}
 		fmt.Println(l10n.F(result.outcome, result.name))

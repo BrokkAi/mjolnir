@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -20,6 +21,7 @@ import (
 // API mailbox, wake and child-report tests.
 type parkingTestExports struct {
 	ExportRuntime
+	config            core.Config
 	mu                sync.Mutex
 	records           map[string]core.SessionRecord
 	checkins          []string
@@ -44,6 +46,11 @@ func newParkingTestExports(state core.SessionState, failure error, modern bool) 
 	}
 	return &parkingTestExports{records: map[string]core.SessionRecord{"parent-1": apiParentRecord("parent-1", "parent"), "child-1": child}, unparkFailure: failure, protocol: protocol}
 }
+func (e *parkingTestExports) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
+	record, found := e.SessionRecord(host.SessionID)
+	return e.config, record, found
+}
+
 func (e *parkingTestExports) SessionRecord(id string) (core.SessionRecord, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
