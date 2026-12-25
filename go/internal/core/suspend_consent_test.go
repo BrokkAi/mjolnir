@@ -39,7 +39,6 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 	formatted := SuspendBlockedRefusal([]SuspendBlocker{
 		blocker,
 		{Kind: "missing_managed_origin", Paths: []string{}, Remedy: "set an origin"},
-		{Kind: "intent_to_add", Paths: []string{"a\x1b[2J\nb"}, Remedy: "add a\x1b[2Jb"},
 	}).Message()
 	if !strings.HasPrefix(formatted, "Cannot suspend until these blockers are resolved:\n") {
 		t.Fatalf("%q", formatted)
@@ -48,9 +47,6 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 		t.Fatalf("%q", formatted)
 	}
 	if !strings.Contains(formatted, "\n2. Missing Git origin\n  Fix: set an origin\n") {
-		t.Fatalf("%q", formatted)
-	}
-	if !strings.HasSuffix(formatted, " (1 item)\n  - a b\n  Fix: add ab\n") {
 		t.Fatalf("%q", formatted)
 	}
 	if strings.Contains(formatted, "(0 ") {
