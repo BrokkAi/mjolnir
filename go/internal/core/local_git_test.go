@@ -295,13 +295,14 @@ func (e defaultBranchProbe) Execute(command *CommandSpec) (CommandOutput, error)
 	return e.ProcessExecutor.Execute(command)
 }
 
-// The cached default branch is the branch whose fetch refspec writes the ref
-// that the remote's HEAD names, as Git's clone writes it, not the ref's path.
-// When the refspecs do not show one branch, the remote is asked.
+// The cached default branch is used only when the path of the ref that the
+// remote's HEAD names and the remote's fetch refspecs give the same branch
+// and no other remote maps that ref. Otherwise the remote is asked.
 func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testing.T) {
 	source := initializedTestRepository(t)
 	runTestGit(t, source, "-c", "user.name=Project Test", "-c", "user.email=project@example.test", "commit", "-q", "--allow-empty", "-m", "base")
 	runTestGit(t, source, "branch", "fork/main")
+	runTestGit(t, source, "branch", "release")
 	const canonical = "git@github.com:acme/canonical.git"
 	for _, test := range []struct {
 		name string
@@ -310,14 +311,17 @@ func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testi
 		setup  [][]string
 		probes int
 	}{
+		{name: "a clone with Git's refspec"},
 		{
-			name:  "a clone into a custom tracking namespace",
-			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/custom/*"},
+			name:   "a clone into a custom tracking namespace",
+			clone:  []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/custom/*"},
+			probes: 1,
 		},
 		{
-			name:  "a custom namespace under the remote's own name",
-			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
-			setup: [][]string{{"config", "--fixed-value", "--unset", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"}},
+			name:   "a custom namespace under the remote's own name",
+			clone:  []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
+			setup:  [][]string{{"config", "--fixed-value", "--unset", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"}},
+			probes: 1,
 		},
 		{
 			name: "a shorthand refspec destination",
@@ -326,6 +330,18 @@ func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testi
 				{"update-ref", "refs/remotes/cache/main", "HEAD"},
 				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/cache/main"},
 			},
+			probes: 1,
+		},
+		{
+			// The symref was written for main; the refspec now writes
+			// release there.
+			name: "a refspec changed after the clone",
+			setup: [][]string{
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/release:refs/remotes/origin/main"},
+				{"remote", "add", "publish", "https://github.com/me/publish.git"},
+				{"config", "branch.release.remote", "publish"},
+			},
+			probes: 1,
 		},
 		{
 			// Origin's HEAD is main, so branch fork/main, which tracks

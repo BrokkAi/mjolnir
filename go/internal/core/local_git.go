@@ -786,34 +786,36 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The ref that the remote's HEAD names is the one its fetch refspecs
-		// write from the default branch, as git clone writes it. Its path
-		// need not be under refs/remotes/<remote>/, and a path that is can
-		// belong to another branch or another remote. When another remote's
-		// refspecs can also write it, as Git's `branch --track` reports for
-		// remotes origin and origin/fork, the ref does not show which branch
-		// it is.
+		// Git writes this symref once: git clone as the ref its fetch
+		// refspecs then wrote from the default branch, git remote set-head
+		// as refs/remotes/<remote>/<branch>. Neither the path nor today's
+		// refspecs alone show which branch the writer meant once the
+		// refspecs change or another remote's refspecs can write the same
+		// ref, as Git's `branch --track` reports for remotes origin and
+		// origin/fork. The cache is used only when both readings agree.
+		target := strings.TrimSpace(text)
+		cached, underRemote := strings.CutPrefix(target, fmt.Sprintf("refs/remotes/%s/", initial))
+		if !underRemote {
+			break
+		}
 		specs, err := fetchRefspecsByRemote(path, executor)
 		if err != nil {
 			return nil, err
 		}
-		target := strings.TrimSpace(text)
-		contested := false
 		for remote, others := range specs {
 			if remote != initial && len(FetchRefspecSources(others, target)) > 0 {
-				contested = true
+				underRemote = false
 				break
 			}
 		}
-		if !contested {
-			defaultBranch, _ = FetchedBranch(specs[initial], target)
+		if mapped, ok := FetchedBranch(specs[initial], target); underRemote && ok && mapped == cached {
+			defaultBranch = cached
 		}
 	case 1:
 	default:
 		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
 	}
-	// The remote answers when no cached HEAD names exactly one of its
-	// branches.
+	// The remote answers when the cache does not show its default branch.
 	if defaultBranch == "" {
 		branch, err := DefaultBranch(&NetworkGitSource{FetchURL: initialURL}, executor)
 		if err != nil {
