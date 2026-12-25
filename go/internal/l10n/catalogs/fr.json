@@ -4153,6 +4153,7 @@
     "The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.": "Le modèle actuel du profil, %s, ne figure pas dans `models`. Il reste proposé pour que les sessions n'exécutent jamais un modèle que leur sélecteur masque.",
     "The project could not be created: %s": "Le projet n'a pas pu être créé : %s",
     "The project directory does not exist or is not a directory. Choose an existing directory.": "Le répertoire du projet n’existe pas ou n’est pas un répertoire. Choisissez un répertoire existant.",
+    "The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.": "Le dépôt Git du projet n’a aucun dépôt distant nommé origin, et une copie gérée prend son dépôt distant réseau dans origin. Renommez le dépôt distant à partir duquel cloner, par exemple avec `git remote rename <name> origin`.",
     "The prompt could not be steered and remains queued.": "Le prompt n'a pas pu réorienter le tour et reste en file d'attente.",
     "The prompt text. `-` reads it from standard input": "Le texte du prompt. `-` le lit depuis l'entrée standard",
     "The prompt was not admitted before closing this view.": "Le prompt n'a pas été admis avant la fermeture de cette vue.",

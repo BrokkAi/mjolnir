@@ -467,6 +467,29 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	var preparedContinuationID string
 	var preparedLastTurnOutcome *core.MaterializedTurnOutcome
 	projectionInstalled := false
+	profile, err := c.Config.NamedProfile(profileID)
+	if err != nil {
+		return none, err
+	}
+	targetTemplate, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		return none, err
+	}
+	// Decide the representation before the record changes, so an
+	// incompatible target fails here instead of during provisioning.
+	if err := c.validateMuseResumeDestination(&previous, profile.Kind, targetID); err != nil {
+		return none, err
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return none, err
+	}
+	// The plan also decides whether a history-only recovery copy is
+	// rebuilt below for a raw checkout that converts.
+	plan, err := client.ResumeCompatibilityWithCheckout(&previous, checkout, &c.Config, targetID)
+	if err != nil {
+		return none, err
+	}
 	var verifiedArchive verifiedResumeArchive
 	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
 		snapshot := moveOperation.SourceSnapshot
@@ -543,27 +566,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			verifiedArchive = *archive
 		case restoreSourceMirror:
-			checkout, err := c.State.Checkout(sessionID)
-			if err != nil {
-				return none, err
-			}
-			_, attached := checkout.Effective().(core.CheckoutAttached)
-			convertingRaw := false
-			if template, ok := c.Config.Targets[targetID]; ok {
-				convertingRaw = attached && !core.IsBareProjectTarget(template)
-			}
+			// Every raw checkout the plan converts, attached or managed, is
+			// rebuilt for its workspace. A lost host's checkout converts only
+			// once the daemon has confirmed the loss (resolved below).
+			convertingRaw := plan == client.ResumePlanRawToWorkspace ||
+				(plan == client.ResumePlanNeedsDaemonDecision && loss != nil)
 			if convertingRaw && selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly {
-				var conversion rawToWorkspaceConversion
-				if loss != nil {
-					conversion, err = planRawHistoryOnlyMirror(&previous, &c.Config, executor)
-				} else {
-					var conversionCheckout core.Checkout
-					conversionCheckout, err = c.State.Checkout(sessionID)
-					if err != nil {
-						return none, err
-					}
-					conversion, err = planRawToWorkspaceForSession(&previous, conversionCheckout, &c.Config, executor)
-				}
+				conversion, err := planHistoryOnlyRawConversion(&previous, checkout, plan, &c.Config, executor)
 				if err != nil {
 					return none, err
 				}
@@ -573,7 +582,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if historyConversion != nil {
 				conversionSource = &historyConversion.source
 			}
-			prepared, err := c.prepareMirrorArchive(&previous, &selection, convertingRaw, conversionSource, syncExclusion, options.FromHostReplacement)
+			// A full mirror of a managed checkout keeps its repository IDs.
+			_, attached := checkout.Effective().(core.CheckoutAttached)
+			remapRaw := historyConversion != nil || (convertingRaw && attached)
+			prepared, err := c.prepareMirrorArchive(&previous, &selection, remapRaw, conversionSource, syncExclusion, options.FromHostReplacement)
 			if err != nil {
 				return none, err
 			}
@@ -603,27 +615,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	archivePath := verifiedArchive.ArchivePath
 	archiveManifest := &verifiedArchive.Manifest
 	canonicalSession := verifiedArchive.CanonicalSession
-	profile, err := c.Config.NamedProfile(profileID)
-	if err != nil {
-		return none, err
-	}
-	targetTemplate, err := c.Config.EnsureTargetEnabled(targetID)
-	if err != nil {
-		return none, err
-	}
-	// Decide the representation before the record changes, so an
-	// incompatible target fails here instead of during provisioning.
-	if err := c.validateMuseResumeDestination(&previous, profile.Kind, targetID); err != nil {
-		return none, err
-	}
-	checkout, err := c.State.Checkout(sessionID)
-	if err != nil {
-		return none, err
-	}
-	plan, err := client.ResumeCompatibilityWithCheckout(&previous, checkout, &c.Config, targetID)
-	if err != nil {
-		return none, err
-	}
 	_, selectedIsMirror := selectedSource.(restoreSourceMirror)
 	_, selectedIsLegacy := selectedSource.(restoreSourceLegacyArchive)
 	markedHistoryOnly := selectedIsMirror && selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly
@@ -760,12 +751,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		var planned rawToWorkspaceConversion
 		var planErr error
 		switch {
-		case markedHistoryOnly:
-			if historyConversion == nil {
-				planErr = errors.New("missing history-only conversion plan")
-			} else {
-				planned = *historyConversion
-			}
+		case historyConversion != nil:
+			planned = *historyConversion
 		case originDelta || lostRawHistoryOnly:
 			planned, planErr = planRawToWorkspaceFromOriginDelta(&previous, archiveManifest, &c.Config, executor)
 		default:

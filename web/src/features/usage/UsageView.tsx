@@ -170,7 +170,7 @@ export default function UsageView() {
 
   const max = Math.max(1, ...hours.map(h => h.known_cost_usd_ticks));
   return (
-    <main aria-busy={loading} className="h-full overflow-auto bg-bg p-4 text-fg md:p-6">
+    <section aria-busy={loading} className="h-full overflow-auto bg-bg p-4 text-fg md:p-6">
       <div className="mx-auto max-w-6xl space-y-6">
         <h1 className="text-xl font-semibold">{t('Usage Dashboard')}</h1>
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface p-3 text-sm">
@@ -378,6 +378,6 @@ export default function UsageView() {
           </section>
         </div>}
       </div>
-    </main>
+    </section>
   );
 }
