@@ -366,9 +366,9 @@ func (d *DashboardState) goContext() []string {
 		// The recorded project, read when the session was registered, so it
 		// stays true after a later first commit.
 		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
-			lines = append(lines, l10n.T("This conversation edits the folder directly: the folder had no Git commit when it started."))
+			lines = append(lines, l10n.T("This conversation edits the folder directly: Mjolnir found no Git commit in it when it started."))
 			if mode.Simple {
-				lines = append(lines, l10n.T("Make a first commit to give the next conversation its own checkout."))
+				lines = append(lines, l10n.T("With Git installed, a first commit gives the next conversation its own checkout."))
 			}
 		}
 	} else if recipe := mode.Recipe; recipe != nil {

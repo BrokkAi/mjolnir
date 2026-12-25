@@ -1189,7 +1189,7 @@ func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
 // conversation in the folder and says so in full on an 80-column footer, and
 // a committed repository still gets its own worktree (#2838).
 func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
-	const note = "No Git commit here: this conversation edits the folder directly."
+	const note = "No Git commit found: this conversation edits the folder directly."
 	for _, kind := range []string{"plain", "unborn", "committed"} {
 		t.Run(kind, func(t *testing.T) {
 			directory := t.TempDir()

@@ -11239,11 +11239,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Make a first commit to give the next conversation its own checkout.": {
-      "in": [
-        "internal/tui/go.go"
-      ]
-    },
     "Make main": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -12306,7 +12301,7 @@
         "internal/tui/resume.go"
       ]
     },
-    "No Git commit here: this conversation edits the folder directly.": {
+    "No Git commit found: this conversation edits the folder directly.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]
@@ -19712,7 +19707,7 @@
         "internal/cli/daemon_choice.go"
       ]
     },
-    "This conversation edits the folder directly: the folder had no Git commit when it started.": {
+    "This conversation edits the folder directly: Mjolnir found no Git commit in it when it started.": {
       "in": [
         "internal/tui/go.go"
       ]
@@ -20972,6 +20967,11 @@
       "in": [
         "internal/cli/acp.go",
         "internal/cli/api_commands.go"
+      ]
+    },
+    "With Git installed, a first commit gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
       ]
     },
     "With no --profile, include disabled profiles in the aggregate": {
