@@ -801,7 +801,7 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 		repos  *[]string
 		err    string
 	}{
-		{str("unknown"), nil, "unknown target"},
+		{str("unknown"), nil, "unknown runtime"},
 		{str("disabled"), nil, "turned off"},
 		{nil, repos(urls...), "use container target \"container\""},
 		{str("container"), nil, "no cloneable project bundle"},

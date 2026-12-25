@@ -724,6 +724,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 				nil,
 				nil,
 				SuspendSettlementSuspend,
+				CheckpointRetryWithoutCheckpoint,
 			)
 		} else {
 			_, closeErr = controller.RecoverInterruptedCloseManaged(
