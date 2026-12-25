@@ -6,9 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"iter"
+
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,7 +27,7 @@ import (
 // operation on the session gets ahead of that.
 func TestEveryEndOfAContainerUpgradeReleasesItsImageTag(t *testing.T) {
 	for _, mode := range []string{"cancelled", "cancelled-stalled", "cancelled-unreachable", "restarted", "restarted-stalled",
-		"parked", "parked-stalled", "committed", "suspending", "stopped-stalled", "destroyed", "destroying", "destroying-suspend", "failed", "failed-targetless"} {
+		"parked", "parked-stalled", "committed", "suspending", "stopped-stalled", "destroyed"} {
 		t.Run(mode, func(t *testing.T) { checkContainerUpgradeImageTag(t, mode) })
 	}
 }
@@ -75,10 +76,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		session.State = core.SessionStateParked
 	case "destroyed":
 		session.State = core.SessionStateLost
-	case "failed":
-		session.State = core.SessionStateError
-		session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
-	case "suspending", "destroying":
+	case "suspending":
 		session.State = core.SessionStateDestroying
 	case "stopped":
 		// The suspend that ended the session left its container to a cleanup.
@@ -88,15 +86,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		must(loaded.Config.Save())
 		session = *loaded.State.Sessions.GetShared(id)
 	}
-	if how == "destroying" || mode == "failed" {
-		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-	}
 	must(store.SaveSession(&session))
-	if mode == "destroying" {
-		must(store.SaveLifecycleSessionWithCloseKind(&session, core.CloseKindClose))
-	} else if mode == "destroying-suspend" {
-		must(store.SaveLifecycleSessionWithCloseKind(&session, core.CloseKindSuspend))
-	}
 	if how == "suspending" {
 		_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 		must(err)
@@ -200,14 +190,14 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 		state.removeCompletedLifecycle(failed)
 		go func() { ended <- state.CancelContainerUpgrade(ctx, id) }()
-	case "restarted", "parked", "committed", "suspending", "stopped", "destroying", "failed", "destroyed":
+	case "restarted", "parked", "committed", "suspending", "stopped", "destroyed":
 		// The last daemon stopped before it finished the cancel, or a later
 		// operation on the session left the upgrade behind.
 		must(begin())
 		switch how {
 		case "restarted":
 			must(store.RequestSessionRestartCancel(id, operation))
-		case "committed", "destroying", "failed", "destroyed":
+		case "committed", "destroyed":
 			must(os.WriteFile(path("backup"), nil, 0600))
 			outcome, err := store.TryCommitContainerUpgrade(id, operation, nil)
 			must(err)
@@ -222,48 +212,9 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 		intents, err := store.LoadSessionRestarts()
 		must(err)
-		active := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] { return owner.activeRecords() })
-		savedState, err := store.LoadState()
+		_, err = state.recoverRestarts(ctx, intents)
 		must(err)
-		intents = state.replayableRestarts(active, savedState.CloseKinds, intents)
-		if mode == "destroying-suspend" {
-			if len(intents) != 1 || len(resumeNoticeTexts(state)) != 0 {
-				t.Fatalf("suspend replay count %d, notices %v", len(intents), resumeNoticeTexts(state))
-			}
-			return
-		}
-		if mode == "failed-targetless" {
-			if len(intents) != 1 || len(interruptedDestroySessionIDs(active)) != 0 {
-				t.Fatal("a targetless session was handed to destroy recovery")
-			}
-			return
-		}
-		owned, err := state.recoverRestarts(ctx, intents)
-		must(err)
-		if how == "destroying" || how == "failed" {
-			saved, err := recorded()
-			must(err)
-			if len(intents) != 0 || len(owned) != 0 || !saved || resumeDurableRecord(t, id).State != session.State {
-				t.Fatalf("restart recovery owned %v, intent present %v", owned, saved)
-			}
-			destroyIDs := interruptedDestroySessionIDs(active)
-			if how == "destroying" {
-				notices := strings.Join(resumeNoticeTexts(state), "\n")
-				if len(destroyIDs) != 0 || !exists("backup") || !exists("pin") || !strings.Contains(notices, "Use Destroy only if you intend to discard this session.") {
-					t.Fatalf("interrupted destroy: auto-destroy %v, backup %v, pin %v, notices %q", destroyIDs, exists("backup"), exists("pin"), notices)
-				}
-				return
-			}
-			if len(destroyIDs) != 1 || destroyIDs[0] != id {
-				t.Fatalf("destroy recovery selected %v", destroyIDs)
-			}
-			must(state.recoverDestruction(ctx, id))
-			if resumeDurableRecord(t, id) != nil {
-				t.Fatal("destroy recovery kept the session")
-			}
-		} else {
-			state.resumeRetainedCleanups(ctx)
-		}
+		state.resumeRetainedCleanups(ctx)
 		ended <- nil
 	}
 	if stalled {
@@ -399,19 +350,117 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState, phon
 	if record.FailureKind() == core.SessionFailureDestruction {
 		t.Error("rejected destroy recorded a destruction failure")
 	}
-	if ids := interruptedDestroySessionIDs(retained.Sessions.Values()); len(ids) != 0 {
-		t.Errorf("startup would finish rejected destroy: %v", ids)
-	}
 	intent, err := store.LoadSessionRestart(id)
 	resumeMust(t, err)
 	if intent == nil || !intent.IsCommittedContainerUpgrade() {
 		t.Error("failed destroy removed the upgrade intent")
-	} else if replay := state.replayableRestarts(retained.Sessions.Values(), retained.CloseKinds, []store.SessionRestartIntent{*intent}); len(replay) != 1 {
-		t.Error("startup would not replay the retained upgrade")
 	}
 	for _, name := range []string{"backup", "pin"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("failed destroy lost %s: %v", name, err)
 		}
+	}
+}
+
+func TestStartupContainerUpgradePartition(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const (
+		failed     = core.SessionStateError
+		destroying = core.SessionStateDestroying
+		closeKind  = core.CloseKindClose
+	)
+	type recovery struct{ replay, hold, destroy bool }
+	cases := []struct {
+		id                string
+		state             core.SessionState
+		kind              core.CloseKind
+		intent            string
+		stamped, retiring bool
+		want              recovery
+	}{
+		{"test-refused", failed, "", "committed", true, false, recovery{replay: true}},
+		{"accepted", failed, "", "committed", true, true, recovery{hold: true}},
+		{"unstamped", failed, "", "committed", false, false, recovery{replay: true}},
+		{"before-stamp", failed, "", "committed", false, true, recovery{hold: true}},
+		{"targetless", failed, "", "pending", true, true, recovery{hold: true}},
+		{"test-close", destroying, closeKind, "committed", false, false, recovery{replay: true}},
+		{"test-destroy", destroying, closeKind, "committed", false, true, recovery{hold: true}},
+		{"test-suspend", destroying, core.CloseKindSuspend, "committed", false, true, recovery{replay: true}},
+		{"missing-kind", destroying, "", "committed", false, true, recovery{replay: true}},
+		{"test-pending", destroying, closeKind, "pending", false, true, recovery{replay: true}},
+		{"test-running", core.SessionStateRunning, "", "committed", false, false, recovery{replay: true}},
+		{"test-plain", failed, "", "restart", true, true, recovery{replay: true, destroy: true}},
+		{"no-intent", failed, "", "", true, true, recovery{destroy: true}},
+	}
+	for _, tc := range cases {
+		session := runtimeTestSession(tc.id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		plan := targets.ContainerUpgradeTestPlan(tc.id)
+		plan.ImagePinReserved = true
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		if tc.id == "targetless" {
+			session.Target = nil
+		}
+		resumeMust(t, store.SaveSession(&session))
+		switch tc.intent {
+		case "restart":
+			_, err := store.BeginSessionRestart(tc.id, "restart", new(atomic.Bool), false)
+			resumeMust(t, err)
+		case "pending", "committed":
+			_, err := store.BeginContainerUpgrade(tc.id, plan.OperationID, new(atomic.Bool), plan, nil)
+			resumeMust(t, err)
+			if tc.intent == "committed" {
+				outcome, err := store.TryCommitContainerUpgrade(tc.id, plan.OperationID, nil)
+				resumeMust(t, err)
+				if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+					t.Fatalf("commit = %#v", outcome)
+				}
+			}
+		}
+		if tc.retiring && tc.state == destroying && tc.kind != closeKind {
+			env, err := store.SessionEnvironment(tc.id)
+			resumeMust(t, err)
+			_, _, err = store.BeginEnvironmentRetirement(env.ID)
+			resumeMust(t, err)
+		} else if tc.retiring {
+			_, err := store.BeginSessionDestroy(tc.id)
+			resumeMust(t, err)
+		}
+		session.State = tc.state
+		if tc.stamped {
+			session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		}
+
+		if tc.kind != "" {
+			resumeMust(t, store.SaveLifecycleSessionWithCloseKind(&session, tc.kind))
+		} else {
+			resumeMust(t, store.SaveLifecycleSession(&session))
+		}
+	}
+	saved, err := store.LoadState()
+	resumeMust(t, err)
+	intents, err := store.LoadSessionRestarts()
+	resumeMust(t, err)
+	state := testRuntimeState(t)
+	replay, destroys, err := state.partitionRestarts(saved.Sessions.Values(), saved.CloseKinds, intents)
+	resumeMust(t, err)
+	notices := strings.Join(resumeNoticeTexts(state), "\n")
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			replayed := slices.ContainsFunc(replay, func(intent store.SessionRestartIntent) bool { return intent.SessionID == tc.id })
+			held := strings.Contains(notices, "Session "+tc.id+" stopped during cleanup")
+			destroy := slices.Contains(destroys, tc.id)
+			if got := (recovery{replayed, held, destroy}); got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+			if tc.want.hold {
+				intent, err := store.LoadSessionRestart(tc.id)
+				resumeMust(t, err)
+				if intent == nil || intent.ContainerUpgrade == nil || !intent.ContainerUpgrade.ImagePinReserved || !strings.Contains(notices, "Use Destroy only if you intend to discard this session.") {
+					t.Error("missing retained upgrade or notice")
+				}
+			}
+		})
 	}
 }

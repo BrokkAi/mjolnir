@@ -419,6 +419,7 @@ func resultTask(work func() error) *core.JoinHandle[async.Result[struct{}]] {
 // settled: the Move sessions, the sessions a lifecycle owns again, and the
 // sessions whose Move was closing them.
 type startupOwnership struct {
+	destroys       []string
 	moveSessions   map[string]struct{}
 	lifecycleOwned map[string]struct{}
 	moveCloses     map[string]struct{}
@@ -766,7 +767,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
 		}
-		restartIntents = state.replayableRestarts(startupActive, loaded.State.CloseKinds, restartIntents)
+		restartIntents, destroys, err := state.partitionRestarts(startupActive, loaded.State.CloseKinds, restartIntents)
+		if err != nil {
+			return startupOwnership{}, err
+		}
 		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)
 		if err != nil {
@@ -802,7 +806,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
 			return startupOwnership{}, err
 		}
-		return startupOwnership{moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
+		return startupOwnership{destroys: destroys, moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
 	}()
 	logStartupPhase("recover moves and startup deliveries", bootstrapping)
 	if bootstrapErr != nil {
@@ -1162,7 +1166,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// present; it is finished the way `mj destroy` finishes it. The branch is
 	// kept, because whether to delete it was that command's choice and is not
 	// recorded.
-	for _, sessionID := range interruptedDestroySessionIDs(startupActive) {
+	for _, sessionID := range ownership.destroys {
 		recoveryState := state
 		recoveryShutdown := cancellation
 		updates := interruptedClose

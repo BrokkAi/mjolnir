@@ -1209,10 +1209,17 @@ func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
 
 func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
 	for _, mode := range []string{"stopped", "retired"} {
-		t.Run(mode, func(t *testing.T) { testDestroyTerminatedUpgrade(t, mode == "retired") })
+		t.Run(mode, func(t *testing.T) { testDestroySSHUpgrade(t, mode) })
 	}
 }
-func testDestroyTerminatedUpgrade(t *testing.T, retired bool) {
+
+func TestForceDestroyRemovedPlacementAttemptsUpgradeCleanup(t *testing.T) {
+	testDestroySSHUpgrade(t, "removed")
+}
+
+func testDestroySSHUpgrade(t *testing.T, mode string) {
+	retired := mode == "retired"
+	removed := mode == "removed"
 	if !isolatedEnvironmentChild(t, "MJ_TEST_DESTROY_TERMINATED_EC2_UPGRADE") {
 		return
 	}
@@ -1225,7 +1232,10 @@ func testDestroyTerminatedUpgrade(t *testing.T, retired bool) {
 	plan := targets.ContainerUpgradeTestPlan(session.ID)
 	plan.ImagePinReserved = true
 	plan.Locator.Kind = core.TargetsTargetLocatorSshPodman
-	connection := core.SshConnection{Host: host, IdentityFile: &key}
+	connection := core.SshConnection{Host: host}
+	if !removed {
+		connection.IdentityFile = &key
+	}
 	ssh := core.SshTargetFromSshConnection(&connection)
 	plan.Locator.SSH = &ssh
 	session.Target = core.TargetLocatorSshPodman{
@@ -1238,7 +1248,9 @@ func testDestroyTerminatedUpgrade(t *testing.T, retired bool) {
 		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
 	}
 	requireNoError(t, store.SaveSession(&session))
-	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone"}))
+	if !removed {
+		requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone"}))
+	}
 	_, err := store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), plan, nil)
 	requireNoError(t, err)
 	outcome, err := store.TryCommitContainerUpgrade(session.ID, "upgrade-test", nil)
@@ -1251,11 +1263,29 @@ func testDestroyTerminatedUpgrade(t *testing.T, retired bool) {
 	}
 	ctrl, err := ControllerLoad()
 	requireNoError(t, err)
+	var commands []string
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		t.Errorf("unexpected command on terminated host: %v", cmd.Program)
-		return core.CommandOutput{}, errors.New("host terminated")
+		if !removed {
+			t.Errorf("unexpected command on terminated host: %v", cmd.Program)
+		}
+		commands = append(commands, strings.Join(cmd.Args, " "))
+		return core.CommandOutput{}, errors.New("host unreachable")
 	}}
 	err = store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+		if removed {
+			loss, ok := RemovedPlacementLoss(&session, &ctrl.Config)
+			if !ok {
+				return errors.New("expected removed placement")
+			}
+			result, err := ctrl.ForceDestroySessionWithLoss(ctx, session.ID, executor, BranchDispositionKeep, &loss)
+			if err == nil {
+				text := strings.Join(commands, "\n")
+				if !strings.Contains(text, plan.SourceID) || !strings.Contains(text, "mj-container-upgrade/") || !strings.Contains(strings.Join(result.Warnings, " "), "retained container upgrade") {
+					t.Errorf("cleanup commands %v, warnings %v", commands, result.Warnings)
+				}
+			}
+			return err
+		}
 		if retired {
 			_, err := ctrl.ForceDestroySession(ctx, session.ID, executor, BranchDispositionKeep)
 			return err
