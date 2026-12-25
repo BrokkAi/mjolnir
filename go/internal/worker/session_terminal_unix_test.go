@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -470,4 +471,246 @@ func TestEndingSessionTerminalKillsItsJobsWhenTheShellExitsFirst(t *testing.T) {
 		t.Fatal("the terminal did not finish after its shell exited")
 	}
 	awaitJobGone(t, job)
+}
+
+// sessionTerminalWritesHeld is how many terminal writes hold an admission on
+// the relay writer.
+func sessionTerminalWritesHeld(cell *RelayCell) int {
+	return RelayReadValue(cell, func(owner *DurableRelay) int { return owner.sessionTerminalWrites })
+}
+
+// relayWriterErrors installs a logger for the rest of the test and answers
+// what it has recorded at ERROR, read once the test's goroutines are done.
+func relayWriterErrors(t *testing.T) func() string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "worker.log")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelError}))))
+	return func() string {
+		logged, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(logged)
+	}
+}
+
+// A write blocked on a terminal that a job which outlived its shell holds
+// open without reading never ends, whatever is done to the controlling side:
+// the descriptor blocks, so closing it does not wake the write. Neither the
+// worker stopping nor a viewer closing the terminal waits for that write, and
+// its admission ends with its shell: a write that never ends neither keeps
+// the session busy nor returns its admission to a relay writer that has
+// closed (#2663).
+func TestAWriteThatNeverEndsReturnsItsAdmissionWithItsShell(t *testing.T) {
+	for _, end := range []struct {
+		name string
+		end  func(t *testing.T, terminals *SessionTerminals, id string)
+	}{
+		{"the worker stops", func(t *testing.T, terminals *SessionTerminals, _ string) {
+			closed := make(chan struct{})
+			go func() {
+				terminals.Close()
+				close(closed)
+			}()
+			acpTestsReceive(t, closed, 60*time.Second, "the terminals to close beside a write that never ends")
+		}},
+		{"the viewer closes the terminal", func(t *testing.T, terminals *SessionTerminals, id string) {
+			if _, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalClose, TerminalID: id}); err != nil {
+				t.Fatal(err)
+			}
+			reaped := make(chan struct{})
+			go func() {
+				terminals.lifetimes.Wait()
+				close(reaped)
+			}()
+			acpTestsReceive(t, reaped, 60*time.Second, "the shell to be reaped beside a write that never ends")
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("ENV", "")
+			errorsLogged := relayWriterErrors(t)
+			cell := NewRelayCell(readySuspendRelay(t, t.TempDir()))
+			cellClosed := false
+			defer func() {
+				if !cellClosed {
+					cell.Close()
+				}
+			}()
+			cell.hostSessionTerminals(home)
+			terminals := cell.terminals
+			defer terminals.Close()
+			id := blockSessionTerminalWrite(t, cell, terminals)
+			end.end(t, terminals, id)
+			if held := sessionTerminalWritesHeld(cell); held != 0 {
+				t.Errorf("%d writes hold an admission after their shell was reaped", held)
+			}
+			terminals.Close()
+			cell.Close()
+			cellClosed = true
+			if logged := errorsLogged(); logged != "" {
+				t.Errorf("closing the relay writer after the terminals logged:\n%s", logged)
+			}
+		})
+	}
+}
+
+// blockSessionTerminalWrite starts a shell, leaves a job behind it that holds
+// its terminal without reading, and blocks a write on that terminal. It
+// answers the terminal's id once the write holds its admission.
+func blockSessionTerminalWrite(t *testing.T, cell *RelayCell, terminals *SessionTerminals) string {
+	t.Helper()
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &terminalReader{t: t, terminals: terminals, id: answer.TerminalID}
+	// Under job control the holder runs in a process group of its own, and
+	// the subshell that started it has exited before the terminal ends, so
+	// nothing says the holder belongs to the terminal: it is a job that
+	// outlived its shell. It ignores the hangup and never reads.
+	reader.typeIn("set -m; ( sh -c 'trap \"\" HUP; echo holder=$$; exec sleep 600' & )\n")
+	printed := regexp.MustCompile(`holder=(\d+)\r?\n`)
+	reader.until("the holder's pid", func() bool { return printed.MatchString(reader.text) })
+	holder, err := strconv.Atoi(printed.FindStringSubmatch(reader.text)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
+	// The shell waits on a command that does not read either, so the input
+	// fills the terminal's queue and the write blocks. It stays blocked when
+	// the shell has gone: far more is written than the queue holds.
+	reader.typeIn("sleep 600\n")
+	written := make(chan error, 1)
+	go func() {
+		_, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+			Operation:  core.RelaySessionTerminalWrite,
+			TerminalID: answer.TerminalID,
+			Data:       base64.StdEncoding.EncodeToString([]byte(strings.Repeat(":\n", 512*1024))),
+		})
+		written <- err
+	}()
+	for deadline := time.Now().Add(30 * time.Second); sessionTerminalWritesHeld(cell) != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the write was never admitted")
+		}
+	}
+	select {
+	case err := <-written:
+		t.Fatalf("the write into a terminal nobody reads ended: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	return answer.TerminalID
+}
+
+// A write whose admission is in progress when Close begins is settled before
+// Close returns: it is refused, and its admission is returned while the relay
+// writer is open, so no write asks a closed relay writer for one (#2663).
+func TestClosingSessionTerminalsSettlesAWriteThatAwaitsItsAdmission(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	errorsLogged := relayWriterErrors(t)
+	cell := NewRelayCell(readySuspendRelay(t, t.TempDir()))
+	cellClosed := false
+	defer func() {
+		if !cellClosed {
+			cell.Close()
+		}
+	}()
+	admit := sessionTerminalAdmission(cell)
+	var terminals *SessionTerminals
+	closed := make(chan struct{})
+	terminals = NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op == core.RelaySessionTerminalWrite {
+			closeSessionTerminalsDuringAStart(t, terminals, closed)
+		}
+		return admit(op)
+	})
+	defer terminals.Close()
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+		Operation:  core.RelaySessionTerminalWrite,
+		TerminalID: answer.TerminalID,
+		Data:       base64.StdEncoding.EncodeToString([]byte("echo late\n")),
+	})
+	if err == nil || err.Error() != "the session's worker is stopping" {
+		t.Errorf("the write that Close overtook answered %v", err)
+	}
+	acpTestsReceive(t, closed, 60*time.Second, "the terminals to close")
+	if held := sessionTerminalWritesHeld(cell); held != 0 {
+		t.Errorf("%d writes hold an admission after the terminals closed", held)
+	}
+	cell.Close()
+	cellClosed = true
+	if logged := errorsLogged(); logged != "" {
+		t.Errorf("closing the relay writer after the terminals logged:\n%s", logged)
+	}
+}
+
+// A write that has ended and is returning its admission when Close begins
+// has queued that return before Close returns, so it never reaches a relay
+// writer that has closed (#2663).
+func TestClosingSessionTerminalsWaitsForAWriteThatIsReturningItsAdmission(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	returning := make(chan struct{})
+	proceed := make(chan struct{})
+	var returned atomic.Bool
+	terminals := NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op != core.RelaySessionTerminalWrite {
+			return func() {}, nil
+		}
+		return func() {
+			close(returning)
+			<-proceed
+			returned.Store(true)
+		}, nil
+	})
+	defer terminals.Close()
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{
+			Operation:  core.RelaySessionTerminalWrite,
+			TerminalID: answer.TerminalID,
+			Data:       base64.StdEncoding.EncodeToString([]byte("echo typed\n")),
+		})
+		written <- err
+	}()
+	acpTestsReceive(t, returning, 30*time.Second, "the write to return its admission")
+	closed := make(chan bool, 1)
+	go func() {
+		terminals.Close()
+		closed <- returned.Load()
+	}()
+	select {
+	case <-closed:
+		close(proceed)
+		t.Fatal("the terminals closed while a write was returning its admission")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(proceed)
+	if !acpTestsReceive(t, closed, 60*time.Second, "the terminals to close") {
+		t.Error("Close returned before the write's admission was returned")
+	}
+	if err := acpTestsReceive(t, written, 30*time.Second, "the write to end"); err != nil {
+		t.Errorf("the write answered %v", err)
+	}
 }
