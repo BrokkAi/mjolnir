@@ -382,3 +382,67 @@ func TestMissingPodmanNamesItsFixOnceAndLinksThePublishedGuide(t *testing.T) {
 		}
 	}
 }
+
+// Doctor judges a profile by the runtimes the daemon does
+// (core.Config.OfferedTargets): a standard Docker runtime whose engine is
+// installed but stopped, or not installed, does not count, and neither does a
+// block that repeats it word for word, as Settings writes when it detects
+// Docker; one the user changed counts while its engine is down (#2837). When
+// no runtime can take a session, the profile is judged where sessions start
+// once one can, Docker among them (#2796). The daemon's side is TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes in
+// internal/daemon.
+func TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes(t *testing.T) {
+	_, detected := LocalRuntimeTarget(RuntimeKindDocker, core.DefaultSessionImage)
+	changed := core.TargetTemplateLocalDocker{ContainerTemplate: container("example.test/own:1")}
+	ready := func() core.CommandExecutor {
+		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return output(`{"ServerVersion":"29.0.1","OSType":"linux"}`), nil
+		}}
+	}
+	notInstalled := func() core.CommandExecutor {
+		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)
+		}}
+	}
+	for _, tc := range []struct {
+		name     string
+		entry    core.TargetTemplate
+		executor func() core.CommandExecutor
+		// alone leaves Docker the only runtime, with no other to judge by.
+		alone   bool
+		counted bool
+	}{
+		{name: "standard, engine ready", executor: ready, counted: true},
+		{name: "standard, engine stopped", executor: alwaysFailingExecutor},
+		{name: "standard, engine not installed", executor: notInstalled},
+		{name: "detected by Settings, engine ready", entry: detected, executor: ready, counted: true},
+		{name: "detected by Settings, engine stopped", entry: detected, executor: alwaysFailingExecutor},
+		{name: "detected by Settings, engine not installed", entry: detected, executor: notInstalled},
+		{name: "changed by the user, engine ready", entry: changed, executor: ready, counted: true},
+		{name: "changed by the user, engine stopped", entry: changed, executor: alwaysFailingExecutor, counted: true},
+		{name: "changed by the user, engine not installed", entry: changed, executor: notInstalled, counted: true},
+		{name: "standard, engine stopped, no other runtime", executor: alwaysFailingExecutor, alone: true, counted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			if tc.entry != nil {
+				config.Targets["docker"] = tc.entry
+			}
+			if tc.alone {
+				config.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "apple-container": {}}
+			}
+			checks := dockerChecks(f2StatusOf(config), tc.executor(), false)
+			engines := make([]*DoctorCheck, len(checks))
+			for index := range checks {
+				engines[index] = &checks[index]
+			}
+			// What harnessChecks judges a profile by.
+			offered := offeredTargets(&config, engines)
+			sites := config.ProfileSites(core.HarnessKindMcode, offered)
+			counted := slices.ContainsFunc(sites, func(site core.SessionSite) bool { return slices.Contains(site.TargetIDs, "docker") })
+			if counted != tc.counted {
+				t.Fatalf("docker counted %v, want %v; sites %+v; engine checks %v", counted, tc.counted, sites, f2CheckStatuses(checks))
+			}
+		})
+	}
+}
