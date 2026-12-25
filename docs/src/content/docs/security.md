@@ -438,7 +438,14 @@ The token is the file that `[github] session_token_path` names, if that is set.
 Otherwise, with a [GitHub App](/github-app/) configured, it is an App token
 scoped to the session's repositories, and Mjolnir does not fall back to the
 controller's own login. With neither, it is the controller's `GH_TOKEN`,
-`GITHUB_TOKEN` or `gh auth token`. The worker keeps it in a `github-token` file
+`GITHUB_TOKEN` or `gh auth token`. These rules cover only which token Mjolnir
+sends. When no token reaches a session, for example a session with no GitHub
+repositories while an App is configured, or a bare session before its first
+sync, the session's `gh` and Git use whatever GitHub login the target itself
+holds; on a bare target, that is your own account's `gh` login. A session
+created without GitHub credentials does not use that login, although on a bare
+target this does not stop deliberate use of other credentials on the account.
+The worker keeps the token in a `github-token` file
 in the session's worker directory (mode 0600 on Linux and macOS), and the
 session's `gh` command and Git credential helper read that file each time they
 run. A container session gets the token when the container is created. With
