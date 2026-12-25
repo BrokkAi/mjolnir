@@ -570,13 +570,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
      In                                              5).
          ╭ × Edit container size and mounts ──────╮
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │or save for its next creation.          │
+         │                                        │
+         │CPUs:                                   │
+         │Memory (GiB):                           │
          │Empty keeps the target's value.         │
-         │                                        │
-         │Attached directories                    │
-         │/srv/data -> /mnt/data · cow            │
-         │                                        │
-         │Attach host directory: ~/caches         │
-         │Container destination:                  │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Save                       │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -1196,3 +1196,192 @@ Enter ope                                                             ? palette
   │ •••••••                                              │
   │   Back     Save key                                  │
   ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== settings: a page keeps a row under its header (60x9) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │ Settings › Projects                                  │
+  │   hel               4 settings  ›           Create   │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: naming a new entry (60x12) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │ Settings › Projects                                  │
+  │ Projects can contain one or more repositories.       │
+  │ Choose the main repository where the agent starts.   │
+  │ Name for the new entry                       Apply   │
+  │                                                      │
+  │   Back                                               │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: the field without its prompt (60x8) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │                                              Apply   │
+  │   Back                                               │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: no row for the field (60x7) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   Back                                               │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: search (60x10) ===
+
+
+  ╭ × Settings ──────────────────────────── 137 settings ╮
+  │ Search every setting by name, by what it does, or by │
+  │ Type to filter…                                      │
+  │ Agent Profiles                        claude-1, cod… │
+  │   Back     Save and Close                            │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== settings: a result without the query (60x8) ===
+
+
+  ╭ × Settings ──────────────────────────── 137 settings ╮
+  │ Agent Profiles                        claude-1, cod… │
+  │   Back     Save and Close                            │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== settings: a setting, a notice and its indicator (60x10) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │ The value cannot be saved because it names something │
+  │ 3 more lines below · PgDn scrolls                    │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: a setting and a line of its notice (60x9) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │ The value cannot be saved because it names something…│
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: a setting without its notice (60x8) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: one managed agent (60x10) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────╮
+  │ Choose an agent. Mjolnir prepares its exact pinned   │
+  │   Codex                                              │
+  │ ChatGPT subscription or an OpenAI-compatible provide │
+  │   Back     Set up and sign in                        │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== settings: detection results (60x10) ===
+
+
+  ╭ × Settings ─────────────────────── Detection results ╮
+  │ Why the last Detect runtimes left each one out. Esc  │
+  │ returns to Runtimes.                                 │
+  │ Podman on nas                                        │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ────────╯
+
+
+
+=== sessions: the bands on a short terminal (60x16) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │  Live   Suspended   Import   Archived          │
+     │ Search:                                        │
+     │ ☐ User messages only    Sort: Best match       │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  WORKSPA…  LAST AC…  SESSION               │ │
+     │ │No live sessions                            │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │   Cancel     Open                              │
+     ╰────────────────────────────────────────────────╯
+
+
+
+=== sessions: the search and the list (60x13) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  WORKSPA…  LAST AC…  SESSION               │ │
+     │ │No live sessions                            │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     ╰────────────────────────────────────────────────╯
+
+
+
+=== sessions: two rows of buttons (60x15) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │codex…  local/h…  just now    [unavailable] │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │   Cancel     Copy session ID                   │
+     │   Cannot import: missing Git repo              │
+     ╰────────────────────────────────────────────────╯
+
+
+
+=== sessions: a row for the buttons that work (60x14) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │                                                │
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │codex…  local/h…  just now    [unavailable] │ │
+     │ │                                            │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │   Cancel     Copy session ID                   │
+     ╰────────────────────────────────────────────────╯

@@ -251,6 +251,9 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	); err != nil {
 		return core.MaterializedSession{}, err
 	}
+	if restore.ProjectionInstalled != nil {
+		*restore.ProjectionInstalled = true
+	}
 	// Restore imports only the archived delta; its origin configuration
 	// is removed and the cutoff checked before any worker can run.
 	if err := c.verifyHistoryCutoffWorkspace(sessionID, &backend, executor); err != nil {

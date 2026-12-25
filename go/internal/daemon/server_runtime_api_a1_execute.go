@@ -1008,6 +1008,15 @@ func handbackReply(delivered bool) jsonvalue.Object {
 	}
 }
 
+// workerNotConnected is why a child's report cannot be recorded with its worker
+// while the child's view, which has viewError, is not connected.
+func workerNotConnected(viewError *wiretypes.ViewError) error {
+	if outage := sessionruntime.StoreOutage(viewError); outage != nil {
+		return outage
+	}
+	return errors.New("your worker is not connected to Mjolnir")
+}
+
 // handbackFromJournal settles a handback from the report the child's journal
 // already keeps for its turn, if any. settled false means the journal keeps
 // none (or, before any submit could have happened, cannot be read now), so
@@ -1026,11 +1035,11 @@ func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, ma
 		return false, false, false, err
 	}
 	if !found {
-		return unknown(errors.New("your worker is not connected to Mjolnir"))
+		return unknown(workerNotConnected(nil))
 	}
 	view := handle.View()
 	if !view.Connected || view.Snapshot == nil {
-		return unknown(errors.New("your worker is not connected to Mjolnir"))
+		return unknown(workerNotConnected(view.Error))
 	}
 	if protocol := view.Snapshot.Operational.Get().RelayProtocolVersion; protocol != nil && *protocol < core.RelayColocatedP2PProtocol {
 		return false, false, false, nil
@@ -1098,13 +1107,12 @@ func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID strin
 	if err != nil {
 		return false, err
 	}
-	notConnected := errors.New("your worker is not connected to Mjolnir")
 	if !found {
-		return false, unreachable(notConnected)
+		return false, unreachable(workerNotConnected(nil))
 	}
 	view := handle.View()
 	if !view.Connected || view.Snapshot == nil {
-		return false, unreachable(notConnected)
+		return false, unreachable(workerNotConnected(view.Error))
 	}
 	if protocol := view.Snapshot.Operational.Get().RelayProtocolVersion; protocol != nil && *protocol < core.RelayColocatedP2PProtocol {
 		return apiBlocking(ctx, "record sub-agent report", func() (bool, error) {

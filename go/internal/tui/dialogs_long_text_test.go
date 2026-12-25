@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #2554: five dialogs cut off warnings and errors that did not fit,
@@ -371,6 +372,38 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	apiKey.HandlePaste("sk-test")
 	state("managed key: one row shows what is typed", apiKey, 60, 8)
 
+	settings := setupAt(t, "bundles")
+	state("settings: a page keeps a row under its header", settings, 60, 9)
+	setupDialog(t, settings).form.Focus(SetupControlAdd)
+	settings.HandleKey(key(tea.KeyEnter))
+	state("settings: naming a new entry", settings, 60, 12)
+	state("settings: the field without its prompt", settings, 60, 8)
+	state("settings: no row for the field", settings, 60, 7)
+	search := setupAt(t)
+	search.HandleKey(key('/'))
+	state("settings: search", search, 60, 10)
+	state("settings: a result without the query", search, 60, 8)
+	refused := setupAt(t, "bundles")
+	refusal := strings.Repeat("The value cannot be saved because it names something that is gone. ", 3)
+	setupDialog(t, refused).notice = &refusal
+	state("settings: a setting, a notice and its indicator", refused, 60, 10)
+	state("settings: a setting and a line of its notice", refused, 60, 9)
+	state("settings: a setting without its notice", refused, 60, 8)
+	managed := dashboardWithSession(stoppedSession())
+	managed.beginSettingsSection("profiles", nil)
+	setupClick(managed, "Set up managed")
+	state("settings: one managed agent", managed, 60, 10)
+	detected := setupAt(t)
+	report := setupDialog(t, detected)
+	report.detectionRejected = []wiretypes.RejectedRuntime{{Kind: "podman", Label: "Podman on nas", Detail: "Podman is not installed."}}
+	report.report = &ReportState{}
+	state("settings: detection results", detected, 60, 10)
+	state("sessions: the bands on a short terminal", openedSessions(t), 60, 16)
+	state("sessions: the search and the list", openedSessions(t), 60, 13)
+	unavailable := unavailableImport(t)
+	state("sessions: two rows of buttons", unavailable, 60, 15)
+	state("sessions: a row for the buttons that work", unavailable, 60, 14)
+
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
 }
 
@@ -699,4 +732,227 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	menu.FocusSessions()
 	menu.DispatchCommand(CommandIdSessionActions)
 	shows(menu, "Sub-agents", palette.Muted)
+}
+
+// #2633: these dialogs took text on a terminal with no row for the field.
+func TestDialogsTakeTextOnlyWhileTheirFieldIsOnScreen(t *testing.T) {
+	const text = "qzj"
+	cases := map[string]struct {
+		open  func() *DashboardState
+		value func(*DashboardState) string
+		// rows is the shortest terminal that shows the field.
+		rows int
+	}{
+		"settings: new entry": {func() *DashboardState {
+			dashboard := setupAt(t, "bundles")
+			setupDialog(t, dashboard).form.Focus(SetupControlAdd)
+			dashboard.HandleKey(key(tea.KeyEnter))
+			return dashboard
+		}, func(d *DashboardState) string { return setupDialog(t, d).editor.input.String() }, 8},
+		"settings: search": {func() *DashboardState {
+			dashboard := setupAt(t)
+			dashboard.HandleKey(key('/'))
+			return dashboard
+		}, func(d *DashboardState) string { return setupDialog(t, d).search.input.Value() }, 9},
+		"sessions": {func() *DashboardState {
+			dashboard := openedSessions(t)
+			dashboard.mode.(ModeResumeDialog).form.Focus(ResumeFocusSearch)
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModeResumeDialog).search.Value() }, 13},
+		"palette": {func() *DashboardState {
+			dashboard := dashboardWithSession(runningSession())
+			dashboard.beginPalette()
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModePalette).query.Value() }, 8},
+		"repository history": {func() *DashboardState {
+			dashboard := dashboardWithSession(stoppedSession())
+			dashboard.ShowRepositoryOriginDialog("session-1", "repo", "b41dc78", "/work/archived", "/work/configured", DashboardActionNone{})
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModeRepositoryOrigin).replacement.Value() }, 8},
+		"new session: container size": {func() *DashboardState {
+			configuration := config()
+			configuration.Targets = map[string]core.TargetTemplate{"podman": containerTarget("", "image"), "spare": containerTarget("", "image")}
+			dashboard := wzNewDashboard(configuration, core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			readyKey(dashboard, key(tea.KeyEnter))
+			wizard := newWizard(dashboard)
+			wizard.form.Focus(WizardControlResourceCpu)
+			return dashboard
+		}, func(d *DashboardState) string { return newWizard(d).resourceEditor.cpu.Value() }, 10},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			dashboard := test.open()
+			dashboard.HandlePaste(text)
+			before, typed := strings.CutSuffix(test.value(dashboard), text)
+			if !typed {
+				t.Fatalf("before the first frame: %q does not end in %q", before, text)
+			}
+			for range text {
+				dashboard.HandleKey(key(tea.KeyBackspace))
+			}
+			for rows := 24; rows >= 5; rows-- {
+				drawn(dashboard, 60, rows)
+				dashboard.HandlePaste(text)
+				taken := test.value(dashboard) == before+text
+				shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), text)
+				if want := rows >= test.rows; taken != want || shown != want {
+					t.Fatalf("at 60x%d: taken %t, shown %t, want %t", rows, taken, shown, want)
+				}
+				if taken {
+					for range text {
+						dashboard.HandleKey(key(tea.KeyBackspace))
+					}
+				}
+				if got := test.value(dashboard); got != before {
+					t.Fatalf("at 60x%d: %q, want %q", rows, got, before)
+				}
+			}
+		})
+	}
+}
+
+// unavailableImport has the Sessions dialog open on a session that cannot be
+// imported, which gives a narrow footer two rows of buttons.
+func unavailableImport(t *testing.T) *DashboardState {
+	t.Helper()
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	session := resumeNative("native-unavailable", "Unavailable", resumeNewerThanTheCheckpoint)
+	reason := "missing Git repo"
+	session.UnavailableReason, session.MissingGitRepo = &reason, true
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{session})})
+	resumeSwitchToImport(t, dashboard)
+	return dashboard
+}
+
+func TestAShortSessionsDialogKeepsItsButtonsInTheFooter(t *testing.T) {
+	dashboard := unavailableImport(t)
+	for rows := 24; rows >= 14; rows-- {
+		lines := drawn(dashboard, 60, rows)
+		footer := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "│   Cancel     Copy session ID   ") })
+		if footer < 1 || !slices.ContainsFunc(lines[:footer], func(line string) bool {
+			return strings.Contains(line, "│ ╰─") && strings.Contains(line, "─╯ │")
+		}) {
+			t.Fatalf("at 60x%d:\n%s", rows, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// The arrows switch tabs from every control but the search text, so they must
+// not stop because the focused one has no row.
+func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
+	for rows := 12; rows <= 15; rows++ {
+		for _, focus := range []ResumeFocus{ResumeFocusTabs, ResumeFocusSessions, ResumeFocusSort, ResumeFocusCancel} {
+			for _, arrow := range []rune{tea.KeyLeft, tea.KeyRight} {
+				dashboard := openedSessions(t)
+				dialog := resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(focus)
+				drawn(dashboard, 60, rows)
+				before := dialog.tab
+				dashboard.HandleKey(key(arrow))
+				if resumeOpenDialog(t, dashboard).tab == before {
+					t.Fatalf("at 60x%d: focus %v keeps %v from switching tabs", rows, focus, arrow)
+				}
+			}
+		}
+	}
+}
+
+func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {
+	for rows := 5; rows <= 12; rows++ {
+		dashboard := setupAt(t)
+		dashboard.HandleKey(key('/'))
+		for _, letter := range "tele" {
+			dashboard.HandleKey(key(letter))
+		}
+		query := setupDialog(t, dashboard).search.input.Value()
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "Telemetry")
+		withheld := rows <= 8
+		dashboard.HandleKey(key('m'))
+		if got := setupDialog(t, dashboard).search.input.Value() == query; got != withheld {
+			t.Fatalf("at 60x%d: typing withheld %t, want %t", rows, got, withheld)
+		}
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if opened := setupDialog(t, dashboard).search == nil; opened == withheld || opened && !shown {
+			t.Fatalf("at 60x%d: Enter in the query opened a result %t, the result was shown %t", rows, opened, shown)
+		}
+		if rows != 8 {
+			continue
+		}
+		dashboard.HandleKey(key(tea.KeyTab))
+		drawn(dashboard, 60, rows)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if path := setupDialog(t, dashboard).path; !shown || !slices.Equal(path, []string{"telemetry"}) {
+			t.Fatalf("Tab and Enter opened %v, the result was shown %t", path, shown)
+		}
+		dashboard = setupAt(t)
+		dashboard.HandleKey(key('/'))
+		drawn(dashboard, 60, rows)
+		dashboard.HandleKey(key(tea.KeyEscape))
+		if setupDialog(t, dashboard).search != nil {
+			t.Fatal("Escape did not leave the search")
+		}
+	}
+}
+
+func TestDeleteRemovesASettingsEntryOnlyWhileRemoveIsOnScreen(t *testing.T) {
+	refusal := strings.Repeat("The value cannot be saved because it names something that is gone. ", 3)
+	for _, notice := range []*string{nil, &refusal} {
+		for rows := 5; rows <= 16; rows++ {
+			dashboard := setupAt(t, "bundles", "hel")
+			drawn(dashboard, 60, 30)
+			dialog := setupDialog(t, dashboard)
+			dialog.form.Focus(SetupControlRemove)
+			dialog.notice = notice
+			shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "  Remove  ")
+			dashboard.HandleKey(key(tea.KeyDelete))
+			if removed := !setupValueHas(setupValueGet(setupDialog(t, dashboard).draft, "bundles"), "hel"); removed != shown {
+				t.Fatalf("at 60x%d: removed %t, Remove shown %t", rows, removed, shown)
+			}
+		}
+	}
+}
+
+// A reviewer that is scrolled out of view must not draw or take clicks on the
+// row that shows another one.
+func TestAShortReviewPageShowsOneReviewerPerRow(t *testing.T) {
+	dashboard := reviewTestSetupDashboard(config())
+	snapshot := reviewTestCatalog(dashboard.config.Get(), []string{"gpt-6-terra", "gpt-6-sol"})
+	dashboard.SetProfileCapabilities(reviewTestCloneSnapshot(snapshot))
+	config := *dashboard.config.Get()
+	editor := reviewTestEditor(t, dashboard)
+	editor.review.Reviewers = reviewTestSuggested(t, editor)
+	editor.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
+	for _, width := range []int{60, 100} {
+		for reviewer := range editor.review.Reviewers {
+			editor.form.Focus(ReviewSettingsFocusModel(reviewer))
+			text := strings.Join(drawn(dashboard, width, 9), "\n")
+			for other := range editor.review.Reviewers {
+				if shown := strings.Contains(text, fmt.Sprintf("Reviewer %d", other+1)); shown != (other == reviewer) {
+					t.Fatalf("at %dx9 with reviewer %d focused:\n%s", width, reviewer+1, text)
+				}
+				if area, _ := editor.form.ControlArea(ReviewSettingsFocusRemove(other)); other != reviewer && !area.Empty() {
+					t.Fatalf("at %dx9 with reviewer %d focused: Remove %d takes clicks at %v", width, reviewer+1, other+1, area)
+				}
+			}
+		}
+	}
+}
+
+// The session list has the focus but no row, while the machine tabs are shown.
+func TestAShortCpuReportSwitchesTheTabsItShows(t *testing.T) {
+	dashboard, _ := twoMachineCPUReport()
+	screen := func() string { return strings.Join(drawn(dashboard, 60, 10), "\n") }
+	first := screen()
+	if !strings.Contains(first, "machine-a") || strings.Contains(first, "codex-1") {
+		t.Fatalf("the tabs without the list were expected:\n%s", first)
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if second := screen(); second == first || !strings.Contains(second, "machine-b") {
+		t.Fatalf("Right did not switch the tab:\n%s", second)
+	}
+	dashboard.HandleKey(key(tea.KeyLeft))
+	if back := screen(); back != first {
+		t.Fatalf("Left did not switch back:\n%s", back)
+	}
 }

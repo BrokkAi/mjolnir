@@ -343,7 +343,7 @@ func requireAPIAuth(state *serverState, r *http.Request, next Next) (*Response, 
 	if loopbackAuthenticated(state, r.Header) {
 		return next(r), nil
 	}
-	if token := bearerToken(r.Header); token != nil && constantTimeEq([]byte(state.apiToken), []byte(*token)) {
+	if apiTokenAuthenticated(state, r.Header) {
 		recordClientSSHAgent(r.Header)
 		return next(r), nil
 	}
@@ -411,6 +411,23 @@ func loopbackAuthenticated(state *serverState, headers http.Header) bool {
 	}
 	token := bearerToken(headers)
 	return token != nil && constantTimeEq([]byte(state.loopbackToken), []byte(*token))
+}
+
+// apiTokenAuthenticated reports whether the request carries the bearer token
+// of the documented API.
+func apiTokenAuthenticated(state *serverState, headers http.Header) bool {
+	token := bearerToken(headers)
+	return token != nil && constantTimeEq([]byte(state.apiToken), []byte(*token))
+}
+
+// hasCredential reports whether the request carries any credential the server
+// accepts. Which of them a route accepts is for its own auth layer to decide.
+func hasCredential(state *serverState, headers http.Header) bool {
+	if loopbackAuthenticated(state, headers) || apiTokenAuthenticated(state, headers) {
+		return true
+	}
+	_, err := authenticatedViewer(state, headers)
+	return err == nil
 }
 
 // apiResponseHeaders stamps the contract version and forbids caching on every

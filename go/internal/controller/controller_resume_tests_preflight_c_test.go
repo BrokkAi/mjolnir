@@ -205,7 +205,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			guard, err := slot.Checkpoint(ctx)
 			requireNoError(t, err)
 			defer guard.Release()
-			archive, err := controller.prepareMirrorArchive(current, &selection, true, nil, guard)
+			archive, err := controller.prepareMirrorArchive(current, &selection, true, nil, guard, false)
 			return preflightPrepared{archive: archive, err: err}
 		}).unpack()
 		requireNoError(t, err)

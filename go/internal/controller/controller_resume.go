@@ -971,8 +971,9 @@ type restoreIntoTarget struct {
 	MoveTransfer *moveDirectTransfer
 	// The compacted handoff a cross-harness restore installs as its first
 	// prompt context. Required whenever `native_continuity` is false.
-	UtilityHandoff  *string
-	ProjectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
+	UtilityHandoff      *string
+	ProjectionBuild     *core.JoinHandle[async.Result[core.MaterializedSession]]
+	ProjectionInstalled *bool
 	// The mirror mailbox the restored projection commits with.
 	MirrorMailbox *struct {
 		V0 core.CanonicalMailbox

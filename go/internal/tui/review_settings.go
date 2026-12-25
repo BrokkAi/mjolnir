@@ -774,15 +774,15 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			const effortWidth = 18
 			modelWidth := max(remaining-(removeWidth+effortWidth+2), 0)
 			if _, model := id.(ReviewSettingsFocusModel); model {
-				frame.RenderWidget(chat.RawLine(selector.reviewer), uv.Rect(area.Min.X, area.Min.Y, labelWidth, 1))
-				field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, modelWidth, 1)
+				frame.RenderWidget(chat.RawLine(selector.reviewer), uv.Rect(area.Min.X, area.Min.Y, labelWidth, area.Dy()))
+				field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, modelWidth, area.Dy())
 			} else {
-				field = uv.Rect(area.Min.X+labelWidth+modelWidth+1, area.Min.Y, effortWidth, 1)
+				field = uv.Rect(area.Min.X+labelWidth+modelWidth+1, area.Min.Y, effortWidth, area.Dy())
 			}
 		} else {
 			labelWidth := min(max(20, stackedLabelWidth), area.Dx())
-			frame.RenderWidget(chat.RawLine(label), uv.Rect(area.Min.X, area.Min.Y, labelWidth, 1))
-			field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, area.Dx()-labelWidth, 1)
+			frame.RenderWidget(chat.RawLine(label), uv.Rect(area.Min.X, area.Min.Y, labelWidth, area.Dy()))
+			field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, area.Dx()-labelWidth, area.Dy())
 		}
 		values, selected := dialog.choices(id)
 		selected = dialog.combo.Selection(id, selected)
@@ -824,7 +824,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			removeArea := row(index + 1)
 			label := l10n.F("Remove reviewer %d", i+1)
 			if inline {
-				removeArea = uv.Rect(max(area.Max.X-removeWidth, 0), area.Min.Y, min(removeWidth, area.Dx()), 1)
+				removeArea = uv.Rect(max(area.Max.X-removeWidth, 0), area.Min.Y, min(removeWidth, area.Dx()), area.Dy())
 				label = removeLabel
 			}
 			form.RenderActions(frame, removeArea, []chat.ButtonSpec[ReviewSettingsFocus]{
