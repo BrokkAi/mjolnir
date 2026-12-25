@@ -9559,6 +9559,16 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Git setting %s must name a network remote. Choose an existing remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "Git setting %s names a remote that is not configured. Choose an existing network remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": {
       "in": [
         "internal/targets/targets_provision.go"
@@ -18443,6 +18453,11 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -18603,6 +18618,11 @@
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The current branch on the SSH host has no commit yet. Make the first commit and configure a network remote before retrying.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The daemon accepted the operation for %s; check session status for its result": {
@@ -18906,6 +18926,11 @@
         "internal/daemon/server_runtime_api.go"
       ]
     },
+    "The project directory does not exist or is not a directory. Choose an existing directory.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -18924,6 +18949,11 @@
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {
@@ -18960,6 +18990,11 @@
     "The reply was withdrawn": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
@@ -19419,6 +19454,11 @@
     "This daemon runs this build.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This draft has no associated session.": {
@@ -24373,6 +24413,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "no enabled profile is configured": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "no enabled profile named %s is configured": {
       "in": [
         "internal/daemon/server_runtime_run.go"
@@ -25250,11 +25295,6 @@
       ]
     },
     "project_directory is required exactly for bare targets": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
-    "project_directory must be an absolute safe path": {
       "in": [
         "internal/server/server_validation.go"
       ]
@@ -27294,11 +27334,6 @@
     "the prefix must use ctrl, alt or super, or be a function key": {
       "in": [
         "internal/core/config_keys.go"
-      ]
-    },
-    "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote": {
-      "in": [
-        "internal/core/local_git.go"
       ]
     },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
