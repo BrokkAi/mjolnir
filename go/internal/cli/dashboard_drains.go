@@ -443,6 +443,7 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	}
 	c.dashboard.SetQuotaSnapshot(latest.Snapshot)
 	c.advanceQuotaRefresh()
+	c.advanceQuotaProbes()
 }
 
 func (c *dashboardContext) drainWorkerUpdates() {

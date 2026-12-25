@@ -275,14 +275,12 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
 		executor.container.setStatus(test.container)
-		if test.container == "removing" {
-			// Suspend stops at the same container, with the same advice.
-			err := controller.ensureSuspendTargetRunning(context.Background(), &admission, record.ID, executor)
-			if !errors.Is(err, targets.ErrContainerRemovalInterrupted) || !strings.Contains(err.Error(), test.advice) {
-				t.Fatalf("suspend with a recovery copy %v: %v, want advice %q", test.checkpoint != nil, err, test.advice)
-			}
+		// Suspend stops at the same container, with the same advice.
+		err := controller.ensureSuspendTargetRunning(context.Background(), &admission, record.ID, executor)
+		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
+			t.Fatalf("suspend of a %s container with a recovery copy %v: %v, want advice %q", test.container, test.checkpoint != nil, err, test.advice)
 		}
-		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
+		err = controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
 			t.Fatalf("wake of a %s container: %v, want advice %q", test.container, err, test.advice)
 		}

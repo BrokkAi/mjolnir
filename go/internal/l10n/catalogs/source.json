@@ -6526,7 +6526,7 @@
         "internal/cli/image_commands.go"
       ]
     },
-    "Container upgrade cleanup could not remove its temporary image reference: %s": {
+    "Container upgrade cleanup could not remove what the upgrade left on the host: %s": {
       "in": [
         "internal/daemon/daemon_restart.go"
       ]
@@ -10647,6 +10647,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Kept: EC2 instance %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: container %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q and workspace %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q. The worker recorded no usable workspace path.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11516,6 +11536,11 @@
     "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": {
       "in": [
         "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir disables Mistral Vibe experiments and telemetry": {
@@ -17475,6 +17500,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "StartupCleanup": {
       "in": [
         "internal/core/state.go"
@@ -17661,6 +17691,11 @@
       ]
     },
     "Stopped the Mjolnir daemon.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Stopped the worker for session %q on target %q and removed nothing because this Mjolnir instance has no ownership record for the environment.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -19050,11 +19085,6 @@
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
       "in": [
         "internal/tui/dialogs.go"
-      ]
-    },
-    "The retained suspend target is missing. Resume the session to recover its runtime.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The reviewer for this question is no longer available": {
@@ -22773,7 +22803,7 @@
         "internal/core/config_loading.go"
       ]
     },
-    "destroyed orphan worker resource %s": {
+    "destroyed orphan worker resource %q": {
       "in": [
         "internal/cli/main.go"
       ]
