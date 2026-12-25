@@ -344,6 +344,21 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
 			commit(t, app, "local")
 		}},
+		// A fork's refspec writes the upstream, so origin's HEAD, fetched by
+		// itself, is the base.
+		{name: "remote HEAD fetched by itself beside an upstream a fork writes", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/heads/cache/*:refs/remotes/origin/cache/*")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/cache/main")
+			commit(t, app, "local")
+		}},
 		// The upstream and the remote's HEAD are taken over a closer ref.
 		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")

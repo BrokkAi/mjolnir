@@ -734,32 +734,46 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	// the base when the source's remotes own the ref it names. A symbolic
 	// HEAD is checked by the ref it names.
 	var hint, hintRef string
-	for _, remote := range matching {
-		prefix := "refs/remotes/" + remote + "/"
-		ref := prefix + "HEAD"
-		if hasUpstream && strings.HasPrefix(upstream, prefix) {
-			ref = upstream
-		} else {
-			target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", ref)
-			if err != nil {
-				return "", nil, err
-			}
-			if symbolic {
-				ref = target
-			}
-		}
+	// tryRef is ref's commit when the source's remotes own the ref, and
+	// keeps the first other resolvable ref as the hint.
+	tryRef := func(ref string) (string, bool, error) {
 		commit, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-		if err != nil {
-			return "", nil, err
-		}
-		if !ok {
-			continue
+		if err != nil || !ok {
+			return "", false, err
 		}
 		if filter.Owns(ref) {
-			return commit, nil, nil
+			return commit, true, nil
 		}
 		if hint == "" {
 			hint, hintRef = commit, ref
+		}
+		return "", false, nil
+	}
+	for _, remote := range matching {
+		prefix := "refs/remotes/" + remote + "/"
+		// The remote's HEAD is also tried when another remote owns the
+		// upstream.
+		triedUpstream := hasUpstream && strings.HasPrefix(upstream, prefix)
+		if triedUpstream {
+			commit, owned, err := tryRef(upstream)
+			if err != nil || owned {
+				return commit, nil, err
+			}
+		}
+		ref := prefix + "HEAD"
+		target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", ref)
+		if err != nil {
+			return "", nil, err
+		}
+		if symbolic {
+			ref = target
+		}
+		if triedUpstream && ref == upstream {
+			continue
+		}
+		commit, owned, err := tryRef(ref)
+		if err != nil || owned {
+			return commit, nil, err
 		}
 	}
 	base, ok, refusal, err := nearestRemoteTrackingBase(path, filter)
