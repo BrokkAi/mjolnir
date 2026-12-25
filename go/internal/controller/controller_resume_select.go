@@ -178,9 +178,9 @@ func (d droppedSettings) moveNotice() (l10n.Message, bool) {
 	sources := strings.Join(d.mounts, ", ")
 	switch {
 	case d.size && len(d.mounts) > 0:
-		return l10n.Msg("This session's container size and attached directories %s don't apply on a bare target and were dropped.", sources), true
+		return l10n.Msg("This session's saved size and attached directories %s don't apply on a bare target and were dropped.", sources), true
 	case d.size:
-		return l10n.Msg("This session's container size doesn't apply on a bare target and was dropped."), true
+		return l10n.Msg("This session's saved size doesn't apply on a bare target and was dropped."), true
 	case len(d.mounts) > 0:
 		return l10n.Msg("This session's attached directories %s don't apply on a bare target and were dropped.", sources), true
 	}
@@ -193,9 +193,9 @@ func (d droppedSettings) movePreviewNotice() (l10n.Message, bool) {
 	sources := strings.Join(d.mounts, ", ")
 	switch {
 	case d.size && len(d.mounts) > 0:
-		return l10n.Msg("This Move drops this session's container size and attached directories %s, which don't apply on a bare target.", sources), true
+		return l10n.Msg("This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.", sources), true
 	case d.size:
-		return l10n.Msg("This Move drops this session's container size, which doesn't apply on a bare target."), true
+		return l10n.Msg("This Move drops this session's saved size, which doesn't apply on a bare target."), true
 	case len(d.mounts) > 0:
 		return l10n.Msg("This Move drops this session's attached directories %s, which don't apply on a bare target.", sources), true
 	}
@@ -830,7 +830,11 @@ func moveDroppedSettings(bare bool, source *core.SessionRecord) droppedSettings 
 	if !bare || source == nil {
 		return droppedSettings{}
 	}
-	return containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts)
+	dropped := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts)
+	// A bare target keeps no saved size of any kind: it refuses an inherited
+	// one, so a Move that reaches it has cleared it.
+	dropped.size = source.ResourceAllocation != nil
+	return dropped
 }
 
 // moveDestinationNotice words the settings a Move of source removes when its

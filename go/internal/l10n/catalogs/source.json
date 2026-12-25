@@ -19453,12 +19453,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This Move drops this session's container size and attached directories %s, which don't apply on a bare target.": {
+    "This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This Move drops this session's container size, which doesn't apply on a bare target.": {
+    "This Move drops this session's saved size, which doesn't apply on a bare target.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -19788,12 +19788,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+    "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size doesn't apply on a bare target and was dropped.": {
+    "This session's saved size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]

@@ -443,6 +443,9 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 		"size":        func(session *core.SessionRecord) { session.ResourceAllocation = size },
 		"directories": func(session *core.SessionRecord) { session.AdditionalMounts = mounts },
 		"both":        func(session *core.SessionRecord) { session.ResourceAllocation, session.AdditionalMounts = size, mounts },
+		"ec2": func(session *core.SessionRecord) {
+			session.ResourceAllocation = core.SessionResourceAllocationAwsEc2{InstanceType: "m7i.xlarge", Vcpus: 4, MemoryBytes: 16 << 30}
+		},
 	} {
 		for _, child := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/child=%t", name, child), func(t *testing.T) {
@@ -475,15 +478,19 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 				}
 				want := map[string]string{
 					"nothing":     "",
-					"size":        "This Move drops this session's container size, which doesn't apply on a bare target.",
+					"size":        "This Move drops this session's saved size, which doesn't apply on a bare target.",
 					"directories": "This Move drops this session's attached directories " + dir + ", which don't apply on a bare target.",
-					"both":        "This Move drops this session's container size and attached directories " + dir + ", which don't apply on a bare target.",
+					"both":        "This Move drops this session's saved size and attached directories " + dir + ", which don't apply on a bare target.",
+					"ec2":         "This Move drops this session's saved size, which doesn't apply on a bare target.",
 				}[name]
-				for _, selection := range []core.MoveSelection{
-					{},
-					{TargetTemplateID: &bare, ClearResourceAllocation: true},
-					{AdditionalMounts: &[]core.AdditionalMount{}},
-				} {
+				clear := core.MoveSelection{TargetTemplateID: &bare, ClearResourceAllocation: true}
+				selections := []core.MoveSelection{{}, clear, {AdditionalMounts: &[]core.AdditionalMount{}}}
+				// A bare target refuses an inherited EC2 size, so only a
+				// Move that clears it reaches the target.
+				if name == "ec2" {
+					selections = []core.MoveSelection{clear}
+				}
+				for _, selection := range selections {
 					first := prepare(selection)
 					if first.DroppedSettings != want {
 						t.Fatalf("preview for %+v = %q, want %q", selection, first.DroppedSettings, want)
@@ -492,7 +499,7 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 						t.Fatalf("a Move with %+v leaves the target", selection)
 					}
 				}
-				first := prepare(core.MoveSelection{})
+				first := prepare(selections[0])
 				retained := core.MoveOperation{
 					OperationID: first.OperationID, Selection: first.Selection, AcceptedPreparation: &first,
 					SourceTarget: session.Target, SourceProfileID: session.LastProfile, SourceTargetTemplateID: session.TargetTemplateID,

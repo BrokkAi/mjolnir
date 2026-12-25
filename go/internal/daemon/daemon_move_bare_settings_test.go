@@ -75,10 +75,10 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	moveSessionMust(t, err)
 	wire, err := json.Marshal(preparation)
 	moveSessionMust(t, err)
-	const droppedNotice = "This session's container size and attached directories /saved/library don't apply on a bare target and were dropped."
+	const droppedNotice = "This session's saved size and attached directories /saved/library don't apply on a bare target and were dropped."
 	var consent core.MovePreparation
 	moveSessionMust(t, json.Unmarshal(wire, &consent))
-	const previewNotice = "This Move drops this session's container size and attached directories /saved/library, which don't apply on a bare target."
+	const previewNotice = "This Move drops this session's saved size and attached directories /saved/library, which don't apply on a bare target."
 	if consent.DroppedSettings != previewNotice {
 		t.Fatalf("Move preparation dropped settings = %q", consent.DroppedSettings)
 	}
