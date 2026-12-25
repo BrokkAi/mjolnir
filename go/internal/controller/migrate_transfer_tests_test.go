@@ -1347,3 +1347,19 @@ func TestOrphanedPutTemporariesArePurgedAndUserLockFilesArePublished(t *testing.
 	}
 	transferRequireBytes(t, filepath.Join(world.bConfig, "key.lock"), []byte("user credential"))
 }
+
+func TestMetadataOnlyEC2DirectoryIsOmittedFromMigration(t *testing.T) {
+	world := newTransferWorld(t)
+	// Remove the sample EC2 record so source `ec2/` holds only ownership metadata.
+	requireNoError(t, os.RemoveAll(filepath.Join(world.aConfig, "ec2", "x")))
+	// Pre-create destination `ec2/` to confirm publication does not collide when
+	// the source has no EC2 records to transfer.
+	existing := filepath.Join(world.bConfig, "ec2", "keep")
+	transferWrite(t, existing, []byte("destination"))
+	result := transferAttempt(t, world, "t1", nil)
+	result.requireOK(t)
+	transferRequireBytes(t, existing, []byte("destination"))
+	if transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerFile)) || transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerLockFile)) {
+		t.Fatal("EC2 owner metadata was transferred")
+	}
+}
