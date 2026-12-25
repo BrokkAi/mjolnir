@@ -606,25 +606,16 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					heldSession = &held
 				}
 				action, reply := request.Action, request.Reply
-				// A destroy holds admission as a destroy from the moment it is accepted, so a stop right after "accepted" waits for it (#1191).
-				var upgradeWork *core.UpgradeWork
-				var admissionErr error
-				switch action := action.(type) {
-				case server.ControllerActionSetOperatorAway:
-					upgradeWork, admissionErr = core.UpgradeActivity("operator away setting")
-				case server.ControllerActionMove, server.ControllerActionResume:
-					// Registration holds "session admission"; the create wait holds no daemon work.
-				case server.ControllerActionNew:
-				case server.ControllerActionDestroy:
-					upgradeWork, admissionErr = core.UpgradeDestroyActivity(action.SessionID)
-				default:
-					upgradeWork, admissionErr = core.UpgradeActivity("web action")
-				}
+				upgradeWork, admissionErr := phoneActionAdmission(action)
 				if admissionErr != nil {
 					if suspend, isSuspend := action.(server.ControllerActionSuspend); isSuspend {
 						slog.Info("suspend refused", "session_id", suspend.SessionID, "error", admissionErr)
 					}
-					reply.Send(server.ActionOutcomeRefused{Refusal: core.RefusalUnusable(admissionErr.Error())})
+					refusal, coded := core.RefusalOf(admissionErr)
+					if !coded {
+						refusal = core.RefusalUnusable(admissionErr.Error())
+					}
+					reply.Send(server.ActionOutcomeRefused{Refusal: refusal})
 					continue
 				}
 				actionID := nextPhoneActionID()
@@ -916,6 +907,29 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	actionReplies.resolve(startedAction.actionID, outcome)
 	if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
 		slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
+	}
+}
+
+// phoneActionAdmission is the handoff admission a phone action holds until it
+// ends, or nil. A lifecycle request holds none: its registration owns
+// admission, refuses it while a handoff drains, and gives it up while its
+// resumable work runs, so a hold kept here while the action waits for the
+// lifecycle would keep the handoff waiting for the lifecycle that waits for
+// the handoff (#2560). A destroy holds admission as a destroy from the moment
+// it is accepted, so a stop right after "accepted" waits for it (#1191).
+func phoneActionAdmission(action server.ControllerAction) (*core.UpgradeWork, error) {
+	switch action := action.(type) {
+	case server.ControllerActionSetOperatorAway:
+		return core.UpgradeActivity("operator away setting")
+	case server.ControllerActionMove, server.ControllerActionResume, server.ControllerActionSuspend, server.ControllerActionRestart:
+		return nil, nil
+	case server.ControllerActionNew:
+		// Registration holds "session admission"; the create wait holds no daemon work.
+		return nil, nil
+	case server.ControllerActionDestroy:
+		return core.UpgradeDestroyActivity(action.SessionID)
+	default:
+		return core.UpgradeActivity("web action")
 	}
 }
 
