@@ -15,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // fetchTestFile is tempfile::tempfile(): an anonymous file, closed when the
@@ -295,4 +298,150 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 	}
 	_, err = FetchedPathReadFrom(truncated)
 	archiveAssertErrorContains(t, err, "incomplete fetch transfer")
+}
+
+// replaceWithLinkTo makes path a link to the directory target, as a session
+// process can at any time.
+func replaceWithLinkTo(t testing.TB, target, path string) {
+	t.Helper()
+	if err := os.Rename(path, path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.InstallDirectoryLink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every read of a session's files opens the path that was checked. A link that
+// takes the place of part of it in between is not followed.
+func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.T) {
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	fetch := func(t *testing.T, path string, roots []string, mode FetchMode) (string, error) {
+		payload := fetchTestFile(t)
+		if _, err := FetchSessionPath(path, roots, false, mode, payload); err != nil {
+			return "", err
+		}
+		content, err := os.ReadFile(payload.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content), nil
+	}
+	file := filepath.Join("work", "deep", "file.txt")
+	keep := filepath.Join(".mj", "keep", "s1")
+	for _, test := range []struct {
+		name, replaced string
+		read           func(t *testing.T, root string) (string, error)
+	}{
+		{"file", "work", func(t *testing.T, root string) (string, error) {
+			return fetch(t, filepath.Join(root, file), []string{root}, FetchMode{})
+		}},
+		{"file itself", file, func(t *testing.T, root string) (string, error) {
+			return fetch(t, filepath.Join(root, file), []string{root}, FetchMode{})
+		}},
+		{"zip", "work", func(t *testing.T, root string) (string, error) {
+			return fetch(t, filepath.Join(root, "work", "deep"), []string{root}, FetchMode{})
+		}},
+		{"listing", "work", func(t *testing.T, root string) (string, error) {
+			return fetch(t, filepath.Join(root, "work", "deep"), []string{root}, FetchMode{List: true})
+		}},
+		{"keep listing", keep, func(t *testing.T, root string) (string, error) {
+			return fetch(t, filepath.Join(root, keep, "deep"), []string{root}, FetchMode{List: true, Keep: true})
+		}},
+		{"lines", "work", func(t *testing.T, root string) (string, error) {
+			result, err := ReadSessionLines(filepath.Join(root, file), []string{root}, false, nil, nil, 0)
+			return result.Content, err
+		}},
+		{"export", "work", func(t *testing.T, root string) (string, error) {
+			content, err := ReadSessionFile(root, filepath.ToSlash(file))
+			return string(content), err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, outside, hooks := t.TempDir(), t.TempDir(), t.TempDir()
+			for _, directory := range []string{filepath.Join(root, "work"), filepath.Join(root, keep), outside} {
+				if err := os.MkdirAll(filepath.Join(directory, "deep"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				archiveWriteFile(t, filepath.Join(directory, "deep", "file.txt"), []byte("shared\n"))
+			}
+			archiveWriteFile(t, filepath.Join(outside, "deep", "file.txt"), []byte("private\n"))
+			archiveWriteFile(t, filepath.Join(outside, "deep", "private.txt"), nil)
+			t.Setenv("MJ_TEST_HOOK", "fetch_path_resolved")
+			t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+			type answer struct {
+				content string
+				err     error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				content, err := test.read(t, root)
+				answered <- answer{content, err}
+			}()
+			reached := filepath.Join(hooks, "fetch_path_resolved.reached")
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(reached); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the read never reached its hook")
+				}
+			}
+			replaceWithLinkTo(t, outside, filepath.Join(root, test.replaced))
+			archiveWriteFile(t, filepath.Join(hooks, "fetch_path_resolved.continue"), nil)
+			if got := <-answered; got.err == nil || !strings.Contains(got.err.Error(), "goes through a symbolic link") {
+				t.Fatalf("read %q, %v", got.content, got.err)
+			}
+		})
+	}
+}
+
+// Archiving a directory takes as long as its content does. A link that takes
+// an entry's place meanwhile is archived as a link or not at all.
+func TestAZipDoesNotFollowALinkPlantedWhileItIsWritten(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private\n"))
+	if err := os.Mkdir(filepath.Join(root, "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	archiveWriteFile(t, filepath.Join(root, "b", "file.txt"), []byte("shared\n"))
+	// More than a pipe holds, so the archive waits in this file.
+	archiveWriteFile(t, filepath.Join(root, "a.bin"), archiveXorshiftBytes(0x2545_f491_4f6c_dd1d, 1024*1024))
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	fetched := make(chan error, 1)
+	go func() {
+		result, err := FetchSessionPath(root, []string{root}, false, FetchMode{}, writer)
+		if err == nil {
+			err = result.Close()
+		}
+		fetched <- err
+	}()
+	archived := make([]byte, 1)
+	if _, err := io.ReadFull(reader, archived); err != nil {
+		t.Fatal(err)
+	}
+	replaceWithLinkTo(t, outside, filepath.Join(root, "b"))
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-fetched; err != nil {
+		t.Fatal(err)
+	}
+	archived = append(archived, rest...)
+	archive, err := zip.NewReader(bytes.NewReader(archived), int64(len(archived)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range archive.File {
+		if strings.HasSuffix(entry.Name, "/b/file.txt") {
+			t.Fatalf("%s holds %q", entry.Name, readFetchedZipEntry(t, archive, entry.Name))
+		}
+	}
 }
