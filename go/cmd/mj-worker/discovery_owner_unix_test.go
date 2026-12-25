@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -214,7 +215,7 @@ func (o *workOwner) killAndExpectGone(t *testing.T, processes map[string]int) {
 		}
 	})
 	for name, pid := range processes {
-		if gone(t, pid) {
+		if !client.ProcessIsAlive(uint32(pid)) {
 			t.Fatalf("%s %d is not running before the kill", name, pid)
 		}
 	}
@@ -224,7 +225,7 @@ func (o *workOwner) killAndExpectGone(t *testing.T, processes map[string]int) {
 	<-o.child.done
 	deadline := time.Now().Add(ioTimeout)
 	for name, pid := range processes {
-		for !gone(t, pid) {
+		for client.ProcessIsAlive(uint32(pid)) {
 			if !time.Now().Before(deadline) {
 				t.Fatalf("%s %d outlived the process that started it: %v", name, pid, processes)
 			}

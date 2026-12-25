@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -36,7 +37,7 @@ func daemonPidOf(t testing.TB, data string) uint32 {
 
 func assertDaemonGone(t testing.TB, pid uint32) {
 	t.Helper()
-	if processExists(pid) {
+	if client.ProcessIsAlive(pid) {
 		t.Fatalf("fixture daemon %d survived its storage", pid)
 	}
 }

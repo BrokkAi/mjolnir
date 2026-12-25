@@ -36,7 +36,7 @@ func mjolnirQualifiedToolName(server, tool string) string {
 	for _, candidate := range []string{server, strings.TrimPrefix(server, "mcp__")} {
 		if parsed, ok := core.ParseMjolnirMCPTool(candidate + "." + tool); ok &&
 			core.IsProtectedMjolnirMCPServer(parsed.Server) {
-			return parsed.Server + "." + parsed.Tool
+			return parsed.CanonicalTitle()
 		}
 	}
 	return tool
@@ -124,15 +124,7 @@ func MjolnirSummaryArgs(tool core.MjolnirMCPTool, input any) jsonvalue.Object {
 	if len(specs) == 0 {
 		return projected
 	}
-	if object, ok := jsObject(input); ok {
-		_, hasServer := object.Get("server")
-		_, hasTool := object.Get("tool")
-		if arguments, hasArguments := object.Get("arguments"); hasServer && hasTool && hasArguments {
-			if _, isObject := arguments.(jsonvalue.Object); isObject {
-				input = arguments
-			}
-		}
-	}
+	input = core.UnwrapMjolnirMCPArguments(input)
 	for _, spec := range specs {
 		value, ok := jsGet(input, spec.key)
 		if !ok {

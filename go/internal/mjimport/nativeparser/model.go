@@ -161,7 +161,7 @@ func NewToolCallMessage(ts *time.Time, call ToolCall) Message {
 	// Keep at most one preview-sized value per ordinary input until pairing.
 	// Reduce large patches immediately, before reading the next record.
 	if args, err := jsonvalue.Marshal(call.Args); err == nil && len(args) > maxToolOutputBytes {
-		call.input = prepareInput(call.Name, call.Args, args)
+		call.input = prepareInput(call.Name, args)
 		call.Args = nil
 	}
 	return Message{Role: RoleTool, Ts: ts, Tool: &ToolEventPart{Part: ToolPartCall{Call: call}}}

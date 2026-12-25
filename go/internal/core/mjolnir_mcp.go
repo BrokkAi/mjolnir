@@ -291,3 +291,6 @@ func isToolNameChar(c rune) bool {
 	}
 	return false
 }
+
+func (t MjolnirMCPTool) DisplayName() string    { return "mj_" + t.Tool }
+func (t MjolnirMCPTool) CanonicalTitle() string { return t.Server + "." + t.Tool }

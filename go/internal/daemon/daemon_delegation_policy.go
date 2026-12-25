@@ -824,6 +824,17 @@ func (p *policy) Quota(update QuotaUpdate) {
 		if !known || !maps.Equal(p.batch.RejectedLogins[request.ProfileID], update.RejectedLogins) {
 			return
 		}
+		// The batch keeps an edited profile's old request until a scan
+		// applies the edit, but delivery already reads the configured home.
+		// A check of another login says nothing about the delivered one or
+		// its refusal (#2933).
+		delivered := withOwner(p.state, func(owner *runtimeStateOwner) bool {
+			profile, found := owner.controller().Config.Profiles[request.ProfileID]
+			return found && profile.Kind == request.Harness && profile.Home == request.SourceHome
+		})
+		if !delivered {
+			return
+		}
 		notice := func() *string {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()

@@ -1323,6 +1323,10 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
+func rawRecoveryBundleRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
+}
+
 func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.RepositoryMetadata, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	originDeltaOnly := metadata.OriginDelta != nil && !metadata.OriginDelta.HistoryCutoff
 	historyOnly := metadata.OriginDelta == nil && metadata.ReviewRefsMetadataOnly
@@ -1366,7 +1370,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 			}
 		}
 		if len(bundle.Repositories) != 1 {
-			return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+			return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 		}
 		identity := core.RepositoryIdentityFromRemote(metadata.Origin)
 		if identity == nil {
@@ -1383,7 +1387,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("A directory project without a committed Git checkout cannot move to an isolated target.").Final()
 	}
 	if len(project.Bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 	}
 	if _, err := project.Key(); err != nil {
 		return rawToWorkspaceConversion{}, err
@@ -1414,6 +1418,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 			source = configured
 		}
 	}
+	// A recorded or configured source can carry credentials (a local remote
+	// is recorded as Git reports it), and the person cannot edit the record
+	// after losing the host. The workspace clones without them.
+	source, err := redactedSource(source)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
 	var retire *core.ManagedWorktree
 	if worktree := session.ManagedWorktree; worktree != nil {
 		exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
@@ -1437,6 +1448,23 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		source:       source,
 		retire:       retire,
 	}, nil
+}
+
+// redactedSource is source without URL credentials. It copies the push URLs,
+// so the record the source came from is left as it is.
+func redactedSource(source core.NetworkGitSource) (core.NetworkGitSource, error) {
+	fetch, err := checkpoint.RedactOriginCredentials(source.FetchURL)
+	if err != nil {
+		return core.NetworkGitSource{}, err
+	}
+	push := make([]string, len(source.PushURLs))
+	for i, url := range source.PushURLs {
+		if push[i], err = checkpoint.RedactOriginCredentials(url); err != nil {
+			return core.NetworkGitSource{}, err
+		}
+	}
+	source.FetchURL, source.PushURLs = fetch, push
+	return source, nil
 }
 
 // Resolve a history-only mirror's recorded network source without probing its checkout.
@@ -1478,7 +1506,7 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if len(bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 	}
 	var repository *core.ProjectRepository
 	for i := range bundle.Repositories {
@@ -1496,9 +1524,6 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 	}
 	if !found {
 		return rawToWorkspaceConversion{}, lostCheckout
-	}
-	if checkpoint.OriginContainsCredentials(source.FetchURL) {
-		return rawToWorkspaceConversion{}, errors.New("recorded origin contains credentials")
 	}
 	metadata := core.RepositoryMetadata{
 		ID:                     repository.ID,
@@ -1533,7 +1558,7 @@ func planHistoryOnlyRawConversion(session *core.SessionRecord, checkout core.Che
 	case client.ResumePlanNeedsDaemonDecision:
 		return planRawHistoryOnlyMirror(session, config, executor)
 	case client.ResumePlanRawToWorkspace:
-		project, err := acceptedProjectSnapshot(session, config, executor)
+		project, err := rawConversionProject(session, checkout, config, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
@@ -1546,11 +1571,57 @@ func planHistoryOnlyRawConversion(session *core.SessionRecord, checkout core.Che
 // Resolve a raw session's accepted project and plan its checkout transition.
 // Reads Git; changes neither the record nor configuration.
 func planRawToWorkspaceForSession(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	project, err := acceptedProjectSnapshot(session, config, executor)
+	project, err := rawConversionProject(session, checkout, config, executor)
 	if err != nil {
 		return rawToWorkspaceConversion{}, err
 	}
 	return planRawToWorkspaceWithCheckout(checkout, &project, false, executor)
+}
+
+// rawConversionProject is the accepted project of a raw session. An older
+// record has none and reads its configured repository, which fails first when
+// the checkout is gone; the checkout's own refusal says so.
+func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.ProjectBundleSnapshot, error) {
+	project, err := acceptedProjectSnapshot(session, config, executor)
+	var unavailable core.RepositoryUnavailable
+	if errors.As(err, &unavailable) {
+		if _, checkoutErr := rawCheckoutRepository(checkout); checkoutErr != nil {
+			if _, refused := core.RefusalOf(checkoutErr); refused {
+				return core.ProjectBundleSnapshot{}, checkoutErr
+			}
+		}
+	}
+	return project, err
+}
+
+// rawCheckoutRepository is the canonical repository behind a raw checkout:
+// the source repository of a managed checkout, or the repository of an
+// attached or borrowed directory. A repository that is missing, or a
+// directory that is no longer a Git repository, is refused; any other failure
+// to read it is not. Other checkouts have none.
+func rawCheckoutRepository(checkout core.Checkout) (string, error) {
+	var path string
+	var missing core.Refusal
+	switch resolved := checkout.(type) {
+	case core.CheckoutManagedWorktree:
+		path = resolved.Worktree.SourceRepository
+		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", path).Final()
+	case core.CheckoutAttached, core.CheckoutBorrowed:
+		directory, ok := checkout.ProjectDirectory()
+		if !ok {
+			return "", errors.New("a raw session has no project directory")
+		}
+		path = directory
+		missing = core.RefusalPreconditionf("This session's working directory is missing or is no longer a Git repository. Restore it")
+	default:
+		return "", nil
+	}
+	repository, err := core.CanonicalRepository(path)
+	var unavailable core.RepositoryUnavailable
+	if errors.As(err, &unavailable) {
+		return "", missing.Wrap(err)
+	}
+	return repository, err
 }
 
 func acceptedProjectSnapshot(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (core.ProjectBundleSnapshot, error) {
@@ -1597,12 +1668,8 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		if !core.HostPathEqual(worktree.WorktreeRoot, projectDirectory) {
 			return rawToWorkspaceConversion{}, core.RefusalUnusablef(subdirectory).Final()
 		}
-		repository, err := core.CanonicalRepository(worktree.SourceRepository)
+		repository, err := rawCheckoutRepository(checkout)
 		if err != nil {
-			var unavailable core.RepositoryUnavailable
-			if errors.As(err, &unavailable) {
-				return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", worktree.SourceRepository).Final().Wrap(err)
-			}
 			return rawToWorkspaceConversion{}, err
 		}
 		checkoutPath = worktree.WorktreeRoot
@@ -1613,16 +1680,16 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		cloned := *worktree
 		retire = &cloned
 	case core.CheckoutAttached, core.CheckoutBorrowed:
+		repository, err := rawCheckoutRepository(checkout)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
 		inspection, err := inspectRawProject(executor, core.ManagedWorktreeTargetLocal{}, projectDirectory)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
 		if !core.HostPathEqual(inspection.sourceProjectDirectory, inspection.sourceRepository) {
 			return rawToWorkspaceConversion{}, core.RefusalUnusablef(subdirectory).Final()
-		}
-		repository, err := core.CanonicalRepository(inspection.sourceRepository)
-		if err != nil {
-			return rawToWorkspaceConversion{}, err
 		}
 		checkoutPath = inspection.sourceProjectDirectory
 		sourceRepository = repository

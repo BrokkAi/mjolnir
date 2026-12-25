@@ -89,11 +89,7 @@ func TestBoundedCaptureCompletesAtLeaderExitWhenADescendantHoldsThePipes(t *test
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return
-		}
-		if _, fields, ok := strings.Cut(string(stat), ") "); ok && strings.HasPrefix(fields, "Z") {
+		if stat, present := testProcStat(t, pid); !present || stat.Zombie() {
 			return
 		}
 		if time.Now().After(deadline) {

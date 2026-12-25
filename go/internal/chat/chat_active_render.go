@@ -211,7 +211,7 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 	case searchFooter != nil:
 		shown = *searchFooter
 	case hasNotice:
-		shown = notice
+		shown = FitNotice(notice, footerArea.Dx(), footer.NoticeHint)
 	}
 	chat.footerCommandAreas = chat.footerCommandAreas[:0]
 	if searchFooter == nil && !hasNotice {
