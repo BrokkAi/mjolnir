@@ -1481,15 +1481,21 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		names[index] = candidate.name
 	}
 	// One Git process locates every candidate.
-	located, err := gitPaths(runner, checkout, names)
+	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
 		return "", false, err
 	}
+	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
 			return "", false, err
+		}
+		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD") {
+			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
+				return "", false, err
+			}
 		}
 		if !exists {
 			continue
@@ -1522,6 +1528,26 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		return candidate.kind, true, nil
 	}
 	return "", false, nil
+}
+
+// reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
+// a reftable. Other repositories, where reftable does not exist, keep it as a
+// file. MERGE_HEAD is a file in both. A branch or tag called name is not it.
+func reftableHolds(runner GitCommandRunner, checkout, reftable, name string) (bool, error) {
+	if exists, err := checkpointTryExists(reftable); err != nil || !exists {
+		return false, err
+	}
+	output, err := runGit(runner, checkout, []string{"show-ref", "--exists", name}, nil)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 2:
+		return false, nil
+	}
+	return false, fmt.Errorf("look up %s: %s", name, checkpointLossy(output.Stderr))
 }
 
 func operationRecord(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
@@ -1922,11 +1948,12 @@ func (s *savedOperations) add(runner GitCommandRunner, checkout string, operatio
 		return nil
 	}
 	s.operations = append(s.operations, *operation)
-	located, err := gitPaths(runner, checkout, []string{"rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"})
+	located, err := gitPaths(runner, checkout, []string{"rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH", "reftable"})
 	if err != nil {
 		return err
 	}
-	for _, location := range located {
+	var recorded []string
+	for _, location := range located[:3] {
 		content, err := os.ReadFile(location[1])
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -1934,12 +1961,27 @@ func (s *savedOperations) add(runner GitCommandRunner, checkout string, operatio
 		if err != nil {
 			return err
 		}
+		recorded = append(recorded, string(content))
+	}
+	held, err := reftableHolds(runner, checkout, located[3][1], "MERGE_AUTOSTASH")
+	if err != nil {
+		return err
+	}
+	if held {
+		// Git looks for this name before a branch or tag of the same name.
+		commit, err := gitSuccess(runner, checkout, &GitCommand{Arguments: []string{"rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH"}}, "read MERGE_AUTOSTASH")
+		if err != nil {
+			return err
+		}
+		recorded = append(recorded, string(commit))
+	}
+	for _, content := range recorded {
 		// A file can be left empty or cut short, or name a commit that Git has
 		// removed or that is no stash. Git cannot use it then either, and it
 		// must not fail the capture or the restore of the other edits. A stash
 		// holds the index as its second parent, and `git stash store` refuses a
 		// commit without one.
-		commit := strings.TrimSpace(string(content))
+		commit := strings.TrimSpace(content)
 		if !core.IsObjectID(commit) {
 			continue
 		}

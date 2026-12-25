@@ -115,12 +115,12 @@ func newSnapRepoWithFormat(t *testing.T, format string) *snapRepo {
 	return newSnapRepoIn(t.TempDir(), format)
 }
 
-// newSnapRepoIn is newSnapRepo in temp.
-func newSnapRepoIn(temp string, format string) *snapRepo {
+// newSnapRepoIn is newSnapRepo in temp, cloned with options.
+func newSnapRepoIn(temp string, format string, options ...string) *snapRepo {
 	origin := filepath.Join(temp, "origin.git")
 	checkout := filepath.Join(temp, "source")
 	snapGit(temp, "init", "--bare", "--initial-branch=main", "--object-format="+format, origin)
-	snapGit(temp, "clone", origin, checkout)
+	snapGit(temp, append(append([]string{"clone"}, options...), origin, checkout)...)
 	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
 	snapGit(checkout, "add", "file")
 	snapGit(checkout, "commit", "-m", "base")
@@ -609,6 +609,13 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 	patch := func(checkout string) string {
 		return snapGit(checkout, "format-patch", "-1", "-o", filepath.Join(filepath.Dir(checkout), "patches"), "side")
 	}
+	// Git has the reftable format since 2.45. An older Git runs the same steps
+	// on the files format.
+	var inReftable []string
+	version, known := core.ParseGitVersion(snapGit(t.TempDir(), "version"))
+	if known && slices.Compare(version[:], []uint32{2, 45, 0}) >= 0 {
+		inReftable = []string{"--ref-format=reftable"}
+	}
 	orphan := func(checkout string) {
 		snapGit(checkout, "checkout", "--orphan", "unborn")
 		snapGit(checkout, "rm", "-rf", ".")
@@ -620,6 +627,8 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 		conflict string
 		// before is an edit that Git sets aside when the operation starts.
 		before bool
+		// format is how the repository keeps its refs.
+		format []string
 	}{
 		"merge":           {kind: core.GitOperationKindMerge, start: stop("merge", "side"), conflict: " M file"},
 		"merge autostash": {kind: core.GitOperationKindMerge, start: stop("merge", "--autostash", "side"), conflict: " M file", before: true},
@@ -636,9 +645,13 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 		"cherry-pick":        {kind: core.GitOperationKindCherryPick, start: stop("cherry-pick", "side", "side~1"), conflict: " M file"},
 		"cherry-pick unborn": {kind: core.GitOperationKindCherryPick, conflict: "A  file", start: func(checkout string) { orphan(checkout); stop("cherry-pick", "side")(checkout) }},
 		"revert":             {kind: core.GitOperationKindRevert, start: stop("revert", "HEAD~1"), conflict: " M file"},
-		"am":                 {kind: core.GitOperationKindAm, start: func(checkout string) { stop("am", patch(checkout))(checkout) }},
-		"am three-way":       {kind: core.GitOperationKindAm, conflict: " M file", start: func(checkout string) { stop("am", "--3way", patch(checkout))(checkout) }},
-		"am unborn":          {kind: core.GitOperationKindAm, start: func(checkout string) { path := patch(checkout); orphan(checkout); stop("am", path)(checkout) }},
+		"merge autostash in a reftable": {kind: core.GitOperationKindMerge, start: stop("merge", "--autostash", "side"),
+			conflict: " M file", before: true, format: inReftable},
+		"cherry-pick in a reftable": {kind: core.GitOperationKindCherryPick, start: stop("cherry-pick", "side"), conflict: " M file", format: inReftable},
+		"revert in a reftable":      {kind: core.GitOperationKindRevert, start: stop("revert", "HEAD~1"), conflict: " M file", format: inReftable},
+		"am":                        {kind: core.GitOperationKindAm, start: func(checkout string) { stop("am", patch(checkout))(checkout) }},
+		"am three-way":              {kind: core.GitOperationKindAm, conflict: " M file", start: func(checkout string) { stop("am", "--3way", patch(checkout))(checkout) }},
+		"am unborn":                 {kind: core.GitOperationKindAm, start: func(checkout string) { path := patch(checkout); orphan(checkout); stop("am", path)(checkout) }},
 		"bisect": {kind: core.GitOperationKindBisect, start: func(checkout string) {
 			snapGit(checkout, "bisect", "start", "HEAD", "HEAD~3")
 		}},
@@ -647,7 +660,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				// Short, for the linked worktree's Git directory on Windows.
-				r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1", test.format...)
 				for _, file := range []string{"other", "both", "gone", "dropped"} {
 					write(r.checkout, file, "base\n")
 				}
@@ -669,6 +682,16 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 					snapGit(r.checkout, "worktree", "add", "-b", "lane", filepath.Join(r.checkout, tree))
 				}
 				checkout := filepath.Join(r.checkout, tree)
+				// A branch or tag with the name of an operation's own ref says
+				// nothing about an operation, even when it could be a stash.
+				unrelated := snapGit(checkout, "commit-tree", "-p", "main", "-p", "side", "-m", "unrelated", "main^{tree}")
+				for _, own := range []string{"MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+					snapGit(checkout, "update-ref", "refs/heads/"+own, unrelated)
+					snapGit(checkout, "update-ref", "refs/tags/"+own, unrelated)
+				}
+				if kind, found, err := operation(fileGit{}, checkout); err != nil || found {
+					t.Fatalf("operation %v %v before one started", kind, err)
+				}
 				if test.before {
 					write(checkout, "other", "set aside\n")
 				}
@@ -732,6 +755,9 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				named := "(" + CheckoutKey{CheckoutPath: tree}.DisplayLabel(test.kind.String()) + ")"
 				if !slices.ContainsFunc(snapshot.Metadata.Notices, func(text string) bool { return strings.Contains(text, named) }) {
 					t.Fatalf("no notice names %q: %q", named, snapshot.Metadata.Notices)
+				}
+				if len(snapshot.Metadata.Stash) != 0 != test.before {
+					t.Fatalf("stash %+v", snapshot.Metadata.Stash)
 				}
 				restored := r.provision("restored")
 				if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
