@@ -7253,6 +7253,7 @@
     },
     "Could not save: %s": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/setup_results.go"
       ]
     },
@@ -15906,7 +15907,8 @@
     },
     "Saving container size and mounts…": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Saving imported session…": {
@@ -18692,6 +18694,11 @@
     "The pane to resize": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {

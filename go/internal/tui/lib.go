@@ -860,6 +860,9 @@ type DashboardActionSaveSpinnerStyle struct {
 // DashboardActionSaveContainerSettings saves per-session container
 // provisioning inputs, taking effect the next time the container is created.
 type DashboardActionSaveContainerSettings struct {
+	// SaveID names this save, for its answer to find the editor that waits
+	// for it. No two saves have the same one.
+	SaveID             uint64
 	SessionID          string
 	ResourceAllocation core.SessionResourceAllocation
 	AdditionalMounts   []core.AdditionalMount
@@ -1722,6 +1725,9 @@ type DashboardState struct {
 	lastRowClick           *rowClick
 	mode                   Mode
 	usageRequestGeneration uint64
+	// containerSaveID is the id of the last save of container settings. It is
+	// kept outside the editor, so a late answer cannot match one opened later.
+	containerSaveID uint64
 	// goMode is Rust's `go` field (a Go keyword).
 	goMode     *GoMode
 	simpleMode bool

@@ -1165,6 +1165,9 @@ type FileQuery struct {
 	Sort   *string `json:"sort"`
 	Offset *uint64 `json:"offset"`
 	Limit  *uint64 `json:"limit"`
+	// Keep refuses a path outside a session keep directory, and a symlink in
+	// place of one.
+	Keep bool `json:"keep" serde:"default"`
 }
 
 // FinishedReviewQuery selects the finished review `GET

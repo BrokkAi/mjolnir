@@ -1498,6 +1498,8 @@ export interface KeepDir {
   session_id?: string;
   checkout: CheckoutKey;
   path: string;
+  /** The exact path, percent-encoded, when `path` cannot hold it. */
+  encoded_path?: string;
   title: string;
 }
 
@@ -1523,6 +1525,8 @@ export interface DryRunEstimate {
 
 export interface ListedEntry {
   name: string;
+  /** The entry's exact path, percent-encoded, when text cannot hold it. */
+  encoded_path?: string;
   kind: 'file' | 'directory' | 'symlink' | 'other';
   size: number;
   modified: string | null;

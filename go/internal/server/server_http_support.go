@@ -390,19 +390,32 @@ type QueryDefault[T any] interface {
 // leniently (a malformed escape stays as written, invalid UTF-8 becomes
 // U+FFFD). Empty pairs are skipped.
 func parseFormPairs(raw string) [][2]string {
+	pairs := splitFormPairs(raw)
+	for i, pair := range pairs {
+		pairs[i] = [2]string{formDecode(pair[0]), formDecode(pair[1])}
+	}
+	return pairs
+}
+
+// splitFormPairs is the pairs of raw, still encoded.
+func splitFormPairs(raw string) [][2]string {
 	var pairs [][2]string
 	for _, part := range strings.Split(raw, "&") {
 		if part == "" {
 			continue
 		}
 		name, value, _ := strings.Cut(part, "=")
-		pairs = append(pairs, [2]string{formDecode(name), formDecode(value)})
+		pairs = append(pairs, [2]string{name, value})
 	}
 	return pairs
 }
 
 func formDecode(text string) string {
-	return strings.ToValidUTF8(percentDecode(strings.ReplaceAll(text, "+", " ")), "�")
+	return strings.ToValidUTF8(formDecodeBytes(text), "�")
+}
+
+func formDecodeBytes(text string) string {
+	return percentDecode(strings.ReplaceAll(text, "+", " "))
 }
 
 // percentDecode decodes `%XX` escapes and leaves anything malformed as it

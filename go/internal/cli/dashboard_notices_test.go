@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -281,6 +283,18 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 	launch := tui.DashboardActionCreateSession{WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", BundleID: "hel"}
 	refused := errors.New("refused")
 	wizard := func(d *tui.DashboardState) { d.BeginGo(tui.GoMode{}, true, nil) }
+	containerEditor := func(d *tui.DashboardState) {
+		verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
+		verdicts.Insert("session-1", wiretypes.SessionVerdict{ContainerSettings: wiretypes.SessionOfferReady})
+		d.SetSessionVerdicts(verdicts)
+		d.FocusSessions()
+		d.SelectActiveSession("session-1")
+		d.DispatchCommand(tui.CommandIdContainerSettings)
+		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if save, ok := action.(tui.DashboardActionSaveContainerSettings); !ok || save.SaveID != 1 {
+			t.Fatalf("the editor saved %#v", action)
+		}
+	}
 	originDialog := func(d *tui.DashboardState) {
 		d.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", launch)
 	}
@@ -331,6 +345,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		answer func(dashboardIoUpdate) dashboardIoUpdate
 		// want is the notice the answer itself sets, if any.
 		want string
+		// closes is whether the answer closes what is open.
+		closes bool
 	}{
 		{name: "container upgrade, confirmation", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: upgradeAnswer},
 		{name: "container upgrade, normal restart", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: asReported},
@@ -341,6 +357,31 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				answer.upgradePreview, answer.err = &upgrade, nil
 				return answer
 			},
+		},
+		{
+			name: "container settings, saved", open: containerEditor,
+			action: tui.DashboardActionSaveContainerSettings{SaveID: 1, SessionID: "session-1"},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateContainerSettings)
+				answer.err = nil
+				return answer
+			},
+			want: "Container settings saved for session-; applies when it is next recreated.", closes: true,
+		},
+		{
+			// The editor reports the failure itself.
+			name: "container settings, failed in the editor", open: containerEditor,
+			action: tui.DashboardActionSaveContainerSettings{SaveID: 1, SessionID: "session-1"}, answer: asReported,
+		},
+		{
+			name: "container settings, failed after the editor closed", open: containerEditor, leave: closed,
+			action: tui.DashboardActionSaveContainerSettings{SaveID: 1, SessionID: "session-1"},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateContainerSettings)
+				answer.err = refused
+				return answer
+			},
+			want: "Container settings failed for session-: refused",
 		},
 		{name: "attached directories, refused", open: wizard, action: mounts, answer: mountsAnswer(&wiretypes.DaemonPair[string, string]{First: "/opt", Second: "missing"})},
 		{name: "attached directories, passed", open: wizard, action: mounts, answer: mountsAnswer(nil)},
@@ -437,6 +478,9 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				c.applyDashboardIoUpdate(test.answer(update))
 				if notice, _ := c.dashboard.Notice(); notice != want {
 					t.Errorf("after the answer: notice %q, want %q", notice, want)
+				}
+				if test.closes && c.dashboard.ModalOpen() {
+					t.Error("the answer left its dialog open")
 				}
 			})
 		}

@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,9 @@ type FetchMode struct {
 	List          bool
 	Sort          *string
 	Offset, Limit *uint64
+	// Keep refuses a path that is not in a session keep directory or that a
+	// symlink leads out of one.
+	Keep bool
 }
 
 func (m FetchMode) paged() bool {
@@ -114,18 +118,29 @@ type fetchedHeader struct {
 	Kind   FetchedKind `json:"kind"`
 	Path   string      `json:"path"`
 	Length *uint64     `json:"length,omitempty"`
+	// EncodedPath is the exact path when Path cannot hold it.
+	EncodedPath string `json:"encoded_path,omitempty"`
 }
 
 func (h *fetchedHeader) UnmarshalJSON(data []byte) error {
 	type plain fetchedHeader
-	return fetchDecodeRequired(data, (*plain)(h), "kind", "path")
+	err := fetchDecodeRequired(data, (*plain)(h), "kind", "path")
+	if err == nil && h.EncodedPath != "" {
+		h.Path, err = core.DecodePath(h.EncodedPath)
+	}
+	return err
 }
 
 // LocalPath keeps the source's whole path below `<temp>/mjolnir/<session>`
 // so equal filenames from different paths or sessions cannot overwrite each
 // other.
 func (p *FetchedPath) LocalPath(temp, session string) (string, error) {
-	return localFetchPath(p.Kind, p.Path, temp, session)
+	return localFetchPath(p.Kind, p.localSource(), temp, session)
+}
+
+// localSource is Path with the names its copy on this machine gets.
+func (p *FetchedPath) localSource() string {
+	return FetchComponents(p.Path, "/"+string(filepath.Separator))
 }
 
 // FetchedPathFromFile is Rust's FetchedPath::from_file. It takes ownership
@@ -170,11 +185,16 @@ func (p *FetchedPath) Close() error {
 }
 
 func (p *FetchedPath) Save(temp, session string) (SavedFetch, error) {
-	return FetchedPathStore(p.Kind, p.Path, temp, session, p.length, p.Reader())
+	saved, err := FetchedPathStore(p.Kind, p.localSource(), temp, session, p.length, p.Reader())
+	if err == nil {
+		saved.Source = p.Path
+	}
+	return saved, err
 }
 
 // FetchedPathStore stages on the destination filesystem and publishes only a
-// complete transfer. (Rust's FetchedPath::store.)
+// complete transfer. The copy keeps source's names as they are; see
+// FetchComponent. (Rust's FetchedPath::store.)
 func FetchedPathStore(kind FetchedKind, source, temp, session string, expected uint64, reader io.Reader) (SavedFetch, error) {
 	path, err := localFetchPath(kind, source, temp, session)
 	if err != nil {
@@ -244,7 +264,7 @@ func FetchedPathStore(kind FetchedKind, source, temp, session string, expected u
 // followed by payload bytes. It returns the bytes written.
 func (p *FetchedPath) WriteTo(writer io.Writer) (int64, error) {
 	length := p.length
-	header, err := fetchMarshal(fetchedHeader{Kind: p.Kind, Path: p.Path, Length: &length})
+	header, err := fetchMarshal(fetchedHeader{Kind: p.Kind, Path: p.Path, Length: &length, EncodedPath: core.EncodedPathOf(p.Path)})
 	if err != nil {
 		return 0, err
 	}
@@ -344,6 +364,49 @@ func (s *stagedFetch) drop() {
 	}
 }
 
+// FetchDigestPrefix starts a name that stands for one the destination of a
+// fetch cannot hold.
+const FetchDigestPrefix = "mj-fetch-"
+
+// FetchComponent is the name a fetched copy gives one component of its
+// source's path. A name that is not UTF-8 is replaced by its digest: macOS
+// refuses such a name, and the JSON that reports where the copy landed could
+// not say it. A name with the digests' prefix is replaced too, so it cannot
+// be another name's digest. Its letter case does not matter, because the
+// destination may ignore case.
+//
+// Mapping a digest again gives another name, so only the side that knows the
+// source's exact path maps it: FetchedPath.Save, or the daemon before it asks
+// a worker to store the copy. FetchedPathStore takes the names it is given.
+func FetchComponent(name string) string {
+	reserved := len(name) >= len(FetchDigestPrefix) && strings.EqualFold(name[:len(FetchDigestPrefix)], FetchDigestPrefix)
+	if utf8.ValidString(name) && !reserved {
+		return name
+	}
+	return FetchComponentDigest(name)
+}
+
+// FetchComponents applies FetchComponent to each part of path between
+// separators.
+func FetchComponents(path, separators string) string {
+	var mapped strings.Builder
+	for {
+		end := strings.IndexAny(path, separators)
+		if end < 0 {
+			mapped.WriteString(FetchComponent(path))
+			return mapped.String()
+		}
+		mapped.WriteString(FetchComponent(path[:end]))
+		mapped.WriteByte(path[end])
+		path = path[end+1:]
+	}
+}
+
+func FetchComponentDigest(name string) string {
+	digest := sha256.Sum256([]byte(name))
+	return FetchDigestPrefix + hex.EncodeToString(digest[:])
+}
+
 func localFetchPath(kind FetchedKind, source, temp, session string) (string, error) {
 	sessionComponents := archivePathComponents(session)
 	if len(sessionComponents) != 1 || sessionComponents[0].kind != archiveComponentNormal {
@@ -433,10 +496,57 @@ func resolveFetchPath(path string, roots []string, temp bool) (string, string, e
 	return resolved, strings.ToValidUTF8(resolved, "�"), nil
 }
 
+// refuseOutsideKeep accepts a path that resolved to itself from its first
+// `.mj/keep` down. A link there makes the two differ: Suspend deletes such a
+// link and not what it leads to, so its contents are not a preview of what is
+// lost. Links above `.mj` lead to the same keep directory. Windows resolves a
+// name to the letter case it is stored in, so case does not count there.
+func refuseOutsideKeep(path, resolved string) error {
+	shown := strings.ToValidUTF8(path, "�")
+	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", shown))
+	// Cleaning would undo a link that a `..` follows.
+	if slices.Contains(core.PathComponents(path), "..") {
+		return outside
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+	}
+	same := func(a, b string) bool {
+		return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+	}
+	checkout := ""
+	for at := absolute; filepath.Dir(at) != at; at = filepath.Dir(at) {
+		if parent := filepath.Dir(at); same(filepath.Base(at), "keep") && same(filepath.Base(parent), ".mj") {
+			checkout = filepath.Dir(parent)
+		}
+	}
+	if checkout == "" {
+		return outside
+	}
+	within, err := filepath.Rel(checkout, absolute)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+	}
+	canonical, err := core.Canonicalize(checkout)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", checkout, err)}
+	}
+	if !slices.EqualFunc(core.PathComponents(resolved), core.PathComponents(filepath.Join(canonical, within)), same) {
+		return SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", shown))
+	}
+	return nil
+}
+
 func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
 	resolved, display, err := resolveFetchPath(path, roots, temp)
 	if err != nil {
 		return nil, err
+	}
+	if mode.Keep {
+		if err := refuseOutsideKeep(path, resolved); err != nil {
+			return nil, err
+		}
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
@@ -468,7 +578,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	default:
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
 	}
-	fetched, err := FetchedPathFromFile(kind, display, payload)
+	fetched, err := FetchedPathFromFile(kind, resolved, payload)
 	if err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
@@ -490,7 +600,9 @@ const (
 // call again with start_line=NextStartLine and byte_offset=NextByteOffset
 // and the same end_line.
 type ReadLinesResult struct {
-	Path           string  `json:"path"`
+	Path string `json:"path"`
+	// EncodedPath is the exact path when Path cannot hold it.
+	EncodedPath    string  `json:"encoded_path,omitempty"`
 	TotalLines     uint64  `json:"total_lines"`
 	StartLine      uint64  `json:"start_line"`
 	EndLine        uint64  `json:"end_line"`
@@ -665,12 +777,13 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
 	}
 	result := ReadLinesResult{
-		Path:       display,
-		TotalLines: totalLines,
-		StartLine:  start,
-		EndLine:    start - 1,
-		Content:    string(content),
-		Truncated:  cutSet,
+		Path:        display,
+		EncodedPath: core.EncodedPathOf(resolved),
+		TotalLines:  totalLines,
+		StartLine:   start,
+		EndLine:     start - 1,
+		Content:     string(content),
+		Truncated:   cutSet,
 	}
 	if len(content) > 0 {
 		result.StartLine = firstReturned
@@ -790,6 +903,7 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 		if err != nil {
 			return SessionExportErrorFailed{err}
 		}
+		entry.EncodedPath = core.EncodedPathOf(entryPath)
 		listing.Entries = append(listing.Entries, entry)
 	}
 	encoded, err := fetchMarshal(listing)

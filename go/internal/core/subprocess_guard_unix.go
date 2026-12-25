@@ -83,7 +83,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	guard.Args = []string{"mj-child-guard", command.Dir}
 	// The command's environment can hold credentials, so it goes through the
 	// pipe and never into the guard's own.
-	guard.Env = []string{childGuardVariable + "=1"}
+	guard.Env = reexecHelperEnv(childGuardVariable + "=1")
 	guard.Stdin, guard.Stdout, guard.Stderr = input, &stdout, &stderr
 	guard.ExtraFiles = []*os.File{reportWrite}
 	// A descendant that left the group can hold the output pipes for as long
