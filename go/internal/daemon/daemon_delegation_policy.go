@@ -524,13 +524,17 @@ func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]account
 	requests := result.Value
 	if result.Err != nil {
 		// A person's refresh still runs, for the profiles of the last scan
-		// that worked. Anything else changes nothing, and publishes nothing:
-		// a quota read waiting for other sources would wake, ask for another
-		// scan and see it fail, without end.
+		// that worked and are still enabled. Anything else changes nothing,
+		// and publishes nothing: a quota read waiting for other sources would
+		// wake, ask for another scan and see it fail, without end.
 		if _, force := intent.(quotaRefreshIntentForce); !force {
 			return
 		}
-		requests = p.batch.Profiles
+		for _, request := range p.batch.Profiles {
+			if _, enabled := currentConfig.EnabledProfile(request.ProfileID); enabled {
+				requests = append(requests, request)
+			}
+		}
 	}
 	p.applySourceScan(intent, requests)
 }

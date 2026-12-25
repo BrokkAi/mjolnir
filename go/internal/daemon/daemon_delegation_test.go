@@ -196,8 +196,9 @@ func TestSlowQuotaSourceReadDoesNotBlockRuntimeRevisionHandling(t *testing.T) {
 
 // A person's refresh runs a cycle, which ends the dashboard's notice and
 // answers `mj quota --refresh`, even when the scan it started fails: with the
-// profiles of the last scan that worked, or with none before the first one. A
-// failure is not retried until something asks for another scan.
+// profiles of the last scan that worked and are still enabled, or with none
+// before the first one. A failure is not retried until something asks for
+// another scan.
 func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	if !isolatedDelegationTest(t, "MJ_TEST_QUOTA_SOURCE_FAILURE", "quota-source-failure-2661") {
 		return
@@ -212,6 +213,9 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager.Control, recovery)
 	config := core.DefaultConfig()
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	for _, id := range []string{"a", "b"} {
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	}
 	state := runtimeStateNewWithControllerLoader(
 		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(), nil,
 		func() (controller.Controller, error) {
@@ -243,17 +247,22 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 		}
 	}
 	// What `mj quota --refresh` and the dashboard read.
-	requireCycle := func(cycles uint64, reported ...string) {
+	published := func() (cycles uint64, reported []string) {
+		board := state.quota.Lock()
+		defer state.quota.Unlock()
+		snapshot := board.snapshot.Get()
+		return snapshot.Cycles, slices.Sorted(maps.Keys(snapshot.Reports))
+	}
+	requireCycle := func(want uint64, reports ...string) {
 		t.Helper()
-		var snapshot wiretypes.QuotaSnapshot
-		within(fmt.Sprintf("quota cycle %d", cycles), func() bool {
-			board := state.quota.Lock()
-			defer state.quota.Unlock()
-			snapshot = *board.snapshot.Get()
-			return snapshot.Cycles >= cycles
+		var cycles uint64
+		var reported []string
+		within(fmt.Sprintf("quota cycle %d", want), func() bool {
+			cycles, reported = published()
+			return cycles >= want
 		})
-		if got := slices.Sorted(maps.Keys(snapshot.Reports)); snapshot.Cycles != cycles || !slices.Equal(got, reported) {
-			t.Fatalf("after %d cycles the reports are %v, want %d and %v", snapshot.Cycles, got, cycles, reported)
+		if cycles != want || !slices.Equal(reported, reports) {
+			t.Fatalf("after %d cycles the reports are %v, want %d and %v", cycles, reported, want, reports)
 		}
 	}
 	refresh := func() {
@@ -263,17 +272,30 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 		}
 	}
 
+	enable := func(id string, enabled bool) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			changed := core.DeepClone(owner.controller().Config)
+			profile := changed.Profiles[id]
+			profile.Enabled = enabled
+			changed.Profiles[id] = profile
+			owner.installConfig(changed)
+			return struct{}{}
+		})
+		state.publishRevision()
+	}
+
 	// No scan has worked yet: the one at startup fails too.
 	refresh()
 	requireCycle(1)
 
-	sources.Store(&[]accounts.QuotaRefreshRequest{probelessRequest("a")})
+	both := []accounts.QuotaRefreshRequest{probelessRequest("a"), probelessRequest("b")}
+	sources.Store(&both)
 	refresh()
-	requireCycle(2, "a")
+	requireCycle(2, "a", "b")
 
 	sources.Store(nil)
 	refresh()
-	requireCycle(3, "a")
+	requireCycle(3, "a", "b")
 
 	// A quota read that asked for other sources is not woken by the failed
 	// scan. It would ask again at once, and so on without end.
@@ -296,16 +318,19 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 		t.Fatalf("one request ran %d scans", got)
 	}
 
-	// A changed configuration still scans again.
-	sources.Store(&[]accounts.QuotaRefreshRequest{probelessRequest("a"), probelessRequest("b")})
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		changed := core.DeepClone(owner.controller().Config)
-		changed.Phone.Enabled = !changed.Phone.Enabled
-		owner.installConfig(changed)
-		return struct{}{}
+	// The last scan that worked found a profile that is disabled now.
+	enable("b", false)
+	refresh()
+	requireCycle(4, "a")
+
+	// A changed configuration still scans again. The profile's stored report is
+	// fresh, so it needs no cycle.
+	sources.Store(&both)
+	enable("b", true)
+	within("the report of the profile enabled again", func() bool {
+		_, reported := published()
+		return slices.Equal(reported, []string{"a", "b"})
 	})
-	state.publishRevision()
-	requireCycle(4, "a", "b")
 
 	cancelStop()
 	result, err := task.Join(t.Context())
