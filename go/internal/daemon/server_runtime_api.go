@@ -4402,6 +4402,9 @@ func sessionDiffArguments(layout *controller.SessionExportLayout, options server
 	}
 	arguments := []string{"diff", "--repository", repository}
 	arguments = append(arguments, sessionBaseArguments(layout, options.Base)...)
+	if options.Base == nil && layout.LaunchRecordSession != "" {
+		arguments = append(arguments, "--session-id", layout.LaunchRecordSession)
+	}
 	if options.JSON {
 		arguments = append(arguments, "--json")
 	}
@@ -6510,9 +6513,11 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	}
 	// Git decides whether this push is authorized. The App token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
-	// the repository, so failing to renew it does not stop the push.
+	// the repository, so failing to renew it does not stop the push. A
+	// credential-free session never holds a token. A Windows push does not
+	// read the token yet (#2639), so it must not wait on renewing one.
 	var renewalErr error
-	if found && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
+	if found && !record.NoGithubCredentials && !layout.Backend.HostOS().IsWindows() {
 		renewalErr = a.renewSessionGithubAppToken(ctx, sessionID, &layout)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}

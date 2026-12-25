@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -185,6 +186,17 @@ func TestRecoverAdoptRepeatsAWorkspaceGuessThatNoClientRead(t *testing.T) {
 	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasSuffix(stderr, want) {
 		t.Errorf("the retry printed %q and warned %q, want %q", stdout, stderr, want)
 	}
+
+	// A client can lose the end of an adoption that finished. Trying again then
+	// says that the session is there, with the warning, and suggests nothing
+	// destructive (#2587).
+	stdout, stderr, ok = recover("adopt", "--session", sessionID, "--target", "box")
+
+	want = "Error: Mjolnir already has session " + sessionID + ", in state running. Nothing was changed.\n" +
+		want[strings.Index(want, "warning: "):]
+	if ok || stdout != "" || !strings.HasSuffix(stderr, want) || strings.Contains(stderr, "destroy") {
+		t.Errorf("adopting again printed %q and warned %q, want %q", stdout, stderr, want)
+	}
 }
 
 // Adoption used to record the storage its target configures now, and closing
@@ -306,6 +318,23 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 	// Only the other container is still a leftover, so it needs no --resource.
 	if stdout, stderr, ok := recover("scan"); !ok || strings.Contains(stdout, moved) || !strings.HasSuffix(stdout, "; destroy only\t"+original+"\n") {
 		t.Fatalf("scan printed %q, %q", stdout, stderr)
+	}
+	// Adopting the session again suggests destroying the other container, and
+	// nothing when the request names the session's own (#2587).
+	refusal := "Error: Mjolnir already has session " + sessionID + ", in state running. Nothing was changed."
+	leftover := " The session left a worker behind on target box-a. If you do not need that worker's files, destroy it with: mj --instance 'upgrade-test' recover destroy --session '" +
+		sessionID + "' --target 'box-a' --confirm '" + sessionID + "' --resource '" + original + "'"
+	for _, test := range []struct {
+		command []string
+		want    string
+	}{
+		{adopt, refusal + leftover + "\n"},
+		{append(slices.Clone(adopt), "--resource", original), refusal + leftover + "\n"},
+		{append(slices.Clone(adopt), "--resource", moved), refusal + "\n"},
+	} {
+		if stdout, stderr, ok := recover(test.command...); ok || stdout != "" || !strings.HasSuffix(stderr, test.want) || savedContainer(t, root) != moved {
+			t.Errorf("%v printed %q, %q, want %q", test.command, stdout, stderr, test.want)
+		}
 	}
 	used := filepath.Join(root, "used")
 	if err := os.Remove(used); err != nil {

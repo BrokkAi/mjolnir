@@ -100,7 +100,7 @@ func TestASlowRepositoryDoesNotUseUpTheTimeOfAnother(t *testing.T) {
 				var writing atomic.Int32
 				waited := make([]bool, len(repositories))
 				reads := launchPreparationReads()
-				reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
+				reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
 					return waitingGit{checkpoint.SystemGit{Context: ctx}, func(ctx context.Context, repository string, arguments []string) error {
 						index := slices.Index(repositories, repository)
 						if !slices.Contains(arguments, test.waitsAt) || waited[index] {
@@ -158,7 +158,7 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 	launch := reviewGateLaunch(repositories)
 	synctest.Test(t, func(t *testing.T) {
 		reads := launchPreparationReads()
-		reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
+		reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
 			return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, repository string, arguments []string) error {
 				if repository == repositories[0] && arguments[0] == "update-ref" {
 					// The system call does not end with ctx.
@@ -194,6 +194,47 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A checkout that answers after the step has failed is not where the session
+// starts: a later launch must record where the checkout is by then.
+func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
+	root, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := reviewGateRepositories(t, root, "a")[0]
+	launch := reviewGateLaunch([]string{repository})
+	launch.SessionID = "session"
+	for _, stalled := range []string{"rev-parse", "worktree"} {
+		synctest.Test(t, func(t *testing.T) {
+			reads := launchPreparationReads()
+			reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
+				return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, _ string, arguments []string) error {
+					if arguments[0] == stalled {
+						time.Sleep(time.Hour)
+					}
+					return nil
+				}}
+			}
+			gate := &preparationGate{}
+			writer, refusal := tryAcquirePreparationWriter(gate, "first")
+			if refusal != nil {
+				t.Fatal(refusal)
+			}
+			err := preparationWriterTrack(context.Background(), writer, func(ctx context.Context) error {
+				return recordRawLaunchBase(ctx, root, &launch, nil, reads)
+			})
+			writer.release()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s: %v", stalled, err)
+			}
+			<-gate.close()
+		})
+		if record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repository, launch.SessionID); err != nil || record != nil {
+			t.Fatalf("%s: record = %+v, %v", stalled, record, err)
+		}
+	}
 }
 
 // Cancelling a preparation, and a step's limit, kill the Git commands of the

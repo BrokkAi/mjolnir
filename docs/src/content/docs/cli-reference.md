@@ -279,7 +279,9 @@ moves:
 
 - `--dry-run` inspects the workspace, reports the transfer route, and prints
   any untracked files, in-progress Git operations, or `$MJ_KEEP_DIR` sizes
-  without moving anything.
+  without moving anything. It says whether untracked files would be lost (a
+  managed checkout) or stay in a raw checkout, and how many working sub-agents
+  the move would stop.
 - `--discard-untracked` consents to dropping untracked files when moving a
   managed checkout.
 - `--abort-operation` allows the move to continue with a Git operation in
