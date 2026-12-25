@@ -34,7 +34,7 @@ Options:
       --discard-untracked
           Discard untracked files, nested repositories, and untracked stashes on cross-target Move
       --abort-operation
-          Abort any in-progress Git operation before moving
+          Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are
       --dry-run
           Inspect what would be moved and what would be lost without changing anything
       --skip <SKIP_KEEP_PATHS>

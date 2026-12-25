@@ -746,10 +746,12 @@ func (c *Controller) runRestoreCommand(sessionID string, backend *core.TargetsTa
 	}
 	trimmed := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if trimmed != "" {
-		var parsed restoreIntoTargetRestoreCommandOutput
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
-			*resumeNotices = append(*resumeNotices, verbatimNotices(parsed.Notices)...)
+		var restored checkpoint.RestoreCheckpointOutcome
+		if err := json.Unmarshal([]byte(trimmed), &restored); err != nil {
+			// The checkpoint is restored; only its notices are lost.
+			slog.Warn("could not read the restore notices; resuming without them", "session_id", sessionID, "error", err)
 		}
+		*resumeNotices = append(*resumeNotices, verbatimNotices(restored.Notices)...)
 	}
 	return nil
 }

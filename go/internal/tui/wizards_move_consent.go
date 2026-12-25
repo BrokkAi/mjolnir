@@ -42,7 +42,7 @@ func (c *moveConsent) boxes() []delegationCheckbox {
 	if len(c.found.OperationsToAbort()) > 0 || bool(c.given.AbortOperations) {
 		boxes = append(boxes, delegationCheckbox{
 			WizardControlAbortOperations,
-			l10n.T("I understand that Git operations in progress across this session will be aborted."),
+			l10n.T("I understand that Git operations in progress across this session will not be kept."),
 			bool(c.given.AbortOperations), true,
 		})
 	}

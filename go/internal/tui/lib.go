@@ -1626,6 +1626,10 @@ type DashboardState struct {
 	// so the Sessions list was stacked above the conversation in its compact
 	// form. Read by the renderer's size checks; set once per frame.
 	narrowLayout bool
+	// tooSmall is the size the last frame needed when "Terminal too small"
+	// replaced the dashboard, and nil when it drew the dashboard. The renderer
+	// decides it once per frame; see OnlyTooSmallShown.
+	tooSmall TerminalSizeRequirement
 	// conversationPaneAreas is where each conversation pane's transcript and
 	// composer sat on the last frame, so the controller can route a mouse
 	// event by what the pointer is over rather than by what has focus, and

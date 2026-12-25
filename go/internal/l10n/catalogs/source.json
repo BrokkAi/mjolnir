@@ -4369,21 +4369,6 @@
         "internal/core/config_targets.go"
       ]
     },
-    "Abort Git operations in progress across this session? [y/N] ": {
-      "in": [
-        "internal/cli/move_consent.go"
-      ]
-    },
-    "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
-    "Abort any in-progress Git operation before moving": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Absolute project directory on the remote machine:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -6603,6 +6588,17 @@
     "Continue anyway": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Continue without the Git operations in progress across this session? [y/N] ": {
+      "in": [
+        "internal/cli/move_consent.go"
       ]
     },
     "Continue? [y/N] ": {
@@ -9924,7 +9920,7 @@
         "internal/tui/wizards_move_consent.go"
       ]
     },
-    "I understand that Git operations in progress across this session will be aborted.": {
+    "I understand that Git operations in progress across this session will not be kept.": {
       "in": [
         "internal/tui/wizards_move_consent.go"
       ]
@@ -10159,12 +10155,12 @@
       ],
       "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
-    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+    "In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.": {
       "in": [
         "internal/core/suspend_consent.go"
       ]
     },
-    "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
+    "In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.": {
       "in": [
         "internal/cli/move_consent.go",
         "internal/tui/dialogs_render.go"
@@ -11330,6 +11326,11 @@
       "in": [
         "internal/chat/chat_active.go",
         "internal/tui/notify.go"
+      ]
+    },
+    "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
@@ -23205,7 +23206,7 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "in-progress operations (would be aborted):": {
+    "in-progress operations (would not be kept):": {
       "in": [
         "internal/cli/api_commands.go"
       ]
