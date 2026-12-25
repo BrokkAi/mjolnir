@@ -354,7 +354,7 @@ func TestAnAPIKeyCodexProfileNeedsItsKeyInTheProfileEnvironment(t *testing.T) {
 	if err := withoutKey.validate("glm"); err != nil {
 		t.Fatalf("the key lives outside Mjolnir's file, so the configuration is valid: %v", err)
 	}
-	err := withoutKey.EnsureReady("glm")
+	err := withoutKey.EnsureReadyForTarget("glm", ThisMachineOS())
 	if err == nil {
 		t.Fatal("a missing key leaves the profile unusable")
 	}
@@ -365,7 +365,7 @@ func TestAnAPIKeyCodexProfileNeedsItsKeyInTheProfileEnvironment(t *testing.T) {
 	if err := withKey.validate("glm"); err != nil {
 		t.Fatalf("a configured key validates: %v", err)
 	}
-	if err := withKey.EnsureReady("glm"); err != nil {
+	if err := withKey.EnsureReadyForTarget("glm", ThisMachineOS()); err != nil {
 		t.Fatalf("a configured key is ready: %v", err)
 	}
 	if scheme := withKey.AuthScheme(); scheme != (AuthSchemeApiKey{EnvKey: "ZAI_API_KEY"}) {
@@ -395,7 +395,7 @@ func TestABedrockCodexProfileUsesTheAWSChainWithoutAnAPIKeyOrLoginFile(t *testin
 	profile := NewHarnessProfile(HarnessKindCodex, home)
 	profile.Environment = EnvironmentFromMap(map[string]string{})
 
-	if err := profile.EnsureReady("bedrock"); err != nil {
+	if err := profile.EnsureReadyForTarget("bedrock", ThisMachineOS()); err != nil {
 		t.Fatalf("the AWS chain does not need a profile API key: %v", err)
 	}
 	if scheme := profile.AuthScheme(); scheme != (AuthSchemeAwsCredentialChain{}) {
@@ -436,7 +436,7 @@ func TestAnInlineTokenCodexProfileIsAuthenticatedWithoutALoginFile(t *testing.T)
 	if err := profile.validate("deepseek"); err != nil {
 		t.Fatalf("an inline-token profile is valid: %v", err)
 	}
-	if err := profile.EnsureReady("deepseek"); err != nil {
+	if err := profile.EnsureReadyForTarget("deepseek", ThisMachineOS()); err != nil {
 		t.Fatalf("an inline token needs no profile environment: %v", err)
 	}
 	if scheme := profile.AuthScheme(); scheme != (AuthSchemeInlineApiKey{}) {
@@ -478,7 +478,7 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 	if value, _ := profile.Environment.Get("ZAI_API_KEY", ThisMachineOS()); value != "from-the-shell" {
 		t.Fatalf("inherited %q", value)
 	}
-	if err := profile.EnsureReady("glm"); err != nil {
+	if err := profile.EnsureReadyForTarget("glm", ThisMachineOS()); err != nil {
 		t.Fatalf("the exported key is enough: %v", err)
 	}
 	written := configTestTOML(t, exported)
@@ -495,7 +495,7 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 	// Unset everywhere: the configuration still reads, the profile says how
 	// to supply the key.
 	unset := configTestRead(t, text, map[string]string{}, map[string]string{})
-	err := unset.Profiles["glm"].EnsureReady("glm")
+	err := unset.Profiles["glm"].EnsureReadyForTarget("glm", ThisMachineOS())
 	if err == nil {
 		t.Fatal("no key anywhere")
 	}
@@ -548,7 +548,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	if got := key(saved); got != "sk-saved-in-dsh" {
 		t.Fatalf("key %q", got)
 	}
-	if err := saved.Profiles["dsh"].EnsureReady("dsh"); err != nil {
+	if err := saved.Profiles["dsh"].EnsureReadyForTarget("dsh", ThisMachineOS()); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
 	written := configTestTOML(t, saved)
@@ -579,7 +579,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	signedInConfig := func(text string) Config {
 		return configTestRead(t, text, map[string]string{}, map[string]string{})
 	}
-	err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReady("dsh")
+	err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyForTarget("dsh", ThisMachineOS())
 	if err == nil {
 		t.Fatal("no API key")
 	}
@@ -597,7 +597,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 		if got := key(read(exported)); got != "sk-exported" {
 			t.Fatalf("key %q", got)
 		}
-		err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReady("dsh")
+		err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyForTarget("dsh", ThisMachineOS())
 		if err == nil {
 			t.Fatal("readable by others")
 		}
@@ -625,20 +625,20 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		"[profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-test\"\n", ConfigVersion, debugString(home))
 	config := configTestRead(t, text, map[string]string{}, map[string]string{})
 	profile := config.Profiles["dsh"]
-	if err := profile.EnsureReady("dsh"); err != nil {
+	if err := profile.EnsureReadyForTarget("dsh", ThisMachineOS()); err != nil {
 		t.Fatalf("no patch is fine: %v", err)
 	}
 
 	const invalid = "- id: llm\n  config: {model: @preset/example}\n"
 	configTestWrite(t, earlier, invalid)
-	err := profile.EnsureReady("dsh")
+	err := profile.EnsureReadyForTarget("dsh", ThisMachineOS())
 	if err == nil {
 		t.Fatal("invalid YAML was accepted in the earlier place")
 	}
 	configTestContains(t, err.Error(), earlier)
 
 	configTestWrite(t, patch, invalid)
-	err = profile.EnsureReady("dsh")
+	err = profile.EnsureReadyForTarget("dsh", ThisMachineOS())
 	if err == nil {
 		t.Fatal("invalid YAML was accepted")
 	}
@@ -656,7 +656,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err := os.Mkdir(patch, 0o755); err != nil {
 		t.Fatalf("a directory in the patch's place: %v", err)
 	}
-	err = profile.EnsureReady("dsh")
+	err = profile.EnsureReadyForTarget("dsh", ThisMachineOS())
 	if err == nil {
 		t.Fatal("a directory was accepted")
 	}
@@ -666,7 +666,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		configTestMkfifo(t, patch)
-		err = profile.EnsureReady("dsh")
+		err = profile.EnsureReadyForTarget("dsh", ThisMachineOS())
 		if err == nil {
 			t.Fatal("a FIFO was accepted")
 		}
@@ -678,7 +678,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 
 	for _, text := range []string{"", "# nothing\n", "plugins: []\n", "- text\n", "[]\n---\n[]\n"} {
 		configTestWrite(t, patch, text)
-		err = profile.EnsureReady("dsh")
+		err = profile.EnsureReadyForTarget("dsh", ThisMachineOS())
 		if err == nil {
 			t.Fatalf("%q was accepted, which DSH refuses", text)
 		}
@@ -690,7 +690,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	generated := "# Your patch layer for this dsh profile\n[]\n"
 	for _, text := range []string{strings.Repeat("# mine\n", 16*1024) + "[]\n", generated} {
 		configTestWrite(t, patch, text)
-		if err = profile.EnsureReady("dsh"); err == nil {
+		if err = profile.EnsureReadyForTarget("dsh", ThisMachineOS()); err == nil {
 			t.Fatalf("an empty list in %d bytes hid the invalid file in the earlier place", len(text))
 		}
 		configTestContains(t, err.Error(), earlier)
@@ -699,7 +699,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	configTestWrite(t, patch, generated)
-	if err := profile.EnsureReady("dsh"); err != nil {
+	if err := profile.EnsureReadyForTarget("dsh", ThisMachineOS()); err != nil {
 		t.Fatalf("the file DSH generates: %v", err)
 	}
 	if err := os.Rename(earlier+".old", earlier); err != nil {
@@ -708,7 +708,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 
 	// The invalid file in the earlier place no longer counts.
 	configTestWrite(t, patch, "- id: llm\n  config: {model: \"@preset/example\"}\n")
-	if err := profile.EnsureReady("dsh"); err != nil {
+	if err := profile.EnsureReadyForTarget("dsh", ThisMachineOS()); err != nil {
 		t.Fatalf("quoted model is valid: %v", err)
 	}
 }
@@ -754,7 +754,7 @@ func TestAnOpencodeProfileInheritsTheProviderKeysOpencodeReads(t *testing.T) {
 		t.Fatalf("inherited %v", got)
 	}
 	// A substituted URL is not a login.
-	if got := profile.OpencodeEnvironmentLogins(); !slices.Equal(got, []string{"DEEPSEEK_API_KEY", "GATEWAY_KEY"}) {
+	if got := profile.OpencodeEnvironmentLogins(ThisMachineOS()); !slices.Equal(got, []string{"DEEPSEEK_API_KEY", "GATEWAY_KEY"}) {
 		t.Fatalf("logins %v", got)
 	}
 	written := configTestTOML(t, exported)
@@ -762,7 +762,7 @@ func TestAnOpencodeProfileInheritsTheProviderKeysOpencodeReads(t *testing.T) {
 	configTestLacks(t, written, "DEEPSEEK_API_KEY")
 
 	unset := read(map[string]string{})
-	if got := unset.Profiles["opencode"].OpencodeEnvironmentLogins(); len(got) != 0 {
+	if got := unset.Profiles["opencode"].OpencodeEnvironmentLogins(ThisMachineOS()); len(got) != 0 {
 		t.Fatalf("logins %v", got)
 	}
 	// Exporting a key changes which models OpenCode offers, so a catalogue
@@ -901,7 +901,7 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 	configTestWrite(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n\n"+
 		"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\nPAD = \"%s\"\n", ConfigVersion, padding))
 	config := configTestLoad(t, path)
-	err := config.Profiles["codex"].EnsureReady("codex")
+	err := config.Profiles["codex"].EnsureReadyForTarget("codex", ThisMachineOS())
 	if err == nil {
 		t.Fatal("a missing secret")
 	}
@@ -3813,7 +3813,7 @@ func TestAnAWSRoleTableOnAProfileThatCannotUseItDoesNotRefuseSessions(t *testing
 	if profile.AuthScheme() == (AuthSchemeAwsCredentialChain{}) {
 		t.Fatal("a Claude login is not the AWS chain")
 	}
-	if err := profile.EnsureReady("claude"); err != nil {
+	if err := profile.EnsureReadyForTarget("claude", ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 }

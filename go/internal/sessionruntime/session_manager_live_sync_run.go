@@ -190,7 +190,13 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, errors.New("worker does not support live sync")
 	}
 	repositories := inputs.Repositories
-	if isFinal && !historyOnly && slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return repo.Managed }) {
+	requested := repositories
+	if inputs.prior != nil {
+		// Suspend chose the published Git captures. A checkout that comes
+		// back must not replace them, so the worker is not asked for one.
+		requested = []core.SyncRepository{}
+	}
+	if isFinal && !historyOnly && slices.ContainsFunc(requested, func(repo core.SyncRepository) bool { return repo.Managed }) {
 		if client.ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
 			return nil, errors.New("worker does not support managed linked-worktree capture for final sync")
 		}
@@ -207,7 +213,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	captureTime := time.Now().UTC()
 	response, err := client.Call(ctx, core.RelayRequestPrepareSync{
 		Known:             checkpoint.KnownFiles(published),
-		Repositories:      repositories,
+		Repositories:      requested,
 		ReportDirectories: &reportDirectories,
 	})
 	if err != nil {
@@ -222,9 +228,14 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	// repository list as "capture the working directory" and answers with one
 	// unnamed capture. Nothing was requested, so a worker kept across a daemon
 	// upgrade must not fail every sync of a plain-directory session.
-	if len(expectedIDs) == 0 && len(git) == 1 && git[0].ID == "" {
+	if len(requested) == 0 && len(git) == 1 && git[0].ID == "" {
 		git = nil
 		files = slices.DeleteFunc(slices.Clone(files), func(file core.SyncFile) bool { return strings.HasPrefix(file.Path, "git/") })
+	}
+	if inputs.prior != nil {
+		for _, repository := range repositories {
+			git = append(git, core.RepositoryGitCapture{ID: repository.ID, Capture: core.GitCaptureFailed{Error: "working directory is missing"}})
+		}
 	}
 	capturedIDs := make([]string, 0, len(git))
 	for _, capture := range git {
@@ -234,10 +245,10 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, errors.New("worker returned an unexpected repository capture list")
 	}
 	// A periodic sync can inherit a failed Git capture from a verified
-	// base. A rebuild and a final sync must cover every requested repo.
+	// base. Only a missing checkout permits the same in a final sync.
 	if isFinal || baseErr != nil {
 		for _, capture := range git {
-			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed {
+			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed && (baseErr != nil || inputs.prior == nil) {
 				return nil, fmt.Errorf("live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
 			}
 		}
@@ -252,17 +263,9 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			}
 		}
 	}
-	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
+	checkpointTime, err := SyncCheckpointTime(sessionID)
 	if err != nil {
 		return nil, err
-	}
-	var checkpointTime *time.Time
-	if checkpointMetadata != nil {
-		parsed, ok := core.ParseChronoRFC3339(checkpointMetadata.CreatedAt)
-		if !ok {
-			return nil, errors.New("invalid checkpoint creation time")
-		}
-		checkpointTime = &parsed
 	}
 	answer := PrepareSyncAnswer{
 		CaptureTime:         captureTime,
@@ -473,4 +476,21 @@ func processReadBytes() uint64 {
 		}
 	}
 	return 0
+}
+
+// SyncCheckpointTime is the cutoff for inheriting previously captured Git.
+func SyncCheckpointTime(sessionID string) (*time.Time, error) {
+	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var checkpointTime *time.Time
+	if checkpointMetadata != nil {
+		parsed, ok := core.ParseChronoRFC3339(checkpointMetadata.CreatedAt)
+		if !ok {
+			return nil, errors.New("invalid checkpoint creation time")
+		}
+		checkpointTime = &parsed
+	}
+	return checkpointTime, nil
 }
