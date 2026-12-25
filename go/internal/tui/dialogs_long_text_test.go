@@ -662,6 +662,40 @@ func TestButtonsWorkUnderAnErrorThatScrolls(t *testing.T) {
 	}
 }
 
+// The help under a picker is about the selected row, so another row shows its
+// own help from the start, however it was selected.
+func TestAnotherPickerRowShowsItsHelpFromTheStart(t *testing.T) {
+	for _, input := range []string{"arrow", "click"} {
+		dashboard := dashboardWithSession(stoppedSession())
+		configuration := dashboard.config.Mut()
+		bundle := configuration.Bundles["hel"]
+		bundle.Repositories = slices.Repeat(bundle.Repositories, 25)
+		configuration.Bundles["hel"] = bundle
+		configuration.Bundles["hel-b"] = bundle
+		dashboard.beginNewWizard()
+		newWizard(dashboard).step = WizardStepBundle
+		drawn(dashboard, 60, 24)
+		dashboard.HandleKey(key(tea.KeyPgDown))
+		lines := drawn(dashboard, 60, 24)
+		if strings.Contains(strings.Join(lines, "\n"), "25 repositories") {
+			t.Fatal("Page Down did not scroll the help")
+		}
+		if input == "arrow" {
+			dashboard.HandleKey(key(tea.KeyDown))
+		} else {
+			// The list has one row here, so the wheel brings the other to it.
+			row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "+24 more") })
+			dashboard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: row, Button: tea.MouseWheelDown})
+			drawn(dashboard, 60, 24)
+			dashboard.HandleMouse(tea.MouseClickMsg{X: 12, Y: row, Button: tea.MouseLeft})
+			dashboard.HandleMouse(tea.MouseReleaseMsg{X: 12, Y: row, Button: tea.MouseLeft})
+		}
+		if screen := strings.Join(drawn(dashboard, 60, 24), "\n"); !strings.Contains(screen, "hel-b · 25 repositories") {
+			t.Errorf("%s: the help does not start at its first line:\n%s", input, screen)
+		}
+	}
+}
+
 // dashboardAtManagedKeyPage has Settings open on the page that asks for the
 // key of an agent that signs in with one.
 func dashboardAtManagedKeyPage(t *testing.T) *DashboardState {

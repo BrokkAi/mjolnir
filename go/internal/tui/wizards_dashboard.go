@@ -217,6 +217,9 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 			return d.keep(wizard)
 		}
 	case chat.InteractionSelect[WizardControl]:
+		// The help under a picker is about its selected row. A click that
+		// selects another row shows that help from its start, as a key does.
+		wizard.FormMut().RevealFocused()
 		switch it.ID {
 		case WizardControlProfileList:
 			wizard.NoteDraftChange(d, DraftChangeProfileSelected)
