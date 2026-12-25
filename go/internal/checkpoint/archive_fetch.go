@@ -1113,7 +1113,7 @@ func zipDirectory(dir *os.Root, path string, output io.Writer) error {
 		name = components[len(components)-1].text
 	}
 	writer := zip.NewWriter(output)
-	err := zipEntries(writer, dir, path, strings.ToValidUTF8(name, "�"))
+	err := zipEntries(writer, dir, path, name)
 	if err == nil {
 		err = writer.Close()
 	}
@@ -1123,10 +1123,24 @@ func zipDirectory(dir *os.Root, path string, output io.Writer) error {
 	return nil
 }
 
+// fetchedZipHeader is the header of the entry for source, a path from the
+// fetched directory's own name down. Unzip tools disagree on, and some refuse,
+// an entry name that is not UTF-8, so the entry gets the names FetchComponent
+// gives a fetched copy, and no two entries share one. The comment of an entry
+// that is renamed is core.EncodePath of source.
+func fetchedZipHeader(source string, method uint16, mode fs.FileMode) *zip.FileHeader {
+	header := archiveFileHeader(FetchComponents(source, "/"), method, mode)
+	if header.Name != source {
+		header.Comment = core.EncodePath(source)
+	}
+	return header
+}
+
 // zipEntries archives dir as zipName and then everything below it, in name
-// order. Zip names use `/` whatever the target's separator is.
+// order. zipName holds the exact names, which fetchedZipHeader maps, and uses
+// `/` whatever the target's separator is.
 func zipEntries(writer *zip.Writer, dir *os.Root, path, zipName string) error {
-	if _, err := writer.CreateHeader(archiveFileHeader(zipName+"/", zip.Store, fs.ModeDir|0o755)); err != nil {
+	if _, err := writer.CreateHeader(fetchedZipHeader(zipName+"/", zip.Store, fs.ModeDir|0o755)); err != nil {
 		return err
 	}
 	names, err := directoryNames(dir)
@@ -1134,7 +1148,7 @@ func zipEntries(writer *zip.Writer, dir *os.Root, path, zipName string) error {
 		return fmt.Errorf("list %s: %w", path, err)
 	}
 	for _, name := range names {
-		if err := zipEntry(writer, dir, name, filepath.Join(path, name), zipName+"/"+strings.ToValidUTF8(name, "�")); err != nil {
+		if err := zipEntry(writer, dir, name, filepath.Join(path, name), zipName+"/"+name); err != nil {
 			return err
 		}
 	}
@@ -1153,11 +1167,12 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		if err != nil {
 			return fmt.Errorf("read link %s: %w", path, err)
 		}
-		link, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
+		link, err := writer.CreateHeader(fetchedZipHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(link, strings.ToValidUTF8(target, "�"))
+		// A link's target is the entry's content, which can be any bytes.
+		_, err = io.WriteString(link, target)
 		return err
 	case mode.IsDir():
 		child, err := core.OpenCheckedDirectory(dir, name, info)
@@ -1178,7 +1193,7 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		}
 		// archive/zip switches to ZIP64 by itself, which also covers a
 		// file that grows past 4 GiB while it is read.
-		content, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Deflate, permissions))
+		content, err := writer.CreateHeader(fetchedZipHeader(zipName, zip.Deflate, permissions))
 		if err != nil {
 			return err
 		}

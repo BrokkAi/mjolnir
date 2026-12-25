@@ -823,6 +823,10 @@ shows `�` in the name and, after it, the options that fetch the entry, such as
 copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
 for a name that itself starts with `mj-fetch-`.
 
+In a directory's zip archive the same digests stand for such names. Each entry
+whose path changes this way has its exact path in the archive, percent-encoded,
+as its comment, which `unzip -l` shows. A symlink keeps its exact target.
+
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.
 The selected roles are filtered before the page limit. The cursor advances
