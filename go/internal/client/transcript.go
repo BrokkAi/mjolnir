@@ -699,10 +699,10 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 					}
 					// Raw keeps the provider title. Rich uses the command summary.
 					entry.Text += "\n" + core.SanitizeTerminalText(joined.In(l))
-					rich := l10n.Msg("%s\n%s", summary, joined)
-					words = &rich
-					extended := core.SanitizeTerminalText(rich.In(l))
+					extended := core.SanitizeTerminalText(l10n.Msg("%s\n%s", summary, joined).In(l))
 					entry.ToolSummary = &extended
+					shown := browserLineWords(summary, details)
+					words = &shown
 				}
 			}
 		}
@@ -838,19 +838,55 @@ func toolDisplaySource(entry *core.ChatEntry) string {
 	return entry.ToolPresentation.Source.Text()
 }
 
-// browserToolWords is a tool row's words for the browser, or nil when its
-// Rich text is longer than a browser line. The line is clipped at its end,
-// where Mjolnir's own line is, so nothing shown needs wording, and the row
-// does not keep a second copy of a large output.
-func browserToolWords(entry *core.ChatEntry) *l10n.Message {
-	text := entry.Text
-	if entry.ToolSummary != nil {
-		text = *entry.ToolSummary
+// browserLineWords is the words of a failed command's Rich text: its
+// summary, then each output and the status line Mjolnir wrote under it. The
+// browser shows that text as one line clipped at its end, so the words keep
+// the output, sanitized, only up to where that line is clipped for any
+// reader. Each request then words every status the line shows, and the row
+// keeps no second copy of a large output.
+func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
+	// The bytes the line shows before the text being added, counting output
+	// and line breaks. A status only adds to them, in every language, so once
+	// they pass the line's length the line is clipped inside the output.
+	shown := 0
+	// clip is text as the line shows it. Sanitizing never joins text to the
+	// line after it, so text followed by a line break is sanitized as when
+	// that break follows it. Text that does not fit keeps one character more
+	// than the room left, so the line is still clipped inside it.
+	clip := func(text string, broken bool) string {
+		if broken {
+			text = strings.TrimSuffix(core.SanitizeTerminalText(text+"\n"), "\n")
+		} else {
+			text = core.SanitizeTerminalText(text)
+		}
+		if shown+len(text) <= BrowserLineBytes {
+			shown += len(text)
+			return text
+		}
+		end := BrowserLineBytes - shown + 1
+		for end < len(text) && !utf8.RuneStart(text[end]) {
+			end++
+		}
+		shown = BrowserLineBytes + 1
+		return text[:end]
 	}
-	if len(text) > BrowserLineBytes {
-		return nil
+	words := l10n.Msg("%s", clip(summary, len(details) > 0))
+	// Each detail is the lines of core.ToolDetail.Message, decided by the
+	// text it had before clipping.
+	for i, d := range details {
+		if shown > BrowserLineBytes {
+			break
+		}
+		if d.Text != "" || d.Words.IsZero() {
+			shown++ // the line break before it
+			words = l10n.Msg("%s\n%s", words, clip(d.Text, !d.Words.IsZero() || i < len(details)-1))
+		}
+		if !d.Words.IsZero() && shown <= BrowserLineBytes {
+			shown++
+			words = l10n.Msg("%s\n%s", words, d.Words)
+		}
 	}
-	return entry.Words
+	return words
 }
 
 func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
@@ -951,9 +987,6 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		}
 	}
 	words := entry.Words
-	if entry.Role == core.ChatRoleTool {
-		words = browserToolWords(entry)
-	}
 	if decisionReceipt {
 		words = core.DecisionResponseWords(entry.IncomingMessage)
 	}
@@ -1675,7 +1708,6 @@ func releaseRawViewDetail(entries []core.ChatEntry) {
 		if entries[i].Role != core.ChatRoleTool {
 			continue
 		}
-		entries[i].Words = browserToolWords(&entries[i])
 		entries[i].ToolContent = nil
 		entries[i].ToolInput = nil
 		entries[i].ToolError = nil

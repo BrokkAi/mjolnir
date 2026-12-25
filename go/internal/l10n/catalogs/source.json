@@ -2467,6 +2467,7 @@
     },
     "%s": {
       "in": [
+        "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
         "internal/core/refusal.go",
