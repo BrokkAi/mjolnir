@@ -3335,11 +3335,33 @@ func (r *SessionRecord) HasPollableTarget() bool {
 	return r.State.HasRelayActor() && r.Target != nil
 }
 
+// BorrowedRecoveryRefusal is why a sub-agent that works in another session's
+// environment is never restored from a recovery copy.
+func BorrowedRecoveryRefusal() Refusal {
+	return RefusalPreconditionf("This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.").Final()
+}
+
+// RestoresFromRecoveryCopy reports whether Resume may restore sessionID from
+// a recovery copy of its own. environmentOwnerID is the session's owner in the
+// environment-owner ledger, nil when unbound. A sub-agent whose owner is
+// another session starts its harness in the owner's checkout, so Resume
+// refuses its recovery copies (ensureRecoveryCopyOwned) and nothing offers
+// them. An unbound session is left to Resume, which reports the missing binding.
+func RestoresFromRecoveryCopy(sessionID string, environmentOwnerID *string) bool {
+	return environmentOwnerID == nil || *environmentOwnerID == sessionID
+}
+
+// RestoresFromRecoveryCopy is RestoresFromRecoveryCopy for r.
+func (r *SessionRecord) RestoresFromRecoveryCopy(environmentOwnerID *string) bool {
+	return RestoresFromRecoveryCopy(r.ID, environmentOwnerID)
+}
+
 // HasResumeSource reports whether Resume has something to work from: a
 // recovery copy, or the environment a failed session kept, which Resume
-// repairs in place.
-func (r *SessionRecord) HasResumeSource() bool {
-	return r.HasRecoveryCopy() || (r.State == SessionStateError && r.Target != nil)
+// repairs in place. A recovery copy counts only when RestoresFromRecoveryCopy
+// allows it.
+func (r *SessionRecord) HasResumeSource(environmentOwnerID *string) bool {
+	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil)
 }
 
 // LatestRecoveryCopyAtMs is the time of the newest recovery copy, the

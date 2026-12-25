@@ -1371,16 +1371,23 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 		}
 		out[key] = sourceEntry{kind: FileKindSymlink{Target: target}, origin: originNothing{}}
 	case metadata.IsDir():
-		out[key] = sourceEntry{kind: FileKindDirectory{Mode: unixMode(metadata, 0o755)}, origin: originNothing{}}
 		children, err := readDirectory(absolute)
 		if err != nil {
 			return err
 		}
+		before := len(out)
 		for _, child := range children {
 			if err := scanLayoutVisit(root, core.PathPush(relative, child.Name()), scope, include, excludedAbsolute, dereference, out); err != nil {
 				return err
 			}
 		}
+		// Omit `ec2/` when every child inside it was host-local metadata (such as
+		// `.owner` / `.owner.lock`), matching preflight inventory so a destination
+		// with an existing `ec2/` does not collide on an empty directory.
+		if scope == TransferScopeConfig && core.PathEqual(relative, "ec2") && len(children) > 0 && len(out) == before {
+			return nil
+		}
+		out[key] = sourceEntry{kind: FileKindDirectory{Mode: unixMode(metadata, 0o755)}, origin: originNothing{}}
 	case metadata.Mode().IsRegular():
 		out[key] = sourceEntry{kind: regularKind(metadata, nil), origin: originFile{value: absolute}}
 	}

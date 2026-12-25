@@ -111,7 +111,7 @@ func (d *DashboardState) beginNew() DashboardAction {
 	}
 	if mode := d.goMode; mode != nil {
 		if mode.Recipe != nil {
-			return DashboardActionGoLaunch{Recipe: *mode.Recipe}
+			return d.goLaunch(mode)
 		}
 		return d.changeGoSetup()
 	}
@@ -211,6 +211,18 @@ func (d *DashboardState) BeginResumeImported(sessionID string) DashboardAction {
 	return action
 }
 
+// borrowedRecoveryRefusal is Resume's refusal, in this terminal's language,
+// for a session that holds a recovery copy it may not be restored from
+// because it works in another session's environment
+// (core.RestoresFromRecoveryCopy). The daemon withholds Resume from such a
+// session, and this says why instead of claiming it has no copy.
+func (d *DashboardState) borrowedRecoveryRefusal(session *core.SessionRecord) (string, bool) {
+	if !session.HasRecoveryCopy() || session.RestoresFromRecoveryCopy(d.state.Get().EnvironmentOwners.GetShared(session.ID)) {
+		return "", false
+	}
+	return core.BorrowedRecoveryRefusal().MessageIn(l10n.Current()), true
+}
+
 func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID string) DashboardAction {
 	record := d.SessionRecord(sessionID)
 	if record == nil {
@@ -229,6 +241,9 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 			message = l10n.T("This session already has an operation in progress.")
 		default:
 			message = l10n.T("This session has no verified recovery copy to resume.")
+			if refusal, borrowed := d.borrowedRecoveryRefusal(&session); borrowed {
+				message = refusal
+			}
 		}
 		d.notices.Set(message)
 		return DashboardActionNone{}

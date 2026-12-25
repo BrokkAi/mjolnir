@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -36,19 +37,26 @@ func TestHTTPAdoptionDeliversFinalFailureForATrackedSession(t *testing.T) {
 	api := startTestDashboardHTTPAPI(t, testRuntimeState(t))
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
-	err := api.HTTP.AdoptRecovery(ctx,
-		client.RecoveryAdoptionRequest{
-			SessionID:    session.ID,
-			TargetID:     "unused",
-			Profile:      nil,
-			Bundle:       nil,
-			AllInstances: false,
-		},
-		func(progress client.RecoveryAdoptionProgress) {
-			t.Errorf("tracked session must refuse without progress, got %#v", progress)
-		})
-	if err == nil || !strings.Contains(errorChainText(err), "Mjolnir already has session") {
-		t.Fatalf("adopting a tracked session ended with %v, want a refusal that says so", err)
+	t.Cleanup(func() { l10n.Configure("") })
+	for _, test := range []struct{ language, want string }{
+		{"en", "Mjolnir already has session"},
+		{"fr", "Mjolnir a déjà la session"},
+	} {
+		l10n.Configure(test.language)
+		err := api.HTTP.AdoptRecovery(ctx,
+			client.RecoveryAdoptionRequest{
+				SessionID:    session.ID,
+				TargetID:     "unused",
+				Profile:      nil,
+				Bundle:       nil,
+				AllInstances: false,
+			},
+			func(progress client.RecoveryAdoptionProgress) {
+				t.Errorf("tracked session must refuse without progress, got %#v", progress)
+			})
+		if err == nil || !strings.Contains(errorChainText(err), test.want) {
+			t.Fatalf("adopting a tracked session ended with %v, want a refusal that says so", err)
+		}
 	}
 	api.Stop(t)
 }

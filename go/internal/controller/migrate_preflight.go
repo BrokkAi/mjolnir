@@ -690,12 +690,13 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 		}
 		return inventoryError("inspect", path, err)
 	}
-	// These two mixed directories need their individual children classified.
+	// Mixed directories need their individual children classified.
 	depth := len(core.PathComponents(relative))
 	copyClass := core.Classification{Kind: core.ClassificationKnown, Action: core.MigrateActionCopy}
-	mixed := data && metadata.IsDir() &&
+	mixed := metadata.IsDir() && (data &&
 		(((core.PathEqual(relative, "sessions") || (core.PathStartsWith(relative, "sessions") && depth == 2)) && class == copyClass) ||
-			core.PathEqual(relative, "workers"))
+			core.PathEqual(relative, "workers")) ||
+		!data && core.PathEqual(relative, "ec2") && class == copyClass)
 	if mixed {
 		entries, err := os.ReadDir(path)
 		if err != nil {

@@ -569,7 +569,7 @@ func ViewerSnapshotFromConfigRecords(
 			HasError:                  session.LastError != nil || hasConfigurationIssue,
 			HasCheckpoint:             session.HasRecoveryCopy(),
 			FailedLaunchRetry:         failedLaunchRetry,
-			RetainedTarget:            session.Target != nil,
+			ResumeSource:              session.HasResumeSource(state.EnvironmentOwners.GetShared(session.ID)),
 			// A session that failed to launch (or a close that left it dead)
 			// carries its reason here so a client need not open the local
 			// diagnostic to learn why. A failed resume rolls the record back to
@@ -725,14 +725,11 @@ func projectKey(identity string) string {
 	return core.LowerHex(digest[:8])
 }
 
-func resumeSourceAvailable(state string, hasCheckpoint, retainedTarget, failedLaunchRetry bool) bool {
-	return failedLaunchRetry || hasCheckpoint || (state == "error" && retainedTarget)
-}
-
-// HasResumeSource: recorded repair/restore candidates; the environment owner
-// proves existence.
+// HasResumeSource is whether Resume has something to work from:
+// SessionRecord.HasResumeSource, or a failed first launch, which Resume
+// runs again.
 func (s *ViewerSession) HasResumeSource() bool {
-	return resumeSourceAvailable(s.State, s.HasCheckpoint, s.RetainedTarget, s.FailedLaunchRetry)
+	return s.FailedLaunchRetry || s.ResumeSource
 }
 
 // ApiActivity is one interpretation for both current-state persistence and
@@ -850,13 +847,13 @@ type ViewerSession struct {
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 	HasError  bool   `json:"has_error"`
-	// HasCheckpoint is whether an archive is available when the environment
-	// is absent.
+	// HasCheckpoint is whether a legacy archive or published mirror exists,
+	// whether or not Resume may restore from it (see ResumeSource).
 	HasCheckpoint     bool `json:"has_checkpoint" serde:"default"`
 	FailedLaunchRetry bool `json:"failed_launch_retry,omitempty" serde:"default"`
-	// RetainedTarget is internal placement evidence for API admission;
-	// existence is probed by Resume (`#[serde(skip)]`).
-	RetainedTarget bool `json:"-"`
+	// ResumeSource is SessionRecord.HasResumeSource for this session,
+	// decided at projection (`#[serde(skip)]`).
+	ResumeSource bool `json:"-"`
 	// ConfigurationIssue is public identifiers and repair guidance only; never
 	// raw runtime errors.
 	ConfigurationIssue *string `json:"configuration_issue,omitempty" serde:"default"`
@@ -1026,7 +1023,7 @@ func (s *ViewerSession) Equal(other *ViewerSession) bool {
 		s.isSubagentSession == other.isSubagentSession &&
 		s.owningChildrenToSuspend == other.owningChildrenToSuspend &&
 		s.SupportsOpenRequest == other.SupportsOpenRequest &&
-		s.RetainedTarget == other.RetainedTarget &&
+		s.ResumeSource == other.ResumeSource &&
 		reflect.DeepEqual(s.RelayState, other.RelayState) &&
 		reflect.DeepEqual(s.ResumeRefusals, other.ResumeRefusals) &&
 		reflect.DeepEqual(s.ExecutionEnforcement, other.ExecutionEnforcement)

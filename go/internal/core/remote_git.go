@@ -82,14 +82,14 @@ func (c *ExactCheckout) Validate() error {
 		return errors.New("checkout repository_id is required")
 	}
 	if !IsObjectID(c.Commit) {
-		return errors.New("`at` must be a full nonzero commit object ID")
+		return RefusalUnusablef("`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one")
 	}
 	if c.Branch != nil {
-		if err := validateBranchName(*c.Branch); err != nil {
-			return fmt.Errorf("invalid `branch`: %w", err)
+		if validateBranchName(*c.Branch) != nil {
+			return RefusalUnusablef("`branch` %s is not a valid Git branch name", debugString(*c.Branch))
 		}
 		if *c.Branch == "HEAD" {
-			return errors.New("`branch` cannot be HEAD")
+			return RefusalUnusablef("`branch` cannot be HEAD; name the branch to create, or omit `branch`")
 		}
 	}
 	return nil

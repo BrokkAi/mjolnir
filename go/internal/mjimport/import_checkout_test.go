@@ -25,6 +25,8 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 		clone bool
 		// noRemote leaves the repository known only by its path.
 		noRemote bool
+		// localRemote makes origin a repository on this machine's disk.
+		localRemote bool
 		// mainEdited has the conversation also write in the main checkout.
 		mainEdited bool
 		// path is where the checkout is said to be on the daemon's host.
@@ -36,6 +38,10 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 		{name: "linked worktree into a workspace"},
 		{name: "both checkouts edited, into a workspace", mainEdited: true},
 		{name: "both checkouts edited, at another path", mainEdited: true, path: "/srv/app"},
+		// #2702: two checkouts of one repository are one project.
+		{name: "both checkouts edited", raw: true, mainEdited: true},
+		{name: "both checkouts edited without a remote", raw: true, mainEdited: true, noRemote: true},
+		{name: "both checkouts edited with a local remote", raw: true, mainEdited: true, localRemote: true},
 		{name: "second clone", raw: true, clone: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -47,6 +53,11 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 			if test.noRemote {
 				importTestGit(t, app, "remote", "remove", "origin")
+			}
+			if test.localRemote {
+				origin := filepath.Join(directory, "origin.git")
+				importTestGit(t, directory, "clone", "-q", "--bare", app, origin)
+				importTestGit(t, app, "remote", "set-url", "origin", origin)
 			}
 			if test.clone {
 				importTestInitializeRepository(t, side, "app")
@@ -152,6 +163,7 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 				if record.ProjectDirectory == nil || *record.ProjectDirectory != wantDirectory {
 					t.Fatalf("the session runs in %v, want %s", record.ProjectDirectory, wantDirectory)
 				}
+				importTestEqual(t, record.TargetTemplateID, "localhost")
 				return
 			}
 
