@@ -1056,6 +1056,10 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 	}
 	words := l10n.Msg("Mjolnir already has session %s, in state %s. Nothing was changed.", record.ID, record.State.AsStr())
 	scan, err := c.ScanOrphanWorkersOnTarget(request.TargetID, executor, true)
+	// The warnings are reported below for every outcome, not only where a missing
+	// worker's error would carry them.
+	warnings := scan.Warnings
+	scan.Warnings = nil
 	var leftover core.RecoveryCandidate
 	if err == nil {
 		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances)
@@ -1069,6 +1073,9 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 		// Nothing was left behind, and the caller did not ask for another worker.
 	default:
 		words = l10n.Msg("%s %s", words, l10n.Msg("Mjolnir looked for a worker that the session left behind: %s", err))
+	}
+	for _, warning := range warnings {
+		words = l10n.Msg("%s\n%s", words, l10n.Msg("warning: %s", warning))
 	}
 	// The guess is about the session only while its worker is still there.
 	if bare, isBare := record.Target.(core.TargetLocatorSshBare); isBare && record.AdoptedWorkspaceGuess != "" && bare.Workspace == record.AdoptedWorkspaceGuess {

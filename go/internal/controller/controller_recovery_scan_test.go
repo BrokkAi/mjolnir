@@ -980,6 +980,25 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	scanned("a kept source", []string{source, "move-sources --session " + sessionID}, leftover)
 	refused("a kept source", source, "move-sources")
+	// Adopting the tracked session repeats the note once, whether or not the
+	// session left another worker behind and however the request names one.
+	withLeftover := listing.listing
+	onlySource, err := json.Marshal([]any{listedContainer(sessionID, source)})
+	requireNoError(t, err)
+	for _, containers := range []string{withLeftover, string(onlySource)} {
+		listing.listing = containers
+		for _, resource := range []*string{nil, &source} {
+			request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local", Resource: resource, AllInstances: true}
+			outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, executor, AdoptionControl{
+				Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
+			})
+			outcome.Admission.Release()
+			if err := outcome.Result.Err; err == nil || strings.Count(err.Error(), "move-sources --session "+sessionID) != 1 {
+				t.Errorf("adopting with the resource %v and %s says %v", resource, containers, err)
+			}
+		}
+	}
+	listing.listing = withLeftover
 
 	requireNoError(t, store.ForgetRetainedMoveSource("earlier"))
 	scanned("a source that the Move gave up", nil, source, leftover)
