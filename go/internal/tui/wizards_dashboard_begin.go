@@ -583,7 +583,9 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		mode.SetProfile(d, 0)
 		return d.advanceNewWizard(mode.NewWizard)
 	case ModeResume:
-		if mode.ProfileCount(d) != 1 || (mode.moving && !mode.ProfileAdvanceEnabled(d)) {
+		// A Move that still draws its account waits for Next, so a failed
+		// draw is not asked again on every event.
+		if mode.ProfileCount(d) != 1 || (mode.moving && (!mode.ProfileAdvanceEnabled(d) || d.moveDraw(mode.ResumeWizard) != nil)) {
 			return DashboardActionNone{}
 		}
 		d.mode = ModeDashboard{}

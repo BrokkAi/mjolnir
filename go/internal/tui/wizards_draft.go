@@ -1103,13 +1103,13 @@ func (w *ResumeWizard) ReconcileProfilePicker(dashboard *DashboardState) {
 	}
 }
 
-// dropStaleDraw drops a Move's draw in flight once the configuration moved
-// on, or once its target names another machine, whichever row the draft
-// shows, so the wizard stops waiting for a reply it will refuse.
+// dropStaleDraw drops a Move's draw in flight once a newer check or
+// configuration replaced the one it was asked under, so the wizard stops
+// waiting for a reply it will refuse.
 func (w *ResumeWizard) dropStaleDraw(dashboard *DashboardState) {
 	pending := w.picker.profileSelectionRequest
 	if pending != nil && (pending.Generation != dashboard.SessionPreflightGeneration() ||
-		(pending.TargetMachine != "" && pending.TargetMachine != dashboard.targetMachine(*pending.Request.TargetTemplateID))) {
+		pending.ConfigRevision != dashboard.config.Revision()) {
 		w.picker.profileSelectionRequest = nil
 	}
 }

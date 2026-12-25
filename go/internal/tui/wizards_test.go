@@ -3788,9 +3788,12 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 	if w.step != WizardStepReview {
 		t.Fatal("image edit interrupted review")
 	}
+	// Back on the destination steps draws again under the new configuration,
+	// since the client cannot tell what the daemon's draw read from it.
 	pressBack(t, d)
-	if _, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok {
-		t.Fatal("image edit discarded account")
+	draw = drawMoveProvider(t, d)
+	if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw after an image edit did not prepare the Move")
 	}
 	reload(d, containerTarget("beta", "newer"))
 	if w.step != WizardStepTarget || w.TargetID(d) != "podman" {
@@ -9238,6 +9241,29 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || fixed.Request.TargetTemplateID == nil || *fixed.Request.TargetTemplateID != child.TargetTemplateID {
 		t.Fatalf("fixed-target draw %#v", fixed)
 	}
+	// The provider's other account goes while the draw is in flight, leaving
+	// one. The profile step then waits for Next instead of drawing again on
+	// every event, which would repeat a failed draw without end.
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	codex := config.Profiles["codex-1"]
+	codex.Enabled = false
+	config.Profiles["codex-1"] = codex
+	d.SetConfig(config)
+	d.ApplyProviderProfileSelection(fixed.Generation, "", errors.New("unavailable"))
+	if w := resumeWizard(d); w.step != WizardStepProfile || w.ProfileCount(d) != 1 || w.SelectionPending() {
+		t.Fatalf("fixture: step %v, %d profiles, pending %v", w.step, w.ProfileCount(d), w.SelectionPending())
+	}
+	for range 2 {
+		if action, _ := d.TakePrerequisiteCheck(); action != nil {
+			if _, drew := action.(DashboardActionSelectProviderProfile); drew {
+				t.Fatalf("the poll drew again: %#v", action)
+			}
+		}
+	}
+	if _, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile); !ok {
+		t.Fatal("Next must draw again")
+	}
 
 	// The only target the session can use is drawn for at once, also while
 	// the wizard still holds another offered row, and its reply prepares
@@ -9304,6 +9330,45 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *redraw.Request.TargetTemplateID != "b-ssh" {
 		t.Fatalf("redraw after a redefinition seen from another row %#v", redraw)
 	}
+
+	// Any other change to the configuration counts too, such as the cloud
+	// login a container target hands the agent: the daemon's draw may have
+	// read it. A draw in flight is dropped and its reply refused; a drawn
+	// account stays with its review but is drawn again from the target step.
+	d = dashboardWithSession(session)
+	setEnvironment := func(value string) {
+		t.Helper()
+		config := *d.config.Get()
+		config.Targets = maps.Clone(config.Targets)
+		podman := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		podman.ContainerTemplate.Environment = core.EnvironmentFromMap(map[string]string{"ANTHROPIC_BASE_URL": value})
+		config.Targets["podman"] = podman
+		d.SetConfig(config)
+	}
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	chooseMoveProvider(t, d)
+	w = resumeWizard(d)
+	draw = drawMoveProvider(t, d)
+	setEnvironment("https://one.example.com")
+	if w.SelectionPending() {
+		t.Fatal("a draw asked under the old environment is still pending")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.destinationProfile() != "" {
+		t.Fatalf("a draw for the old environment applied: %+v", w.picker.profile)
+	}
+	draw = drawMoveProvider(t, d)
+	if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw did not prepare the Move")
+	}
+	setEnvironment("https://two.example.com")
+	if w.step != WizardStepReview || w.destinationProfile() != "codex-2" {
+		t.Fatalf("an environment edit interrupted the review: step %v choice %+v", w.step, w.picker.profile)
+	}
+	pressBack(t, d)
+	drawMoveProvider(t, d)
 }
 
 func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {
@@ -9527,7 +9592,17 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 				t.Fatal("provider choice was discarded")
 			}
 			if keepMember {
+				// The draw was asked under the old configuration, so its reply
+				// is refused and Next draws again under the new one.
+				if w.SelectionPending() {
+					t.Fatal("a draw asked under the old configuration is still pending")
+				}
 				d.ApplyProviderProfileSelection(pending.Generation, "codex-2", nil)
+				if w.destinationProfile() != "" {
+					t.Fatal("a reply drawn under the old configuration chose the account")
+				}
+				again := drawMoveProvider(t, d)
+				d.ApplyProviderProfileSelection(again.Generation, "codex-2", nil)
 				if w.destinationProfile() != "codex-2" {
 					t.Fatal("a valid provider should resolve after the old account disappears")
 				}
