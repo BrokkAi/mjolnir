@@ -52,9 +52,19 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 }
 
 // initActivity seeds the runtime feed and Activity owner with one shared
-// immutable incarnation before either publishes.
-func (r *RuntimeState) initActivity(activity *store.ActivityState) error {
+// immutable incarnation before either publishes. A daemon passes its
+// instance ID (DaemonIdentity.InstanceID), so a client can tell which of
+// the daemons it reached published a snapshot; "" makes one up, for a state
+// that no daemon serves.
+func (r *RuntimeState) initActivity(instanceID string, activity *store.ActivityState) error {
 	feed := r.feed.Lock()
+	if instanceID != "" && feed.incarnation != "" {
+		r.feed.Unlock()
+		return fmt.Errorf("the runtime feed chose incarnation %s before the daemon seeded it", feed.incarnation)
+	}
+	if instanceID != "" {
+		feed.incarnation = instanceID
+	}
 	incarnation, err := feed.ensureIncarnation()
 	r.feed.Unlock()
 	if err != nil {

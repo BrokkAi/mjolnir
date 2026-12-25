@@ -1234,7 +1234,7 @@ func TestParkedRootActivityReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := state.initActivity(rows); err != nil {
+		if err := state.initActivity("", rows); err != nil {
 			t.Fatal(err)
 		}
 		return state

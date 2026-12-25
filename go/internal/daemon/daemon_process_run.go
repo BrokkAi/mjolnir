@@ -639,7 +639,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
-	if err := state.initActivity(activity); err != nil {
+	if err := state.initActivity(metadata.InstanceID, activity); err != nil {
 		return err
 	}
 	go state.Wiki().RunWarm(cancellation)

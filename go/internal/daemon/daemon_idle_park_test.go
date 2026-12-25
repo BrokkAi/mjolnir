@@ -574,7 +574,7 @@ func TestAParkStoresWorkCompleteAndItsNoticeBeforeTheWorkerStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.initActivity(activity); err != nil {
+	if err := state.initActivity("", activity); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ReconcileWorkComplete(func(map[string]store.WorkCompleteRow, map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
@@ -681,7 +681,7 @@ func feedCompletion(t *testing.T, state *RuntimeState, id string, ordinal uint64
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.initActivity(rows); err != nil {
+	if err := state.initActivity("", rows); err != nil {
 		t.Fatal(err)
 	}
 	live, err := state.runtimePublication()
