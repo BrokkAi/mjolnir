@@ -260,7 +260,7 @@ func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"read-lines", "--path", "/home/dev/project/docs/big.txt",
+		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded",
 		"--root", "/home/dev/project", "--root", "/home/dev/project/.mj/agents", "--temp",
 		"--start-line", "10", "--end-line", "20", "--byte-offset", "5",
 	}

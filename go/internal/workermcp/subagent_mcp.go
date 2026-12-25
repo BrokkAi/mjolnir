@@ -1458,7 +1458,7 @@ func sendMessageTool() jsonvalue.Object {
 func readRemoteTool() jsonvalue.Object {
 	return readOnly(tool(
 		"read_remote",
-		"Read a bounded slice of a text file from a Mjolnir session's target, sliced on that target so only the slice crosses. Returns the resolved path, total_lines, the first and last line with returned bytes, content, and truncated; when truncated, next_start_line and next_byte_offset continue the requested range exactly — call again with start_line=next_start_line, byte_offset=next_byte_offset and the same end_line. Each call returns at most 800 lines and 46,080 bytes of content. Prefer read_remote for reading text files, especially a line range of a large file; use fetch to copy a file or directory into your target, for zip archives of directories, and for listings (ls=true). Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries. Directories and binary files are refused; use fetch for those.",
+		"Read a bounded slice of a text file from a Mjolnir session's target, sliced on that target so only the slice crosses. Returns the resolved path (also as encoded_path, for use with encoded=true, when it is not valid UTF-8), total_lines, the first and last line with returned bytes, content, and truncated; when truncated, next_start_line and next_byte_offset continue the requested range exactly — call again with start_line=next_start_line, byte_offset=next_byte_offset and the same end_line. Each call returns at most 800 lines and 46,080 bytes of content. Prefer read_remote for reading text files, especially a line range of a large file; use fetch to copy a file or directory into your target, for zip archives of directories, and for listings (ls=true). Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries. Directories and binary files are refused; use fetch for those.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
@@ -1476,7 +1476,7 @@ func readRemoteTool() jsonvalue.Object {
 }
 
 func encodedPathProperty() jsonvalue.Object {
-	return subagentObject("type", "boolean", "description", "Set to true when path is an `encoded_path` from a listing, which an entry has when its path is not valid UTF-8.", "default", false)
+	return subagentObject("type", "boolean", "description", "Set to true when path is an `encoded_path`, which a listing entry or a read_remote result has when its path is not valid UTF-8.", "default", false)
 }
 
 func fetchTool() jsonvalue.Object {

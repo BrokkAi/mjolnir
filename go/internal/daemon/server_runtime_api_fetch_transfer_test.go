@@ -150,7 +150,7 @@ func TestWindowsFetchKeepsAPercentPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := commands[len(commands)-1]
-	if len(got) < 2 || !slices.Equal(got[2:], arguments) || !slices.Contains(got, checkout+`\%TEMP%\notes.txt`) {
+	if len(got) < 2 || !slices.Equal(got[2:], arguments) || !slices.Contains(got, core.EncodePath(checkout+`\%TEMP%\notes.txt`)) || !slices.Contains(got, checkout) {
 		t.Fatalf("ran %q, want arguments %q", got, arguments)
 	}
 }
@@ -430,6 +430,32 @@ func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
 	}
 	if left := sameHostLeftover(t, scratch); len(left) != 0 {
 		t.Fatalf("leftover %v", left)
+	}
+}
+
+// Only the daemon's route can stage a worker for a source whose own is too old
+// for the fetch, or missing. The same statuses from the store are failures: it
+// may already have saved the copy.
+func TestSameHostFetchHandsASourceWithoutTheCommandToTheDaemon(t *testing.T) {
+	outcome := func(source, store, scratch string) ([]byte, bool, error) {
+		output := runSameHostScript(t, source, store, scratch)
+		return sameHostOutcome(core.CommandOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr})
+	}
+	for _, status := range []int32{clapUsageExitCode, controlNotFoundExitCode} {
+		scratch := t.TempDir()
+		body, found, err := outcome(fmt.Sprintf("echo \"error: unexpected argument '--encoded' found\" >&2; exit %d", status), sameHostStore, scratch)
+		if body != nil || found || err != nil {
+			t.Fatalf("source exit %d: %q %v %v", status, body, found, err)
+		}
+		if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("source exit %d: the store ran", status)
+		}
+		if left := sameHostLeftover(t, scratch); len(left) != 0 {
+			t.Fatalf("source exit %d: leftover %v", status, left)
+		}
+		if _, found, err := outcome(`printf '%s\n' '{"kind":"file","path":"/w/a","length":0}'`, fmt.Sprintf("exit %d", status), t.TempDir()); found || err == nil {
+			t.Fatalf("store exit %d: %v %v", status, found, err)
+		}
 	}
 }
 

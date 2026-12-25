@@ -596,7 +596,9 @@ const (
 // call again with start_line=NextStartLine and byte_offset=NextByteOffset
 // and the same end_line.
 type ReadLinesResult struct {
-	Path           string  `json:"path"`
+	Path string `json:"path"`
+	// EncodedPath is the exact path when Path cannot hold it.
+	EncodedPath    string  `json:"encoded_path,omitempty"`
 	TotalLines     uint64  `json:"total_lines"`
 	StartLine      uint64  `json:"start_line"`
 	EndLine        uint64  `json:"end_line"`
@@ -771,12 +773,13 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
 	}
 	result := ReadLinesResult{
-		Path:       display,
-		TotalLines: totalLines,
-		StartLine:  start,
-		EndLine:    start - 1,
-		Content:    string(content),
-		Truncated:  cutSet,
+		Path:        display,
+		EncodedPath: core.EncodedPathOf(resolved),
+		TotalLines:  totalLines,
+		StartLine:   start,
+		EndLine:     start - 1,
+		Content:     string(content),
+		Truncated:   cutSet,
 	}
 	if len(content) > 0 {
 		result.StartLine = firstReturned

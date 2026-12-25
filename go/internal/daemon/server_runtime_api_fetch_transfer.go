@@ -394,10 +394,6 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if err != nil {
 			return async.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
 		}
-		// The script cannot stage a worker that takes an encoded path.
-		if slices.Contains(fetch, "--encoded") {
-			return async.Result[sameHostTransfer]{}, nil
-		}
 		sourceArgv, err := hostWorkerArgv(&source.Backend, session, fetch)
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
@@ -500,8 +496,9 @@ exec { $command[0] } @command or die "exec $command[0]: $!
 `
 
 // Exit status the script reports, with [`NO_PERL_SENTINEL`] on stderr, when
-// the host cannot run [`SPOOL_TO_STORE`], or when the resolved path has a name
-// that checkpoint.FetchComponent replaces. The daemon maps those names, and one
+// the host cannot run [`SPOOL_TO_STORE`], when the source's worker cannot run
+// the fetch, or when the resolved path has a name that
+// checkpoint.FetchComponent replaces. The daemon maps those names, and one
 // name must land in one place whichever way it was fetched.
 const noPerlExit int32 = 71
 
@@ -536,6 +533,10 @@ if [ "$status" -eq {refused} ]; then
     cat -- "$tmp/spool"
     exit {refused}
 fi
+if [ "$status" -eq {usage} ] || [ "$status" -eq {not_found} ]; then
+    printf '{no_perl}\n' >&2
+    exit {no_perl_exit}
+fi
 [ "$status" -eq 0 ] || exit "$status"
 perl -e {program} "$tmp/spool" -- {destination}
 `
@@ -544,8 +545,11 @@ perl -e {program} "$tmp/spool" -- {destination}
 // the source's output lands in a private temporary file, then feeds the
 // destination. Both are argv vectors for that host. The payload never leaves
 // the machine. A host without perl and `JSON::PP` is refused up front, before
-// anything is spooled. A refusal (`EXPORT_REFUSED_EXIT_CODE`) is passed through with
-// its output; any other source failure exits with the source's status.
+// anything is spooled. A source whose worker is missing or too old for the
+// command is handed back the same way before the destination runs, because only
+// the daemon's route can stage a worker (shouldStageControlWorker). A refusal
+// (`EXPORT_REFUSED_EXIT_CODE`) is passed through with its output; any other
+// source failure exits with the source's status.
 func sameHostFetchScript(source []string, destination []string) string {
 	quote := func(argv []string) string {
 		words := make([]string, len(argv))
@@ -561,5 +565,7 @@ func sameHostFetchScript(source []string, destination []string) string {
 		"{no_perl}", noPerlSentinel,
 		"{no_perl_exit}", strconv.Itoa(int(noPerlExit)),
 		"{refused}", strconv.Itoa(checkpoint.ExportRefusedExitCode),
+		"{usage}", strconv.Itoa(int(clapUsageExitCode)),
+		"{not_found}", strconv.Itoa(int(controlNotFoundExitCode)),
 	).Replace(sameHostFetchTemplate)
 }

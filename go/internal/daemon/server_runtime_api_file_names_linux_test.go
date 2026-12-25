@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -193,36 +192,94 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	}
 }
 
-// A worker from before these options answers a usage failure, and the read
-// is repeated through a staged worker.
-func TestEncodedAndKeepOptionsStageAWorkerOverAnOlderOne(t *testing.T) {
+// A worker from before `--encoded` cannot say that a path it resolved is not
+// UTF-8. It answers the option with a usage failure, and the read is repeated
+// through a staged worker, also when the requested path is text.
+func TestAWorkerThatCannotSayAnExactPathIsNeverAsked(t *testing.T) {
 	root := filepath.Join(t.TempDir(), workerCommandTestSession)
 	requireNoError(t, os.Mkdir(root, 0700))
 	layout := localBareLayout(root)
 	layout.WorkspaceRoot = t.TempDir()
 	layout.Repositories = []checkpoint.CheckpointRepositorySpec{{ID: "project", RelativeDestination: "project"}}
 	layout.ReportRoot = layout.WorkspaceRoot
-	core.InstallScriptOnlyFake(root, "hel", `case "$*" in *--encoded*|*--keep*) exit 2 ;; esac; exit 1`)
+	core.InstallScriptOnlyFake(root, "hel", `case "$*" in *--encoded*) exit 2 ;; esac
+printf '%s\n' '{"kind":"file","path":"/w/bad\ufffd","length":0,"total_lines":0,"start_line":1,"end_line":0,"content":"","truncated":false}'`)
+	const exact = `"path":"/w/bad\ufffd","encoded_path":"/w/bad%FF"`
 	for _, test := range []struct {
-		path string
-		mode checkpoint.FetchMode
-		flag string
-	}{{"/w/bad\xff", checkpoint.FetchMode{}, "--encoded"}, {"/w/50%FF", checkpoint.FetchMode{List: true}, "/w/50%25FF"}, {"/w/.mj/keep", checkpoint.FetchMode{List: true, Keep: true}, "--keep"}} {
+		path, sent string
+		mode       checkpoint.FetchMode
+	}{
+		{"/w/link", "/w/link", checkpoint.FetchMode{}},
+		{"/w/bad\xff", "/w/bad%FF", checkpoint.FetchMode{}},
+		{"/w/50%FF", "/w/50%25FF", checkpoint.FetchMode{List: true}},
+		{"/w/.mj/keep", "/w/.mj/keep", checkpoint.FetchMode{List: true, Keep: true}},
+	} {
 		args, err := fetchArguments(&layout, test.path, test.mode)
 		requireNoError(t, err)
-		if !slices.Contains(args, test.flag) {
+		if !slices.Contains(args, test.sent) {
 			t.Fatalf("%q", args)
 		}
-		stager := controlStager{staged: new(atomic.Int64), script: `printf '%s\n' '{"kind":"listing","path":"/w/bad\ufffd","length":0,"encoded_path":"/w/bad%FF"}'`}
+		stager := controlStager{staged: new(atomic.Int64), script: `printf '%s\n' '{"kind":"file","length":0,` + exact + `}'`}
 		fetched, err := fetchWithStager(&layout, workerCommandTestSession, args, fetchExecutor(t.Context()), stager)
 		requireNoError(t, err)
 		if fetched.Path != "/w/bad\xff" || stager.staged.Load() != 1 {
 			t.Fatalf("%q, staged %d", fetched.Path, stager.staged.Load())
 		}
-		_, err = io.ReadAll(fetched.Reader())
-		requireNoError(t, err)
 		requireNoError(t, fetched.Close())
 	}
+	args, err := readLinesArguments(&layout, "/w/link", &core.SubagentToolActionReadRemote{})
+	requireNoError(t, err)
+	stager := controlStager{staged: new(atomic.Int64), script: `printf '%s' '{` + exact + `,"total_lines":0,"start_line":1,"end_line":0,"content":"","truncated":false}'`}
+	body, err := readLinesRemoteStaged(t.Context(), layout, workerCommandTestSession, args, stager)
+	requireNoError(t, err)
+	var result checkpoint.ReadLinesResult
+	requireNoError(t, json.Unmarshal(body, &result))
+	if result.EncodedPath != "/w/bad%FF" || stager.staged.Load() != 1 {
+		t.Fatalf("%+v, staged %d", result, stager.staged.Load())
+	}
+}
+
+// The path a read reports opens the file that was read, also when a link with
+// an ordinary name led to it.
+func TestReadThroughALinkReportsAPathThatOpensTheSameFile(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	_, session, checkout := fileNameSession(t)
+	for name, content := range map[string]string{"bad\xff": "exact", "bad\uFFFD": "sibling"} {
+		requireNoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(content), 0600))
+	}
+	requireNoError(t, os.Symlink("bad\xff", filepath.Join(checkout, "link")))
+	layout, err := exportLayout(t.Context(), session)
+	requireNoError(t, err)
+	readLines := func(action core.SubagentToolActionReadRemote) checkpoint.ReadLinesResult {
+		t.Helper()
+		path, err := agentPath(action.Path, action.Encoded)
+		requireNoError(t, err)
+		arguments, err := readLinesArguments(&layout, path, &action)
+		requireNoError(t, err)
+		body, err := readLinesRemote(t.Context(), layout, session, arguments)
+		requireNoError(t, err)
+		var result checkpoint.ReadLinesResult
+		requireNoError(t, json.Unmarshal(body, &result))
+		return result
+	}
+	first := readLines(core.SubagentToolActionReadRemote{Path: "link"})
+	if first.Content != "exact" || first.EncodedPath != core.EncodePath(filepath.Join(checkout, "bad\xff")) {
+		t.Fatalf("%+v", first)
+	}
+	if next := readLines(core.SubagentToolActionReadRemote{Path: first.EncodedPath, Encoded: true}); next.Content != "exact" {
+		t.Errorf("%+v", next)
+	}
+	if sibling := readLines(core.SubagentToolActionReadRemote{Path: "bad\uFFFD"}); sibling.Content != "sibling" || sibling.EncodedPath != "" {
+		t.Errorf("%+v", sibling)
+	}
+	fetched, err := read(t.Context(), session, "link", checkpoint.FetchMode{})
+	requireNoError(t, err)
+	if fetched.Path != filepath.Join(checkout, "bad\xff") {
+		t.Errorf("fetched %q", fetched.Path)
+	}
+	requireNoError(t, fetched.Close())
 }
 
 // The directories a preflight offers to browse keep their exact paths.
