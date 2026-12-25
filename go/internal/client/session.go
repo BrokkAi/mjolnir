@@ -43,6 +43,9 @@ const (
 // present before the daemon has tried to reach the worker.
 func RelayConnectivityOf(connected, hasSnapshot bool, failure *wiretypes.ViewError) RelayConnectivity {
 	switch {
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindStoreFailed:
+		// The daemon's own store failed, so nothing new is known of the worker.
+		return RelayConnecting
 	case failure != nil:
 		return RelayUnreachable
 	case !hasSnapshot:
@@ -491,6 +494,17 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 	return ordinal, nil
 }
 
+// SessionViewFailed is why a session's view can no longer show the answer to a
+// configuration command.
+type SessionViewFailed struct{ Cause wiretypes.ViewError }
+
+func (e *SessionViewFailed) Error() string {
+	if e.Cause.Kind == wiretypes.ViewErrorKindStoreFailed {
+		return "the daemon's store failed: " + e.Cause.Detail()
+	}
+	return "configuration connection failed: " + e.Cause.Detail()
+}
+
 // AwaitConfigurationResult is the worker's answer to configuration command
 // commandID, which it accepted at ordinal: the ordinal once applied, or the
 // worker's reason when it rejected the value. An error means the answer
@@ -520,7 +534,7 @@ func (h SessionHandle) AwaitConfigurationResult(ctx context.Context, commandID s
 			return 0, nil, errors.New("session stopped while applying configuration")
 		}
 		if viewError := h.View().Error; viewError != nil {
-			return 0, nil, fmt.Errorf("configuration connection failed: %s", viewError.Detail())
+			return 0, nil, &SessionViewFailed{Cause: *viewError}
 		}
 		if err := daemonSleep(wait, 50*time.Millisecond); err != nil {
 			return 0, nil, timedOut(err)

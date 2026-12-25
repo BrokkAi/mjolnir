@@ -98,8 +98,8 @@ func TestAnExpiredDeliveryLeavesABusyChildRunningAndIsReportedBesideItsRealState
 		started := time.Now()
 		expired := sendMessageFixture(t, busy, "follow-up", core.EpochMillis(), "also run X")
 		elapsed := time.Since(started)
-		// The disconnected-worker retry polls at most once per startPoll interval.
-		if !expired.IsError || !strings.Contains(expired.Message, "within 30 minutes") || elapsed < 30*time.Minute || elapsed > 30*time.Minute+startPoll || len(deliveredPromptFixture(delivered)) != 0 {
+		// The disconnected-worker retry polls once per inputPoll.
+		if !expired.IsError || !strings.Contains(expired.Message, "within 30 minutes") || elapsed < 30*time.Minute || elapsed > 30*time.Minute+inputPoll || len(deliveredPromptFixture(delivered)) != 0 {
 			t.Fatalf("expired = %#v, elapsed = %s", expired, elapsed)
 		}
 		parent := continuationTestView("parent-1", false)
