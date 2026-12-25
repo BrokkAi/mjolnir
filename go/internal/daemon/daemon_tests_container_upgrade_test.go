@@ -8,7 +8,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -546,6 +548,101 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	}
 	if _, deferred := upgrade.(controller.WorkerUpgradeOutcomeDeferred); !deferred {
 		t.Fatalf("upgrade outcome = %#v, want Deferred", upgrade)
+	}
+}
+
+// A failed committed upgrade keeps the session's source and storage until it is
+// retried or the session is destroyed. Its lifecycle entry is evicted once
+// enough later lifecycles complete, and a new daemon has none, so admission
+// must ask the durable intent.
+func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	resource, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil); err != nil || !commit.IsCommitted() {
+		t.Fatalf("commit = %#v (%v), want committed", commit, err)
+	}
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	requestKey := "recovered"
+	result, err := state.admitLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer,
+		lifecycleStart{origin: core.LifecycleOriginAutomatic, requestKey: &requestKey, phase: lifecyclePhaseRetiringContainer{}},
+		func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			if err := state.bindRestartIntent(id, "upgrade-test"); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("fixture engine unavailable during committed recovery")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
+		t.Fatal("the failed upgrade reported success")
+	}
+	state.removeCompletedLifecycle(result)
+	done := func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return daemonLifecycleResultDone{}, nil
+	}
+	for index := range completeLifecycleRetainedOutcomes {
+		if _, err := state.runLifecycle(ctx, fmt.Sprintf("other-%d", index), lifecycleKindSuspend, done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if forgotten := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle["session-1"] == nil }); !forgotten {
+		t.Fatal("the failed upgrade's lifecycle entry was not evicted; the fixture no longer reaches the condition")
+	}
+
+	refusesStops := func(state *RuntimeState) {
+		t.Helper()
+		refused := func(operation string, err error) {
+			t.Helper()
+			if err == nil || !strings.Contains(err.Error(), "retains its source and storage") {
+				t.Errorf("%s over a committed replacement = %v, want the retained-upgrade refusal", operation, err)
+			}
+		}
+		_, err := state.runHousekeepingPark(ctx, "session-1", done)
+		refused("Park", err)
+		_, err = state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindSuspend, done)
+		refused("Suspend", err)
+		_, err = state.admitPermanentCloseLifecycle(ctx, "session-1", lifecycleKindSuspend, lifecycleStartRequest("close", nil, nil), nil, false, done)
+		refused("Close", err)
+	}
+	refusesStops(state)
+	// A new daemon has no lifecycle entry for the upgrade.
+	refusesStops(testRuntimeState(t))
+
+	retryKey := "retry"
+	retry, err := state.admitLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer, lifecycleStartRequest(retryKey, nil, nil),
+		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			return nil, errors.New("fixture retry fails again")
+		})
+	if err != nil {
+		t.Fatalf("the upgrade's retry was refused: %v", err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, retry); err == nil {
+		t.Fatal("the fixture retry reported success")
+	}
+	destroy, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindForceDestroy, done)
+	if err != nil {
+		t.Fatalf("Destroy was refused: %v", err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, destroy); err != nil {
+		t.Fatalf("Destroy failed: %v", err)
+	}
+	if intent, err := store.LoadSessionRestart("session-1"); err != nil || intent != nil {
+		t.Fatalf("intent after Destroy = %+v (%v), want none", intent, err)
 	}
 }
 

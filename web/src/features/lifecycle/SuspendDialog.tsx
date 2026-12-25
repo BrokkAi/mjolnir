@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { listKeepFiles, suspendPreflight } from '../../api/client';
+import { ApiError, listKeepFiles, suspendPreflight } from '../../api/client';
 import { checkoutLabel } from '../../api/types';
 import type {
   ControllerAction,
@@ -16,11 +16,8 @@ import { DialogButton, ModalFrame } from './ModalFrame';
 import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind, pathList } from './UntrackedLists';
 import { visiblePath } from '../../visibleText';
 
-const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
-
-export function isInterruptSuspendRefusal(message: string): boolean {
-  return message.includes(INTERRUPT_REFUSAL_HINT);
-}
+/** `core.InterruptSuspendRefusalCode`: a refusal that interrupting clears. */
+const INTERRUPT_SUSPEND_REFUSAL_CODE = 'suspend_needs_interrupt';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
@@ -185,7 +182,7 @@ export function SuspendDialog({
   const [withoutCheckpoint, setWithoutCheckpoint] = useState(false);
   const [historyOnly, setHistoryOnly] = useState(false);
   const [acknowledgeUntracked, setAcknowledgeUntracked] = useState(false);
-  const [lastSubmittedInterrupt, setLastSubmittedInterrupt] = useState(false);
+  const [offerInterrupt, setOfferInterrupt] = useState(false);
   const [acknowledgeOperations, setAcknowledgeOperations] = useState(false);
 
   useEffect(() => {
@@ -196,7 +193,7 @@ export function SuspendDialog({
     setAcknowledgeOperations(false);
     setInterruptActiveWork(false);
     setError(null);
-    setLastSubmittedInterrupt(false);
+    setOfferInterrupt(false);
     suspendPreflight(
       session.id,
       { without_checkpoint: withoutCheckpoint, history_only: historyOnly },
@@ -206,7 +203,7 @@ export function SuspendDialog({
         if (cancelled) return;
         setPreflight(result);
         setInterruptActiveWork(false);
-        setLastSubmittedInterrupt(false);
+        setOfferInterrupt(false);
         setLoading(false);
       })
       .catch(failure => {
@@ -235,7 +232,7 @@ export function SuspendDialog({
   const submit = async (options?: { interrupt?: boolean }) => {
     if (!canSubmit) return;
     const shouldInterrupt = Boolean(options?.interrupt || interruptActiveWork);
-    setLastSubmittedInterrupt(shouldInterrupt);
+    setOfferInterrupt(false);
     setBusy(true);
     setError(null);
     const action: Extract<ControllerAction, { action: 'suspend' }> = {
@@ -256,6 +253,7 @@ export function SuspendDialog({
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
+      setOfferInterrupt(!shouldInterrupt && failure instanceof ApiError && failure.code === INTERRUPT_SUSPEND_REFUSAL_CODE);
       setBusy(false);
     }
   };
@@ -292,7 +290,7 @@ export function SuspendDialog({
         {error && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger/10 p-2.5 text-sm text-danger">
             <span className="min-w-0 break-words">{error}</span>
-            {!lastSubmittedInterrupt && isInterruptSuspendRefusal(error) && (
+            {offerInterrupt && (
               <button type="button" disabled={!canSubmit} onClick={() => void submit({ interrupt: true })}
                 className="inline-flex h-8 items-center rounded-lg border border-danger/40 px-2 text-xs font-medium">
                 {t('Interrupt & suspend')}

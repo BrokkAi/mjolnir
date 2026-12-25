@@ -1258,7 +1258,7 @@ func stopTask(ctx context.Context, args stopTaskArgs) error {
 			fmt.Println(l10n.F("background task %s cannot be stopped by this worker; skipped", id))
 		}
 		for _, id := range sortedKeys(report.Failures) {
-			fmt.Fprintln(os.Stderr, l10n.F("background task %s: %s", id, report.Failures[id]))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("background task %s: %s", id, report.Failures[id])))
 		}
 		if len(report.AcceptedTaskIDs) == 0 && len(report.Failures) == 0 {
 			fmt.Println(l10n.F("no stoppable background tasks in %s", report.SessionID))
@@ -2876,9 +2876,9 @@ func printDiff(ctx context.Context, api *apiClient, args diffArgs) error {
 		head, base := []rune(details.Head), []rune(details.Base)
 		shortHead, shortBase := string(head[:min(12, len(head))]), string(base[:min(12, len(base))])
 		if shortHead == "" {
-			fmt.Fprintln(os.Stderr, l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase)))
 		} else {
-			fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase)))
 		}
 	}
 	return nil
@@ -3274,7 +3274,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, result.Summary())
+		fmt.Fprintln(os.Stderr, core.VisibleReport(result.Summary()))
 		if result.Preflight.HasBlockers() && !args.dryRun {
 			return l10n.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
 		}
@@ -3322,7 +3322,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		})
 	}
 	if accepted.Warning != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", *accepted.Warning))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", *accepted.Warning)))
 	}
 	fmt.Println(l10n.F("suspension accepted for %s", session))
 	fmt.Println(l10n.F("`mj wait --session %s` returns once the session is suspended", session))

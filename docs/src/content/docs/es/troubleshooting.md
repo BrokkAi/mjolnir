@@ -376,6 +376,12 @@ pueden necesitar `--profile` y `--bundle`. La adopción se vuelve a conectar al
 worker existente y a su diario más reciente en el destino; reanudar solo desde
 un archivo puede dar un estado más antiguo.
 
+Una sesión puede tener más de un contenedor en un destino, por ejemplo si se interrumpió un traslado. En ese caso, `scan` enumera cada contenedor con su nombre en la última columna. `adopt` no elige entre ellos: enumera los nombres y no cambia nada. Vuelve a ejecutar el comando con el que quieras:
+
+```console
+mj recover adopt --session <session-id> --target <target-id> --resource <name>
+```
+
 Destruye un recurso sin seguimiento solo después de confirmar que es el
 correcto y que ningún trabajo más reciente necesita recuperación:
 
@@ -383,10 +389,11 @@ correcto y que ningún trabajo más reciente necesita recuperación:
 mj recover destroy \
   --session <session-id> \
   --target <target-id> \
+  --resource <name> \
   --confirm <session-id>
 ```
 
-El valor de confirmación debe repetir el ID de sesión completo. Para las
+El valor de confirmación debe repetir el ID de sesión completo. `--resource` toma el nombre del contenedor o el ID de la instancia EC2 de la última columna de `scan`, y solo se destruye sin esta opción un worker que se ejecuta en un destino SSH bare, donde no hay contenedor ni instancia EC2. Sin `--resource`, `destroy` no cambia nada y muestra el comando completo para cada contenedor o instancia que podría eliminar. Para las
 sesiones detenidas, perdidas o reintentables que ya están en el tablero, usa las
 acciones de reanudación y recuperación descritas en
 [Ciclo de vida de las sesiones](/es/sessions/).

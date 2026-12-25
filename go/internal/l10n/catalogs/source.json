@@ -2524,6 +2524,7 @@
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -2649,6 +2650,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "%s Check %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -2754,6 +2760,11 @@
         "internal/cli/main.go"
       ]
     },
+    "%s Restart the user Docker service after changing delegation.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -2815,6 +2826,7 @@
         "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/setup/doctor.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -5678,6 +5690,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -6381,6 +6398,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -7025,6 +7047,11 @@
     "Could not list suspended sessions: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Could not list the keep directory: %s": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "Could not load form: %s": {
@@ -8682,6 +8709,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Enable cgroup v2, then configure delegation. %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Enable orchestrators (requires Mjolnir delegation)": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9898,6 +9930,11 @@
     "Has a reply for you": {
       "in": [
         "internal/store/web_push.go"
+      ]
+    },
+    "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Hidden tracked edits": {
@@ -12612,6 +12649,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -12780,9 +12822,19 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "On %s, run: %s. mbx also removes this output once it reaches its target.max_age.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "On %s: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "On %s: %s See %s.": {
@@ -14800,6 +14852,16 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Remove": {
       "in": [
         "internal/tui/review_settings.go",
@@ -15778,6 +15840,11 @@
     "Role changes on timeline": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Rootless Podman": {
@@ -18759,6 +18826,11 @@
         "internal/cli/main.go"
       ]
     },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -21415,14 +21487,50 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`base` must not be empty; name a branch, tag or commit, or omit `base`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` %s is not a valid Git branch name": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "`branch` cannot be HEAD; name the branch to create, or omit `branch`": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`bundle_id` is required for container targets": {
@@ -21453,6 +21561,21 @@
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "`loginctl` exited with status %d: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` returned an unrecognized Linger value %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` was not found; this host may not use systemd": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "`memory` %s must be positive": {
@@ -21490,6 +21613,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "`mj wait --session %s` returns once the session is suspended": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21503,11 +21631,18 @@
     },
     "`no_later_history` requires `at`: it limits the history of that checkout": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`project_directory` is required exactly for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -21877,6 +22012,7 @@
     },
     "attached directories are unsupported for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -24169,6 +24305,7 @@
     },
     "managed worktree creation requires a bare Git project": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go",
         "internal/server/server_validation.go"
       ]
@@ -27556,6 +27693,11 @@
         "internal/core/config_keys.go"
       ]
     },
+    "the probe could not run: the preflight output did not include it": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -27654,6 +27796,11 @@
     "the session has no cancellable operation": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "the session name cannot be empty; give it a name, or leave it unset": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "the session was removed": {
@@ -28209,6 +28356,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown bundle %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "unknown elicitation": {
       "in": [
         "internal/server/server_validation.go"
@@ -28597,6 +28749,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "withdrawing a prompt for session %s": {

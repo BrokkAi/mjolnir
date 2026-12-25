@@ -238,8 +238,7 @@ func renderPicker(
 	if hasContainer && container.SaveAsDefault != nil {
 		containerOptionRows = 1
 	}
-	content := chat.DialogShellPaddedInner(popup)
-	layout := chat.DialogShellLayout(content, 1)
+	layout := wizardLayout(popup, wizardStepRows)
 	buttonArea := layout.Actions
 	columns := form.SplitActions(layout.Body, navigation.sideActions)
 	body := columns.Body
@@ -258,6 +257,13 @@ func renderPicker(
 		max(min(len(choices), math.MaxUint16), emptyRow),
 		min(max(max(body.Dy()-(len(help)+helpGap), 0)-containerOptionRows, 1), body.Dy()),
 	)
+	// On the smallest screens the help keeps its last row, so an error
+	// is never pushed out by the list, the gap or the size option.
+	if body.Dy() < wizardStepRows && len(help) > 0 {
+		listHeight = min(listHeight, max(body.Dy()-1, 0))
+		helpGap = 0
+		containerOptionRows = 0
+	}
 	listArea := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), listHeight)
 	widths := pickerColumns(choices)
 	if navigation.control == WizardControlProfileList && len(widths) == 5 && len(choices) > 0 &&
@@ -357,7 +363,7 @@ func renderPicker(
 				x += width + columnGap
 			}
 		}
-		if container.SaveAsDefault != nil {
+		if containerOptionRows > 0 {
 			chat.CheckboxRender(
 				frame,
 				uv.Rect(body.Min.X, listArea.Max.Y, body.Dx(), 1).Intersect(body),

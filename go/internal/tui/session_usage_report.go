@@ -1770,8 +1770,51 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Usage Dashboard"), chat.Title(true), true)
 	modal := chat.Modal().WithTitle(title)
-	if inner.Dy() < 9 {
-		frame.RenderWidget(modal, popup)
+	renderModal := func(rowsArea uv.Rectangle) {
+		var failure chat.Paragraph
+		failureRows := 0
+		if dialog.report != nil && dialog.report.Error != nil {
+			failure = chat.NewParagraph(chat.RawText(l10n.F("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
+				WithWrap(chat.Wrap{Trim: false}).
+				WithStyle(chat.Muted())
+			failureRows = failure.LineCount(max(rowsArea.Dx(), 1))
+		}
+		viewport := renderScrollingModal(frame, form, popup, modal, rowsArea, failureRows, nil)
+		if dialog.report == nil {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("Loading usage…"))).WithStyle(chat.Muted()), rowsArea)
+		} else if dialog.report.Error != nil {
+			renderViewportText(frame, viewport, failure, 0, failureRows)
+		}
+	}
+	renderActions := func() {
+		if inner.Dy() == 0 {
+			return
+		}
+		form.RenderActions(
+			frame,
+			uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1),
+			[]chat.ButtonSpec[UsageControl]{
+				{ID: UsageControlRefresh, Label: l10n.T("Refresh"), Enabled: true},
+				{ID: UsageControlClose, Label: l10n.T("Close"), Enabled: true},
+			},
+		)
+	}
+	// The compact dashboard needs two filter rows (three when stacked),
+	// three chart rows, the total, a result row and two footer rows.
+	stacked := inner.Dx() < 32
+	if inner.Dy() < usageCheckboxRow(true, stacked)+8 {
+		dialog.combo = chat.ComboBoxState[UsageControl]{}
+		dialog.popupOptions = nil
+		dialog.hourGeometry = uv.Rectangle{}
+		dialog.hourPress = nil
+		dialog.hourDragPreview = nil
+		dialog.providerKeys = nil
+		rowsArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-1, 0))
+		renderModal(rowsArea)
+		if dialog.report != nil && dialog.report.Error == nil {
+			renderUsageSessions(frame, rowsArea, dialog)
+		}
+		renderActions()
 		form.EndFrame(UsageControlClose)
 		return
 	}
@@ -1783,7 +1826,6 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		}
 		return roomy
 	}
-	stacked := inner.Dx() < 32
 	providerWidth := inner.Dx()
 	profileOffset := 0
 	if !stacked {
@@ -1878,10 +1920,6 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	if dialog.report != nil && dialog.report.Error == nil {
 		changes = dialog.report.Report.RoleChanges
 	}
-	changesHeight := 0
-	if !compact && len(changes) > 0 {
-		changesHeight = min(len(changes)+1, 4)
-	}
 	rowGap := ifCompact(2, 3)
 	hints := []string{
 		l10n.T("Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all"),
@@ -1895,7 +1933,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines, providerMap, providerKeys = providerRows(dialog, &dialog.report.Report, inner.Dx())
 	}
-	baseSummaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
+	// Reserve a result row before allocating space for changes and providers.
+	baseSummaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0)
+	changesHeight := 0
+	if !compact && len(changes) > 0 && baseSummaryBudget >= 2 {
+		changesHeight = min(len(changes)+1, 4, baseSummaryBudget)
+		baseSummaryBudget -= changesHeight
+	}
 	minPaceRows := min(len(providerLines), 2)
 	sectionGap := 0
 	if !compact && baseSummaryBudget >= minPaceRows+2 {
@@ -1914,15 +1958,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		rowsY = providerY + providerHeight + sectionGap
 	}
 	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
-	var failure chat.Paragraph
-	failureRows := 0
-	if dialog.report != nil && dialog.report.Error != nil {
-		failure = chat.NewParagraph(chat.RawText(l10n.F("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
-			WithWrap(chat.Wrap{Trim: false}).
-			WithStyle(chat.Muted())
-		failureRows = failure.LineCount(max(rowsArea.Dx(), 1))
-	}
-	viewport := renderScrollingModal(frame, form, popup, modal, rowsArea, failureRows, nil)
+	renderModal(rowsArea)
 	for _, filter := range filters {
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), filter.labelAt)
 	}
@@ -1976,12 +2012,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			UsageControlProviders,
 		)
 	}
-	switch {
-	case dialog.report == nil:
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("Loading usage…"))).WithStyle(chat.Muted()), rowsArea)
-	case dialog.report.Error != nil:
-		renderViewportText(frame, viewport, failure, 0, failureRows)
-	default:
+	if dialog.report != nil && dialog.report.Error == nil {
 		report := &dialog.report.Report
 		partial := false
 		for index := range report.Sessions {
@@ -1994,134 +2025,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			chat.NewParagraph(chat.RawText(l10n.F("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
 			uv.Rect(inner.Min.X, totalY, inner.Dx(), 1),
 		)
-		if len(report.Sessions) == 0 {
-			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText(l10n.T("No sessions match these filters."))).WithStyle(chat.Muted()),
-				rowsArea,
-			)
-			break
-		}
-		table := sessionTableFor(inner.Dx(), report.Sessions, report.AgentUsage)
-		// The column header is pinned above the list; only the role, session
-		// and model rows scroll under it. A one-row area keeps the row and
-		// drops the header.
-		listArea := rowsArea
-		if rowsArea.Dy() >= 2 {
-			frame.RenderWidget(
-				chat.NewParagraph(chat.TextFrom(tableHeader(&table))),
-				uv.Rect(rowsArea.Min.X, rowsArea.Min.Y, rowsArea.Dx(), 1),
-			)
-			listArea = uv.Rect(rowsArea.Min.X, rowsArea.Min.Y+1, rowsArea.Dx(), rowsArea.Dy()-1)
-		}
-		var lines []chat.Line
-		var rowMap []*int
-		dialog.rowKeys = dialog.rowKeys[:0]
-		pushRow := func(line chat.Line, key *UsageRow) {
-			lines = append(lines, line)
-			if key == nil {
-				rowMap = append(rowMap, nil)
-				return
-			}
-			index := len(dialog.rowKeys)
-			rowMap = append(rowMap, &index)
-			dialog.rowKeys = append(dialog.rowKeys, *key)
-		}
-		if len(report.AgentUsage) > 0 {
-			roleUsageLines(report.AgentUsage, &table, pushRow)
-		}
-		for index := range report.Sessions {
-			session := &report.Sessions[index]
-			coverage := l10n.F("%d sub · %d/%d",
-				session.SubagentCount,
-				session.Coverage.FullTurnReports,
-				session.Coverage.RecordedTurns)
-			if session.Coverage.UnfinishedTurns > 0 {
-				coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
-			}
-			_, expanded := dialog.expandedSessions[session.SessionID]
-			disclosure := "▸"
-			switch {
-			case len(session.Models) == 0:
-				disclosure = " "
-			case expanded:
-				disclosure = "▾"
-			}
-			title := disclosure + " " + session.Title
-			if table.profile == nil {
-				title += fmt.Sprintf(" [%s]", session.Profile)
-			}
-			if session.Suspended {
-				title += " " + l10n.T("[suspended]")
-			}
-			if table.coverage == nil {
-				title += " · " + coverage
-			}
-			// The title carries the suspended marker at its end; when
-			// truncation cut it off, the coverage column keeps it visible.
-			cut := cellWidth(title) > table.session
-			title = tableCell(title, table.session, false, TruncatePlain)
-			if session.Suspended && table.coverage != nil && cut {
-				coverage += " · " + l10n.T("susp")
-			}
-			pushRow(tableLine(&table, tableRow{
-				name:      title,
-				nameStyle: chat.Title(false),
-				restStyle: chat.Style{},
-				profile:   session.Profile,
-				est:       dollars(session.CostUsdTicks, session.IsPartial()),
-				tokens:    sessionTokens(session),
-				coverage:  coverage,
-			}), &UsageRow{kind: usageRowSession, sessionID: session.SessionID})
-			for modelIndex, model := range session.Models {
-				if !expanded {
-					break
-				}
-				branch := "  ├─ "
-				if modelIndex+1 == len(session.Models) {
-					branch = "  └─ "
-				}
-				name := l10n.T("Unknown model")
-				if model.Model != nil {
-					name = *model.Model
-				}
-				tokens := "—"
-				if counter, ok := model.Totals["total_tokens"]; ok {
-					tokens = formatTokens(counter.Tokens)
-				}
-				unreported := ""
-				if model.UnreportedTurns > 0 {
-					unreported = l10n.Count(model.UnreportedTurns, "%d unreported", "%d unreported", model.UnreportedTurns)
-				}
-				name = rowNameWithHiddenDetails(&table, branch+name, tokens, unreported)
-				key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
-				if model.Model != nil {
-					key.model, key.hasModel = *model.Model, true
-				}
-				pushRow(tableLine(&table, tableRow{
-					name:      name,
-					nameStyle: chat.Muted(),
-					restStyle: chat.Style{},
-					profile:   "",
-					est:       dollars(model.CostUsdTicks, model.UnreportedTurns > 0),
-					tokens:    tokens,
-					coverage:  unreported,
-				}), &key)
-			}
-		}
-		selected := -1
-		if dialog.selectedKey != nil {
-			selected = slices.Index(dialog.rowKeys, *dialog.selectedKey)
-		}
-		if selected < 0 {
-			selected = min(dialog.selectedRow, max(len(dialog.rowKeys)-1, 0))
-		}
-		dialog.selectedRow = selected
-		dialog.selectedKey = nil
-		if selected < len(dialog.rowKeys) {
-			key := dialog.rowKeys[selected]
-			dialog.selectedKey = &key
-		}
-		chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
+		renderUsageSessions(frame, rowsArea, dialog)
 	}
 	for row := range shownHints {
 		hint := shownHints[len(shownHints)-1-row]
@@ -2130,14 +2034,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			uv.Rect(inner.Min.X, inner.Max.Y-2-row, inner.Dx(), 1),
 		)
 	}
-	form.RenderActions(
-		frame,
-		uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1),
-		[]chat.ButtonSpec[UsageControl]{
-			{ID: UsageControlRefresh, Label: l10n.T("Refresh"), Enabled: true},
-			{ID: UsageControlClose, Label: l10n.T("Close"), Enabled: true},
-		},
-	)
+	renderActions()
 	// Draw the open menu last, including over the other field when stacked.
 	slices.SortStableFunc(filters, func(a, b usageFilter) int {
 		return cmp.Compare(usageBoolKey(a.expanded), usageBoolKey(b.expanded))
@@ -2164,6 +2061,139 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		)
 	}
 	form.EndFrame(UsageControlClose)
+}
+
+func renderUsageSessions(frame *chat.Frame, rowsArea uv.Rectangle, dialog *SessionUsageDialog) {
+	form := &dialog.form
+	report := &dialog.report.Report
+	if len(report.Sessions) == 0 {
+		frame.RenderWidget(
+			chat.NewParagraph(chat.RawText(l10n.T("No sessions match these filters."))).WithStyle(chat.Muted()),
+			rowsArea,
+		)
+		return
+	}
+	table := sessionTableFor(rowsArea.Dx(), report.Sessions, report.AgentUsage)
+	// The column header is pinned above the list; only the role, session
+	// and model rows scroll under it. A one-row area keeps the row and
+	// drops the header.
+	listArea := rowsArea
+	if rowsArea.Dy() >= 2 {
+		frame.RenderWidget(
+			chat.NewParagraph(chat.TextFrom(tableHeader(&table))),
+			uv.Rect(rowsArea.Min.X, rowsArea.Min.Y, rowsArea.Dx(), 1),
+		)
+		listArea = uv.Rect(rowsArea.Min.X, rowsArea.Min.Y+1, rowsArea.Dx(), rowsArea.Dy()-1)
+	}
+	var lines []chat.Line
+	var rowMap []*int
+	dialog.rowKeys = dialog.rowKeys[:0]
+	pushRow := func(line chat.Line, key *UsageRow) {
+		lines = append(lines, line)
+		if key == nil {
+			rowMap = append(rowMap, nil)
+			return
+		}
+		index := len(dialog.rowKeys)
+		rowMap = append(rowMap, &index)
+		dialog.rowKeys = append(dialog.rowKeys, *key)
+	}
+	if len(report.AgentUsage) > 0 {
+		roleUsageLines(report.AgentUsage, &table, pushRow)
+	}
+	for index := range report.Sessions {
+		session := &report.Sessions[index]
+		coverage := l10n.F("%d sub · %d/%d",
+			session.SubagentCount,
+			session.Coverage.FullTurnReports,
+			session.Coverage.RecordedTurns)
+		if session.Coverage.UnfinishedTurns > 0 {
+			coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
+		}
+		_, expanded := dialog.expandedSessions[session.SessionID]
+		disclosure := "▸"
+		switch {
+		case len(session.Models) == 0:
+			disclosure = " "
+		case expanded:
+			disclosure = "▾"
+		}
+		title := disclosure + " " + session.Title
+		if table.profile == nil {
+			title += fmt.Sprintf(" [%s]", session.Profile)
+		}
+		if session.Suspended {
+			title += " " + l10n.T("[suspended]")
+		}
+		if table.coverage == nil {
+			title += " · " + coverage
+		}
+		// The title carries the suspended marker at its end; when
+		// truncation cut it off, the coverage column keeps it visible.
+		cut := cellWidth(title) > table.session
+		title = tableCell(title, table.session, false, TruncatePlain)
+		if session.Suspended && table.coverage != nil && cut {
+			coverage += " · " + l10n.T("susp")
+		}
+		pushRow(tableLine(&table, tableRow{
+			name:      title,
+			nameStyle: chat.Title(false),
+			restStyle: chat.Style{},
+			profile:   session.Profile,
+			est:       dollars(session.CostUsdTicks, session.IsPartial()),
+			tokens:    sessionTokens(session),
+			coverage:  coverage,
+		}), &UsageRow{kind: usageRowSession, sessionID: session.SessionID})
+		for modelIndex, model := range session.Models {
+			if !expanded {
+				break
+			}
+			branch := "  ├─ "
+			if modelIndex+1 == len(session.Models) {
+				branch = "  └─ "
+			}
+			name := l10n.T("Unknown model")
+			if model.Model != nil {
+				name = *model.Model
+			}
+			tokens := "—"
+			if counter, ok := model.Totals["total_tokens"]; ok {
+				tokens = formatTokens(counter.Tokens)
+			}
+			unreported := ""
+			if model.UnreportedTurns > 0 {
+				unreported = l10n.Count(model.UnreportedTurns, "%d unreported", "%d unreported", model.UnreportedTurns)
+			}
+			name = rowNameWithHiddenDetails(&table, branch+name, tokens, unreported)
+			key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
+			if model.Model != nil {
+				key.model, key.hasModel = *model.Model, true
+			}
+			pushRow(tableLine(&table, tableRow{
+				name:      name,
+				nameStyle: chat.Muted(),
+				restStyle: chat.Style{},
+				profile:   "",
+				est:       dollars(model.CostUsdTicks, model.UnreportedTurns > 0),
+				tokens:    tokens,
+				coverage:  unreported,
+			}), &key)
+		}
+	}
+	selected := -1
+	if dialog.selectedKey != nil {
+		selected = slices.Index(dialog.rowKeys, *dialog.selectedKey)
+	}
+	if selected < 0 {
+		selected = min(dialog.selectedRow, max(len(dialog.rowKeys)-1, 0))
+	}
+	dialog.selectedRow = selected
+	dialog.selectedKey = nil
+	if selected < len(dialog.rowKeys) {
+		key := dialog.rowKeys[selected]
+		dialog.selectedKey = &key
+	}
+	chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
 }
 
 // axisTopDollars is the graph's top value: the next 1, 2, or 5 times a

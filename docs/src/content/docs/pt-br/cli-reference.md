@@ -336,13 +336,14 @@ normal mantém o contêiner existente e o sistema de arquivos dele.
 
 ```text
 mj recover scan [--json] [--all-instances]
-mj recover adopt --session <id> --target <id> [--profile <id>] [--bundle <id>] [--all-instances]
-mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
+mj recover adopt --session <id> --target <id> [--resource <name>] [--profile <id>] [--bundle <id>] [--all-instances]
+mj recover destroy --session <id> --target <id> [--resource <name>] --confirm <id> [--all-instances]
 ```
 
 - `scan` lista os workers gerenciados pelo Mjolnir que existem em um destino, mas estão ausentes do estado do controlador. Por padrão, ele lista apenas os workers que esta instância do Mjolnir criou (o nome de `--instance`, ou uma impressão digital do diretório de dados). `--all-instances` também lista os workers criados por outras instâncias e os workers de builds mais antigas que não têm marca de instância; a saída simples mostra qual instância criou cada um.
 - `adopt` sonda um worker e o adiciona de volta ao estado. `--profile` e `--bundle` só são necessárias para workers current-v1 mais antigos, criados antes que os marcadores de posse fossem registrados. Adotar um worker de outra instância ou de uma instância desconhecida exige `--all-instances`.
 - `destroy` exclui um recurso gerenciado não rastreado. `--confirm` precisa repetir exatamente o ID da sessão para dificultar exclusões acidentais, e um worker de outra instância ou de uma instância desconhecida é recusado sem `--all-instances`.
+- `--resource` recebe o nome da última coluna de `scan`. O `destroy` precisa dessa flag para remover um contêiner ou uma instância EC2. Somente um worker em um host SSH bare, sem contêiner nem instância EC2, é destruído sem essa flag. Sem `--resource`, o `destroy` não altera nada e mostra o comando completo para cada contêiner ou instância que poderia remover, o que impede que uma lista desatualizada do `scan` leve à remoção de um recurso que você não indicou. O `adopt` precisa de `--resource` quando uma sessão tem mais de um contêiner ou instância EC2 no destino, por exemplo após uma movimentação interrompida, ou quando o único recurso foi ou pode ter sido criado por meio de outro destino. Nesses casos, sem essa flag, o `adopt` para, lista os nomes e não altera nada. O `adopt` verifica o que existe no momento da execução: se o `scan` listou dois recursos e um deles deixou de existir, o `adopt` sem `--resource` atua sobre o outro, então indique o que você quer. `--resource` também permite atuar sobre um worker por meio de um destino diferente daquele em que o `scan` o lista.
 
 Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recuperar-um-worker-órfão) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
 

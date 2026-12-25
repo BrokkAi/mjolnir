@@ -906,7 +906,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 				defer channel.Close()
 				defer result.Close()
 				if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-					state.pushNoticef(sessionID, "Legacy Move %s recovery failed: %s", operationID, errorChainText(err))
+					state.pushNoticef(sessionID, "Legacy Move %s recovery failed: %s", operationID, errorChainWords(err))
 				}
 				state.removeCompletedLifecycle(channel)
 			})
@@ -978,7 +978,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			defer result.Close()
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			if err != nil {
-				state.pushNoticef(id, "Move recovery failed: %s", errorChainText(err))
+				state.pushNoticef(id, "Move recovery failed: %s", errorChainWords(err))
 			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove &&
 				moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted" {
 				if moved.value.Error != nil {
@@ -2011,7 +2011,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 					slog.Warn("could not check whether the EC2 Move destination cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 				case pending:
 					slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
-					state.pushNoticef(sessionID, "EC2 destination cleanup will retry automatically: %s", errorChainText(err))
+					state.pushNoticef(sessionID, "EC2 destination cleanup will retry automatically: %s", errorChainWords(err))
 				}
 			}
 			state.removeCompletedLifecycle(channel)
