@@ -105,6 +105,36 @@ function preparation(skip: string[]): MovePreparation {
   };
 }
 
+const SETTINGS_UPGRADE = {
+  session_id: 's1',
+  source_container_id: 'container-1',
+  current_image: 'mjolnir:current',
+  current_image_id: 'sha256:current',
+  target_image: 'mjolnir:current',
+  target_image_id: 'sha256:current',
+  available: true,
+  retained_mounts: ['/workspace'],
+  warning: 'State in the writable layer may be lost.',
+  settings: {
+    resource_allocation: { kind: 'container' as const, cpus: 3, memory_bytes: 8 * GIB },
+    mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
+  },
+};
+
+/** What the daemon prepares when a Move keeps the target and changes only the container's size or mounts. */
+function settingsReplacement(): MovePreparation {
+  return {
+    ...preparation([]),
+    container_upgrade: SETTINGS_UPGRADE,
+    route_preview: 'same_host',
+    cross_harness: false,
+    active: true,
+    skip_keep_sizes: [],
+    suspend_preflight: undefined,
+    selection: { ...baseSelection(), target_template_id: 't1', resource_allocation: SETTINGS_UPGRADE.settings.resource_allocation },
+  };
+}
+
 beforeEach(() => {
   useSessionStore.setState({ auth: 'signed_in' });
   location.hash = '';
@@ -1420,5 +1450,63 @@ describe('move session', () => {
     expect(body.request.preparation.selection).not.toHaveProperty('oracle');
     expect(body.request.preparation.selection).not.toHaveProperty('oracle_choice');
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1' });
+  });
+  it('confirms a container settings replacement with the upgrade action instead of a Move', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    const actionBodies: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(settingsReplacement());
+      },
+      '/api/v1/actions': (_url, init) => {
+        actionBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return actionBodies.length === 1
+          ? new Response(JSON.stringify({ error: 'another Restart or upgrade already owns this environment' }), { status: 409 })
+          : new Response('', { status: 202 });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByText('State in the writable layer may be lost.')).toBeInTheDocument();
+    expect(prepareBodies[0]).toMatchObject({ target_template_id: 't1', resource_allocation: { kind: 'container', cpus: 3 } });
+
+    // The replacement waits for accepted work and keeps the workspace, so the Move's questions do not apply.
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /active turn is interrupted/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.queryByText('Keep-directory transfer')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Live sub-agents are stopped/)).not.toBeInTheDocument();
+
+    const upgrade = screen.getByRole('button', { name: 'Upgrade container' });
+    expect(upgrade).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /writable layer/ }));
+    expect(upgrade).toBeEnabled();
+    fireEvent.click(upgrade);
+    expect(await screen.findByText('another Restart or upgrade already owns this environment')).toBeInTheDocument();
+    expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
+
+    fireEvent.click(upgrade);
+    await waitFor(() => expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1' }));
+    expect(actionBodies).toEqual([1, 2].map(() => ({
+      action: 'upgrade-container',
+      request: { selection: SETTINGS_UPGRADE, acknowledge_writable_layer_loss: true },
+    })));
+    expect(useUiStore.getState().toasts.map(toast => toast.text)).toContain('Container replacement pending.');
+  });
+
+  it('keeps a container replacement the server reports unavailable from being confirmed', async () => {
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse({ ...settingsReplacement(), container_upgrade: { ...SETTINGS_UPGRADE, available: false } }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByText('The server reports that this replacement is not currently available.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /writable layer/ }));
+    expect(screen.getByRole('button', { name: 'Upgrade container' })).toBeDisabled();
   });
 });

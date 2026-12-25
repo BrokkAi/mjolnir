@@ -702,13 +702,8 @@ func launchRepositoryTopLevel() *string {
 	if err != nil || placement.Runtime == core.DaemonRuntimeSsh {
 		return nil
 	}
-	directory, err := os.Getwd()
-	if err != nil {
-		return nil
-	}
 	// Standard input is empty and standard error is not the terminal's.
 	command := exec.Command("git", "rev-parse", "--show-toplevel")
-	command.Dir = directory
 	output, err := core.RunWithInput(command, nil)
 	if err != nil || !output.Status.Success() {
 		return nil

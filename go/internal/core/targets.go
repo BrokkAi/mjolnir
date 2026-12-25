@@ -2271,7 +2271,10 @@ func streamCommandWithStdin(
 		return CommandOutput{}, ErrOperationCancelled
 	}
 	ownTree := !command.Detaches
-	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree)
+	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree, isCancelled)
+	if errors.Is(err, ErrOperationCancelled) {
+		return CommandOutput{}, ErrOperationCancelled
+	}
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
@@ -2943,8 +2946,10 @@ type targetChild struct {
 // spawnTargetChild starts process with piped stdout and stderr, and piped
 // stdin when stdin is true (otherwise the null device). It returns the
 // parent's ends of the pipes. With ownTree the caller stops whatever the
-// command starts, through child.killTree and child.releaseTree.
-func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+// command starts, through child.killTree and child.releaseTree. A start that
+// is still entering its working directory when isCancelled turns true fails
+// with ErrOperationCancelled, and the command does not run.
+func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
@@ -2983,7 +2988,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 	process.Stdout = stdoutWrite
 	process.Stderr = stderrWrite
 	childEnds = append(childEnds, stdoutWrite, stderrWrite)
-	tree, err := startTargetProcess(process, ownTree)
+	tree, err := startTargetProcess(process, ownTree, isCancelled)
 	if err != nil {
 		return fail(err)
 	}
@@ -3351,7 +3356,10 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 		return FinishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
 	}
 	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
-	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)
+	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree, e.IsCancelled)
+	if errors.Is(err, ErrOperationCancelled) {
+		return CommandOutput{}, e.cancellationError(command.Purpose)
+	}
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}

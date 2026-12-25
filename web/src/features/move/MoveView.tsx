@@ -19,6 +19,7 @@ import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
+import { ContainerUpgradeReview, upgradeContainerAction } from '../lifecycle/ContainerUpgradeReview';
 import { UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
@@ -156,6 +157,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
   const preparation = preview?.preparation;
+  // Keeping the target and changing only the container's size or mounts replaces the container instead of moving.
+  const upgrade = preparation?.container_upgrade;
   const [preparing, setPreparing] = useState(false);
   // The person's answer. The daemon binds consent into the preparation, so an answer prepares again.
   const [answer, setAnswer] = useState<SuspendConsent>();
@@ -164,6 +167,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [skipInput, setSkipInput] = useState('');
   const [queueChoice, setQueueChoice] = useState<ResumeQueueDisposition>('discard');
   const [acknowledge, setAcknowledge] = useState(false);
+  const [acknowledgeUpgrade, setAcknowledgeUpgrade] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState('');
   const [invalidated, setReviewStale] = useState(false);
@@ -381,6 +385,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         // Answering another question prepares again; it does not take back this answer.
         setAcknowledge(acknowledged => sameChoice && acknowledged && next.active);
+        setAcknowledgeUpgrade(false);
       } catch (error) {
         if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
@@ -417,10 +422,23 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const confirm = useCallback(async () => {
     if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
-    if (preparation.active && !acknowledge) return;
+    if (upgrade ? !upgrade.available || !acknowledgeUpgrade : preparation.active && !acknowledge) return;
     submitting.current = true;
     setMoving(true);
     setMoveError('');
+    if (upgrade) {
+      try {
+        await dispatchAction(upgradeContainerAction(upgrade));
+        pushToast('success', t('Container replacement pending.'));
+        navigate({ name: 'conversation', sessionId });
+      } catch (error) {
+        setMoveError(describe(error));
+      } finally {
+        submitting.current = false;
+        setMoving(false);
+      }
+      return;
+    }
     const queue: ResumeQueueDisposition | null =
       preparation.locked_queue ??
       (preparation.queued_commands.length ? queueChoice : null);
@@ -449,7 +467,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setMoving(false);
     }
   }, [
-    preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, autoProvider,
+    preparation, upgrade, preparing, profileValid, reviewStale, acknowledge, acknowledgeUpgrade, queueChoice, autoProvider,
     picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
@@ -476,7 +494,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
   const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
   const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&
-    (!preparation?.active || acknowledge) && !blocked &&
+    (upgrade ? upgrade.available && acknowledgeUpgrade : !preparation?.active || acknowledge) && !blocked &&
     (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
@@ -782,7 +800,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                 </p>
               )}
-              {preparation.stops_subagents && (
+              {preparation.stops_subagents && !upgrade && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
                   {t('Live sub-agents are stopped before the source closes. The session is told which when it resumes.')}
                 </p>
@@ -798,22 +816,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </p>
               )}
 
-              {preparation.container_upgrade && (
-                <div className="flex flex-col gap-1 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
-                  <p className="font-medium text-warn">{t('Container image replacement')}</p>
-                  <p className="text-fg">
-                    {preparation.container_upgrade.current_image} →{' '}
-                    {preparation.container_upgrade.target_image || t('destination default')}
-                  </p>
-                  <p className={preparation.container_upgrade.available ? 'text-muted' : 'text-danger'}>
-                    {preparation.container_upgrade.warning}
-                  </p>
-                  {preparation.container_upgrade.retained_mounts.length > 0 && (
-                    <p className="text-xs text-muted">
-                      {tf('Retained mounts: %s', preparation.container_upgrade.retained_mounts.join(', '))}
-                    </p>
-                  )}
-                </div>
+              {upgrade && (
+                <ContainerUpgradeReview
+                  preview={upgrade}
+                  acknowledged={acknowledgeUpgrade}
+                  onAcknowledge={setAcknowledgeUpgrade}
+                />
               )}
 
               {preparation.conversion && <RawConversionPreview preview={preparation.conversion} />}
@@ -921,7 +929,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {!retained && (
+              {!retained && !upgrade && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
                     {t('Keep-directory transfer')}
@@ -962,7 +970,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {preparation.queued_commands.length > 0 && (
+              {preparation.queued_commands.length > 0 && !upgrade && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
                     {tn(
@@ -1009,7 +1017,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {preparation.active && (
+              {preparation.active && !upgrade && (
                 <label className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-fg">
                   <input
                     type="checkbox"
@@ -1028,7 +1036,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
               >
                 {moving && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                {t('Confirm move')}
+                {upgrade ? t('Upgrade container') : t('Confirm move')}
               </button>
               </>}
             </fieldset>
