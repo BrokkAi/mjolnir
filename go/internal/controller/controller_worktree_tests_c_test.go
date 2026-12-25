@@ -210,29 +210,26 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
 	// Each refusal prints a command that clears the way for the next attempt.
-	quote := "'"
-	if runtime.GOOS == "windows" {
-		quote = `"`
-	}
 	ssh := targets.ManagedTargetSSH(target)
 	refusedUntil := func(command string) string {
 		t.Helper()
 		_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
-		requireErrorContains(t, err, "`git -C "+quote+repository+quote+" worktree "+command+" "+quote+worktree.WorktreeRoot+quote+"`")
+		requireErrorContains(t, err, "o to "+repository)
+		requireErrorContains(t, err, "`git worktree "+command+" "+wtcSessionID+"`")
 		if ssh != nil {
 			requireErrorContains(t, err, ssh.Destination)
 		}
 		return err.Error()
 	}
 	refusedUntil("unlock")
-	store.TestGit(repository, []string{"worktree", "unlock", worktree.WorktreeRoot})
+	store.TestGit(repository, []string{"worktree", "unlock", wtcSessionID})
 	if refusal := refusedUntil("remove"); !strings.Contains(filepath.ToSlash(refusal), filepath.ToSlash(submodules)) {
 		t.Fatalf("the refusal does not name %s: %s", submodules, refusal)
 	}
 	if got := store.TestGit(repository, []string{"--git-dir=" + filepath.Join(submodules, "vendor/library"), "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
 		t.Fatalf("the submodule's repository is at %s, want the unpushed commit %s", got, unpushed)
 	}
-	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
+	store.TestGit(repository, []string{"worktree", "remove", wtcSessionID})
 
 	// Without submodules nothing is refused, and a commit on no branch is kept.
 	recoveryRefs := "refs/mj/recovery/" + wtcSessionID + "/"

@@ -143,14 +143,14 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 
 	// A refusal says how to go on, and the next Resume works.
 	l.succeed("resume", "--session", l.session, "--json")
-	guidance := "Run `git -C '" + l.project + "' worktree unlock '" + checkout + "'`, then resume again. Reference "
+	guidance := "Go to " + l.project + " and run `git worktree unlock " + l.session + "`, then resume again. Reference "
 	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
 		var told bool
 		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM session_notices WHERE session_id=?1 AND instr(text,?2)>0)", l.session, guidance).Scan(&told)
 		return err == nil && told
 	}, "no notice says %s", guidance)
 	waitForState("error")
-	git(l.project, "worktree", "unlock", checkout)
+	git(l.project, "worktree", "unlock", l.session)
 
 	l.succeed("resume", "--session", l.session, "--json")
 	waitForState("running")

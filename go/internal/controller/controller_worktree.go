@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -4296,28 +4295,30 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	if err != nil {
 		return err
 	}
-	quote := core.PosixQuote
-	ssh := targets.ManagedTargetSSH(worktree.Target)
-	if ssh == nil && runtime.GOOS == "windows" {
-		// cmd does not read single quotes, and no path holds a double quote.
-		quote = func(path string) string { return `"` + path + `"` }
+	if !removal.locked && removal.submodules == "" {
+		return nil
 	}
-	repository, root := quote(worktree.SourceRepository), quote(worktree.WorktreeRoot)
+	// Git finds a worktree by the last part of its path, so the commands below
+	// need no quoting, which differs between shells.
+	name, ok := core.ProjectFileName(worktree.WorktreeRoot)
+	if !ok {
+		return errors.New("checkout has no name")
+	}
+	ssh := targets.ManagedTargetSSH(worktree.Target)
 	switch {
 	case removal.locked && ssh != nil:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, run `git -C %s worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, ssh.Destination, repository, root).Final()
+		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.",
+			worktree.WorktreeRoot, ssh.Destination, worktree.SourceRepository, name).Final()
 	case removal.locked:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, repository, root).Final()
-	case removal.submodules != "" && ssh != nil:
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git -C %s worktree remove %s` there, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, ssh.Destination, repository, root).Final()
-	case removal.submodules != "":
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git -C %s worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, repository, root).Final()
+		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.",
+			worktree.WorktreeRoot, worktree.SourceRepository, name).Final()
+	case ssh != nil:
+		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.",
+			worktree.WorktreeRoot, removal.submodules, ssh.Destination, worktree.SourceRepository, name).Final()
+	default:
+		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.",
+			worktree.WorktreeRoot, removal.submodules, worktree.SourceRepository, name).Final()
 	}
-	return nil
 }
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
