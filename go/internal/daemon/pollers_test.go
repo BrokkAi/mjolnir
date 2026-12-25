@@ -7,6 +7,7 @@
 package daemon
 
 import (
+	"iter"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,8 +27,13 @@ func InterruptedSuspendSessionIDs(c *controller.Controller) []string {
 	return interruptedSuspendSessionIDs(c.State.Sessions.Values())
 }
 
-func InterruptedDestroySessionIDs(c *controller.Controller) []string {
-	return interruptedDestroySessionIDs(c.State.Sessions.Values())
+func interruptedDestroySessionIDs(t *testing.T, sessions iter.Seq[*core.SessionRecord]) []string {
+	t.Helper()
+	_, ids, err := new(RuntimeState).partitionRestarts(t.Context(), sessions, core.NewSnapshotMap[string, core.CloseKind](), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
 }
 
 func UnownedInterruptedLifecycles(c *controller.Controller, owned map[string]struct{}) []struct{ V0, V1 string } {
@@ -105,16 +111,16 @@ func TestStartupFinishesOnlyDestroysThatFailed(t *testing.T) {
 	id := "0123456789abcdef0123456789abcdef"
 	destruction := core.DestructionFailurePrefix + "; the daemon log records the reason"
 	failed.State.Sessions.GetMut(id).SetLastFailure(core.SessionFailureDestruction, destruction)
-	if got := len(InterruptedDestroySessionIDs(&failed)); got != 1 {
+	if got := len(interruptedDestroySessionIDs(t, failed.State.Sessions.Values())); got != 1 {
 		t.Fatalf("a failed destroy is finished at startup: %d", got)
 	}
 	closing := core.CloseFailurePrefix + "; the daemon log records the reason"
 	failed.State.Sessions.GetMut(id).SetLastFailure(core.SessionFailureClose, closing)
-	if ids := InterruptedDestroySessionIDs(&failed); len(ids) != 0 {
+	if ids := interruptedDestroySessionIDs(t, failed.State.Sessions.Values()); len(ids) != 0 {
 		t.Fatalf("a failed close is not destroyed on the person's behalf: %v", ids)
 	}
 	running := podmanController(core.SessionStateRunning)
-	if ids := InterruptedDestroySessionIDs(&running); len(ids) != 0 {
+	if ids := interruptedDestroySessionIDs(t, running.State.Sessions.Values()); len(ids) != 0 {
 		t.Fatalf("a running session is not destroyed: %v", ids)
 	}
 }
@@ -163,7 +169,7 @@ func TestStartupRecoveryUsesFrozenActiveMembership(t *testing.T) {
 	if got, want := interruptedSuspendSessionIDs(sessions), InterruptedSuspendSessionIDs(&loaded); !slices.Equal(got, want) || !slices.Equal(got, []string{"c-closing", "e-destroying"}) {
 		t.Fatalf("interrupted closes = %v, full scan = %v", got, want)
 	}
-	if got, want := interruptedDestroySessionIDs(sessions), InterruptedDestroySessionIDs(&loaded); !slices.Equal(got, want) || !slices.Equal(got, []string{"g-failed-destroy"}) {
+	if got, want := interruptedDestroySessionIDs(t, sessions), interruptedDestroySessionIDs(t, loaded.State.Sessions.Values()); !slices.Equal(got, want) || !slices.Equal(got, []string{"g-failed-destroy"}) {
 		t.Fatalf("interrupted destroys = %v, full scan = %v", got, want)
 	}
 	if got, want := unownedInterruptedLifecycles(sessions, owned), UnownedInterruptedLifecycles(&loaded, owned); !reflect.DeepEqual(got, want) || len(got) != 3 || got[0].V0 != "a-provisioning" || got[1].V0 != "d-closing-orphan" || got[2].V0 != "f-destroying-orphan" {

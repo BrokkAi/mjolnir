@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 )
 
 // leftBehindReadVariable makes this test binary a worker whose preparation step
@@ -113,7 +115,7 @@ func TestAGitCommandOfAPreparationReadEndsWithTheWorker(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for deadline := time.Now().Add(ioTimeout); !acpTestsProcessIsGone(pid); time.Sleep(10 * time.Millisecond) {
+				for deadline := time.Now().Add(ioTimeout); client.ProcessIsAlive(uint32(pid)); time.Sleep(10 * time.Millisecond) {
 					if time.Now().After(deadline) {
 						_ = testKillProcess(pid)
 						t.Fatal("Git outlived the worker")
