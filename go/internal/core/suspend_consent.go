@@ -494,7 +494,8 @@ func MoveBlockedRefusal(blockers []SuspendBlocker) Refusal {
 	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockers(blockers))
 }
 
-// formatBlockers numbers the blockers, each with its paths and its fix.
+// formatBlockers numbers the blockers, each with its paths and its fix. A
+// refusal is printed as it is, so no path may carry terminal controls.
 func formatBlockers(blockers []SuspendBlocker) string {
 	var text strings.Builder
 	for index := range blockers {
@@ -511,9 +512,9 @@ func formatBlockers(blockers []SuspendBlocker) string {
 			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
 		}
 		for _, path := range blocker.Paths {
-			fmt.Fprintf(&text, "  - %s\n", path)
+			fmt.Fprintf(&text, "  - %s\n", SanitizeTerminalLine(path))
 		}
-		fmt.Fprintf(&text, "  Fix: %s\n", blocker.Remedy)
+		fmt.Fprintf(&text, "  Fix: %s\n", SanitizeTerminalText(blocker.Remedy))
 	}
 	return text.String()
 }
