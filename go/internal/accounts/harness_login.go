@@ -41,11 +41,12 @@ type LoginOptions struct {
 
 // Login runs login with the caller's terminal standard streams. Call it in
 // a terminal-owning process, never directly on the daemon event loop. It
-// returns the login command's exit code.
-func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, error) {
-	// A profile that signs in some other way has no login to run, so none of
+// returns the login command's exit code. sites is where the profile's
+// sessions can run (targets.SignInSites).
+func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, sites []core.SessionSite, options LoginOptions) (int, error) {
+	// A profile that no session signs in to has no login to run, so none of
 	// its files are read. Vibe's sign-in is Mjolnir's own.
-	configuredProgram, arguments, err := core.LoginCommand(profile)
+	configuredProgram, arguments, err := core.LoginCommand(profile, sites)
 	if err != nil && profile.Kind != core.HarnessKindVibe {
 		return 0, fmt.Errorf("profile %q: %w", profileID, err)
 	}
@@ -141,6 +142,13 @@ func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string 
 	if environment == nil {
 		environment = map[string]string{}
 	}
+	if profile.Kind == core.HarnessKindClaude {
+		// The sign-in is for sessions that use Claude's own login, which a
+		// cloud provider selected here would replace (#2647).
+		for _, name := range core.ClaudeCloudProviderVariables {
+			core.RemoveEnvironmentForTarget(environment, name, core.ThisMachineOS())
+		}
+	}
 	profile.Kind.ConfigureProfileHomeEnvironment(profile.Home, core.HarnessHostCurrent(), environment)
 	return environment
 }
@@ -193,7 +201,8 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 }
 
 // profileCredentialFingerprint is the credential fingerprint a login is
-// expected to change; nil when the profile holds no login.
+// expected to change; nil when the profile holds no login. The login is the
+// harness's own, whatever this machine would read from the profile instead.
 func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
 	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
 		logins, err := ProfileLogins(profile)
@@ -206,7 +215,7 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 		fingerprint := core.CredentialFingerprint(logins)
 		return &fingerprint, nil
 	}
-	snapshot, _, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarker())
+	snapshot, _, err := core.ReadCredentialFile(profile.Kind, core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
 	if err != nil {
 		return nil, err
 	}

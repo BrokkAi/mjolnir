@@ -12,8 +12,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -638,5 +641,102 @@ func TestDoctorReportsAlternateSpellingsOfReservedSkills(t *testing.T) {
 	got := profileSkillChecks("work", profile)
 	if len(got) != 1 || !strings.Contains(got[0].Detail, variant) || strings.Contains(got[0].Detail, builtin) {
 		t.Fatalf("expected only a reserved name warning for %s: %+v", variant, got)
+	}
+}
+
+// A sign-in runs on this machine and every session receives it, so Settings'
+// status and Sign in, `mj login` and doctor's advice ask the same question:
+// does a site the profile's sessions can use take the harness's own login?
+// Each site reads the profile's variables by its own system's rules, whatever
+// system this machine runs, and a standard container runtime whose engine is
+// not installed is no such site (#2647).
+func TestSettingsMjLoginAndDoctorAgreeWhetherASignInHelps(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	windowsTarget := core.TargetTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}})
+	posixTarget := core.TargetTemplate(core.TargetTemplateLocalBare{})
+	if core.ThisMachineOS().IsWindows() {
+		windowsTarget, posixTarget = core.TargetTemplateLocalBare{}, core.TargetTemplateLocalPodman{}
+	}
+	// A directory holding only a docker command, which the standard docker
+	// runtime runs; the standard podman and Apple runtimes stay missing.
+	docker := t.TempDir()
+	name := "docker"
+	if runtime.GOOS == "windows" {
+		name = "docker.exe"
+	}
+	if err := os.WriteFile(filepath.Join(docker, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const windows, posix, standard = "windows", "posix", "standard"
+	copilotWindowsOnly := map[string]string{"Copilot_GitHub_Token": "token"}
+	bedrockWindowsOnly := map[string]string{"claude_code_use_bedrock": "1"}
+	// Windows reads the greatest of the spellings it treats as one name.
+	bedrockPosixOnly := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "claude_code_use_bedrock": "0"}
+	for _, tc := range []struct {
+		name        string
+		kind        core.HarnessKind
+		environment map[string]string
+		// targets are the runtimes configured; standard adds the standard
+		// local runtimes other than localhost.
+		targets []string
+		path    string
+		helps   bool
+		// doctorAdvises: doctor finds no login and recommends `mj login`.
+		doctorAdvises bool
+	}{
+		{"a token only the Windows target reads", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows}, "", false, false},
+		{"a token the Windows target reads beside a POSIX one", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows, posix}, "", true, false},
+		{"a token only Windows reads on a POSIX target", core.HarnessKindCopilot, copilotWindowsOnly, []string{posix}, "", true, true},
+		{"a token the Windows target reads beside engines not installed", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows, standard}, "", false, false},
+		{"a token the Windows target reads beside an installed engine", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows, standard}, docker, true, false},
+		{"Bedrock only the Windows target reads", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows}, "", false, false},
+		{"Bedrock only Windows reads on a POSIX target", core.HarnessKindClaude, bedrockWindowsOnly, []string{posix}, "", true, true},
+		{"Bedrock the Windows target reads beside a POSIX one", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows, posix}, "", true, true},
+		{"Bedrock only POSIX reads on a Windows target", core.HarnessKindClaude, bedrockPosixOnly, []string{windows}, "", true, true},
+		{"Bedrock only the POSIX target reads", core.HarnessKindClaude, bedrockPosixOnly, []string{posix}, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"agent": profile}
+			config.Targets = map[string]core.TargetTemplate{}
+			for _, id := range tc.targets {
+				switch id {
+				case windows:
+					config.Targets[id] = windowsTarget
+				case posix:
+					config.Targets[id] = posixTarget
+				case standard:
+					config.DisabledTargets = map[string]struct{}{"localhost": {}}
+					config = config.WithLocalTargets()
+				}
+			}
+			sites := targets.SignInSites(config, tc.kind)
+
+			status := accounts.ProfileLoginStatuses(&config, &atomic.Bool{})["agent"]
+			if _, notRequired := status.(core.LoginStatusNotRequired); notRequired == tc.helps {
+				t.Errorf("Settings status %#v", status)
+			}
+			if obvious := client.ObviousNoInteractiveLogin(&profile, sites); obvious && tc.helps {
+				t.Errorf("Settings refuses Sign in")
+			}
+			if _, _, err := core.LoginCommand(&profile, sites); (err == nil) != tc.helps {
+				t.Errorf("mj login: %v", err)
+			}
+			offered := config
+			offered.Targets = map[string]core.TargetTemplate{}
+			for _, site := range sites {
+				for _, id := range site.TargetIDs {
+					offered.Targets[id] = config.Targets[id]
+				}
+			}
+			main := harnessProfileChecks("agent", &profile, &offered, alwaysFailingExecutor())[0]
+			advises := main.Status == CheckStatusFixable && main.Remediation != nil && strings.Contains(*main.Remediation, "mj login --profile agent")
+			if advises != tc.doctorAdvises {
+				t.Errorf("doctor %s: %s; %v", main.Status, main.Detail, main.Remediation)
+			}
+		})
 	}
 }

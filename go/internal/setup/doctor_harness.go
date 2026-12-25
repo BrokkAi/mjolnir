@@ -408,7 +408,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		// A harness without a login never creates its home itself.
 		var remediation string
 		if profile.Kind == core.HarnessKindVibe {
-			remediation = harnessLoginRemediation(id, profile)
+			remediation = harnessLoginRemediation(id, profile, site)
 		} else if _, ok := profile.Kind.APIKeyVariable(); ok {
 			remediation = l10n.F(
 				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
@@ -417,7 +417,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		} else {
 			remediation = l10n.F(
 				"%s If this profile should use an existing installation, select its home in Setup.",
-				harnessLoginRemediation(id, profile),
+				harnessLoginRemediation(id, profile, site),
 			)
 		}
 		return DoctorCheckFixable(
@@ -468,7 +468,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 			checkID,
 			title,
 			l10n.F("No usable authentication was detected for %s", profile.Home),
-			harnessLoginRemediation(id, profile),
+			harnessLoginRemediation(id, profile, site),
 		)
 	}
 	environmentLogins := profile.OpencodeEnvironmentLogins(site.LaunchSite)
@@ -703,11 +703,14 @@ func subagentPolicyCheck(config *core.Config) DoctorCheck {
 // The program and arguments below are named only for the reader's benefit;
 // the actual `mj login` path prefers ACP and uses this CLI command as its
 // fallback, so this text should mention both rather than claim only one.
-func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
+//
+// It asks about site alone, the one the check failed at; `mj login` accepts
+// the profile when any site needs a sign-in, so it accepts this one.
+func harnessLoginRemediation(id string, profile *core.HarnessProfile, site core.SessionSite) string {
 	if profile.Kind == core.HarnessKindVibe {
 		return l10n.F("Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.", id)
 	}
-	program, arguments, err := core.LoginCommand(profile)
+	program, arguments, err := core.LoginCommand(profile, []core.SessionSite{site})
 	if err != nil {
 		// An API-key profile has no login to recommend; say what is missing
 		// instead. The authentication gate normally passes such a profile, so

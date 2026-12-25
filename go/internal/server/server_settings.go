@@ -44,6 +44,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -634,7 +635,7 @@ func profileLoginDisabledReason(settings client.SettingsText, draft any, profile
 		reason := loc.T("Save changes to the profile before signing in.")
 		return &reason
 	}
-	if client.ObviousNoInteractiveLogin(&profile) {
+	if client.ObviousNoInteractiveLogin(&profile, targets.SignInSites(config, profile.Kind)) {
 		reason := loc.T("This profile needs no interactive sign-in.")
 		return &reason
 	}

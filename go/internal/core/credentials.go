@@ -115,6 +115,10 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 	return ClaudeEnvironmentAuthFromForTarget(environment, target)
 }
 
+// ClaudeCloudProviderVariables are the variables ClaudeEnvironmentAuthFromForTarget
+// reads to select Amazon Bedrock, Vertex AI or Foundry.
+var ClaudeCloudProviderVariables = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
 	enabled := func(name string) bool {
 		value, ok := LookupEnvironmentForTarget(environment, name, target)
@@ -1243,15 +1247,17 @@ func EventsReportAuthFailure(kind HarnessKind, events []RelayEvent) bool {
 }
 
 // LoginCommand builds the harness's own interactive login command for a
-// profile.
+// profile whose sessions run at sites (Config.SessionSites), or says why
+// signing in helps none of them (HarnessProfile.SignInScheme).
 //
 // Verified against the locally installed CLIs with `--help`: `codex login`,
 // `claude auth login` (there is no bare `claude login`), `kimi login`,
 // `grok login`, and `muse login`.
-func LoginCommand(profile *HarnessProfile) (string, []string, error) {
-	switch scheme := profile.AuthScheme().(type) {
+func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []string, error) {
+	scheme, _ := profile.SignInScheme(sites)
+	switch scheme := scheme.(type) {
 	case AuthSchemeApiKey:
-		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
+		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry, a runtime's environment or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
 	case AuthSchemeInlineApiKey:
 		return "", nil, errors.New("this profile inlines its provider API key in its Codex `config.toml`, so it has no interactive login")
 	case AuthSchemeAwsCredentialChain:
@@ -1264,7 +1270,7 @@ func LoginCommand(profile *HarnessProfile) (string, []string, error) {
 		command, arguments := NativeLoginCommand(profile)
 		return command, arguments, nil
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
 }
 
 // NativeLoginCommand is the harness CLI's own login command, ignoring how

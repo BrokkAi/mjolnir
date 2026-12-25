@@ -231,7 +231,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	if !accounts.HarnessIsAuthenticatedWithExecutor(&claude, core.ProfileOnlySite(core.ThisMachineOS()), newFakeExecutor()) {
 		t.Fatal("a Bedrock profile is authenticated by its AWS credential chain")
 	}
-	if _, _, err := core.LoginCommand(&claude); err == nil || !strings.Contains(err.Error(), "AWS credential chain") {
+	if _, _, err := core.LoginCommand(&claude, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}); err == nil || !strings.Contains(err.Error(), "AWS credential chain") {
 		t.Fatalf("%v", err)
 	}
 	if claude.AuthScheme().UsesNativeLoginFile() {
@@ -280,7 +280,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	if !native.AuthScheme().UsesNativeLoginFile() {
 		t.Fatal("a disabled Bedrock switch still uses Claude's native login")
 	}
-	program, arguments, err := core.LoginCommand(&native)
+	program, arguments, err := core.LoginCommand(&native, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}})
 	if err != nil {
 		t.Fatal(err)
 	}
