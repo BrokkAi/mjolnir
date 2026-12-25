@@ -677,18 +677,13 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 }
 
 // importDeltaBase is the upstream revision an imported repository deltas
-// from: the branch's upstream or the remote's HEAD when it has them, taken
-// by name, and otherwise the nearest commit that the remote-tracking refs of the source's
-// remotes have. A repository without remote-tracking refs cannot tell us
-// which ancestry a newly provisioned clone has, and Hel never bundles full
-// history, so it fails here.
+// from: the branch's upstream or the remote's HEAD when the source's remotes
+// own them, and otherwise the nearest commit that the remote-tracking refs of
+// the source's remotes have. A repository without remote-tracking refs cannot
+// tell us which ancestry a newly provisioned clone has, and Hel never bundles
+// full history, so it fails here.
 func importDeltaBase(path string, fetchURL string) (string, error) {
 	remotes, _, err := gitOptionalText(path, "remote")
-	if err != nil {
-		return "", err
-	}
-	upstreamRef, hasUpstream, err := gitOptionalText(path,
-		"rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{upstream}")
 	if err != nil {
 		return "", err
 	}
@@ -711,33 +706,55 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 				sameSource = fetched != nil && *identity == *fetched
 			}
 		}
-		if !sameSource {
+		if sameSource {
+			matching = append(matching, remote)
+		}
+	}
+	if len(matching) == 0 {
+		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+	}
+	// A ref names its remote by the fetch refspecs that write it, not by its
+	// path: a remote's name can hold a slash, and a refspec can write into
+	// another remote's refs/remotes/<name>/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	if err != nil {
+		return "", err
+	}
+	upstream, hasUpstream, err := gitOptionalRef(path, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{upstream}")
+	if err != nil {
+		return "", err
+	}
+	var candidates []string
+	if hasUpstream {
+		candidates = append(candidates, upstream)
+	}
+	for _, remote := range matching {
+		// The ref a symbolic HEAD names is the one to check.
+		head := "refs/remotes/" + remote + "/HEAD"
+		target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", head)
+		if err != nil {
+			return "", err
+		}
+		if !symbolic {
+			target = head
+		}
+		candidates = append(candidates, target)
+	}
+	// The upstream and the remote's HEAD need not come from a branch or a
+	// tag, as the fallback's refs do, because a checkout may fetch them with
+	// a HEAD or shorthand refspec, or keep them from before it had a refspec.
+	// They must only be a selected remote's.
+	for _, ref := range candidates {
+		if !filter.Owns(ref) {
 			continue
 		}
-		matching = append(matching, remote)
-		prefix := "refs/remotes/" + remote + "/"
-		revision := prefix + "HEAD"
-		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
-			revision = upstreamRef
-		}
-		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision)
+		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		if err != nil {
 			return "", err
 		}
 		if ok {
 			return base, nil
 		}
-	}
-	if len(matching) == 0 {
-		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
-	}
-	// The fallback picks among every tracking ref, so a ref names its remote
-	// by the fetch refspecs that write it, not by its path: a remote's name
-	// can hold a slash, and a refspec can write into another remote's
-	// refs/remotes/<name>/.
-	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
-	if err != nil {
-		return "", err
 	}
 	base, ok, err := nearestRemoteTrackingBase(path, filter)
 	if err != nil || ok {
@@ -910,6 +927,18 @@ func gitOptionalText(cwd string, arguments ...string) (string, bool, error) {
 		return "", false, nil
 	}
 	return text, true, nil
+}
+
+// gitOptionalRef is the ref name `git <arguments>` prints, whole: a ref name
+// can end in whitespace other than an ASCII space, but holds no control
+// character. False when Git fails or prints nothing.
+func gitOptionalRef(cwd string, arguments ...string) (string, bool, error) {
+	output, err := runGit(cwd, nil, arguments...)
+	if err != nil {
+		return "", false, err
+	}
+	name := strings.TrimRight(string(output.Stdout), "\r\n")
+	return name, output.Status.Success() && name != "", nil
 }
 
 // timestamp is now in RFC 3339 with whole seconds and a `Z` offset.
