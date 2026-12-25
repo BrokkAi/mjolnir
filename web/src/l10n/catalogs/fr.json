@@ -508,6 +508,7 @@
     "Between %v and %v.": "Entre %v et %v.",
     "Binary file; no text diff.": "Fichier binaire ; aucune différence textuelle.",
     "Branch": "Branche",
+    "Branch and Diff base apply only with an isolated managed checkout.": "Branche et Base de comparaison ne s'appliquent qu'avec une copie de travail gérée isolée.",
     "Branch name": "Nom de la branche",
     "Branch name, for example fix/login": "Nom de la branche, par exemple fix/login",
     "Breadcrumb": "Fil d'Ariane",

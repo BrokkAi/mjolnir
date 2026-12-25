@@ -1567,6 +1567,11 @@
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
+    "Branch and Diff base apply only with an isolated managed checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Branch name": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"

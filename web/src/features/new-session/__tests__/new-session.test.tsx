@@ -796,4 +796,98 @@ describe('new session wizard', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0].dirty_ack).toEqual(['repo-a', 'repo-b']);
   });
+
+  describe('Branch and Diff base', () => {
+    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    let bodies: Record<string, unknown>[];
+    const serve = (worktree: PreflightNew['managed_worktree']) => {
+      bodies = [];
+      mockFetch({
+        '/api/v1/options': () => jsonResponse({
+          ...LAUNCH_OPTIONS,
+          targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
+        }),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+        '/api/v1/preflight/new': (_url, init) => jsonResponse(
+          JSON.parse(String(init?.body)).project_directory ? preflight({ managed_worktree: worktree }) : preflight(),
+        ),
+        '/api/v1/actions': (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response('', { status: 202 });
+        },
+      });
+    };
+    const typeStartPoint = () => {
+      fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'topic' } });
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+    };
+    const hint = () => screen.queryByText('Branch and Diff base apply only with an isolated managed checkout.');
+
+    beforeEach(() => {
+      useSessionStore.setState(state => ({
+        meta: state.meta && { ...state.meta, targets: [viewerTarget('t1'), viewerTarget('t2', BARE)] },
+      }));
+    });
+
+    it('sends them on a container target, which checks them out whatever the managed checkout says', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      expect(screen.getByLabelText('Branch')).toBeEnabled();
+      expect(screen.getByLabelText('Diff base')).toBeEnabled();
+      expect(hint()).not.toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't1', branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).not.toHaveProperty('create_managed_worktree');
+    });
+
+    it('disables them on a bare target without a managed checkout and leaves them out of the launch', async () => {
+      serve({ available: true, default_create: true });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      const checkout = screen.getByLabelText('Create an isolated managed checkout');
+      await waitFor(() => expect(checkout).toBeChecked(), { timeout: 3000 });
+      expect(screen.getByLabelText('Branch')).toBeEnabled();
+      expect(hint()).not.toBeInTheDocument();
+
+      // Turning the checkout off keeps what was typed for when it comes back.
+      fireEvent.click(checkout);
+      expect(screen.getByLabelText('Branch')).toBeDisabled();
+      expect(screen.getByLabelText('Diff base')).toBeDisabled();
+      expect(screen.getByLabelText('Branch')).toHaveValue('topic');
+      expect(hint()).toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't2', project_directory: '/home/me/app', create_managed_worktree: false });
+      expect(bodies[0]).not.toHaveProperty('branch');
+      expect(bodies[0]).not.toHaveProperty('base');
+    });
+
+    it('disables them on a bare target where a managed checkout is unavailable', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(screen.getByLabelText('Create an isolated managed checkout')).toBeDisabled();
+      expect(screen.getByLabelText('Branch')).toBeDisabled();
+      expect(screen.getByLabelText('Diff base')).toBeDisabled();
+      expect(hint()).toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't2', create_managed_worktree: false });
+      expect(bodies[0]).not.toHaveProperty('branch');
+      expect(bodies[0]).not.toHaveProperty('base');
+    });
+  });
 });

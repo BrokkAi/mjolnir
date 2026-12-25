@@ -508,6 +508,7 @@
     "Between %v and %v.": "Entre %v y %v.",
     "Binary file; no text diff.": "Archivo binario; sin diferencias de texto.",
     "Branch": "Rama",
+    "Branch and Diff base apply only with an isolated managed checkout.": "Rama y Base de comparación solo se aplican con una copia de trabajo gestionada aislada.",
     "Branch name": "Nombre de la rama",
     "Branch name, for example fix/login": "Nombre de la rama, por ejemplo fix/login",
     "Breadcrumb": "Ruta de navegación",
