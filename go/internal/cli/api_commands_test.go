@@ -1358,12 +1358,12 @@ func TestSessionDetailRendersLifecycleAndWorkerRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.Operation = &operation
-	session.Relay = &server.RelayHealth{State: server.RelayStateDisconnected}
+	session.Relay = &server.RelayHealth{State: server.RelayStateConnecting}
 	want := []string{
 		"s1  launching  t",
 		"create started 1970-01-01T00:01:40Z",
 		"  Sync since 1970-01-01T00:01:50Z",
-		"worker relay is not attached",
+		"worker relay is connecting",
 	}
 	if got := sessionReportLines(&session, 0); !slices.Equal(got, want) {
 		t.Errorf("report = %q, want %q", got, want)

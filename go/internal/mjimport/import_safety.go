@@ -15,12 +15,17 @@ import (
 )
 
 // ImportSafetyIssuesFor is Rust's `import_safety_issues` (renamed: the type
-// ImportSafetyIssues keeps its name). It reads the Git status of every root
-// the session edited.
-func ImportSafetyIssuesFor(targets *SessionEditTargets) (ImportSafetyIssues, error) {
+// ImportSafetyIssues keeps its name). It names the edited checkouts that
+// importing into bundle leaves out, and reads the Git status of every edited
+// checkout it imports.
+func ImportSafetyIssuesFor(targets *SessionEditTargets, bundle *core.ProjectBundle) (ImportSafetyIssues, error) {
+	checkouts, err := repositoryCheckouts(bundle, targets)
+	if err != nil {
+		return ImportSafetyIssues{}, err
+	}
 	dirtyGitRoots := [][2]string{}
 	hasUntrackedFiles := false
-	for _, root := range targets.GitRoots {
+	for _, root := range checkouts.imported(targets) {
 		command := exec.Command("git", "-C", root, "status", "--porcelain=v1", "--untracked-files=normal")
 		output, err := core.RunWithInput(command, nil)
 		if err != nil {
@@ -51,6 +56,7 @@ func ImportSafetyIssuesFor(targets *SessionEditTargets) (ImportSafetyIssues, err
 	}
 	return ImportSafetyIssues{
 		DirtyGitRoots:     dirtyGitRoots,
+		LeftOutCheckouts:  checkouts.leftOut,
 		OmittedNonGitDirs: append([]string{}, targets.NonGitDirs...),
 		ScratchGitRoots:   append([]string{}, targets.ScratchGitRoots...),
 		HasUntrackedFiles: hasUntrackedFiles,

@@ -55,11 +55,17 @@ func (g *scriptedGit) directories() []string {
 	return slices.Compact(directories)
 }
 
-func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+// Git configuration overrides precede the subcommand in scan commands.
+func gitSubcommand(command *GitCommand) []string {
 	arguments := command.Arguments
-	for arguments[0] == "-c" {
+	for len(arguments) >= 2 && arguments[0] == "-c" {
 		arguments = arguments[2:]
 	}
+	return arguments
+}
+
+func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+	arguments := gitSubcommand(command)
 	key := scriptedGitKey{checkpointNormalize(repository), arguments[0]}
 	g.mu.Lock()
 	g.ran = append(g.ran, key)

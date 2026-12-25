@@ -176,20 +176,20 @@ func ImportNativeSession(
 		return ImportedClaudeSession{}, err
 	}
 	rawDirectory, rawTargetID, raw := RawProjectImport(config, &targets)
+	checkouts, err := repositoryCheckouts(&bundle, &targets)
+	if err != nil {
+		return ImportedClaudeSession{}, err
+	}
 	recordedRoot := ImportProjectRoot(transcriptForImport, &targets)
 	var remap *importProjectRemap
 	if destination := request.DaemonProjectRoot; destination != nil && importComparePaths(*destination, recordedRoot) != 0 {
-		created, err := newImportProjectRemap(recordedRoot, *destination, targets.GitRoots)
+		created, err := newImportProjectRemap(recordedRoot, *destination, checkouts.imported(&targets))
 		if err != nil {
 			return ImportedClaudeSession{}, err
 		}
 		remap = &created
 	}
-	checkouts, err := repositoryCheckouts(&bundle, &targets)
-	if err != nil {
-		return ImportedClaudeSession{}, err
-	}
-	repositories, err := collectLocalRepositories(&bundle, checkouts, !raw, control)
+	repositories, err := collectLocalRepositories(&bundle, checkouts.byRepository, !raw, control)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
@@ -214,7 +214,7 @@ func ImportNativeSession(
 	}
 	var remappedBundle *core.ProjectBundle
 	if remap != nil {
-		if err := remap.apply(&project, checkouts, repositories); err != nil {
+		if err := remap.apply(&project, checkouts.byRepository, repositories); err != nil {
 			return ImportedClaudeSession{}, err
 		}
 		remapped := project.Bundle
@@ -429,31 +429,52 @@ func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directo
 	return targets.GitRoots[0], targetID, true
 }
 
+// importCheckouts is the checkout each bundle repository is imported from,
+// and the edited checkouts the import leaves out. A bundle has one entry per
+// repository and an archive one snapshot per entry, so when the conversation
+// changed several checkouts of one repository, only one of them is imported.
+type importCheckouts struct {
+	// byRepository is the imported checkout by repository ID.
+	byRepository map[string]string
+	// leftOut pairs each edited checkout the import leaves out with the
+	// checkout of the same repository it imports instead, in GitRoots order.
+	leftOut [][2]string
+}
+
+// imported is the edited checkouts the import reads, in GitRoots order.
+func (c *importCheckouts) imported(targets *SessionEditTargets) []string {
+	return slices.DeleteFunc(slices.Clone(targets.GitRoots), func(root string) bool {
+		return slices.ContainsFunc(c.leftOut, func(pair [2]string) bool { return pair[0] == root })
+	})
+}
+
 // repositoryCheckouts decides which detected checkout each bundle repository
-// is imported from, by repository ID.
+// is imported from, by repository ID, and so which detected checkouts are
+// left out. Every caller that needs either answer asks it.
 //
 // A repository is recognized by its identity, not its path: a bundle names
 // the main working tree of a linked worktree, and can name another clone.
 // When the conversation used several checkouts of one repository, the one it
 // ran in is imported, or else the one the bundle names.
-func repositoryCheckouts(bundle *core.ProjectBundle, targets *SessionEditTargets) (map[string]string, error) {
+func repositoryCheckouts(bundle *core.ProjectBundle, targets *SessionEditTargets) (importCheckouts, error) {
 	detected := map[string]core.RepositoryIdentity{}
 	for _, root := range targets.GitRoots {
 		identity, err := rootIdentity(root)
 		if err != nil {
-			return nil, err
+			return importCheckouts{}, err
 		}
 		detected[root] = identity
 	}
-	checkouts := map[string]string{}
+	checkouts := importCheckouts{byRepository: map[string]string{}, leftOut: [][2]string{}}
+	importedByIdentity := map[core.RepositoryIdentity]string{}
 	for index := range bundle.Repositories {
 		repository := &bundle.Repositories[index]
 		identity, err := ConfiguredRepositoryIdentity(repository)
 		if err != nil {
-			return nil, err
+			return importCheckouts{}, err
 		}
 		if identity == nil {
-			return nil, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
+			return importCheckouts{}, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
 		}
 		candidates := []string{targets.CwdRoot}
 		if repository.Local != nil {
@@ -462,9 +483,15 @@ func repositoryCheckouts(bundle *core.ProjectBundle, targets *SessionEditTargets
 		candidates = append(candidates, targets.GitRoots...)
 		chosen := slices.IndexFunc(candidates, func(root string) bool { return detected[root] == identity })
 		if chosen < 0 {
-			return nil, fmt.Errorf("repository %s was not detected in the native session", core.RustDebugString(repository.ID))
+			return importCheckouts{}, fmt.Errorf("repository %s was not detected in the native session", core.RustDebugString(repository.ID))
 		}
-		checkouts[repository.ID] = candidates[chosen]
+		checkouts.byRepository[repository.ID] = candidates[chosen]
+		importedByIdentity[identity] = candidates[chosen]
+	}
+	for _, root := range targets.GitRoots {
+		if imported, ok := importedByIdentity[detected[root]]; ok && imported != root {
+			checkouts.leftOut = append(checkouts.leftOut, [2]string{root, imported})
+		}
 	}
 	return checkouts, nil
 }

@@ -732,7 +732,7 @@ func idleRemoteDashboardWorker() daemonfeed.RemoteDashboardWorkerPoller {
 		Alerts:              async.NewUnbounded[daemonfeed.AlertBatch](),
 		State:               async.NewWatchCell(daemonfeed.RuntimeStateUpdate{}),
 		Reviews:             async.NewWatchCell[[]wiretypes.RuntimeReviewView](nil),
-		Notices:             async.NewWatchCell[[]wiretypes.RuntimeNotice](nil),
+		Notices:             async.NewWatchCell(daemonfeed.NoticePublication{}),
 		DecisionCards:       async.NewWatchCell[[]core.DecisionCard](nil),
 		UIRequests:          async.NewWatchCell[[]wiretypes.UiRequest](nil),
 		Quotas:              async.NewWatchCell(daemonfeed.QuotaPublication{}),

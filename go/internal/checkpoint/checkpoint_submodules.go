@@ -132,14 +132,22 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		// The user's configuration, or an ignore setting in .gitmodules, must
 		// not hide a file the snapshot leaves behind. Git runs another status in
 		// a nested repository, which gets only the -c settings.
-		status, err := submoduleGit(runner, submodule, []string{
+		status, err := gitScanTracked(runner, submodule, &GitCommand{Arguments: []string{
 			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
 			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
-		})
+		}}, "inspect submodules")
 		if err != nil {
 			return err
 		}
-		if len(bytes.TrimLeft(status, " \t\n\f\r")) != 0 {
+		dirty := len(bytes.TrimSpace(status.Stdout)) != 0
+		if len(bytes.TrimSpace(status.Stderr)) != 0 {
+			listed, err := scanUntracked(runner, submodule, nil)
+			if err != nil {
+				return err
+			}
+			dirty = dirty || listed.skipped != ""
+		}
+		if dirty {
 			inspection.Dirty = append(inspection.Dirty, named)
 		}
 		if err := inspectCheckout(runner, submodule, named, inspection); err != nil {
@@ -194,9 +202,11 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 // inspecting the files or auditing the Git state of its submodules. A
 // submodule that cannot be listed is logged and left out, so previewing the
 // retained files cannot block a suspend on a stale submodule Git directory.
-func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	if err != nil {
+	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
+		*notices = append(*notices, problem.Error())
+	} else if err != nil {
 		return nil, err
 	}
 	links, err := gitlinks(runner, checkout)
@@ -213,13 +223,13 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 		if !checkpointExists(gitJoin(checkout, gitDir)) {
 			continue
 		}
-		names, err := untrackedPathsWithSubmodules(runner, directory)
+		names, err := untrackedPathsWithSubmodules(runner, directory, notices)
 		if err != nil {
 			slog.Warn("could not list retained untracked files in submodule", "submodule", directory, "error", err)
 			continue
 		}
 		for _, path := range names {
-			paths = append(paths, gitJoin(link, path))
+			paths = append(paths, untrackedIn(link, path))
 		}
 	}
 	slices.SortStableFunc(paths, checkpointPathCompare)
@@ -352,6 +362,7 @@ func ensureInspected(output *GitOutput) error {
 // checkout.
 
 type snapshotSubmoduleInspection struct {
+	unreadable            *unreadableCheckoutError
 	dirty                 []string
 	unregistered          []string
 	initialized           []SnapshotSubmodule
@@ -364,10 +375,23 @@ type snapshotSubmoduleInspection struct {
 	untrackedRegistration []string
 }
 
+// Keep walking initialized modules so the structure audit recognizes their
+// Git directories even when a worktree scan has already blocked capture.
+func (i *snapshotSubmoduleInspection) recordUnreadable(err error) bool {
+	problem, ok := errors.AsType[*unreadableCheckoutError](err)
+	if ok && i.unreadable == nil {
+		i.unreadable = problem
+	}
+	return ok
+}
+
 func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
 	var inspection snapshotSubmoduleInspection
 	if err := inspectSnapshotCheckout(runner, repository, "", originOverride, managed, &inspection); err != nil {
 		return snapshotSubmoduleInspection{}, err
+	}
+	if inspection.unreadable != nil {
+		return inspection, inspection.unreadable
 	}
 	return inspection, nil
 }
@@ -512,11 +536,11 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
 		files, err := untrackedPaths(runner, directory)
-		if err != nil {
+		if err != nil && !inspection.recordUnreadable(err) {
 			return err
 		}
 		for _, file := range files {
-			inspection.untracked = append(inspection.untracked, gitJoin(named, file))
+			inspection.untracked = append(inspection.untracked, untrackedIn(named, file))
 		}
 		if managed {
 			hidden, err := HiddenTrackedPaths(runner, directory)
@@ -533,10 +557,10 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
 			}
-			status, err := submoduleGit(runner, directory, []string{
+			status, err := gitScanTracked(runner, directory, &GitCommand{Arguments: []string{
 				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
-			})
-			if err != nil {
+			}}, "inspect submodules")
+			if err != nil && !inspection.recordUnreadable(err) {
 				return err
 			}
 			tips, err := snapshotGitlinkCommits(runner, checkout, path)
@@ -549,7 +573,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 				return err
 			}
 			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
-			if len(status) != 0 || delta {
+			if len(status.Stdout) != 0 || delta {
 				inspection.dirty = append(inspection.dirty, named)
 			}
 		}
@@ -615,7 +639,12 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	for _, path := range paths {
 		location := gitJoin(checkout, path)
 		metadata, err := os.Lstat(location)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		// Git decides what a folder that cannot be searched hides.
+		if errors.Is(err, fs.ErrPermission) {
+			directories = append(directories, path)
 			continue
 		}
 		if err != nil {
@@ -626,10 +655,10 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 			continue
 		}
 		entries, err := os.ReadDir(location)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
-		if len(entries) > 0 {
+		if err != nil || len(entries) > 0 {
 			directories = append(directories, path)
 		}
 	}
@@ -664,26 +693,26 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	if err := ensureInspected(&removed); err != nil {
 		return err
 	}
-	files, err := runner.Run(checkout, &GitCommand{
-		Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"},
-		Env:       env,
-	})
+	selected := func(path string) bool {
+		return slices.ContainsFunc(directories, func(dir string) bool { return checkpointPathStartsWith(path, dir) })
+	}
+	listed, err := scanUntracked(runner, checkout, env)
 	if err != nil {
 		return err
 	}
-	if err := ensureInspected(&files); err != nil {
+	files, err := scanPaths(listed.files)
+	if err != nil {
 		return err
 	}
-	for _, raw := range snapshotNonEmptyFields(files.Stdout, 0) {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return err
+	for _, path := range files {
+		if selected(path) {
+			*untracked = append(*untracked, gitJoin(prefix, path))
 		}
-		for ancestor, ok := path, true; ok; ancestor, ok = checkpointParent(ancestor) {
-			if slices.ContainsFunc(directories, func(directory string) bool { return checkpointPathEqual(directory, ancestor) }) {
-				*untracked = append(*untracked, gitJoin(prefix, path))
-				break
-			}
+	}
+	if listed.skipped != "" {
+		// The skipped folder may be below any of these directories.
+		for _, dir := range directories {
+			*untracked = append(*untracked, gitJoin(prefix, dir)+"/")
 		}
 	}
 	return nil

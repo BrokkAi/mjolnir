@@ -301,7 +301,11 @@ func TestAWindowsSessionsOwnCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			if (err == nil) != test.accepted {
 				t.Fatalf("accepted = %t, want %t: %v", err == nil, test.accepted, err)
 			}
-			if err := controller.ValidateProjectDirectory("winbox", *session.ProjectDirectory, host); err == nil {
+			err = controller.ValidateProjectDirectory("winbox", *session.ProjectDirectory, host)
+			if refusal, ok := core.RefusalOf(err); ok != test.accepted || ok && refusal.Kind() != core.RefusalKindUnusable {
+				t.Errorf("unexpected refusal classification: %v", err)
+			}
+			if err == nil {
 				t.Fatal("a new session's project has no commit")
 			}
 		})

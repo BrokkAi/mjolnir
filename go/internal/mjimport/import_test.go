@@ -589,10 +589,11 @@ func TestImportSafetyReportsDirtyRootsAndNonGitOmissions(t *testing.T) {
 	omitted := filepath.Join(directory, "notes")
 	scratch := filepath.Join(directory, "scratch")
 	issues, err := ImportSafetyIssuesFor(&SessionEditTargets{
+		CwdRoot:         app,
 		GitRoots:        []string{app},
 		ScratchGitRoots: []string{scratch},
 		NonGitDirs:      []string{omitted},
-	})
+	}, &core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

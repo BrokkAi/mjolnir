@@ -658,12 +658,12 @@
           "internal/cli/api_commands.go"
         ]
       },
-      "missing its target": {
+      "connecting": {
         "in": [
           "internal/cli/api_commands.go"
         ]
       },
-      "not attached": {
+      "missing its target": {
         "in": [
           "internal/cli/api_commands.go"
         ]
@@ -3560,6 +3560,11 @@
     "%s · sidebar %s": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "%s — the import uses %s": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "%s › %s": {
@@ -9327,6 +9332,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Folders Git cannot read": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Follow durable session events as line-delimited JSON": {
       "in": [
         "internal/cli/root.go"
@@ -9547,6 +9557,16 @@
     "Git operation in progress": {
       "in": [
         "internal/core/suspend_consent.go"
+      ]
+    },
+    "Git setting %s must name a network remote. Choose an existing remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "Git setting %s names a remote that is not configured. Choose an existing network remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": {
@@ -12721,6 +12741,12 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:": {
+      "in": [
+        "internal/cli/import.go",
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Only the harness and profile are replaced; the environment and workspace are kept.": {
       "in": [
         "internal/cli/main.go",
@@ -13826,7 +13852,7 @@
         "internal/cli/import.go"
       ]
     },
-    "Proceed after acknowledging edited non-Git or scratch directories will be omitted": {
+    "Proceed after acknowledging edited non-Git directories, scratch repositories and other checkouts of an imported repository will be omitted": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -18427,6 +18453,11 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -18589,6 +18620,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The current branch on the SSH host has no commit yet. Make the first commit and configure a network remote before retrying.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The daemon accepted the operation for %s; check session status for its result": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -18657,6 +18693,16 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The drafts were discarded, but the list could not be refreshed.": {
@@ -18880,6 +18926,11 @@
         "internal/daemon/server_runtime_api.go"
       ]
     },
+    "The project directory does not exist or is not a directory. Choose an existing directory.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -18898,6 +18949,11 @@
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {
@@ -18934,6 +18990,11 @@
     "The reply was withdrawn": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
@@ -19242,6 +19303,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19383,6 +19454,11 @@
     "This daemon runs this build.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This draft has no associated session.": {
@@ -24337,6 +24413,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "no enabled profile is configured": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "no enabled profile named %s is configured": {
       "in": [
         "internal/daemon/server_runtime_run.go"
@@ -25214,11 +25295,6 @@
       ]
     },
     "project_directory is required exactly for bare targets": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
-    "project_directory must be an absolute safe path": {
       "in": [
         "internal/server/server_validation.go"
       ]
@@ -27258,11 +27334,6 @@
     "the prefix must use ctrl, alt or super, or be a function key": {
       "in": [
         "internal/core/config_keys.go"
-      ]
-    },
-    "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote": {
-      "in": [
-        "internal/core/local_git.go"
       ]
     },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {

@@ -1293,13 +1293,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	// Notices already queued when this surface attaches belong to whatever
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.
-	var reportedNoticeID *uint64
-	for _, notice := range noticeSource.BorrowAndUpdate() {
-		if reportedNoticeID == nil || notice.ID > *reportedNoticeID {
-			id := notice.ID
-			reportedNoticeID = &id
-		}
-	}
+	attachedNotices := noticeSource.BorrowAndUpdate()
+	reportedNotices := wiretypes.RuntimeNoticeCursorAfter(attachedNotices.Incarnation, attachedNotices.Notices)
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
 	uiRequestCursor := wiretypes.UiRequestCursorAfter(uiRequestSource.BorrowAndUpdate())
@@ -1372,8 +1367,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
 		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](healthSource),
 		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](reviewSource),
-		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](noticeSource),
-		reportedNoticeID:                reportedNoticeID,
+		runtimeNotices:                  daemonfeed.NewFeed[daemonfeed.NoticePublication](noticeSource),
+		reportedNotices:                 reportedNotices,
 		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](decisionCardSource),
 		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](uiRequestSource),
 		uiRequestCursor:                 uiRequestCursor,

@@ -159,7 +159,11 @@ func (o *CheckoutOwnership) UnmarshalJSON(data []byte) error {
 // platform PathBuf representation. Stashes are newest first; refs are full
 // names.
 type LaunchRecord struct {
-	Version   uint32               `json:"version"`
+	Version uint32 `json:"version"`
+	// Base is what the session's changes are compared with: the commit HEAD
+	// named, or the empty tree when its branch had no commit. It is empty in a
+	// record from before the base was kept.
+	Base      string               `json:"base,omitempty"`
 	Refs      map[string]string    `json:"refs"`
 	Stash     []SnapshotStashEntry `json:"stash"`
 	Worktrees []string             `json:"worktrees"`
@@ -298,6 +302,12 @@ type (
 	SnapshotRefusedUntrackedSubmoduleRegistration []Scoped[string]
 )
 
+type SnapshotRefusedUnreadableCheckout struct {
+	Checkout CheckoutKey `json:"checkout"`
+	Folders  []string    `json:"folders"`
+	Problems string      `json:"problems"`
+}
+
 type SnapshotRefusedUnrepresentedGitState struct {
 	Directories []Scoped[string]                `json:"directories"`
 	Worktrees   []Scoped[UnrepresentedWorktree] `json:"worktrees"`
@@ -311,6 +321,7 @@ type SnapshotRefusedTrackedKeepFiles struct {
 func (SnapshotRefusedUntracked) refusedKind() string           { return "untracked" }
 func (SnapshotRefusedOperationInProgress) refusedKind() string { return "operation_in_progress" }
 func (SnapshotRefusedDirtySubmodule) refusedKind() string      { return "dirty_submodule" }
+func (SnapshotRefusedUnreadableCheckout) refusedKind() string  { return "unreadable_checkout" }
 func (SnapshotRefusedMissingManagedOrigin) refusedKind() string {
 	return "missing_managed_origin"
 }
@@ -362,6 +373,8 @@ func SnapshotRefusedDebug(refused SnapshotRefused) string {
 		}) + ")"
 	case SnapshotRefusedOperationInProgress:
 		return "OperationInProgress(GitOperation { checkout: " + checkout(r.Checkout) + ", kind: " + string(r.Kind) + " })"
+	case SnapshotRefusedUnreadableCheckout:
+		return "UnreadableCheckout { checkout: " + checkout(r.Checkout) + ", folders: " + rustDebugList(r.Folders, quote) + ", problems: " + quote(r.Problems) + " }"
 	case SnapshotRefusedDirtySubmodule:
 		return "DirtySubmodule(" + scoped(r.Checkout, quote(r.Value)) + ")"
 	case SnapshotRefusedMissingManagedOrigin:
@@ -407,6 +420,11 @@ func (r SnapshotRefusedUntracked) refusedDetail() any {
 }
 func (r SnapshotRefusedOperationInProgress) refusedDetail() any { return GitOperation(r) }
 func (r SnapshotRefusedDirtySubmodule) refusedDetail() any      { return Scoped[string](r) }
+func (r SnapshotRefusedUnreadableCheckout) refusedDetail() any {
+	type detail SnapshotRefusedUnreadableCheckout
+	r.Folders = snapshotNonNil(r.Folders)
+	return detail(r)
+}
 func (r SnapshotRefusedMissingManagedOrigin) refusedDetail() any {
 	return CheckoutKey(r)
 }
@@ -439,6 +457,9 @@ func (r SnapshotRefusedOperationInProgress) MarshalJSON() ([]byte, error) {
 	return snapshotRefusedJSON(r)
 }
 func (r SnapshotRefusedDirtySubmodule) MarshalJSON() ([]byte, error) { return snapshotRefusedJSON(r) }
+func (r SnapshotRefusedUnreadableCheckout) MarshalJSON() ([]byte, error) {
+	return snapshotRefusedJSON(r)
+}
 func (r SnapshotRefusedMissingManagedOrigin) MarshalJSON() ([]byte, error) {
 	return snapshotRefusedJSON(r)
 }
@@ -496,6 +517,10 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 		var path Scoped[string]
 		err := json.Unmarshal(detail, &path)
 		return SnapshotRefusedDirtySubmodule(path), err
+	case "unreadable_checkout":
+		var problem SnapshotRefusedUnreadableCheckout
+		err := checkpointStrictDecode(detail, &problem, false)
+		return problem, err
 	case "missing_managed_origin":
 		var checkout CheckoutKey
 		err := json.Unmarshal(detail, &checkout)
@@ -528,7 +553,7 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 		keep.Paths = snapshotNonNil(keep.Paths)
 		return keep, nil
 	}
-	return nil, fmt.Errorf("unknown variant `%s`, expected one of `untracked`, `operation_in_progress`, `dirty_submodule`, `missing_managed_origin`, `origin_removed_by_teardown`, `unrepresented_git_state`, `hidden_tracked_edits`, `intent_to_add`, `untracked_submodule_registration`, `tracked_keep_files`", kind)
+	return nil, fmt.Errorf("unknown variant `%s`, expected one of `untracked`, `operation_in_progress`, `dirty_submodule`, `unreadable_checkout`, `missing_managed_origin`, `origin_removed_by_teardown`, `unrepresented_git_state`, `hidden_tracked_edits`, `intent_to_add`, `untracked_submodule_registration`, `tracked_keep_files`", kind)
 }
 
 // snapshotCheckoutDirectory is ` -C <checkout>` for a nested checkout, or
@@ -755,6 +780,18 @@ func snapshotPathCompare(a, b string) int {
 	return len(left) - len(right)
 }
 
+func (r SnapshotRefusedUnreadableCheckout) Error() string {
+	where := "part of checkout " + formatCheckoutKey(r.Checkout)
+	if len(r.Folders) > 0 {
+		quoted := make([]string, len(r.Folders))
+		for i, dir := range r.Folders {
+			quoted[i] = strconv.Quote(dir)
+		}
+		where = strings.Join(quoted, ", ") + " in checkout " + formatCheckoutKey(r.Checkout)
+	}
+	return fmt.Sprintf("Git could not read %s. A checkpoint would leave out its contents. Git reported %q. Let the session's user list and search the folder with `chmod u+rwx <folder>`, move it outside the checkout, or add it to .git/info/exclude if it is untracked and nothing in it needs keeping.", where, r.Problems)
+}
+
 func (r SnapshotRefusedDirtySubmodule) Error() string {
 	return fmt.Sprintf("submodule %s has tracked changes or an origin-relative delta; commit and push the work (including wanted refs and stashes)",
 		formatScopedPath(r.Checkout, r.Value))
@@ -841,7 +878,8 @@ type WorkspaceInventory struct {
 	OriginMissing        bool               `json:"origin_missing"`
 	// ObservedOrigin is the origin resolved by the same inventory used for
 	// acceptance, not serialized (serde skip).
-	ObservedOrigin        *string                     `json:"-"`
+	ObservedOrigin        *string `json:"-"`
+	unreadable            *unreadableCheckoutError
 	HiddenTrackedEdits    []Scoped[string]            `json:"hidden_tracked_edits"`
 	IntentToAdd           []Scoped[string]            `json:"intent_to_add"`
 	InitializedSubmodules []Scoped[SnapshotSubmodule] `json:"initialized_submodules"`
@@ -1054,6 +1092,13 @@ func ReadLaunchRecord(runner GitCommandRunner, checkout string, sessionID string
 }
 
 func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, error) {
+	base, err := headOID(runner, topLevel)
+	if err == nil && base == "" {
+		base, err = EmptyTreeID(runner, topLevel)
+	}
+	if err != nil {
+		return LaunchRecord{}, err
+	}
 	refs, err := readRefs(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
@@ -1070,7 +1115,7 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	for _, tree := range trees {
 		worktrees = append(worktrees, tree.relative)
 	}
-	return LaunchRecord{Version: 1, Refs: refs, Stash: stash, Worktrees: worktrees}, nil
+	return LaunchRecord{Version: 1, Base: base, Refs: refs, Stash: stash, Worktrees: worktrees}, nil
 }
 
 // writeLaunchRecordTemp writes record to a synced temporary file in parent
@@ -2585,6 +2630,18 @@ func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error
 	var directories []Scoped[string]
 	var worktrees []Scoped[UnrepresentedWorktree]
 	for _, tree := range inventoryTrees(inventory) {
+		if tree.unreadable != nil {
+			issue := tree.unreadable
+			key := tree.Checkout
+			if issue.Checkout != tree.sourceDirectory {
+				relative, ok := checkpointStripPrefix(issue.Checkout, tree.sourceDirectory)
+				if !ok {
+					return nil, issue
+				}
+				key.CheckoutPath = gitJoin(key.CheckoutPath, relative)
+			}
+			reasons = append(reasons, SnapshotRefusedUnreadableCheckout{Checkout: key, Folders: issue.Folders, Problems: issue.Problems})
+		}
 		if len(tree.TrackedKeepFiles) > 0 {
 			if tree.KeepDir == nil {
 				return nil, errors.New("tracked keep inventory has no keep directory")
@@ -2631,6 +2688,13 @@ func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error
 			}
 		case SnapshotRefusedDirtySubmodule:
 			paths = []Scoped[string]{Scoped[string](kind)}
+		case SnapshotRefusedUnreadableCheckout:
+			for _, folder := range kind.Folders {
+				paths = append(paths, scoped(kind.Checkout, folder))
+			}
+			if len(paths) == 0 {
+				paths = []Scoped[string]{scoped(kind.Checkout, "")}
+			}
 		case SnapshotRefusedMissingManagedOrigin:
 			paths = []Scoped[string]{scoped(CheckoutKey(kind), "")}
 		case SnapshotRefusedUnrepresentedGitState:
@@ -4241,16 +4305,11 @@ func captureInPlaceMetadata(runner GitCommandRunner, repository RepositoryInput)
 	}
 	skipped := inventory.Operation != nil
 	notices := inventory.Notices
-	status, statusErr := runGit(runner, checkout, []string{
-		"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
-	}, nil)
-	var dirty bool
-	if statusErr == nil && status.Status == 0 {
-		dirty = len(status.Stdout) != 0
-	} else {
-		slog.Warn("could not inspect raw in-place tracked state; checkout is kept", "checkout", checkout)
-		notices = append(notices, "tracked state could not be inspected; the raw checkout is kept")
-		dirty = true
+	status, statusErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}}, "inspect tracked state")
+	dirty := len(status.Stdout) != 0 || statusErr != nil
+	if statusErr != nil {
+		slog.Warn("could not inspect raw in-place tracked state; checkout is kept", "checkout", checkout, "error", statusErr)
+		notices = append(notices, "tracked state could not be inspected; the raw checkout is kept: "+statusErr.Error())
 	}
 	hidden := inventory.HiddenTrackedEdits
 	objectFormat, err := gitText(runner, checkout, []string{"rev-parse", "--show-object-format"})
@@ -4744,7 +4803,7 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 			return nil, err
 		}
 		if inventory.InPlaceOnly {
-			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout)
+			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout, &inventory.Notices)
 			if err != nil {
 				return nil, err
 			}
@@ -5292,12 +5351,20 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	if err != nil {
+	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
+	if err != nil && !ok {
 		return WorkspaceInventory{}, err
 	}
+	// Keep inventorying independent scans even when one blocks capture.
 	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
 	if err != nil {
-		return WorkspaceInventory{}, err
+		problem, ok := errors.AsType[*unreadableCheckoutError](err)
+		if !ok {
+			return WorkspaceInventory{}, err
+		}
+		if unreadable == nil {
+			unreadable = problem
+		}
 	}
 	var modulePaths []string
 	for _, link := range submodules.indexGitlinks {
@@ -5411,6 +5478,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		Notices:                        []string{},
 		sourceDirectory:                checkout,
 		Checkout:                       key,
+		unreadable:                     unreadable,
 		Untracked:                      untracked,
 		NestedRepositories:             nestedRepositories,
 		UntrackedSubmoduleRegistration: registration,
