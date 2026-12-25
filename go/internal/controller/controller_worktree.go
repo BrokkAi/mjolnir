@@ -2821,11 +2821,12 @@ func gitDirHoldsUnsavedCommits(executor core.CommandExecutor, target core.Manage
 // inspect. Git leaves those out and still exits with status 0 (#2549). But a
 // clean filter, such as Git LFS, or configuration Git cannot read writes to
 // standard error too (#2740). So a warning only starts a check, and Git's own
-// answers decide, as they do for a checkpoint (#2627): a tracked file is
-// unreadable when `ls-files --deleted` lists one that status did not, and only
-// the walk for untracked files opens folders, so it skipped one exactly when
-// its warnings differ from those of a run that walks nothing. Neither reads a
-// file's contents, so neither runs a filter.
+// answers decide, as they do for a checkpoint (#2627). Each listing answers
+// for the checkout as it is when the listing runs, not as status saw it, since
+// a folder can become readable in between. Status's own list of staged
+// changes compares the index with HEAD and reads no folder. A second process
+// writing to the checkout during the check can still hide work, as it can
+// after any check.
 func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (string, string, error) {
 	purpose := "inspect changes in " + checkout
 	// Naming the Git directory keeps Git from answering for an outer checkout
@@ -2843,12 +2844,16 @@ func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktree
 	if status != "" || problems == "" {
 		return status, "", nil
 	}
-	// Status lists a tracked file that is gone, so any listed here is one Git
-	// could not inspect.
-	missing, _, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--deleted"}, purpose)
-	if err != nil || len(missing) != 0 {
+	// Git looks up each tracked file once for both options. One it cannot look
+	// up is listed as deleted, and one it can is listed when it changed. The
+	// change check can run a filter, so only the output counts.
+	tracked, _, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--deleted", "--modified"}, purpose)
+	if err != nil || len(tracked) != 0 {
 		return "", problems, err
 	}
+	// Only the walk for untracked files opens folders, and it reads no file's
+	// contents, so it skipped a folder exactly when its warnings differ from
+	// those of a run that walks nothing.
 	others, walked, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--others", "--exclude-standard"}, purpose)
 	if err != nil {
 		return "", "", err

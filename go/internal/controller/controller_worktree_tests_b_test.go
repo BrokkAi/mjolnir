@@ -886,22 +886,32 @@ func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTar
 }
 
 // A folder status could not open can become readable before the follow-up
-// walk, which then lists its files without a warning (#2740).
-func TestUntrackedFilesFoundAfterAStatusWarningAreUnsaved(t *testing.T) {
-	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		args := strings.Join(command.Args, " ")
-		switch {
-		case strings.Contains(args, " status "):
-			return core.CommandOutput{Stderr: []byte("warning: could not open directory 'new/': Permission denied\n")}, nil
-		case strings.Contains(args, " --others "):
-			return core.CommandOutput{Stdout: []byte("new/\xffile\n")}, nil
-		}
-		return core.CommandOutput{}, nil
-	}}
-	dirty, err := checkoutHasUnsavedWork(executor, core.ManagedWorktreeTargetLocal{}, "/srv/checkout")
-	requireNoError(t, err)
-	if !dirty {
-		t.Fatal("untracked files the walk found were called clean")
+// listings, which then find its files without a warning (#2740).
+func TestFilesFoundAfterAStatusWarningAreUnsaved(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// The listing that finds a file, and what it prints.
+		listing, found string
+	}{
+		{name: "a new file", listing: " --others ", found: "new/\xffile\n"},
+		{name: "a changed tracked file", listing: " --modified", found: "nested/file.txt\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				args := strings.Join(command.Args, " ") + " "
+				switch {
+				case strings.Contains(args, " status "):
+					return core.CommandOutput{Stderr: []byte("warning: could not open directory 'new/': Permission denied\n")}, nil
+				case strings.Contains(args, test.listing):
+					return core.CommandOutput{Stdout: []byte(test.found)}, nil
+				}
+				return core.CommandOutput{}, nil
+			}}
+			dirty, err := checkoutHasUnsavedWork(executor, core.ManagedWorktreeTargetLocal{}, "/srv/checkout")
+			if !dirty && err == nil {
+				t.Fatal("a file the listing found was called clean")
+			}
+		})
 	}
 }
 
