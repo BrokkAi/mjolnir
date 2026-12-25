@@ -260,7 +260,7 @@ func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"read-lines", "--path", "/home/dev/project/docs/big.txt",
+		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded",
 		"--root", "/home/dev/project", "--root", "/home/dev/project/.mj/agents", "--temp",
 		"--start-line", "10", "--end-line", "20", "--byte-offset", "5",
 	}
@@ -544,7 +544,7 @@ func TestPagedListingThroughHTTPAndWorker(t *testing.T) {
 	}{
 		{0, []string{"z", "b"}}, {2, []string{"c", "a"}}, {99, []string{}},
 	} {
-		listing, err := api.HTTP.ListSessionFiles(t.Context(), session.ID, checkout, "newest", page.offset, 2)
+		listing, err := api.HTTP.ListSessionFiles(t.Context(), session.ID, checkout, "newest", false, page.offset, 2)
 		requireNoError(t, err)
 		if listing.Total == nil || *listing.Total != 4 || listing.Entries == nil {
 			t.Fatalf("offset %d: %+v", page.offset, listing)

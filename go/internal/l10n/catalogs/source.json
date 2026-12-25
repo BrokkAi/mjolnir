@@ -18688,6 +18688,11 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
       "in": [
         "internal/setup/doctor.go"

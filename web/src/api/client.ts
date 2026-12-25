@@ -334,16 +334,15 @@ export async function logout(): Promise<void> {
 export const getSnapshot = (signal?: AbortSignal) =>
   apiFetch<ViewerSnapshotWire>('/api/v1/snapshot', { signal });
 
-export const listSessionFiles = (
+/** A page of a keep directory, newest first. `encodedPath` is percent-encoded: a path need not be text. */
+export const listKeepFiles = (
   id: string,
-  path: string,
-  sort: 'newest' | undefined,
+  encodedPath: string,
   offset: number,
   limit: number,
   signal?: AbortSignal,
 ) =>
-  apiFetch<SessionListing>(`/api/v1/sessions/${seg(id)}/files`, {
-    query: { path, list: true, sort, offset, limit },
+  apiFetch<SessionListing>(`/api/v1/sessions/${seg(id)}/files?path=${encodedPath}&list=true&keep=true&sort=newest&offset=${offset}&limit=${limit}`, {
     signal,
   });
 

@@ -385,7 +385,7 @@ func (c *HttpDaemonClient) WaitSessionLifecycle(ctx context.Context, request Lif
 }
 
 // ListSessionFiles requests one page in name order (empty sort) or newest first.
-func (c *HttpDaemonClient) ListSessionFiles(ctx context.Context, sessionID, path, sort string, offset, limit uint64) (wiretypes.SessionListing, error) {
+func (c *HttpDaemonClient) ListSessionFiles(ctx context.Context, sessionID, path, sort string, keep bool, offset, limit uint64) (wiretypes.SessionListing, error) {
 	endpoint, err := sessionPath(sessionID, "/files")
 	if err != nil {
 		return wiretypes.SessionListing{}, err
@@ -393,6 +393,9 @@ func (c *HttpDaemonClient) ListSessionFiles(ctx context.Context, sessionID, path
 	query := [][2]string{{"path", path}, {"list", "true"}, {"offset", strconv.FormatUint(offset, 10)}, {"limit", strconv.FormatUint(limit, 10)}}
 	if sort != "" {
 		query = append(query, [2]string{"sort", sort})
+	}
+	if keep {
+		query = append(query, [2]string{"keep", "true"})
 	}
 	return HttpGetJSONQuery[wiretypes.SessionListing](ctx, c, endpoint, query)
 }

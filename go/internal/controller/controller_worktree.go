@@ -2764,22 +2764,58 @@ func gitDirHoldsUnsavedCommits(executor core.CommandExecutor, target core.Manage
 	return output.Status != 0 || len(output.Stdout) != 0, nil
 }
 
+// The changes in a checkout, and what Git printed about files it could not
+// inspect. Git leaves those out and still exits with status 0 (#2549).
+func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (string, string, error) {
+	purpose := "inspect changes in " + checkout
+	// Naming the Git directory keeps Git from answering for an outer checkout
+	// when this one's is damaged.
+	args := []string{"--git-dir=.git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"}
+	command := managedGitCommand(core.SshTrafficClassControl, target, checkout, args, purpose)
+	ssh := targets.ManagedTargetSSH(target)
+	if ssh != nil {
+		script := []string{"-c", gitStatusWithProblemsScript, "mj-git-problems", "-C", checkout, "-c", core.GitRefLockWaitConfig}
+		command = targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", append(script, args...)).WithPurpose(purpose)
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", "", err
+	}
+	problems := lossyText(output.Stderr)
+	if ssh != nil && output.Status == 0 {
+		stdout, own, ended := bytes.Cut(output.Stdout, []byte{0})
+		if !ended {
+			return "", "", fmt.Errorf("%s: the output ended early", purpose)
+		}
+		output.Stdout, problems = stdout, lossyText(own)
+	}
+	status, err := commandStdout(output, purpose)
+	return status, strings.TrimSpace(problems), err
+}
+
+// The standard error of an SSH command can also hold a login banner or what the
+// account's shell prints as it starts. So the host sends Git's own in standard
+// output, after a NUL, which the status without -z never holds.
+const gitStatusWithProblemsScript = `exec 3>&1
+problems=$(git "$@" 2>&1 >&3 3>&-)
+status=$?
+if [ "$status" -ne 0 ]; then
+	printf '%s\n' "$problems" >&2
+	exit "$status"
+fi
+printf '\0%s' "$problems"`
+
 // Git's own status descends into submodules, but a submodule's settings can
 // hide changes, or a failure, in a submodule of its own. So this asks each
 // checkout only about its own files and the commits its submodules are at, and
 // visits every submodule itself (#2410). An error means the answer is unknown.
 func checkoutHasUnsavedWork(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
-	// Naming the Git directory keeps Git from answering for an outer checkout
-	// when this one's is damaged.
-	status, err := managedGitStdout(
-		executor,
-		target,
-		checkout,
-		[]string{"--git-dir=.git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"},
-		"inspect changes in "+checkout,
-	)
+	status, problems, err := managedGitStatus(executor, target, checkout)
 	if err != nil || status != "" {
 		return status != "", err
+	}
+	if problems != "" {
+		return false, fmt.Errorf("Git could not read all of %s, which may hold unsaved changes: %s", checkout, problems) //nolint:staticcheck // Git is a name
 	}
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
