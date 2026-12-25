@@ -28119,6 +28119,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "watch it with `mj wait --session %s`": {
       "in": [
         "internal/cli/api_commands.go"
