@@ -5931,6 +5931,18 @@ func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// RecoveryDestroyOutcome reports what the controller left in place when
+// it could stop the worker but could not establish exclusive ownership.
+type RecoveryDestroyOutcome struct {
+	Retained *RetainedRecoveryEnvironment `json:"retained"`
+}
+
+type RetainedRecoveryEnvironment struct {
+	WorkerRoot  string `json:"worker_root"`
+	ContainerID string `json:"container_id,omitempty"`
+	InstanceID  string `json:"instance_id,omitempty"`
+}
+
 type RecoveryScan struct {
 	Candidates []RecoveryCandidate `json:"candidates"`
 	Warnings   []string            `json:"warnings"`

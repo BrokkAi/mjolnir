@@ -387,7 +387,11 @@ mj recover destroy \
   --confirm <session-id>
 ```
 
-The confirmation value must repeat the full session ID. For stopped, lost, or
+The confirmation value must repeat the full session ID. If Mjolnir reports that
+it stopped only the worker, the environment remains. Check that no other session
+uses it before removing it manually.
+
+For stopped, lost, or
 retryable sessions already present in the dashboard, use the resume and recover
 actions described in [Session lifecycle](/sessions/).
 

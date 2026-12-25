@@ -19,7 +19,7 @@ type RepositoriesOperations interface {
 	SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error)
 	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.RecoveryScan, error)
 	PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
-	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
+	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error)
 	ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error)
 	ReplaceResumeRepositoryOrigin(ctx context.Context, request client.ReplaceResumeRepositoryOriginRequest, shutdown context.Context) (core.ResumeRepositorySourcePreflight, error)
 	ArchiveSpacePreview(ctx context.Context, request client.ArchiveSpacePreviewRequest) (core.ArchiveSpacePreview, error)
@@ -135,13 +135,14 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, ApiFailureHandoff()
 	}
-	if _, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (unit, error) {
+	outcome, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
 		defer admission.Release()
-		return unit{}, backend.DestroyRecovery(ctx, request)
-	}); err != nil {
+		return backend.DestroyRecovery(ctx, request)
+	})
+	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, nil), nil
+	return JSONResponse(http.StatusOK, outcome), nil
 }
 
 func resumeRepositoryPreflight(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {

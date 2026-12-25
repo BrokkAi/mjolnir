@@ -374,3 +374,19 @@ func TestLaunchWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
 		t.Fatalf("the replacement's next delta printed %q, want [second 3]", got)
 	}
 }
+
+func TestRecoveryDestroyReport(t *testing.T) {
+	for _, tc := range []struct {
+		retained *core.RetainedRecoveryEnvironment
+		want     string
+	}{
+		{nil, "destroyed orphan worker resource abc"},
+		{&core.RetainedRecoveryEnvironment{InstanceID: "i-123"}, "Stopped the worker for session abc but kept EC2 instance i-123 on target local, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it."},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc"}, "Stopped the worker for session abc but kept container mj-abc on target local, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it."},
+		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root"}, "Stopped the worker for session abc but kept its worker directory /worker root and its workspace on target local, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them."},
+	} {
+		if got := recoveryDestroyReport("abc", "local", core.RecoveryDestroyOutcome{Retained: tc.retained}); got != tc.want {
+			t.Errorf("retained %+v: got %q, want %q", tc.retained, got, tc.want)
+		}
+	}
+}

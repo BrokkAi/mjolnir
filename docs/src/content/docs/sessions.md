@@ -782,7 +782,7 @@ If the session has more than one container or EC2 instance on that target, both 
 
 While an unfinished move still needs a container or instance, for example the source that a retry would restore from, the scan leaves it out with a note, and neither command acts on it.
 
-Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`. That path destroys the managed resource and should be used only after verifying it is not recoverable.
+Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`. Use it only after verifying the work is not recoverable. If this Mjolnir instance cannot confirm that the session alone owns the environment, it stops only the worker and tells you what it kept.
 
 After a Mjolnir upgrade, live workers are replaced at their next quiet point, when no prompt, shell command, or queued work is active. A continuously busy session keeps its original worker until it becomes quiet or is suspended.
 

@@ -385,6 +385,7 @@ type recoveryContainerTeardown struct {
 	allowRevoke        bool
 	revocationCommands atomic.Int64
 	removed            atomic.Bool
+	stopped            atomic.Bool
 }
 
 func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
@@ -393,6 +394,10 @@ func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
 			return core.CommandOutput{Status: 0, Stdout: []byte(l.listing)}, nil
 		}
 		if teardown := l.teardown; teardown != nil {
+			if command.Purpose == "stop Mjolnir worker daemon" {
+				teardown.stopped.Store(true)
+				return core.CommandOutput{}, nil
+			}
 			switch command.Purpose {
 			case "remove temporary Move authorized_keys entry", "remove temporary Move SSH key and known_hosts":
 				if command.Program != "ssh" {
@@ -565,7 +570,11 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 		destroy := func() error {
 			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
 				if orphan {
-					return controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
+					outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
+					if err == nil && outcome.Retained != nil {
+						t.Errorf("unexpected retention: %+v", outcome.Retained)
+					}
+					return err
 				}
 				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
@@ -694,6 +703,40 @@ func TestAContainerAnErroredSessionNoLongerNamesIsAnOrphan(t *testing.T) {
 			t.Fatalf("recovery must say the session id is still taken, so only destroy applies: %v", candidate.TrackedSession)
 		}
 	})
+}
+
+func TestDestroyingAnUnownedOrphanStopsOnlyItsWorkerAndReportsTheContainer(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	sessionID := "0123456789abcdef0123456789abcdef"
+	controller, listing := podmanScanController(erroredPodmanSession(t, sessionID))
+
+	scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+
+	if len(scan.Candidates) != 1 {
+		t.Fatalf("the errored session's container was not offered: %+v", scan)
+	}
+	candidate := scan.Candidates[0]
+	listing.teardown = &recoveryContainerTeardown{allowRemove: true}
+	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, listing.executor(t))
+		if err == nil && (outcome.Retained == nil || outcome.Retained.ContainerID != candidate.Resource()) {
+			t.Errorf("expected retained container %s, got %+v", candidate.Resource(), outcome.Retained)
+		}
+		return err
+	}))
+
+	if !listing.teardown.stopped.Load() {
+		t.Error("worker was not stopped")
+	}
+	if listing.teardown.removed.Load() {
+		t.Error("container was removed")
+	}
 }
 
 func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
@@ -923,7 +966,11 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	}
 	destroy := func(name string) error {
 		return store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-			return controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+			if err == nil && outcome.Retained != nil {
+				t.Errorf("unexpected retention: %+v", outcome.Retained)
+			}
+			return err
 		})
 	}
 	refused := func(what, name string, words ...string) {
@@ -1480,7 +1527,11 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	}, &commands)
 
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
+		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
+		if err == nil && outcome.Retained != nil {
+			t.Errorf("unexpected retention: %+v", outcome.Retained)
+		}
+		return err
 	}))
 
 	environments, err := store.WorkerEnvironments(sessionID)

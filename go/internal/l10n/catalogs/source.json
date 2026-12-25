@@ -17635,6 +17635,21 @@
         "internal/cli/main.go"
       ]
     },
+    "Stopped the worker for session %s but kept EC2 instance %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Stopped the worker for session %s but kept container %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Stopped the worker for session %s but kept its worker directory %s and its workspace on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Stopping": {
       "in": [
         "internal/tui/lib.go"

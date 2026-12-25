@@ -3196,6 +3196,20 @@ func resolveLoginProfile(config *core.Config, requested *string) (string, error)
 	return "", l10n.Errorf("no enabled agent profiles are configured; add one in Settings → Agent Profiles")
 }
 
+func recoveryDestroyReport(session, target string, outcome core.RecoveryDestroyOutcome) string {
+	kept := outcome.Retained
+	switch {
+	case kept == nil:
+		return l10n.F("destroyed orphan worker resource %s", session)
+	case kept.InstanceID != "":
+		return l10n.F("Stopped the worker for session %s but kept EC2 instance %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it.", session, kept.InstanceID, target)
+	case kept.ContainerID != "":
+		return l10n.F("Stopped the worker for session %s but kept container %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it.", session, kept.ContainerID, target)
+	default:
+		return l10n.F("Stopped the worker for session %s but kept its worker directory %s and its workspace on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.", session, kept.WorkerRoot, target)
+	}
+}
+
 // runRecover runs `mj recover` (Rust's recover; recover is a Go builtin).
 func runRecover(ctx context.Context, args recoverArgs) error {
 	daemon, err := ConnectOrStart(ctx)
@@ -3327,10 +3341,11 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		fmt.Println(l10n.F("adopted worker %s", command.session))
 		return nil
 	case recoverCommandDestroy:
-		if err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances); err != nil {
+		outcome, err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances)
+		if err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("destroyed orphan worker resource %s", command.session))
+		fmt.Println(recoveryDestroyReport(command.session, command.target, outcome))
 		return nil
 	}
 	return nil

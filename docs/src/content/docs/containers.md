@@ -441,8 +441,10 @@ mj recover destroy --session <session-id> --target <target-id> --confirm <sessio
 `scan` lists managed containers that exist but aren't in Mjolnir's state. `adopt`
 reconnects one back into Mjolnir as a tracked session; add `--profile` and
 `--bundle` when the orphan predates Mjolnir's ownership markers and can't be
-matched to a profile and bundle automatically. `destroy` removes one without
+matched to a profile and bundle automatically. When Mjolnir can confirm ownership, `destroy` removes the container without
 adopting it first; `--confirm` must repeat the session ID exactly, as a
-safeguard against destroying the wrong container. If a session has more than one
+safeguard against destroying the wrong container. Without ownership records,
+Mjolnir stops only the worker. The container can keep running.
+If a session has more than one
 container on the target, `adopt` and `destroy` also need `--resource` with the
 container's name, which is the last column of `mj recover scan`.

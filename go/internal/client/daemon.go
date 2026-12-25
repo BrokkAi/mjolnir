@@ -2796,10 +2796,10 @@ func (c *DaemonClient) AdoptRecovery(
 	return api.AdoptRecovery(ctx, adoption, progress)
 }
 
-func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) error {
+func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) (core.RecoveryDestroyOutcome, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	return api.DestroyRecovery(ctx, sessionID, targetID, resource, confirmation, allInstances)
 }
@@ -3378,8 +3378,10 @@ const (
 	// Older daemons silently ignore the resource of a recovery request, and
 	// adopt or destroy whichever of the session's containers they find first.
 	recoveryResourceProtocol = StoreFailedViewProtocol + 1
-	ProtocolVersion          = recoveryResourceProtocol
-	MaxFrameBytes            = 8 * 1024 * 1024
+	// Recovery destroy now returns an outcome that older unit readers reject.
+	recoveryDestroyProtocol = recoveryResourceProtocol + 1
+	ProtocolVersion         = recoveryDestroyProtocol
+	MaxFrameBytes           = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
