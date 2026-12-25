@@ -263,6 +263,50 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	}
 }
 
+func TestTearingDownADeletedLocalWorktreeKeepsItsSubmoduleRepositories(t *testing.T) {
+	checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t, core.ManagedWorktreeTargetLocal{})
+}
+
+// Suspend, Delete and the other teardowns of a session whose worktree was
+// deleted by hand keep the repositories of its submodules, which Git keeps in
+// the worktree's registration, and still finish.
+func checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	library := CommittedRepository(t)
+	repository := CommittedRepository(t)
+	worktree := *ManagedWorktreeSession(repository, wtcSessionID).ManagedWorktree
+	worktree.Target = target
+	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "add", library, "vendor/library"})
+	submodule := filepath.Join(worktree.WorktreeRoot, "vendor/library")
+	store.TestGit(submodule, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "unpushed"})
+	unpushed := store.TestGit(submodule, []string{"rev-parse", "HEAD"})
+	gitDir := store.TestGit(submodule, []string{"rev-parse", "--absolute-git-dir"})
+	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
+
+	// Archiving runs the branch cleanup again after the environment is gone.
+	// The session branch is merged: main contains it.
+	for _, branch := range []BranchDisposition{BranchDispositionDelete, BranchDispositionDeleteIfMerged} {
+		present, err := removeManagedWorktreeCheckout(core.ProcessExecutor{}, &worktree)
+		requireNoError(t, err)
+		if !present {
+			t.Fatal("the source repository was reported gone")
+		}
+		requireNoError(t, cleanupManagedWorktreeBranch(core.ProcessExecutor{}, &worktree, branch))
+	}
+	if !wtcIsDir(gitDir) {
+		t.Fatalf("the submodule's repository with the unpushed commit %s was deleted", unpushed)
+	}
+	if got := store.TestGit(repository, []string{"--git-dir=" + gitDir, "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
+		t.Fatalf("the submodule's repository is at %s, want the unpushed commit %s", got, unpushed)
+	}
+	if !branchExists(repository, worktree.Branch) {
+		t.Fatal("the branch of the kept registration was deleted")
+	}
+	// Resume still says where the repositories are.
+	_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
+	requireErrorContains(t, err, "`git worktree remove .mj/worktrees/"+wtcSessionID+"`")
+}
+
 func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *testing.T) {
 	var mu sync.Mutex
 	pathChecks := 0

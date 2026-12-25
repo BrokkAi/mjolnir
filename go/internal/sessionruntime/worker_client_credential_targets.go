@@ -111,7 +111,7 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 // CredentialSyncTargetsFromSources is the sync target of each staged session.
 // schemes says, per Codex profile, whether the login file sync skips it: that
 // answer comes from files the caller has parsed. Any other profile's comes
-// from its environment, where the session's host decides which names count.
+// from its environment. Claude also sees the target's provider selection.
 func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateState, schemes map[string]bool, staged StagedCredentialSessions) []core.CredentialSyncTarget {
 	targets := []core.CredentialSyncTarget{}
 	resolver := core.NewCodexProviderResolver()
@@ -129,7 +129,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 			slog.Warn("could not build credential sync target", "error", err, "session_id", session.ID)
 			continue
 		}
-		awsCredentials, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
+		awsCredentials, launchSite, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
 		if err != nil {
 			slog.Warn("could not select AWS credential sync source", "error", err, "session_id", session.ID)
 			continue
@@ -144,7 +144,11 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 				continue
 			}
 		} else {
-			skipsLogin = !profile.AuthSchemeAt(resolver, core.ProfileOnlySite(hostOS)).SyncsLogin()
+			site := core.ProfileOnlySite(hostOS)
+			if profile.Kind == core.HarnessKindClaude {
+				site = launchSite
+			}
+			skipsLogin = !profile.AuthSchemeAt(resolver, site).SyncsLogin()
 		}
 		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		targets = append(targets, core.CredentialSyncTarget{

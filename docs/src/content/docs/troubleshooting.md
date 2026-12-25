@@ -121,16 +121,23 @@ harnesses](/profiles/).
 
 ### GitHub authentication fails inside a target
 
-Check the controller first:
+GitHub token sync covers live sessions on every target, including raw sessions
+on this machine. A session created without GitHub credentials receives no
+token. For any other session, the token comes from the first of these that is
+configured on the daemon host:
 
-```console
-gh auth status
-```
+- `[github] session_token_path`: check that the daemon can read the file and
+  that its token can reach the repository.
+- `[github.app]`: check that the [App](/github-app/) is installed on the
+  repository with the permissions the session needs.
+- Neither: the daemon uses `GH_TOKEN`, then `GITHUB_TOKEN`, from the
+  environment that started it, then its `gh` login (check it with
+  `gh auth status`). A variable outranks `gh auth login`, so correct or unset a
+  stale one in the environment that starts the daemon, then run
+  `mj daemon restart`.
 
-Mjolnir synchronizes the active `gh` token into live non-local sessions. It
-does not copy SSH keys, and raw local sessions are excluded from this token
-sync. Authenticate `gh` on the controller, wait for the next synchronization,
-and use HTTPS Git URLs in isolated targets.
+A corrected token reaches running sessions at the next synchronization.
+Mjolnir does not copy SSH keys, so use HTTPS Git URLs in isolated targets.
 
 For a repository configured with `local`, isolated sessions resolve its default
 network fetch and push remotes. Check those URLs and the fetch remote's
@@ -387,9 +394,20 @@ mj recover destroy \
   --confirm <session-id>
 ```
 
-The confirmation value must repeat the full session ID. For stopped, lost, or
-retryable sessions already present in the dashboard, use the resume and recover
-actions described in [Session lifecycle](/sessions/).
+The confirmation value must repeat the full session ID. If this Mjolnir instance
+has no ownership record for the environment, it stops only the worker and lists
+what the scan identified. Before removing anything manually, check which storage
+the environment uses and whether other sessions share it.
+
+- Inspect container mounts before removing a container. Docker and Podman can
+  leave volumes or host directories behind. External attachments and bind mount
+  sources belong to you.
+- Check each attached disk's deletion settings before terminating an EC2 instance.
+- On bare SSH targets, the report names the worker directory and includes the
+  workspace path only if the worker recorded a usable one.
+
+For stopped, lost, or retryable sessions already present in the dashboard, use
+the resume and recover actions described in [Session lifecycle](/sessions/).
 
 ## Native history is missing, but the checkout survived
 

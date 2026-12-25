@@ -468,20 +468,17 @@ func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID strin
 	return r.releaseRestartIntentWith(ctx, sessionID, intentID, store.FinishSessionRestart)
 }
 
-// releaseUpgradeImagePin tries once, for a bounded time, to remove the
-// temporary tag of an upgrade's image. A host that cannot be reached must not
-// hold the session, so a failure is reported and the tag is left. On a Nitro
-// host the next upgrade's stage replaces the record left behind, unless it
-// keeps the old root disk.
-func (r *RuntimeState) releaseUpgradeImagePin(sessionID string, plan *targets.RetainedContainer) {
-	if err := plan.ReleaseImagePin(core.CancellableProcessExecutorWithTimeout(15 * time.Second)); err != nil {
-		slog.Warn("could not remove the container upgrade's temporary image reference", "session_id", sessionID, "error", errorChainText(err))
-		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove its temporary image reference: %s", errorChainText(err))
+// releaseUpgradeOnHost makes one bounded attempt so an unreachable host
+// cannot hold the session. Report any cleanup left for the user.
+func (r *RuntimeState) releaseUpgradeOnHost(sessionID string, plan *targets.RetainedContainer) {
+	if err := plan.Release(sessionID, core.CancellableProcessExecutorWithTimeout(15*time.Second)); err != nil {
+		slog.Warn("could not remove what the container upgrade left on the host", "session_id", sessionID, "error", errorChainText(err))
+		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove what the upgrade left on the host: %s", errorChainText(err))
 	}
 }
 
 // releaseRestartIntentWith ends a Restart or container upgrade. The intent is
-// the only record of the upgrade's image tag, so the tag goes first: a daemon
+// the only record of the backup and pin, so clean up the host first. A daemon
 // that stops in between leaves the intent, and the next one tries again. settle
 // deletes the row.
 func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID string, intentID string, settle func(sessionID, intentID string) error) error {
@@ -490,7 +487,7 @@ func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID s
 		return err
 	}
 	if intent != nil && intent.OperationID == intentID && intent.ContainerUpgrade != nil {
-		r.releaseUpgradeImagePin(sessionID, intent.ContainerUpgrade)
+		r.releaseUpgradeOnHost(sessionID, intent.ContainerUpgrade)
 	}
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, settle(sessionID, intentID)

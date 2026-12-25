@@ -419,14 +419,16 @@ cache copy.
 
 ## Two useful facts
 
-If the `gh` CLI on the machine running Mjolnir is authenticated, Mjolnir continuously
-syncs its active GitHub token into every live non-local session. That includes
-managed containers, EC2, SSH Podman, and raw SSH targets, and lets `gh` and
-HTTPS Git pushes work without copying SSH keys. The token never goes into a
-recovery archive. Raw SSH targets are therefore inside the token's trust
-boundary; localhost sessions are deliberately excluded. A slopcop login on
-that machine reaches the same sessions the same way, so an agent can run
-`slopcop` checks there without signing in again.
+Mjolnir syncs a GitHub token into live sessions on every target, including
+local and remote containers, EC2, raw SSH targets and raw sessions on this
+machine. See [Credential synchronization and
+exclusion](/security/#credential-synchronization-and-exclusion) for where the
+token comes from, which sessions receive one, and the trust boundary. The token
+lets `gh` and HTTPS Git pushes work without copying SSH keys, and it never goes
+into a recovery archive. A slopcop
+login on that machine reaches every live session except raw sessions on this
+machine, which read that login directly, so an agent can run `slopcop` checks
+there without signing in again.
 
 If Mjolnir or the host crashes, containers it was managing can be orphaned —
 still running, but no longer tracked in Mjolnir's state. Use `mj recover` to
@@ -441,8 +443,11 @@ mj recover destroy --session <session-id> --target <target-id> --confirm <sessio
 `scan` lists managed containers that exist but aren't in Mjolnir's state. `adopt`
 reconnects one back into Mjolnir as a tracked session; add `--profile` and
 `--bundle` when the orphan predates Mjolnir's ownership markers and can't be
-matched to a profile and bundle automatically. `destroy` removes one without
-adopting it first; `--confirm` must repeat the session ID exactly, as a
-safeguard against destroying the wrong container. If a session has more than one
+matched to a profile and bundle automatically. To remove a container without
+adopting it first, use `destroy`. The `--confirm` value must repeat the session ID
+exactly. If this Mjolnir instance has no ownership record for the container,
+it stops only the worker and names the container it kept. The container can
+keep running.
+If a session has more than one
 container on the target, `adopt` and `destroy` also need `--resource` with the
 container's name, which is the last column of `mj recover scan`.

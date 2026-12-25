@@ -1773,7 +1773,8 @@
     },
     "Check again": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Check availability": {
@@ -2220,6 +2221,16 @@
     "Could not change notifications: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not check what this Move would discard. The daemon log has the reason.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Could not check what this Move would discard: %s": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Could not connect to %s": {

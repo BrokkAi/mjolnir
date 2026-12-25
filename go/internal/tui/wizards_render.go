@@ -873,6 +873,7 @@ type ReviewWizardView struct {
 	inPlaceMove              bool
 	destinationChecksPending bool
 	sourceUnavailable        bool
+	inventoryWarning         *core.SuspendPreflightFailure
 	sourceRecovery           *core.MoveRecoveryNotice
 	// stoppedSubagents warns of the working sub-agents the Move stops; empty
 	// when it stops none (core.MovePreparation.StoppedSubagentsWarning).
@@ -969,6 +970,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			warning,
 		))
 	}
+	if view.inventoryWarning != nil {
+		lines = append(lines, blank, chat.StyledLine(view.inventoryWarning.DisplayNotice(), warning))
+	}
 	if moving && view.destinationChecksPending {
 		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice.T(), muted))
 	}
@@ -1010,14 +1014,18 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 				lines = append(lines, dialogsMessageLines(l10n.F("Move preparation failed: %s", string(issue)), errorStyle)...)
 			case PreparationIssueRecoveryHint:
 				lines = append(lines, dialogsMessageLines(string(issue), errorStyle)...)
+			case PreparationIssueInventory:
+				lines = append(lines, dialogsMessageLines(issue.Text(), errorStyle)...)
 			case PreparationIssueBlocked:
 				lines = append(lines, chat.StyledLine(l10n.T("Blockers:"), errorStyle))
 				lines = append(lines, suspendBlockerLines(issue.preflight.Blockers, view.consent.viewingAll)...)
 			}
-			lines = append(lines,
-				blank,
-				chat.StyledLine(l10n.T("Press Retry to check the destination again."), mutedForeground),
-			)
+			if _, failedInventory := view.preparationError.(PreparationIssueInventory); !failedInventory {
+				lines = append(lines,
+					blank,
+					chat.StyledLine(l10n.T("Press Retry to check the destination again."), mutedForeground),
+				)
+			}
 		}
 	}
 	popup := wizardModal(frame, surfaces, area)
@@ -1695,7 +1703,9 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	var queuedEntries []core.QueuedPrompt
 	var preparedEntries []core.MaterializedQueuedPrompt
 	var conversion *core.RawConversionPreview
+	var inventoryWarning *core.SuspendPreflightFailure
 	if preparation != nil {
+		inventoryWarning = preparation.SuspendPreflightFailure
 		preparedEntries = preparation.QueuedCommands
 		conversion = preparation.Conversion
 	} else if detail := (*dashboard.sessionDetails.Get())[wizard.sessionID]; detail != nil {
@@ -1727,6 +1737,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			consent:            &wizard.consent,
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,
 			sourceRecovery:     sourceRecoveryOf(preparation),
+			inventoryWarning:   inventoryWarning,
 			subagents:          subagents,
 			stoppedSubagents:   stoppedSubagents,
 			activeInterruption: activeInterruption,

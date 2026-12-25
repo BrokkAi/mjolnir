@@ -550,7 +550,7 @@ func TestSetupTokenRotationPreservesConfiguredCapabilities(t *testing.T) {
 	token := filepath.Join(root, "token")
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, root)
 	resolve := func(environment map[string]string) map[string]string {
-		_ = workerstaging.ApplyClaudeSetupToken(environment, profile.Kind, token)
+		_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, token, core.ProfileOnlySite(core.ThisMachineOS()))
 		return environment
 	}
 	login := fingerprint(&profile)

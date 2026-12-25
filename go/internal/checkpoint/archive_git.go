@@ -2594,7 +2594,8 @@ func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository str
 // operation, and makes temporary refs so the committed bundle carries every
 // worktree's commits, including a detached HEAD that no branch holds. Each
 // ref is added to `temporaryRefs` as soon as it exists, so the caller
-// removes it on every path.
+// removes it on every path. A worktree whose branch has no commit gets no
+// ref and records an empty commit ID, as the checkout itself does.
 func prepareLinkedWorktrees[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	worktrees []linkedWorktreeDirectory,
@@ -2614,29 +2615,18 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 		directory := location.directory
 		name := location.relative
 		describe := func(action string) string { return fmt.Sprintf("%s of linked worktree %s", action, name) }
-		headCommit, err := gitText(runner, directory, []string{"rev-parse", "--verify", "HEAD^{commit}"})
+		head, err := readHead(runner, directory)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", describe("read the HEAD"), err)
 		}
-		symbolic, err := runGit(runner, directory, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
-		if err != nil {
-			return nil, err
-		}
+		headCommit := head.Commit
 		var branch *string
-		switch symbolic.Status {
-		case 0:
-			reference, err := trimOutput(symbolic.Stdout, "decode worktree branch")
-			if err != nil {
-				return nil, err
-			}
-			short, ok := strings.CutPrefix(reference, "refs/heads/")
+		if head.Kind != core.SnapshotHeadDetached {
+			short, ok := strings.CutPrefix(head.Name, "refs/heads/")
 			if !ok {
-				return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, reference)
+				return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, head.Name)
 			}
 			branch = &short
-		case 1:
-		default:
-			return nil, gitFailure("read the branch of a linked worktree", &symbolic)
 		}
 		locked, err := gitPaths(runner, directory, []string{"locked"})
 		if err != nil {
@@ -2656,12 +2646,14 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 		default:
 			return nil, fmt.Errorf("%s: %w", describe("read the lock"), err)
 		}
-		pin := fmt.Sprintf("refs/mj-checkpoint/%s/worktree/%08d", captureID, index)
-		if _, err := gitBytes(runner, directory, []string{"update-ref", pin, headCommit}, nil,
-			"preserve a linked worktree HEAD for the checkpoint bundle"); err != nil {
-			return nil, err
+		if headCommit != "" {
+			pin := fmt.Sprintf("refs/mj-checkpoint/%s/worktree/%08d", captureID, index)
+			if _, err := gitBytes(runner, directory, []string{"update-ref", pin, headCommit}, nil,
+				"preserve a linked worktree HEAD for the checkpoint bundle"); err != nil {
+				return nil, err
+			}
+			*temporaryRefs = append(*temporaryRefs, pin)
 		}
-		*temporaryRefs = append(*temporaryRefs, pin)
 		var operation *collectedOperation[B]
 		if captureOperations {
 			operation, err = operationCollect(runner, directory, payloads)
@@ -2689,7 +2681,7 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 
 // includeWorktreeHistory adds every worktree's temporary refs to the
 // committed bundle as tips, with the same exclusions the checkout's own
-// history uses.
+// history uses. A worktree whose branch has no commit has no ref.
 func includeWorktreeHistory[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
@@ -2698,7 +2690,9 @@ func includeWorktreeHistory[B repositoryPayloadBody](
 	worktrees []preparedWorktree[B],
 	tips []string,
 ) error {
-	if len(worktrees) == 0 {
+	if len(tips) == 0 && !slices.ContainsFunc(worktrees, func(worktree preparedWorktree[B]) bool {
+		return worktree.headCommit != ""
+	}) {
 		return nil
 	}
 	revisions := gitRevisions{tips: tips}
@@ -2772,14 +2766,18 @@ func collectLinkedWorktreeContent[B repositoryPayloadBody](
 		}
 		return progress(event)
 	}
+	head, err := headTree(runner, directory, worktree.headCommit)
+	if err != nil {
+		return LinkedWorktreeSnapshotOf[B]{}, fmt.Errorf("linked worktree %s: %w", relative, err)
+	}
 	var stagedPatch, unstagedPatch, untrackedTar B
 	var stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
 	group.Go(func() {
-		stagedPatch, stagedErr = collectStagedPatch(runner, directory, worktree.headCommit, unmergedPaths, payloads)
+		stagedPatch, stagedErr = collectStagedPatch(runner, directory, head, unmergedPaths, payloads)
 	})
 	group.Go(func() {
-		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, worktree.headCommit, unmergedPaths, payloads)
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, head, unmergedPaths, payloads)
 	})
 	group.Go(func() {
 		untrackedTar, untrackedErr = collectUntrackedTar(runner, directory, untrackedFiles, linkedWorktrees,
@@ -3266,14 +3264,23 @@ func listWorktrees(runner GitCommandRunner, repository string) ([]listedWorktree
 
 func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree *LinkedWorktreeSnapshot) ([]string, error) {
 	metadata := &worktree.Metadata
-	if err := validateWorktreeRelativePath(metadata.Path); err != nil {
+	if err := validateLinkedWorktreeMetadata(metadata); err != nil {
 		return nil, err
 	}
 	if err := ensureNoSymlinkAncestors(repository, metadata.Path); err != nil {
 		return nil, err
 	}
 	directory := gitJoin(repository, metadata.Path)
-	if _, err := gitBytes(runner, repository, []string{"cat-file", "-e", metadata.HeadCommit + "^{commit}"}, nil,
+	// start is the commit the worktree is added at. A branch with no commit
+	// starts from the empty commit, as a snapshot's does, and then names the
+	// branch again.
+	start := metadata.HeadCommit
+	if start == "" {
+		var err error
+		if start, err = emptyCommit(runner, repository); err != nil {
+			return nil, err
+		}
+	} else if _, err := gitBytes(runner, repository, []string{"cat-file", "-e", start + "^{commit}"}, nil,
 		"verify the linked worktree's commit"); err != nil {
 		return nil, err
 	}
@@ -3282,13 +3289,13 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	case err == nil:
 		// A retry finds what an earlier attempt made; anything else there is
 		// not ours to overwrite.
-		restored, err := isRestoredLinkedWorktree(runner, repository, directory, metadata.HeadCommit)
+		restored, err := isRestoredLinkedWorktree(runner, repository, directory, metadata, start)
 		if err != nil {
 			return nil, err
 		}
 		if !restored {
 			return nil, fmt.Errorf("%s already exists and is not a worktree of this repository at %s",
-				directory, metadata.HeadCommit)
+				directory, start)
 		}
 		return []string{}, nil
 	case errors.Is(err, fs.ErrNotExist):
@@ -3317,8 +3324,11 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	}
 	// branchArguments is nil for a detached worktree, empty for a new branch
 	// made from the commit, and the branch name for an existing branch.
+	// unborn is a branch made again with no commit. fallback says why a
+	// worktree saved on a branch is restored detached.
 	var branchArguments []string
-	detached := true
+	detached, unborn := true, false
+	var fallback string
 	if metadata.Branch != nil {
 		branch := *metadata.Branch
 		if _, err := gitBytes(runner, repository, []string{"check-ref-format", "--branch", branch}, nil,
@@ -3347,13 +3357,19 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		})
 		switch {
 		case heldElsewhere:
-			slog.Warn("linked worktree restored detached: its branch is checked out in another worktree",
-				"worktree", metadata.Path, "branch", branch)
+			fallback = "the branch is checked out in another worktree"
+		case existing != nil && metadata.HeadCommit == "":
+			fallback = "the branch had no commit when it was saved and has one here"
 		case existing != nil && *existing != metadata.HeadCommit:
-			slog.Warn("linked worktree restored detached: its branch moved since the checkpoint",
-				"worktree", metadata.Path, "branch", branch)
+			fallback = "the branch has moved since it was saved"
 		case existing != nil:
 			detached, branchArguments = false, []string{branch}
+		case metadata.HeadCommit == "":
+			// Git does not stop a branch with no commit beside refs in its
+			// way, such as refs/heads/a/b for refs/heads/a, and neither does
+			// this (#2788): the first commit there fails as it would in the
+			// checkout that was saved.
+			detached, unborn = false, true
 		default:
 			detached = false
 			arguments = append(arguments, "-b", branch)
@@ -3361,8 +3377,9 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	}
 	arguments = append(arguments, directory)
 	switch {
-	case detached:
-		arguments = append(arguments, "--detach", metadata.HeadCommit)
+	case detached || unborn:
+		// Git before 2.42 cannot add a worktree on a branch with no commit.
+		arguments = append(arguments, "--detach", start)
 	case len(branchArguments) > 0:
 		// An existing branch is named; a new one is made from the commit.
 		arguments = append(arguments, branchArguments...)
@@ -3374,7 +3391,14 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	}
 	// All or nothing: a worktree left half-restored would be taken for a
 	// finished one by a retry, which skips it and loses its dirty state.
-	notices, err := restoreLinkedWorktreeState(runner, repository, directory, worktree)
+	notices, err := func() ([]string, error) {
+		if unborn {
+			if _, err := gitText(runner, directory, []string{"symbolic-ref", "HEAD", "refs/heads/" + *metadata.Branch}); err != nil {
+				return nil, err
+			}
+		}
+		return restoreLinkedWorktreeState(runner, repository, directory, worktree)
+	}()
 	if err != nil {
 		_, removal := gitSuccess(runner, repository, &GitCommand{
 			Arguments: []string{"worktree", "remove", "--force", "--force", directory},
@@ -3383,6 +3407,16 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 			return nil, fmt.Errorf("also failed to clean up: %v: %w", removal, err)
 		}
 		return nil, err
+	}
+	if fallback != "" {
+		slog.Warn("linked worktree restored detached", "worktree", metadata.Path, "branch", *metadata.Branch,
+			"reason", fallback)
+		notice := fmt.Sprintf("Restored linked worktree %s detached at %s instead of on branch '%s', because %s.",
+			metadata.Path, start, *metadata.Branch, fallback)
+		if metadata.HeadCommit == "" {
+			notice += " The branch had no commit, so the worktree starts from an empty commit."
+		}
+		notices = append(notices, notice)
 	}
 	return notices, nil
 }
@@ -3498,8 +3532,16 @@ func restoreLinkedWorktreeState(
 }
 
 // isRestoredLinkedWorktree reports whether `directory` is already a worktree
-// of `repository` at `headCommit`.
-func isRestoredLinkedWorktree(runner GitCommandRunner, repository string, directory string, headCommit string) (bool, error) {
+// of `repository` as a restore of metadata leaves it: at its commit, or, for
+// a branch with no commit, on that branch with no commit or detached at
+// start, the empty commit.
+func isRestoredLinkedWorktree(
+	runner GitCommandRunner,
+	repository string,
+	directory string,
+	metadata *core.LinkedWorktreeMetadata,
+	start string,
+) (bool, error) {
 	_, common, err := gitDirectories(runner, directory)
 	if err != nil {
 		return false, nil
@@ -3512,18 +3554,22 @@ func isRestoredLinkedWorktree(runner GitCommandRunner, repository string, direct
 	if err != nil || !same {
 		return false, err
 	}
-	head, err := runGit(runner, directory, []string{"rev-parse", "--verify", "HEAD^{commit}"}, nil)
-	if err != nil {
-		return false, err
-	}
-	if head.Status != 0 {
+	// Git finds the repository from any directory below its checkout.
+	if info, err := os.Lstat(filepath.Join(directory, ".git")); err != nil || !info.Mode().IsRegular() {
 		return false, nil
 	}
-	commit, err := trimOutput(head.Stdout, "decode worktree HEAD")
+	head, err := readHead(runner, directory)
 	if err != nil {
 		return false, err
 	}
-	return commit == headCommit, nil
+	if head.Commit == "" {
+		return metadata.HeadCommit == "" && head.Name == "refs/heads/"+*metadata.Branch, nil
+	}
+	if metadata.HeadCommit == "" && head.Kind != core.SnapshotHeadDetached {
+		// The empty commit is only ever a detached HEAD of a restore.
+		return false, nil
+	}
+	return head.Commit == start, nil
 }
 
 // restoreRemoteWorkspaceConfiguration rebuilds the Git configuration that

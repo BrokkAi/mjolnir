@@ -593,6 +593,11 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 	var admission *AdoptionInstall
 	var failureOwner *core.SessionRecord
 	result := c.adoptOrphanWorkerInner(ctx, request, executor, &control, &admission, &failureOwner)
+	if settled, ok := errors.AsType[adoptionSettled](result); ok {
+		// The answer scans the target, so it waits until nothing is held.
+		admission.Release()
+		return AdoptionOutcome{Result: async.Result[struct{}]{Err: c.refuseTrackedAdoption(&settled.record, request, executor)}}
+	}
 	stopped := control.Cancelled != nil && control.Cancelled.Err() != nil
 	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
 		expected := failureOwner
@@ -1199,18 +1204,7 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		return errors.New("adoption has no worker locator")
 	}
 	for current := range state.Sessions.Values() {
-		if current.Target == nil || !sameResource(current.Target, expected.Target) {
-			continue
-		}
-		unfinished, err := false, error(nil)
-		if current.ID == expected.ID {
-			unfinished, err = adoptionUnfinished(current, expected.TargetTemplateID)
-			if err != nil {
-				return err
-			}
-		}
-		if !(current.ID == expected.ID && unfinished && reflect.DeepEqual(current.Target, expected.Target) &&
-			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
+		if current.ID != expected.ID && current.Target != nil && sameResource(current.Target, expected.Target) {
 			return fmt.Errorf("worker is already named by session %s in state %s; adoption cut discarded", current.ID, current.State.AsStr())
 		}
 	}
@@ -1219,12 +1213,27 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		if err != nil {
 			return err
 		}
-		if !(unfinished && reflect.DeepEqual(current.Target, expected.Target)) {
+		if !unfinished {
+			c.State = state
+			return adoptionSettled{record: *current}
+		}
+		if !(reflect.DeepEqual(current.Target, expected.Target) &&
+			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
 			return fmt.Errorf("session %s changed before adoption; cut discarded", expected.ID)
 		}
 	}
 	c.State = state
 	return nil
+}
+
+// adoptionSettled is what revalidateAdoptionResource finds when its session is
+// no longer an unfinished adoption, most often because an earlier run of the
+// same adoption finished first. Nothing was written, and the adoption gives the
+// answer for a session that Mjolnir already has once it holds no admission.
+type adoptionSettled struct{ record core.SessionRecord }
+
+func (e adoptionSettled) Error() string {
+	return fmt.Sprintf("session %s is no longer an unfinished adoption", e.record.ID)
 }
 
 func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorArg error) error {
@@ -1259,33 +1268,33 @@ func ValidateRecoveryResource(resource *string) error {
 
 // DestroyOrphanWorker takes the context carrying the session's worker permit
 // (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
-func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) (core.RecoveryDestroyOutcome, error) {
 	if err := ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := ValidateRecoveryResource(resource); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	scan, err := c.ScanOrphanWorkersOnTarget(targetID, executor, true)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	template, ok := c.Config.Targets[targetID]
 	if !ok {
-		return fmt.Errorf("target %q is not configured", targetID)
+		return core.RecoveryDestroyOutcome{}, fmt.Errorf("target %q is not configured", targetID)
 	}
 	backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID)
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
-	_, err = store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (struct{}, error) {
+	return store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
 		environments, err := store.WorkerEnvironments(sessionID)
 		if err != nil {
-			return struct{}{}, err
+			return core.RecoveryDestroyOutcome{}, err
 		}
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
@@ -1297,26 +1306,30 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		if len(owned) == 0 {
 			root, err := core.WorkerRoot(&backend, sessionID)
 			if err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 			owner, err := store.Require(ctx, sessionID)
 			if err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 			if err := workerstaging.StopWorker(owner, executor, &backend, root); err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
-			executor.NotifyNotice("Worker stopped. Files were retained because complete shared-environment ownership is unavailable.")
-			return struct{}{}, nil
+			kept := &core.RetainedRecoveryEnvironment{
+				WorkerRoot: root, ContainerID: backend.ContainerID, InstanceID: backend.InstanceID,
+			}
+			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok && candidate.GuessedWorkspace == "" {
+				kept.Workspace = bare.Workspace
+			}
+			return core.RecoveryDestroyOutcome{Retained: kept}, nil
 		}
 		for _, environment := range owned {
 			if _, _, err := retireOwnedEnvironment(ctx, environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
-				return struct{}{}, err
+				return core.RecoveryDestroyOutcome{}, err
 			}
 		}
-		return struct{}{}, nil
+		return core.RecoveryDestroyOutcome{}, nil
 	})
-	return err
 }
 
 func unsupportedOrphanAdoption(sessionID string, target string, resource *string, allInstances bool) error {

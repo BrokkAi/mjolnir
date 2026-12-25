@@ -6816,24 +6816,68 @@ func (r *LiveRecorder) stop(t *testing.T) (uint64, time.Duration) {
 }
 
 // Controllers are supposed to come and go without perturbing the session.
-// A catch-up over a long offline history reads page after page from disk
-// and decompresses sealed segments; doing that under the relay lock stops
-// the coordinator from recording ACP events, and once its bounded channel
-// fills the agent's turn stops with it.
+// A catch-up over a long offline history reads page after page and decodes
+// and validates each one; doing that on the relay writer stops the
+// coordinator from recording ACP events, and once its bounded channel fills
+// the agent's turn stops with it. The test holds a page in the middle of its
+// assembly and records an event meanwhile, which a writer assembling that
+// page could not do.
 func TestAReplayingControllerDoesNotStallLiveEventRecording(t *testing.T) {
 	temp := t.TempDir()
 	durable := pagedRelayHistory(t, temp, 80)
 	frontier := durable.LatestOrdinal()
+	assembling := make(chan struct{})
+	release := make(chan struct{})
+	var entered, released sync.Once
+	durable.replayPageAssembly = func() {
+		entered.Do(func() { close(assembling) })
+		<-release
+	}
+	releaseAssembly := func() { released.Do(func() { close(release) }) }
 	relay := newTestRelayCell(t, durable)
-
 	client, served := runtimeRelayServeClient(t, relay)
+	var recording *core.JoinHandle[relayResult[uint64]]
+	// On every exit, release the page and end the connection before the
+	// relay closes, and let a queued recording finish: closing the relay
+	// waits for its writer, which a regression leaves inside the held
+	// assembly.
+	defer func() {
+		releaseAssembly()
+		ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+		defer cancel()
+		if recording != nil {
+			_, _ = recording.Join(ctx)
+		}
+		client.Close()
+		_, _ = served.Join(ctx)
+	}()
 
-	recorder := liveRecorderStart(relay)
 	runtimeRelayWrite(t, client, attachFrame("catch-up", 0, core.RelayEventGenesisDigest))
-	line := runtimeRelayReadLine(t, bufio.NewReader(client))
-	recorded, worstWait := recorder.stop(t)
+	select {
+	case <-assembling:
+	case <-time.After(ioTimeout):
+		t.Fatal("the catch-up page never started assembling")
+	}
 
-	response := runtimeRelayDecode(t, line)
+	recording = core.SpawnBlocking(func() relayResult[uint64] {
+		return RelayWriteValue(relay, func(guard *DurableRelay) relayResult[uint64] {
+			ordinal, err := guard.RecordObservation(core.RelayObservationWarning{Message: "live"})
+			return relayResult[uint64]{ordinal, err}
+		})
+	})
+	waiting, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	defer cancel()
+	recorded, err := recording.Join(waiting)
+	if err != nil {
+		t.Fatalf("recording an event waited %v for a held page assembly: the page is assembled on the relay writer", ioTimeout)
+	}
+	runtimeRelayMust(t, recorded.err)
+	if recorded.value != frontier+1 {
+		t.Fatalf("the live event was recorded at %d, not after the history at %d", recorded.value, frontier+1)
+	}
+
+	releaseAssembly()
+	response := runtimeRelayDecode(t, runtimeRelayReadLine(t, bufio.NewReader(client)))
 	attached, ok := runtimeRelayOk(t, response, "catch-up attach failed").(core.RelayResponsePayloadAttached)
 	if !ok {
 		t.Fatalf("catch-up attach failed: %#v", response.Body)
@@ -6841,31 +6885,16 @@ func TestAReplayingControllerDoesNotStallLiveEventRecording(t *testing.T) {
 	if len(attached.Events) == 0 || attached.ThroughOrdinal >= frontier {
 		t.Fatalf("this history should need several pages: %d of %d", attached.ThroughOrdinal, frontier)
 	}
-
-	// What one page costs to assemble, measured on this machine with
-	// nothing else running. Serving it under the relay lock would make a
-	// recorder wait about this long; serving it off the lock costs a
-	// recorder only the plan capture.
-	pageStarted := time.Now()
-	_, err := handleRequest(context.Background(), relay, core.RelayRequestEnvelope{
-		RequestID:       "page-cost",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request: core.RelayRequestAttach{
-			AfterOrdinal:     0,
-			AfterDigest:      core.RelayEventGenesisDigest,
-			KnownStateDigest: nil,
-		},
-	}, nil)
-	runtimeRelayMust(t, err)
-	pageCost := time.Since(pageStarted)
-	if pageCost < 10*time.Millisecond {
-		t.Fatalf("a page assembled in %v; too cheap to say anything about contention", pageCost)
+	// The page is the one read before the live event, served whole: it
+	// starts after the cursor, runs on without a gap and ends where it says.
+	for index, event := range attached.Events {
+		if event.Ordinal != uint64(index)+1 {
+			t.Fatalf("page event %d has ordinal %d", index, event.Ordinal)
+		}
 	}
-	if recorded == 0 {
-		t.Fatal("no event was recorded during the replay")
-	}
-	if worstWait*3 >= pageCost {
-		t.Fatalf("recording waited %v for a page that takes %v to assemble: the page is being read under the relay lock", worstWait, pageCost)
+	last := attached.Events[len(attached.Events)-1]
+	if last.Ordinal != attached.ThroughOrdinal || last.Digest != attached.ThroughDigest {
+		t.Fatalf("the page ends at %d but says it runs through %d", last.Ordinal, attached.ThroughOrdinal)
 	}
 
 	client.Close()

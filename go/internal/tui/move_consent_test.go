@@ -143,6 +143,18 @@ func moveOfARawCheckoutAsksNothing(t *testing.T) {
 
 func TestGoldenMoveConsent(t *testing.T) {
 	wzCaptureGolden(t, "move-consent", []wzScenario{
+		{"failed_inventory", func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			first := openMoveReview(t, d)
+			p := movePreparation()
+			p.Active = false
+			p.SuspendPreflightFailure = &core.SuspendPreflightFailure{Detail: "source offline"}
+			if !d.ApplyMovePreparation(first, p) {
+				t.Fatal("the preparation applies")
+			}
+			capturedDrawn(d, 100, 44)
+			wzPreparationRequest(t, readyKey(d, key(tea.KeyEnter)), "Retry checks the source again")
+		}},
 		{"move_asks_before_it_discards", moveAsksBeforeItDiscards},
 		{"move_lists_source_blockers_and_checks_again", moveListsSourceBlockersAndChecksAgain},
 		{"move_of_a_raw_checkout_asks_nothing", moveOfARawCheckoutAsksNothing},

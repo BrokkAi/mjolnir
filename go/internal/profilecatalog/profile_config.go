@@ -583,7 +583,7 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 	if environment == nil {
 		environment = map[string]string{}
 	}
-	_ = workerstaging.ApplyClaudeSetupToken(environment, profile.Kind, core.ClaudeOauthTokenPath(profileID))
+	_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, core.ClaudeOauthTokenPath(profileID), core.ProfileOnlySite(core.ThisMachineOS()))
 	fingerprint := fingerprint(&profile)
 	return resolveCachedDiscovery(
 		refresh,

@@ -6526,7 +6526,7 @@
         "internal/cli/image_commands.go"
       ]
     },
-    "Container upgrade cleanup could not remove its temporary image reference: %s": {
+    "Container upgrade cleanup could not remove what the upgrade left on the host: %s": {
       "in": [
         "internal/daemon/daemon_restart.go"
       ]
@@ -6814,6 +6814,16 @@
     "Could not check what is available: %s": {
       "in": [
         "internal/daemon/daemon_availability.go"
+      ]
+    },
+    "Could not check what this Move would discard. The daemon log has the reason.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Could not check what this Move would discard: %s": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Could not check whether image %s is present in local Podman storage: %s": {
@@ -10637,6 +10647,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Kept: EC2 instance %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: container %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q and workspace %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q. The worker recorded no usable workspace path.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11506,6 +11536,11 @@
     "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": {
       "in": [
         "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir disables Mistral Vibe experiments and telemetry": {
@@ -13320,7 +13355,7 @@
     },
     "Path completion failed: %s": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/tui/wizards_dashboard_paths.go"
       ]
     },
     "Path must not contain '..'.": {
@@ -15776,6 +15811,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Run the command again to check again.": {
+      "in": [
+        "internal/cli/move_consent.go"
+      ]
+    },
     "Run the daemon's build instead.": {
       "in": [
         "internal/cli/daemon.go"
@@ -17651,6 +17691,11 @@
       ]
     },
     "Stopped the Mjolnir daemon.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Stopped the worker for session %q on target %q and removed nothing because this Mjolnir instance has no ownership record for the environment.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -22758,7 +22803,7 @@
         "internal/core/config_loading.go"
       ]
     },
-    "destroyed orphan worker resource %s": {
+    "destroyed orphan worker resource %q": {
       "in": [
         "internal/cli/main.go"
       ]

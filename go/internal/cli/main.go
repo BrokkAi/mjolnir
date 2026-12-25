@@ -1700,24 +1700,25 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		fmt.Fprintln(os.Stderr, l10n.T("Container settings replacement pending; accepted work will finish first."))
 		return nil
 	}
+	var ask func(string) (bool, error)
 	if !args.yes {
-		settled, refusal, err := consentToMove(preparation, prepare, func(question string) (bool, error) {
+		ask = func(question string) (bool, error) {
 			fmt.Fprint(os.Stderr, question)
 			return readMoveAnswer(ctx)
-		})
-		if err != nil {
-			return prepareFailed(err)
 		}
-		preparation = settled
-		if refusal != nil {
-			if args.json {
-				outcome := moveErrorOutcome(&preparation, refusal.Error())
-				if printErr := printMoveJSON(&outcome); printErr != nil {
-					return printErr
-				}
+	}
+	preparation, refusal, err := consentToMove(preparation, prepare, ask)
+	if err != nil {
+		return prepareFailed(err)
+	}
+	if refusal != nil {
+		if args.json {
+			outcome := moveErrorOutcome(&preparation, refusal.Error())
+			if printErr := printMoveJSON(&outcome); printErr != nil {
+				return printErr
 			}
-			return refusal
 		}
+		return refusal
 	}
 	if !args.json {
 		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
@@ -2257,6 +2258,9 @@ func formatMoveNotices(preparation *core.MovePreparation, subagents workingSubag
 	if warning, ok := subagents.warning(preparation); ok {
 		out.WriteString(warning + "\n")
 	}
+	if failure := preparation.SuspendPreflightFailure; failure != nil {
+		out.WriteString(failure.DisplayNotice() + "\n")
+	}
 	if found := preparation.SuspendPreflight; found != nil {
 		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
 			out.WriteString(notice + "\n")
@@ -2312,6 +2316,9 @@ func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubage
 	if len(skipKeepSizes) > 0 {
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
 		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
+	}
+	if failure := preparation.SuspendPreflightFailure; failure != nil {
+		out.WriteString(failure.DisplayNotice() + "\n")
 	}
 	if preflight != nil {
 		out.WriteString(formatDryRunUntracked(preflight))
@@ -3196,6 +3203,27 @@ func resolveLoginProfile(config *core.Config, requested *string) (string, error)
 	return "", l10n.Errorf("no enabled agent profiles are configured; add one in Settings → Agent Profiles")
 }
 
+func recoveryDestroyReport(session, target string, outcome core.RecoveryDestroyOutcome) string {
+	kept := outcome.Retained
+	if kept == nil {
+		return l10n.F("destroyed orphan worker resource %q", session)
+	}
+	stopped := l10n.F("Stopped the worker for session %q on target %q and removed nothing because this Mjolnir instance has no ownership record for the environment.", session, target)
+	var names string
+	switch {
+	case kept.InstanceID != "":
+		names = l10n.F("Kept: EC2 instance %q.", kept.InstanceID)
+	case kept.ContainerID != "":
+		names = l10n.F("Kept: container %q.", kept.ContainerID)
+	case kept.Workspace != "":
+		names = l10n.F("Kept: worker directory %q and workspace %q.", kept.WorkerRoot, kept.Workspace)
+	default:
+		names = l10n.F("Kept: worker directory %q. The worker recorded no usable workspace path.", kept.WorkerRoot)
+	}
+	unchecked := l10n.T("Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.")
+	return stopped + "\n" + names + "\n" + unchecked
+}
+
 // runRecover runs `mj recover` (Rust's recover; recover is a Go builtin).
 func runRecover(ctx context.Context, args recoverArgs) error {
 	daemon, err := ConnectOrStart(ctx)
@@ -3327,10 +3355,11 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		fmt.Println(l10n.F("adopted worker %s", command.session))
 		return nil
 	case recoverCommandDestroy:
-		if err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances); err != nil {
+		outcome, err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances)
+		if err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("destroyed orphan worker resource %s", command.session))
+		fmt.Println(recoveryDestroyReport(command.session, command.target, outcome))
 		return nil
 	}
 	return nil

@@ -385,6 +385,7 @@ type recoveryContainerTeardown struct {
 	allowRevoke        bool
 	revocationCommands atomic.Int64
 	removed            atomic.Bool
+	stopped            atomic.Bool
 }
 
 func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
@@ -393,6 +394,10 @@ func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
 			return core.CommandOutput{Status: 0, Stdout: []byte(l.listing)}, nil
 		}
 		if teardown := l.teardown; teardown != nil {
+			if command.Purpose == "stop Mjolnir worker daemon" {
+				teardown.stopped.Store(true)
+				return core.CommandOutput{}, nil
+			}
 			switch command.Purpose {
 			case "remove temporary Move authorized_keys entry", "remove temporary Move SSH key and known_hosts":
 				if command.Program != "ssh" {
@@ -565,7 +570,11 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 		destroy := func() error {
 			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
 				if orphan {
-					return controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
+					outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
+					if err == nil && outcome.Retained != nil {
+						t.Errorf("unexpected retention: %+v", outcome.Retained)
+					}
+					return err
 				}
 				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
@@ -694,6 +703,40 @@ func TestAContainerAnErroredSessionNoLongerNamesIsAnOrphan(t *testing.T) {
 			t.Fatalf("recovery must say the session id is still taken, so only destroy applies: %v", candidate.TrackedSession)
 		}
 	})
+}
+
+func TestDestroyingAnUnownedOrphanStopsOnlyItsWorkerAndReportsTheContainer(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	sessionID := "0123456789abcdef0123456789abcdef"
+	controller, listing := podmanScanController(erroredPodmanSession(t, sessionID))
+
+	scan := controller.ScanOrphanWorkers(listing.executor(t), true)
+
+	if len(scan.Candidates) != 1 {
+		t.Fatalf("the errored session's container was not offered: %+v", scan)
+	}
+	candidate := scan.Candidates[0]
+	listing.teardown = &recoveryContainerTeardown{allowRemove: true}
+	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, listing.executor(t))
+		if err == nil && (outcome.Retained == nil || outcome.Retained.ContainerID != candidate.Resource()) {
+			t.Errorf("expected retained container %s, got %+v", candidate.Resource(), outcome.Retained)
+		}
+		return err
+	}))
+
+	if !listing.teardown.stopped.Load() {
+		t.Error("worker was not stopped")
+	}
+	if listing.teardown.removed.Load() {
+		t.Error("container was removed")
+	}
 }
 
 func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
@@ -923,7 +966,11 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	}
 	destroy := func(name string) error {
 		return store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-			return controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+			if err == nil && outcome.Retained != nil {
+				t.Errorf("unexpected retention: %+v", outcome.Retained)
+			}
+			return err
 		})
 	}
 	refused := func(what, name string, words ...string) {
@@ -1155,6 +1202,82 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		requireNoError(t, err)
 		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances); err != nil || chosen.Resource() != test.destroys {
 			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
+		}
+	}
+}
+
+// A retry of an unfinished adoption checks the saved record again before it
+// installs. By then an earlier run of the same adoption may have finished: that
+// is the answer for a session that Mjolnir already has, not a discarded cut
+// (#2721). Another session that names the worker is still a conflict.
+func TestAdoptionRevalidationTellsAFinishedAdoptionFromAnotherOwner(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	native := "native-session"
+	for index, test := range []struct {
+		name string
+		// saved is what the store holds when the retry checks again.
+		saved func(expected core.SessionRecord, otherID string) core.SessionRecord
+		// says is the whole answer, with %[1]s for the session and %[2]s for
+		// the other one; none lets the retry install.
+		says    string
+		refusal bool
+	}{
+		{name: "still unfinished", saved: func(expected core.SessionRecord, _ string) core.SessionRecord { return expected }},
+		{name: "finished first", saved: func(expected core.SessionRecord, _ string) core.SessionRecord {
+			expected.State, expected.NativeSessionID = core.SessionStateRunning, &native
+			return expected
+		}, says: "Mjolnir already has session %[1]s, in state running. Nothing was changed.", refusal: true},
+		{name: "named by another session", saved: func(expected core.SessionRecord, otherID string) core.SessionRecord {
+			expected.ID, expected.State, expected.NativeSessionID = otherID, core.SessionStateRunning, &native
+			return expected
+		}, says: "worker is already named by session %[2]s in state running; adoption cut discarded"},
+	} {
+		// Each case has its own sessions, as the store keeps them all.
+		sessionID, otherID := fmt.Sprintf("%032x", index+1), fmt.Sprintf("%032x", index+101)
+		own := resourceName(sessionID)
+		// What the retry read when it started: the record that an adoption
+		// commits before it attaches.
+		expected := erroredPodmanSession(t, sessionID)
+		expected.State = core.SessionStateDisconnected
+		expected.Target = core.TargetLocatorLocalPodman{ContainerID: own, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		unfinished, err := adoptionUnfinished(&expected, "local")
+		requireNoError(t, err)
+		if !unfinished {
+			t.Fatal("the retry must start from an unfinished adoption")
+		}
+		saved := test.saved(expected, otherID)
+		requireNoError(t, store.SaveSession(&saved))
+		controller, _ := podmanScanController(expected)
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program != "podman" || command.Args[0] != "ps" {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			output, err := json.Marshal([]any{listedContainer(sessionID, own)})
+			return core.CommandOutput{Stdout: output}, err
+		}}
+		request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local"}
+
+		// AdoptOrphanWorkerControlled answers a settled session once its
+		// admissions are released.
+		err = controller.revalidateAdoptionResource(&expected)
+		if settled, ok := errors.AsType[adoptionSettled](err); ok {
+			err = controller.refuseTrackedAdoption(&settled.record, &request, engine)
+		}
+
+		if test.says == "" {
+			if err != nil {
+				t.Errorf("%s: the retry may install, got %v", test.name, err)
+			}
+			continue
+		}
+		if want := fmt.Sprintf(test.says, sessionID, otherID); err == nil || err.Error() != want {
+			t.Errorf("%s: the retry answered %v, want %q", test.name, err, want)
+		}
+		if refusal, ok := errors.AsType[core.Refusal](err); ok != test.refusal || ok && refusal.Kind() != core.RefusalKindPrecondition {
+			t.Errorf("%s: the answer is a precondition refusal %v, want %v: %#v", test.name, ok, test.refusal, err)
 		}
 	}
 }
@@ -1403,6 +1526,39 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	}
 }
 
+func TestDestroyingAnUnownedBareSSHOrphanReportsOnlyRecordedWorkspaces(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	controller := Controller{Config: config, State: state}
+	for _, tc := range []struct {
+		recorded, want string
+	}{
+		{"/old/" + sessionID, "/old/" + sessionID},
+		{"", ""},
+	} {
+		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, "box", identity.String(), tc.recorded)}, nil)
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err != nil {
+				return err
+			}
+			if kept := outcome.Retained; kept == nil || kept.Workspace != tc.want {
+				t.Errorf("recorded %q: retained %+v, want workspace %q", tc.recorded, kept, tc.want)
+			}
+			return nil
+		}))
+	}
+}
+
 // The adopted record keeps the scan's locator, so the session's own close later
 // removes the directory the session used, not one below the current prefix.
 func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testing.T) {
@@ -1480,7 +1636,11 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	}, &commands)
 
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
+		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
+		if err == nil && outcome.Retained != nil {
+			t.Errorf("unexpected retention: %+v", outcome.Retained)
+		}
+		return err
 	}))
 
 	environments, err := store.WorkerEnvironments(sessionID)

@@ -492,7 +492,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const leftBehind = suspend && operationsLeftBehind(suspend);
   const asksAbort = !sealedRetry && (aborts || abortAgreed);
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
-  const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
+  const failure = preparation?.suspend_preflight_failure;
+  const blocked = (!!failure || !!suspend?.blockers.length) && !preparation?.source_unavailable;
   const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&
     (upgrade ? upgrade.available && acknowledgeUpgrade : !preparation?.active || acknowledge) && !blocked &&
     (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
@@ -832,6 +833,24 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               )}
 
               {preparation.conversion && <RawConversionPreview preview={preparation.conversion} />}
+
+              {failure && (
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3 text-sm">
+                  <p role="alert" className={blocked ? 'break-words text-danger' : 'break-words text-warn'}>
+                    {failure.detail
+                      ? tf('Could not check what this Move would discard: %s', failure.detail)
+                      : t('Could not check what this Move would discard. The daemon log has the reason.')}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!canPrepare}
+                    onClick={() => void runPrepare(skipKeepPaths, consent)}
+                    className="self-start text-accent underline disabled:opacity-50"
+                  >
+                    {t('Check again')}
+                  </button>
+                </div>
+              )}
 
               {suspend && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
