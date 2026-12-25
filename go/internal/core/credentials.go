@@ -216,6 +216,29 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: tokens}, true
 }
 
+// ClaudeCredentialsAheadOfSetupToken are the variables of environment that
+// keep Claude Code on target off a stored setup token
+// (workerstaging.ApplyClaudeSetupToken): the cloud provider switch or the
+// gateway token that ClaudeEnvironmentAuthFromForTarget finds, or else every
+// token variable set. Claude Code sends ANTHROPIC_API_KEY and
+// ANTHROPIC_AUTH_TOKEN ahead of the stored token, and the launch keeps the
+// environment's own CLAUDE_CODE_OAUTH_TOKEN in its place, so each one keeps
+// sessions off it (#2864). Empty when sessions use the stored token.
+func ClaudeCredentialsAheadOfSetupToken(environment map[string]string, target SshHostOs) []string {
+	auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, target)
+	switch {
+	case !ok:
+		return nil
+	case auth.Kind != ClaudeEnvironmentAuthToken:
+		return []string{auth.Switch}
+	case auth.Switch != "":
+		// Gateway mode sends its token and no other.
+		return auth.Tokens
+	default:
+		return ClaudeTokenVariablesSetForTarget(environment, target)
+	}
+}
+
 // claudeSwitchOn is whether Claude Code reads the switch name as on: its
 // trimmed value, case-insensitively, is 1, true, yes or on.
 func claudeSwitchOn(environment map[string]string, name string, target SshHostOs) bool {
@@ -371,6 +394,14 @@ const claudeOauthTokenLabel = "Claude setup token"
 // profile staging never copies it into a session home or a container.
 func ClaudeOauthTokenPath(profileID string) string {
 	return filepath.Join(CurrentConfigLayout().ProfilesDir(), profileID, "claude-oauth-token")
+}
+
+// ClaudeSetupTokenStored is whether profileID has a setup token stored that
+// a launch can read. A launch goes on without one it cannot read
+// (workerstaging.ApplyClaudeSetupToken).
+func ClaudeSetupTokenStored(profileID string) bool {
+	_, stored, err := ReadClaudeOauthToken(ClaudeOauthTokenPath(profileID))
+	return err == nil && stored
 }
 
 func ValidateClaudeOauthToken(bytes []byte) (string, error) {

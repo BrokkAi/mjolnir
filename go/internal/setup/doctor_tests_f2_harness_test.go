@@ -865,3 +865,88 @@ func TestDoctorJudgesAProfileWhereSessionsStartWhenNoRuntimeIsUsable(t *testing.
 		t.Fatal("doctor did not check the profile")
 	}
 }
+
+// A credential added to a profile or a target after `mj login --setup-token`
+// keeps that target's sessions off the stored token, by the rules the login
+// reports at the time (#2864); doctor names those sites (#2866).
+func TestGoldenDoctorNamesWhereAConfiguredCredentialGoesAheadOfTheStoredSetupToken(t *testing.T) {
+	box := func(environment map[string]string) core.TargetTemplate {
+		template := container("example.test/dev:1")
+		template.Environment = core.EnvironmentFromMap(environment)
+		return core.TargetTemplateLocalPodman{ContainerTemplate: template}
+	}
+	plain := box(nil)
+	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}}
+	key := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-configured"}
+	var rendered bytes.Buffer
+	for _, tc := range []struct {
+		name     string
+		profile  map[string]string
+		disabled bool
+		stored   string
+		targets  map[string]core.TargetTemplate
+		off      []string
+	}{
+		{name: "no stored token", profile: key, targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "an unreadable stored token", profile: key, stored: "not a token", targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "nothing goes ahead", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "a disabled profile", profile: key, disabled: true, stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "one target has a key", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"keyed": box(key), "plain": plain}},
+		{name: "a disabled target has a key", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"keyed": box(key), "plain": plain}, off: []string{"keyed"}},
+		{name: "a key and Bedrock on different targets", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{
+			"keyed": box(key), "bedrock": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}), "plain": plain,
+		}},
+		// Gateway mode sends ANTHROPIC_AUTH_TOKEN and no other token.
+		{name: "a gateway beside a key", profile: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "sk-ant-api03-configured"}, stored: "sk-ant-oat01-stored",
+			targets: map[string]core.TargetTemplate{"gateway": box(map[string]string{"ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"})}},
+		{name: "several tokens", profile: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-configured"}, stored: "sk-ant-oat01-stored",
+			targets: map[string]core.TargetTemplate{"keyed": box(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-target", "ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-target"})}},
+		// Sites with different environments name one profile credential once.
+		{name: "a profile key at every site", profile: key, stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"b-plain": plain, "a-zoned": box(map[string]string{"TZ": "UTC"})}},
+		// Names ignore case on Windows only.
+		{name: "a key only Windows reads", profile: map[string]string{"anthropic_api_key": "sk-ant-api03-configured"}, stored: "sk-ant-oat01-stored",
+			targets: map[string]core.TargetTemplate{"linux": plain, "winbox": windows}},
+		{name: "a profile key and no runtime", profile: key, stored: "sk-ant-oat01-stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			if tc.stored != "" {
+				path := core.ClaudeOauthTokenPath("claude")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.profile)
+			profile.Enabled = !tc.disabled
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"claude": profile}
+			config.Targets = tc.targets
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "docker": {}, "apple-container": {}}
+			for _, id := range tc.off {
+				config.DisabledTargets[id] = struct{}{}
+			}
+			var found []DoctorCheck
+			ids := map[string]bool{}
+			for _, check := range harnessChecks(configStatus{Value: &config}, &config, alwaysFailingExecutor()) {
+				if ids[check.ID] {
+					t.Errorf("check ID %s repeats", check.ID)
+				}
+				ids[check.ID] = true
+				if strings.HasPrefix(check.ID, "harness.claude.setup-token") {
+					found = append(found, check)
+				}
+			}
+			_, _ = fmt.Fprintf(&rendered, "## %s\n", tc.name)
+			var out bytes.Buffer
+			if err := RenderHuman(found, &out); err != nil {
+				t.Fatal(err)
+			}
+			rendered.WriteString(strings.ReplaceAll(out.String(), core.ClaudeOauthTokenPath("claude"), "<stored token>"))
+		})
+	}
+	core.AssertGolden(t, "testdata", "doctor-setup-token-outranked", rendered.String())
+}
