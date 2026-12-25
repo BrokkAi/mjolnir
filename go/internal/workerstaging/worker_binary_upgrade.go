@@ -803,9 +803,11 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 	// The settings can hold credentials, so the trap removes them on every exit.
 	// The input stays open after the settings, so the script reads their exact
 	// length and leaves the rest of the input to the worker.
-	script := "umask 077; config=$(mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
+	// The C locale is only for the commands that write the settings: the
+	// worker reads the login environment and passes it to the installers.
+	script := "umask 077; config=$(LC_ALL=C mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
 		"trap 'rm -f -- \"$config\"' EXIT; " +
-		"head -c " + strconv.Itoa(len(settings)) + " > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
+		"(export LC_ALL=C; head -c " + strconv.Itoa(len(settings)) + " > \"$config\") || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
 		" \"$config\""
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithSensitiveStdin(settings).
 		WithPurpose("prepare exact managed harness before worker startup").WithKeepStdinOpen()

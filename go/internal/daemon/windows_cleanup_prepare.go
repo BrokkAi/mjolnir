@@ -411,6 +411,12 @@ func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTarg
 }
 
 func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor) error {
+	return prepareWindowsCleanupHostsReporting(ctx, locators, executor, nil)
+}
+
+// prepareWindowsCleanupHostsReporting is the preparation of a caller that
+// retries: failures remembers what it already reported.
+func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor, failures *core.FailureLog) error {
 	// Wait for cancellation to terminate and reap the executor’s subprocesses.
 	// A cancel may wait for one in-progress read of the local worker file, or
 	// for another launch’s first read of it; the network download, cache lock
@@ -429,7 +435,7 @@ func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.Target
 				}
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
-				slog.Warn("could not prepare Windows cleanup worker", "error", err)
+				slog.Log(ctx, failures.Level(err.Error()), "could not prepare Windows cleanup worker", "error", err)
 			}
 			if ctx.Err() != nil || executor.CancellationRequested() {
 				if err := ctx.Err(); err != nil {

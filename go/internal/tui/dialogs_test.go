@@ -716,6 +716,7 @@ func dialogsImportBundleFocused(dashboard *DashboardState, control DialogControl
 
 func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		[]string{"/work/repo — 1 tracked change · 222561 untracked paths"},
 		nil,
@@ -746,6 +747,7 @@ func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *tes
 		t.Fatalf("Enter: %#v", action)
 	}
 
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		nil,
 		nil,
@@ -2155,6 +2157,7 @@ func TestGoldenTuiContainerEditorDetails(t *testing.T) {
 
 func TestGoldenTuiImportConfirmation(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
 		[]string{"/work/repo — 1 tracked change · 2 untracked paths"},
 		nil,

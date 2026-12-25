@@ -37,8 +37,8 @@ import (
 // an unrelated error is a path, not a full disk.
 //
 // It reads English. A command whose failed writes must be recognised sets
-// LC_ALL=C on its target, where the shell and `cat` otherwise answer in the
-// host's language.
+// LC_ALL=C on its target, where the shell and programs such as `cat`, `cp` and
+// `tar` otherwise answer in the host's language.
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
@@ -91,10 +91,14 @@ func NoSpacePath(text string) (string, bool) {
 	if path, ok := quoted("write local \"", '"'); ok {
 		return path, true
 	}
-	if path, ok := quoted("error writing '", '\''); ok {
-		return path, true
+	path, ok := quoted("error writing '", '\'')
+	if !ok {
+		path, ok = quoted("error writing \"", '"')
 	}
-	if path, ok := quoted("error writing \"", '"'); ok {
+	if path == "standard output" { // `head` into a redirected file.
+		return "", false
+	}
+	if ok {
 		return path, true
 	}
 	// `cat: /path: No space left on device`, `write /path: no space left`.

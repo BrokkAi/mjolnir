@@ -279,9 +279,9 @@ func InstallSessionKeepDir(cwd, sessionID string, environment map[string]string)
 
 // InterpretCheckoutTopLevel interprets the result of `git -C <cwd> rev-parse
 // --show-toplevel` when locating a session's keep directory: the top level
-// and true inside a Git repository, cwd and false for a plain directory
-// (`exit 128` with "not a git repository"), and an error for any other Git
-// failure. status is nil when Git ended without an exit code.
+// and true inside a Git repository, cwd and false for a directory without one
+// (ReadGitRepositoryAbsence), and an error for any other Git failure. status is
+// nil when Git ended without an exit code.
 func InterpretCheckoutTopLevel(cwd string, status *int, stdout, stderr []byte) (string, bool, error) {
 	if status != nil && *status == 0 {
 		if !utf8.Valid(stdout) {
@@ -293,11 +293,10 @@ func InterpretCheckoutTopLevel(cwd string, status *int, stdout, stderr []byte) (
 		}
 		return top, true, nil
 	}
-	text := lossyUTF8(stderr)
-	if status != nil && *status == 128 && strings.Contains(text, "not a git repository") {
+	if status != nil && ReadGitRepositoryAbsence(*status, stderr) != GitRepositoryNotAbsent {
 		return cwd, false, nil
 	}
-	return "", false, fmt.Errorf("resolve checkout %s: %s", cwd, strings.TrimSpace(text))
+	return "", false, fmt.Errorf("resolve checkout %s: %s", cwd, strings.TrimSpace(lossyUTF8(stderr)))
 }
 
 // InterpretCheckoutTopLevelAsGiven interprets `git -C <cwd> rev-parse
@@ -437,11 +436,10 @@ func planGitInfoExclude(ctx context.Context, repository, line string, reading fu
 		return none, err
 	}
 	if !output.Status.Success() {
-		text := lossyUTF8(output.Stderr)
-		if output.Status.ExitCode() == 128 && strings.Contains(text, "not a git repository") {
+		if ReadGitRepositoryAbsence(output.Status.ExitCode(), output.Stderr) != GitRepositoryNotAbsent {
 			return none, nil
 		}
-		return none, fmt.Errorf("resolve info/exclude in %s: %s", repository, strings.TrimSpace(text))
+		return none, fmt.Errorf("resolve info/exclude in %s: %s", repository, strings.TrimSpace(lossyUTF8(output.Stderr)))
 	}
 	if !utf8.Valid(output.Stdout) {
 		return none, errors.New("decode Git exclude path: stream did not contain valid UTF-8")

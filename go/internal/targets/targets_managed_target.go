@@ -62,7 +62,8 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 		}
 		return false, fmt.Errorf("check managed project path %s: %w", path, err)
 	}
-	command := ManagedTargetCommand(core.SshTrafficClassControl, target, "test", []string{"-e", path}).
+	command := ManagedTargetCommand(core.SshTrafficClassControl, target, "sh",
+		[]string{"-c", failWhenHiddenScript + `[ -e "$1" ]`, "mj-path-exists", path}).
 		WithPurpose("check managed worktree path")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -76,6 +77,27 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 	}
 	return false, fmt.Errorf("check managed worktree path failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
+
+// failWhenHiddenScript exits with status 2 when nothing can be found at $1 for
+// any reason but that nothing is there. The shell's own tests are false both for
+// a missing path and for one below a directory that this user cannot search
+// (#2549). ls answers with status 0 when the path appears in between, and its
+// output is then a name that can end like one of the messages.
+const failWhenHiddenScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+	problem=$(LC_ALL=C ls -d -- "$1" 2>&1)
+	case $?$problem in
+	0*)
+		printf '%s appeared while it was being checked\n' "$1" >&2
+		exit 2
+		;;
+	*': No such file or directory' | *': Not a directory') ;;
+	*)
+		printf '%s\n' "$problem" >&2
+		exit 2
+		;;
+	esac
+fi
+`
 
 // ListPathOnManagedTarget is the names in the directory at path, the path
 // itself when something else is there, such as a file or a link, or nothing when
@@ -113,7 +135,7 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 	return names, nil
 }
 
-const listPathScript = `if [ -L "$1" ]; then
+const listPathScript = failWhenHiddenScript + `if [ -L "$1" ]; then
 	printf '%s\n' "$1"
 elif [ -d "$1" ]; then
 	exec ls -A -- "$1"
@@ -133,8 +155,15 @@ func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWo
 			if path == root && errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			if err != nil || path == root || entry.IsDir() || entry.Name() != "HEAD" {
+			if err != nil {
 				return err
+			}
+			// A directory that cannot be searched can still be listed.
+			if _, err := entry.Info(); err != nil {
+				return err
+			}
+			if path == root || entry.IsDir() || entry.Name() != "HEAD" {
+				return nil
 			}
 			directory := filepath.Dir(path)
 			isDir := func(name string) bool {
@@ -167,10 +196,15 @@ func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWo
 }
 
 // A name can hold a newline, so each one ends with a NUL.
-const gitDirsScript = `if [ -L "$1" ] || [ ! -d "$1" ]; then exit 0; fi
+const gitDirsScript = failWhenHiddenScript + `if [ -L "$1" ] || [ ! -d "$1" ]; then exit 0; fi
 CDPATH= cd -- "$1" || exit
-exec find . -name HEAD ! -type d -exec sh -c 'for head do
-	directory=${head%/HEAD}
+exec find . \( -type d -o -name HEAD \) -exec sh -c 'for path do
+	if [ -d "$path" ] && [ ! -L "$path" ]; then
+		[ -x "$path" ] && continue
+		printf "%s: this directory cannot be searched\n" "$path" >&2
+		exit 1
+	fi
+	directory=${path%/HEAD}
 	if [ -d "$directory/objects" ] && { [ -d "$directory/refs" ] || [ -d "$directory/reftable" ]; }; then
 		printf "%s\\0" "$directory"
 	fi
@@ -228,8 +262,8 @@ func CopyFileOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 		}
 		return nil
 	case core.ManagedWorktreeTargetSsh:
-		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "cp", []string{"--", from, to}).
-			WithPurpose(purpose)
+		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "env", []string{"LC_ALL=C", "cp", "--", from, to}).
+			WithPurpose(purpose).WithWritesPath(to)
 		_, err := ExecuteChecked(executor, command)
 		return err
 	}

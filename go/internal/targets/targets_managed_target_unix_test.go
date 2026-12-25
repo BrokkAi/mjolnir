@@ -28,11 +28,7 @@ func (remoteShellExecutor) Execute(command *core.CommandSpec) (core.CommandOutpu
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	status := 0
-	if !output.Status.Success() {
-		status = 1
-	}
-	return core.CommandOutput{Status: status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
+	return core.CommandOutput{Status: shell.ProcessState.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
 func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
@@ -95,5 +91,88 @@ func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
 	if found, err := find(remote, root); err == nil {
 		t.Fatalf("a directory that cannot be read: %q", found)
+	}
+}
+
+// Cleanup deletes what it takes for missing or empty, so a path that this user
+// cannot look at must be neither (#2549).
+func TestAPathBelowADirectoryThatCannotBeSearchedIsNotMissing(t *testing.T) {
+	root := t.TempDir()
+	// The second name ends like the message for a missing path.
+	names := []string{"repo", "x: No such file or directory"}
+	for _, name := range names {
+		for _, below := range []string{"objects/pack", "refs/heads"} {
+			if err := os.MkdirAll(filepath.Join(root, "locked", name, below), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "locked", name, "HEAD"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A directory that holds only files can be listed without searching it.
+	logs := filepath.Join(root, "open/repo/logs")
+	for _, directory := range []string{logs, filepath.Join(root, "open/repo/objects"), filepath.Join(root, "open/repo/refs")} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{filepath.Join(root, "open/repo/HEAD"), filepath.Join(logs, "HEAD")} {
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("nowhere", filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	// The other user reads these, whatever this one's umask is.
+	for _, directory := range []string{filepath.Dir(root), root} {
+		if output, err := exec.Command("chmod", "-R", "a+rX", directory).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	// Root owns the directories in a root run, so the other user needs its own
+	// permission to list them.
+	for _, directory := range []string{filepath.Join(root, "locked"), logs} {
+		if err := os.Chmod(directory, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(directory, 0o755) })
+	}
+
+	for _, target := range []core.ManagedWorktreeTarget{core.ManagedWorktreeTargetLocal{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"}} {
+		executor := remoteShellExecutor{}
+		// Code that runs in this process as root can search every directory, so
+		// it must find what is there.
+		_, local := target.(core.ManagedWorktreeTargetLocal)
+		searchable := local && os.Geteuid() == 0
+		check := func(what, path string, found bool, err error) {
+			t.Helper()
+			if (err == nil) != searchable || found != searchable {
+				t.Errorf("%T %s %q: found = %t, %v", target, what, path, found, err)
+			}
+		}
+		for _, name := range names {
+			path := filepath.Join(root, "locked", name)
+			exists, err := PathExistsOnManagedTarget(executor, target, path)
+			check("exists", path, exists, err)
+			listed, err := ListPathOnManagedTarget(executor, target, path, "list")
+			check("list", path, len(listed) != 0, err)
+			gitDirs, err := GitDirsOnManagedTarget(executor, target, path, "find")
+			check("Git directories", path, len(gitDirs) != 0, err)
+		}
+		gitDirs, err := GitDirsOnManagedTarget(executor, target, filepath.Join(root, "open"), "find")
+		check("Git directories", "open", len(gitDirs) != 0, err)
+
+		for _, name := range []string{"missing", "missing/below", "dangling"} {
+			path := filepath.Join(root, name)
+			if exists, err := PathExistsOnManagedTarget(executor, target, path); exists || err != nil {
+				t.Errorf("%T %s: exists = %t, %v", target, name, exists, err)
+			}
+			listed, err := ListPathOnManagedTarget(executor, target, path, "list")
+			if err != nil || (len(listed) != 0) != (name == "dangling") {
+				t.Errorf("%T %s: %q, %v", target, name, listed, err)
+			}
+		}
 	}
 }

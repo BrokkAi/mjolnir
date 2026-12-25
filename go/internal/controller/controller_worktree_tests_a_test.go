@@ -1183,4 +1183,15 @@ func TestProjectRootLookupReportsGitFailuresInsteadOfTreatingThemAsNonGit(t *tes
 	}
 	_, _, err := resolveGitRoot(core.ManagedWorktreeTargetLocal{}, "/project", executor)
 	requireErrorContains(t, err, "dubious ownership")
+
+	// Git before 2.56, then later.
+	for _, gone := range []string{"not a git repository: /unmounted", "gitfile does not point to a valid repository: /project/.git"} {
+		executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte("fatal: " + gone + "\n")}, nil
+		}
+		root, found, err := resolveGitRoot(core.ManagedWorktreeTargetLocal{}, "/project", executor)
+		if err != nil || found {
+			t.Errorf("%s: root = %q, %v, %v", gone, root, found, err)
+		}
+	}
 }

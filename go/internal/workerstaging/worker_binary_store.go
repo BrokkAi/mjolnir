@@ -296,7 +296,7 @@ touch -- "$store/.collected"
 }
 
 func scriptArgv(body string, args []string) []string {
-	argv := []string{"sh", "-c", PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + body, "mj-worker-store"}
+	argv := []string{"sh", "-c", "export LC_ALL=C\n" + PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + body, "mj-worker-store"}
 	return append(argv, args...)
 }
 
@@ -611,7 +611,8 @@ fi
 // containerStoreScript runs inside an SSH container: in `hit` mode it pins
 // and verifies the container store's build, otherwise it verifies the
 // upload and publishes it into the store, then installs the pin.
-const containerStoreScript = `set -eu
+const containerStoreScript = `export LC_ALL=C
+set -eu
 store=$1; digest=$2; temporary=$3; destination=$4; upload=$5; mode=$6
 mkdir -p -- "${temporary%/*}" "${destination%/*}"
 trap 'rm -f -- "$temporary"; rm -rf -- "$upload"' EXIT
