@@ -477,12 +477,23 @@ func (f *SuspendPreflightFailure) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(f))
 }
 
-// DisplayNotice words the failure; a browser receives no detail.
+// TerminalDetail is the detail safe to print on one terminal line, empty when
+// there is none: a browser receives no detail, and target output can be
+// nothing but control characters. A nil failure has no detail.
+func (f *SuspendPreflightFailure) TerminalDetail() string {
+	if f == nil {
+		return ""
+	}
+	return SanitizeTerminalLine(f.Detail)
+}
+
+// DisplayNotice words the failure.
 func (f *SuspendPreflightFailure) DisplayNotice() string {
-	if f.Detail == "" {
+	detail := f.TerminalDetail()
+	if detail == "" {
 		return l10n.T("Could not check what this Move would discard. The daemon log has the reason.")
 	}
-	return l10n.F("Could not check what this Move would discard: %s", SanitizeTerminalLine(f.Detail))
+	return l10n.F("Could not check what this Move would discard: %s", detail)
 }
 
 type MovePreparation struct {

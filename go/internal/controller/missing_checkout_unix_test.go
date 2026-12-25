@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -667,11 +668,15 @@ func TestRestartMoveSourceMissingCheckoutKeepsCapture(t *testing.T) {
 	}
 }
 
-type offlineMoveSource struct{ core.ProcessExecutor }
+// offlineMoveSource fails every Podman command with failure.
+type offlineMoveSource struct {
+	core.ProcessExecutor
+	failure string
+}
 
 func (e offlineMoveSource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Program == "podman" {
-		return core.CommandOutput{}, errors.New("source offline")
+		return core.CommandOutput{}, errors.New(e.failure)
 	}
 	return e.ProcessExecutor.Execute(command)
 }
@@ -681,7 +686,7 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
-	controller, session, prepare := bareMoveFixture(t, dir, offlineMoveSource{})
+	controller, session, prepare := bareMoveFixture(t, dir, offlineMoveSource{failure: "source offline"})
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	controller.State.Sessions.Insert(session.ID, session)
 	failed, err := prepare(nil)
@@ -699,5 +704,37 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 	requireNoError(t, err)
 	if checked.SuspendPreflight == nil || checked.SuspendPreflightFailure != nil {
 		t.Fatalf("local inventory failed: %+v", checked.SuspendPreflightFailure)
+	}
+}
+
+// Confirming a Move whose source cannot be inventoried refuses it with the
+// reason on one terminal line, since `mj move` prints the refusal as it is,
+// and with no dangling separator when nothing printable is left.
+func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_INVENTORY_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	const refusal = "Move could not inventory the source checkout; restore access and prepare Move again"
+	executor := &offlineMoveSource{}
+	controller, session, prepare := bareMoveFixture(t, t.TempDir(), executor)
+	session.State = core.SessionStateParked
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	controller.State.Sessions.Insert(session.ID, session)
+	for _, tc := range []struct{ failure, want string }{
+		{"source\x1b]0;owned\x07 offline\r\nnext", refusal + ": source offline next"},
+		{"\x1b[2J\r\n\t", refusal},
+	} {
+		executor.failure = tc.failure
+		preparation, err := prepare(nil)
+		requireNoError(t, err)
+		admission := store.SessionAdmission(session.ID)
+		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+		_, err = controller.MoveSessionManagedControlledWithAdmission(context.Background(), &admission, catalog, core.MoveSessionRequest{
+			Preparation: preparation, AcknowledgeInterruption: true,
+		}, nil, executor, nil, func() { t.Error("a Move without an inventory was accepted") }, LifecycleWorker{})
+		admission.Release()
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("refusal for %q = %v, want %q", tc.failure, err, tc.want)
+		}
 	}
 }

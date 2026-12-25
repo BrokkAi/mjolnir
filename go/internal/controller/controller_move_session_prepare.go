@@ -671,11 +671,12 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
 			core.CrossTargetMoveCapturesSource(source.State) {
-			if failure := checked.SuspendPreflightFailure; failure != nil {
-				return none, fmt.Errorf("Move could not inventory the source checkout; restore access and prepare Move again: %s", failure.Detail)
-			}
 			if checked.SuspendPreflight == nil {
-				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
+				const refusal = "Move could not inventory the source checkout; restore access and prepare Move again"
+				if detail := checked.SuspendPreflightFailure.TerminalDetail(); detail != "" {
+					return none, fmt.Errorf(refusal+": %s", detail)
+				}
+				return none, errors.New(refusal)
 			}
 			if checked.SuspendPreflight.HasBlockers() {
 				return none, core.MoveBlockedRefusal(checked.SuspendPreflight.Blockers)
