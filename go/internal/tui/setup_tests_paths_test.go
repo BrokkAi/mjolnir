@@ -125,7 +125,7 @@ func TestSetupIdentityFileCompletesFilesLocally(t *testing.T) {
 	context := dashboard.PathInputContext()
 	dashboard.ApplyPathCompletions(context, "/keys/id", core.PathCompletion{
 		Candidates: []string{"/keys/id_ed25519", "/keys/id_rsa"},
-	})
+	}, nil)
 	input := setupFocusedField(t, setupDialog(t, dashboard)).input.pathInput()
 	if input == nil {
 		t.Fatal("path editor")

@@ -5,6 +5,9 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -14,5 +17,203 @@ func configTestMkfifo(t *testing.T, path string) {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
+	}
+}
+
+// The system follows a link before it steps out with `..`, and
+// filepath.Join removes `link/..` as text, so each directory override
+// must name the directory the system reaches, whether it exists yet or
+// not. Any other `..` is removed as text, as before, so a spelling that
+// does not step out of a link stays as it was.
+func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
+	root, err := EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	for _, dir := range []string{"A", "B/sub", "real/sub", "rel/sub"} {
+		must(t, os.MkdirAll(at(dir), 0o755))
+	}
+	must(t, os.WriteFile(at("A", "file"), nil, 0o644))
+	for link, target := range map[string]string{
+		"A/link":      at("B", "sub"),
+		"alias":       at("real"),
+		"real/l2":     at("real", "sub"),
+		"rel/link":    "sub",
+		"A/dangling":  at("missing"),
+		"A/file-link": at("A", "file"),
+	} {
+		must(t, os.Symlink(target, at(link)))
+	}
+	t.Chdir(root)
+	link, alias, b := at("A", "link"), at("alias"), at("B")
+
+	// How each spelling resolves. Where the input names something that
+	// exists, the system must agree that both name the same file.
+	for _, tc := range []struct{ input, want string }{
+		{link + "/..", b},
+		{link + "/../new", at("B", "new")},
+		{link + "/../new/../other", at("B", "other")},
+		{root + "/A/new/../link/..", b},
+		{"A/link/..", b},
+		{"rel/link/..", at("rel")},
+		{alias + "/l2/../x", at("real", "x")},
+		{alias + "/l2/../../x", at("x")},
+		// No link directly before `..`: the text is cleaned, as before.
+		{alias + "/sub/../x", at("alias", "x")},
+		{alias + "/missing/../x", at("alias", "x")},
+		{link + "/deep/..", link},
+		{at("A", "file") + "/..", at("A")},
+		{at("A", "file") + "/../new", at("A", "new")},
+		{at("A", "dangling") + "/..", at("A")},
+		{at("A", "file-link") + "/..", at("A")},
+		{"./a..b/", "./a..b/"},
+		{link, link},
+	} {
+		got := resolveParentSteps(tc.input)
+		if got != tc.want {
+			t.Errorf("resolveParentSteps(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+		if raw, err := os.Stat(tc.input); err == nil {
+			if resolved, err := os.Stat(got); err != nil || !os.SameFile(raw, resolved) {
+				t.Errorf("%q and its resolution %q name different files (%v)", tc.input, got, err)
+			}
+		}
+	}
+
+	// On a volume that ignores case, a link whose target spells its own
+	// parent in another case steps to the parent as the target spells it.
+	must(t, os.MkdirAll(at("Case", "sub"), 0o755))
+	if info, err := os.Stat(at("case")); err == nil && info.IsDir() {
+		must(t, os.Symlink(at("case", "sub"), at("Case", "link")))
+		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
+			t.Errorf("resolveParentSteps through a link spelled in another case = %q, want %q", got, want)
+		}
+	}
+
+	unset := func(name string) {
+		t.Helper()
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"MJ_INSTANCE", "MJ_DATA_DIR", "MJ_CONFIG_DIR", SessionIndexEnv} {
+		unset(name)
+	}
+
+	// Every override reads its value through the same resolution.
+	for _, tc := range []struct{ name, override, want string }{
+		{"existing", link + "/..", b},
+		{"not made yet", link + "/../new", at("B", "new")},
+		{"relative", "A/link/..", b},
+		{"link without parent step", link, link},
+	} {
+		check := func(what, got, want string) {
+			t.Helper()
+			if got != want {
+				t.Errorf("%s: %s = %q, want %q", tc.name, what, got, want)
+			}
+		}
+		t.Setenv("MJ_DATA_DIR", tc.override)
+		check("MJ_DATA_DIR database", CurrentDataLayout().Database(), filepath.Join(tc.want, "mj.sqlite3"))
+		unset("MJ_DATA_DIR")
+
+		t.Setenv("MJ_CONFIG_DIR", tc.override)
+		check("MJ_CONFIG_DIR config.toml", ConfigPath(), filepath.Join(tc.want, "config.toml"))
+		unset("MJ_CONFIG_DIR")
+
+		t.Setenv(SessionIndexEnv, tc.override)
+		index, err := SessionIndexDBPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(SessionIndexEnv, index, filepath.Join(tc.want, "index.db"))
+		unset(SessionIndexEnv)
+
+		// macOS keeps both roots under the home directory instead.
+		if runtime.GOOS != "darwin" && filepath.IsAbs(tc.override) {
+			t.Setenv("XDG_DATA_HOME", tc.override)
+			check("XDG_DATA_HOME data directory", CurrentDataLayout().Root(), filepath.Join(tc.want, ProductDir))
+			t.Setenv("XDG_CONFIG_HOME", tc.override)
+			check("XDG_CONFIG_HOME config.toml", ConfigPath(), filepath.Join(tc.want, ProductDir, "config.toml"))
+		}
+	}
+
+	// Whether a data directory override shares the user's session index,
+	// before the directory is made and after, and whether a development
+	// build is refused it as the default store.
+	if runtime.GOOS == "darwin" {
+		return
+	}
+	buildDir := at("checkout", "go", "bin")
+	must(t, os.MkdirAll(filepath.Join(buildDir, developmentBuildMarker), 0o755))
+	const (
+		guardNever = iota
+		guardOnceMade
+		guardAlways
+	)
+	for _, tc := range []struct {
+		name, dataHome, override, made, root string
+		shared                               bool
+		guard                                int
+	}{
+		{"parent step out of a link in the data home", link + "/..", filepath.Join(b, ProductDir),
+			at("B", ProductDir), at("B", ProductDir), true, guardAlways},
+		{"parent step after a directory through an alias", alias, alias + "/sub/../" + ProductDir,
+			at("real", ProductDir), at("alias", ProductDir), true, guardAlways},
+		{"link beside itself through an alias", alias, alias + "/l2/../" + ProductDir,
+			at("real", ProductDir), at("real", ProductDir), false, guardOnceMade},
+		{"parent step after a directory, other spelling", alias, at("real", "sub") + "/../" + ProductDir,
+			at("real", ProductDir), at("real", ProductDir), false, guardOnceMade},
+		{"link to the default", at("real"), filepath.Join(alias, ProductDir),
+			at("real", ProductDir), filepath.Join(alias, ProductDir), false, guardOnceMade},
+		{"relative spelling of the default", at("real"), filepath.Join("real", ProductDir),
+			at("real", ProductDir), filepath.Join("real", ProductDir), false, guardOnceMade},
+		{"parent step out of a link elsewhere", at("A"), link + "/../" + ProductDir,
+			at("B", ProductDir), at("B", ProductDir), false, guardNever},
+		{"parent step out of a link to the default", b, link + "/../" + ProductDir,
+			at("B", ProductDir), at("B", ProductDir), true, guardAlways},
+	} {
+		must(t, os.RemoveAll(tc.made))
+		for _, made := range []bool{false, true} {
+			if made {
+				must(t, os.MkdirAll(tc.made, 0o755))
+			}
+			stage := map[bool]string{false: "before it is made", true: "after it is made"}[made]
+			t.Setenv("XDG_DATA_HOME", tc.dataHome)
+			t.Setenv("MJ_DATA_DIR", tc.override)
+			if got := CurrentDataLayout().Root(); got != tc.root {
+				t.Errorf("%s, %s: data directory = %q, want %q", tc.name, stage, got, tc.root)
+			}
+			wantIndex := filepath.Join(tc.root, "sessionwiki", "index.db")
+			if tc.shared {
+				dataHome, _ := userDataDir()
+				wantIndex = filepath.Join(dataHome, "sessionwiki", "index.db")
+			}
+			index, err := SessionIndexDBPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if index != wantIndex {
+				t.Errorf("%s, %s: session index = %q, want %q", tc.name, stage, index, wantIndex)
+			}
+			if err := ApplyInstanceFlag(nil); err != nil {
+				t.Fatal(err)
+			}
+			value, set := os.LookupEnv(SessionIndexEnv)
+			if tc.shared && set {
+				t.Errorf("%s, %s: set %s=%q for a shared index", tc.name, stage, SessionIndexEnv, value)
+			}
+			if !tc.shared && value != filepath.Dir(wantIndex) {
+				t.Errorf("%s, %s: %s = %q, want %q", tc.name, stage, SessionIndexEnv, value, filepath.Dir(wantIndex))
+			}
+			_, refused := developmentBuildControllingDefaultStore(filepath.Join(buildDir, "mj"), CurrentDataLayout().Root(), defaultDataDir())
+			if want := tc.guard == guardAlways || tc.guard == guardOnceMade && made; refused != want {
+				t.Errorf("%s, %s: development build refused = %v, want %v", tc.name, stage, refused, want)
+			}
+			unset(SessionIndexEnv)
+			unset("MJ_DATA_DIR")
+		}
 	}
 }

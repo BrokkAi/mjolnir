@@ -50,13 +50,16 @@ func AwsCredentialSource(config *core.Config, state *core.StateState, sessionID 
 // AwsCredentialSyncSource is AwsCredentialSource for the credential sync:
 // the same for a profile without a role, and for one with a role every
 // session that may hold Mjolnir's credentials stays managed (see
-// targets.SyncSource).
-func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, error) {
+// targets.SyncSource). It also returns the launch site it resolved, the
+// same one a launch builds, so the sync reads the target's environment once.
+func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, core.LaunchSite, error) {
 	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, core.LaunchSite{}, err
 	}
-	return targets.SyncSource(profile, &backend, environment, state.Sessions.Index(sessionID).StagedAwsProfile)
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment}
+	source, err := targets.SyncSource(profile, &backend, environment, state.Sessions.Index(sessionID).StagedAwsProfile)
+	return source, site, err
 }
 
 // AwsRoleNotice is a notice for the person when the profile's
@@ -610,6 +613,14 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		layout,
 	); err != nil {
 		return fail(err)
+	}
+	// An install can reuse a restored home. Remove an earlier login after
+	// installation has replaced any legacy link to the profile home. Refresh
+	// and reload already clear the credential path through ProfileClearSpec.
+	if !refresh && profile.Kind == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile() {
+		if err := workerstaging.ClearProfilePaths(executor, backend, sessionID, targetProfileHome, []string{profile.Kind.CredentialFileName()}, nil); err != nil {
+			return fail(fmt.Errorf("clear unused Claude login: %w", err))
+		}
 	}
 	if err := installSeed(); err != nil {
 		return fail(err)

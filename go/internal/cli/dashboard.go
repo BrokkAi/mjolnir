@@ -550,7 +550,8 @@ type dashboardContext struct {
 	targetTestCancel *targetTestHandle
 	pathInputJob     *pathInputJob
 	// completionJob is the completion request in flight, with the draft it
-	// was asked for. A newer request or a changed draft cancels it.
+	// was asked for. A newer request or a changed draft cancels it; only its
+	// own answer is applied, and that answer ends it.
 	completionJob *pathInputJob
 	// sessionPreflightCancel is the cancellable worker resolving an isolated
 	// session's network clone plan, keyed by the TUI generation that

@@ -543,8 +543,10 @@ func TestAStoredSetupTokenReachesOnlyClaudeWorkersThatDoNotSetTheirOwn(t *testin
 		t.Fatal(err)
 	}
 
+	site := core.ProfileOnlySite(core.ThisMachineOS())
+	profile := core.HarnessProfile{Kind: core.HarnessKindClaude}
 	claude := map[string]string{}
-	if !ApplyClaudeSetupToken(claude, core.HarnessKindClaude, tokenPath) || claude[core.ClaudeOauthTokenEnv] != "sk-ant-oat01-stored" {
+	if !ApplyClaudeSetupToken(claude, &profile, tokenPath, site) || claude[core.ClaudeOauthTokenEnv] != "sk-ant-oat01-stored" {
 		t.Fatalf("%v", claude)
 	}
 
@@ -554,27 +556,27 @@ func TestAStoredSetupTokenReachesOnlyClaudeWorkersThatDoNotSetTheirOwn(t *testin
 			continue
 		}
 		environment := map[string]string{}
-		if ApplyClaudeSetupToken(environment, kind, tokenPath) || len(environment) != 0 {
+		if ApplyClaudeSetupToken(environment, &core.HarnessProfile{Kind: kind}, tokenPath, site) || len(environment) != 0 {
 			t.Fatalf("%v must not read the token", kind)
 		}
 	}
 
 	// A profile that sets the variable itself stays authoritative.
 	overridden := map[string]string{core.ClaudeOauthTokenEnv: "profile-token"}
-	if !ApplyClaudeSetupToken(overridden, core.HarnessKindClaude, tokenPath) || overridden[core.ClaudeOauthTokenEnv] != "profile-token" {
+	if !ApplyClaudeSetupToken(overridden, &profile, tokenPath, site) || overridden[core.ClaudeOauthTokenEnv] != "profile-token" {
 		t.Fatalf("%v", overridden)
 	}
 
 	// A profile with no stored token launches exactly as before.
 	without := map[string]string{}
-	if ApplyClaudeSetupToken(without, core.HarnessKindClaude, missing) || len(without) != 0 {
+	if ApplyClaudeSetupToken(without, &profile, missing, site) || len(without) != 0 {
 		t.Fatalf("%v", without)
 	}
 
 	// A blank profile value is not a login and must not hide the stored
 	// token.
 	blank := map[string]string{core.ClaudeOauthTokenEnv: "  "}
-	if !ApplyClaudeSetupToken(blank, core.HarnessKindClaude, tokenPath) || blank[core.ClaudeOauthTokenEnv] != "sk-ant-oat01-stored" {
+	if !ApplyClaudeSetupToken(blank, &profile, tokenPath, site) || blank[core.ClaudeOauthTokenEnv] != "sk-ant-oat01-stored" {
 		t.Fatalf("%v", blank)
 	}
 }

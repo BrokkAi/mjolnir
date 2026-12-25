@@ -273,7 +273,7 @@ func TestStagingAMuseProfileHandsItsSavedModelListToTheSessionDataDirectory(t *t
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	stagedHome := filepath.Join(t.TempDir(), "muse")
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stagedHome); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), stagedHome); err != nil {
 		t.Fatal(err)
 	}
 
@@ -359,7 +359,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	if err := profile.EnsureReadyAt("codex-ds", core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("codex-ds", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, _ string) ([]byte, error) {
@@ -402,7 +402,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	profile.CodexProfile = &missing
 	err := profile.EnsureReadyAt("codex-missing", core.ProfileOnlySite(core.ThisMachineOS()))
 	requireErrorContains(t, err, "missing.config.toml")
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
 		t.Fatal("a missing overlay was staged")
 	}
 }
@@ -420,7 +420,7 @@ func TestAProfileAuthoredCatalogIsDiscardedAndTheStagedKeyReplacesItsOwn(t *test
 	authored := "model_catalog_json = \"mine.models.json\"\n" + readFixture(t, filepath.Join(home, "config.toml"))
 	writeFixture(t, filepath.Join(home, "config.toml"), []byte(authored))
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("deepseek", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(string, string) ([]byte, error) {
@@ -584,7 +584,7 @@ func TestAnInlineTokenProviderStagesItsCatalogAndGuardianReviewer(t *testing.T) 
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
 	var asked [][2]string
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("deepseek-inline", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, key string) ([]byte, error) {
@@ -620,7 +620,7 @@ func TestStageGrokProfileCopiesAuthenticationAndAgentIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindGrok, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -648,7 +648,7 @@ func TestStageClaudeProfilePreservesRolloutIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -668,7 +668,7 @@ func TestStagingReproducesTheSkillsTreeTheSyncWillPush(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {
@@ -831,7 +831,7 @@ func TestStagingInheritsMissingInstructionsOnly(t *testing.T) {
 			stage := func(want string) {
 				t.Helper()
 				staged := t.TempDir()
-				if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+				if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(defaultHome), staged); err != nil {
 					t.Fatal(err)
 				}
 				if err := AppendStagedInstructions(kind, staged, "session note"); err != nil {
@@ -901,7 +901,7 @@ func TestInheritedProfileDirectories(t *testing.T) {
 			stage := func() string {
 				t.Helper()
 				dest := t.TempDir()
-				if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), dest); err != nil {
+				if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(defaultHome), dest); err != nil {
 					t.Fatal(err)
 				}
 				return filepath.Join(dest, tc.dir)
@@ -920,5 +920,62 @@ func TestInheritedProfileDirectories(t *testing.T) {
 				t.Fatal("profile must replace the entire default directory")
 			}
 		})
+	}
+}
+
+func TestClaudeLoginDeliveryAtLaunchSite(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MJ_CONFIG_DIR", root)
+	t.Setenv("MJ_DATA_DIR", root)
+	const id = "0123456789abcdef0123456789abcdef"
+	writeFixture(t, core.ClaudeOauthTokenPath("claude"), []byte("sk-ant-oat01-stored"))
+	home := filepath.Join(root, "home")
+	writeFixture(t, filepath.Join(home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"access","refreshToken":"refresh"}}`))
+	writeFixture(t, filepath.Join(home, ".claude.json"), []byte("{}"))
+	check := func(t *testing.T, profileEnv, targetEnv map[string]string, want bool) {
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+		profile.Environment = core.EnvironmentFromMap(profileEnv)
+		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		settings.Environment = targetEnv
+		site, err := settings.LaunchSite()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage := t.TempDir()
+		if err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, site, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(stage, ".claude.json")); err != nil {
+			t.Error(err)
+		}
+		login, err := os.ReadFile(filepath.Join(stage, ".credentials.json"))
+		if want {
+			if err != nil || !strings.Contains(string(login), "access") || strings.Contains(string(login), "refreshToken") {
+				t.Errorf("incorrect staged login %s %v", login, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("cloud launch received login file (read error %v)", err)
+		}
+		session := store.CheckpointTestSession(id)
+		session.HarnessKind = profile.Kind
+		session.LastProfile = "claude"
+		session.TargetTemplateID = "localhost"
+		session.ProjectDirectory = &root
+		backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(root, "workers", id)}
+		config := core.DefaultConfig()
+		launch, _, _, err := WorkerLaunchConfig(&session, &profile, nil, &backend, localBareLaunchWorkspace(id), &settings, &config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, ok := launch.Environment[core.ClaudeOauthTokenEnv]
+		if ok != want || (want && token != "sk-ant-oat01-stored") {
+			t.Errorf("setup token present = %v, want %v", ok, want)
+		}
+	}
+	t.Run("login", func(t *testing.T) { check(t, nil, nil, true) })
+	for _, provider := range []string{"BEDROCK", "VERTEX", "FOUNDRY"} {
+		env := map[string]string{"CLAUDE_CODE_USE_" + provider: "1"}
+		t.Run(provider+"/profile", func(t *testing.T) { check(t, env, nil, false) })
+		t.Run(provider+"/target", func(t *testing.T) { check(t, nil, env, false) })
 	}
 }

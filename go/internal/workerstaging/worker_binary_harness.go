@@ -286,18 +286,21 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
-func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
+func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
 	}
+	// A Claude launch that uses Bedrock, Vertex AI or Foundry never reads a
+	// Claude login, so a session gets none (#2706).
+	unusedLogin := harness == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile()
 	allowlist := profileConfigurationEntries(harness)
 	// Copy independent entries concurrently, especially large plugin trees.
 	failures := make([]error, len(allowlist))
 	var group sync.WaitGroup
 	for index, entry := range allowlist {
-		if entry.kind == layeredSkills {
+		if entry.kind == layeredSkills || unusedLogin && entry.path == harness.CredentialFileName() {
 			continue
 		}
 		group.Go(func() {
@@ -450,7 +453,7 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
 func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, skillSources, destination); err != nil {
+	if err := StageProfile(profile, site, skillSources, destination); err != nil {
 		return err
 	}
 	return StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
