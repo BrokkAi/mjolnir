@@ -296,7 +296,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 		jevChanged := !reflect.DeepEqual(config.Jev, d.config.Get().Jev)
 		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
-		d.CancelModal()
+		d.inMode(isMode[ModeSetup], d.CancelModal)
 		var detail string
 		switch {
 		// What the person just did is add a machine, so the notice is
@@ -418,27 +418,6 @@ func (d *DashboardState) reportAwaitedMachines() {
 	}
 }
 
-// setupDialogUnder is the Settings dialog mode shows, or the one a question
-// asked over it will go back to: leaving a changed draft asks first, and so
-// does installing mbx.
-func setupDialogUnder(mode Mode) *SetupDialog {
-	if dialog := setupDialogMut(mode); dialog != nil {
-		return dialog
-	}
-	confirm, ok := mode.(ModeConfirm)
-	if !ok {
-		return nil
-	}
-	switch confirmation := confirm.confirmation.(type) {
-	case ConfirmationDismiss:
-		return setupDialogMut(confirmation.Mode)
-	case ConfirmationInstallMbx:
-		return setupDialogMut(confirmation.Previous)
-	default:
-		return nil
-	}
-}
-
 // SetupDiscovered merges a detection run into the open Settings draft.
 //
 // The run belongs to the dialog that started it, wherever that dialog is
@@ -448,7 +427,7 @@ func setupDialogUnder(mode Mode) *SetupDialog {
 // dialog, once the question is answered, waiting for a detection that has
 // already finished.
 func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetection, err error) {
-	dialog := setupDialogUnder(d.mode)
+	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
 		return
 	}
@@ -554,13 +533,11 @@ func setupMachineEqual(a, b core.Machine) bool {
 	return errLeft == nil && errRight == nil && bytes.Equal(left, right)
 }
 
-// setupDialogMut is the open Settings dialog, or nil when mode is another
-// one.
+// setupDialogMut is the Settings dialog mode shows, or the one that the
+// confirmations over it return to; nil when Settings is not open.
 func setupDialogMut(mode Mode) *SetupDialog {
-	if setup, ok := mode.(ModeSetup); ok {
-		return setup.SetupDialog
-	}
-	return nil
+	setup, _ := openMode[ModeSetup](mode)
+	return setup.SetupDialog
 }
 
 // QueueSetupLogin holds a managed profile's login until the save result and

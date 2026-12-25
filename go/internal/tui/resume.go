@@ -559,19 +559,8 @@ func liveSearchStateMatches(state LiveSearchState, sessionID string) bool {
 // resumeDialog is the open resume dialog, including one held under the
 // destroy confirmation it opened; nil otherwise.
 func resumeDialog(mode Mode) *ResumeDialog {
-	switch m := mode.(type) {
-	case ModeResumeDialog:
-		return m.ResumeDialog
-	case ModeConfirm:
-		if m.ConfirmDialog == nil {
-			return nil
-		}
-		if destroy, ok := m.confirmation.(ConfirmationDestroyStopped); ok {
-			return destroy.Reopen
-		}
-	default:
-	}
-	return nil
+	open, _ := openMode[ModeResumeDialog](mode)
+	return open.ResumeDialog
 }
 
 // resumeDialogMut is resumeDialog for a caller that changes the dialog in
@@ -1949,11 +1938,11 @@ func (d *DashboardState) SetLaunchRecency(recency []wiretypes.LaunchRecency) {
 // Mjolnir rows, whose sizes the rows show.
 func (d *DashboardState) ResumeCheckpointArchives() core.SnapshotMap[string, string] {
 	archives := core.NewSnapshotMap[string, string]()
-	mode, ok := d.mode.(ModeResumeDialog)
-	if !ok {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil {
 		return archives
 	}
-	loaded, ok := mode.history.(HistoryLoadLoaded)
+	loaded, ok := dialog.history.(HistoryLoadLoaded)
 	if !ok {
 		return archives
 	}
@@ -1977,12 +1966,8 @@ func (d *DashboardState) RememberStoppedRecord(session client.SessionRecordWithV
 // or for a row no longer being opened, is dropped. record is nil when the
 // session no longer exists; err is set when it could not be loaded.
 func (d *DashboardState) ApplyResumeRecord(sessionID string, record *client.SessionRecordWithVerdict, err error) DashboardAction {
-	mode, ok := d.mode.(ModeResumeDialog)
-	if !ok {
-		return DashboardActionNone{}
-	}
-	dialog := mode.ResumeDialog
-	if dialog.opening == nil || *dialog.opening != sessionID {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || dialog.opening == nil || *dialog.opening != sessionID {
 		return DashboardActionNone{}
 	}
 	dialog.opening = nil
@@ -1995,20 +1980,20 @@ func (d *DashboardState) ApplyResumeRecord(sessionID string, record *client.Sess
 		return DashboardActionNone{}
 	}
 	d.RememberStoppedRecord(*record)
-	d.CancelModal()
-	return d.BeginResumeFor(sessionID)
+	var action DashboardAction = DashboardActionNone{}
+	d.inMode(isMode[ModeResumeDialog], func() {
+		d.CancelModal()
+		action = d.BeginResumeFor(sessionID)
+	})
+	return action
 }
 
 // ApplyResumeCandidates installs the daemon's answer about stopped sessions
 // in the open dialog. Returns whether it was installed; an answer for a
 // dialog that has since closed or reopened is dropped.
 func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates client.ResumeCandidates, err error) bool {
-	mode, ok := d.mode.(ModeResumeDialog)
-	if !ok {
-		return false
-	}
-	dialog := mode.ResumeDialog
-	if dialog.discoveryID != discoveryID {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || dialog.discoveryID != discoveryID {
 		return false
 	}
 	if err != nil {
@@ -2032,12 +2017,8 @@ func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportPr
 // ApplyResumeProfiles installs a batch from one discovery before rebuilding
 // the derived list.
 func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []ImportProfileOption) {
-	mode, ok := d.mode.(ModeResumeDialog)
-	if !ok {
-		return
-	}
-	dialog := mode.ResumeDialog
-	if dialog.discoveryID != discoveryID {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil || dialog.discoveryID != discoveryID {
 		return
 	}
 	// The slice may be shared with a copy of the dialog, so it is replaced
@@ -2850,10 +2831,13 @@ func (d *DashboardState) destroySelectedResumeRow() DashboardAction {
 	if !ok {
 		return DashboardActionNone{}
 	}
+	// The person has turned from resuming a row to deleting one. Both answers
+	// return here, so a record that still arrives must not open its wizard.
+	mode.opening = nil
 	// The row is named as listed; the dashboard may not hold the record.
 	confirm := newConfirmDialog(ConfirmationDestroyStopped{
 		SessionID: sessionID,
-		Reopen:    mode.ResumeDialog,
+		Previous:  mode,
 	}).namingSession(row.title)
 	d.mode = ModeConfirm{&confirm}
 	d.RebuildResumeRows()

@@ -588,7 +588,8 @@ func transfer(executor core.CommandExecutor, ssh *core.SshTarget, manifest *Prof
 			offer:       bytes.NewReader([]byte(offer.String())),
 			replies:     &replies{queue: queue},
 		}
-		args := []string{"perl", "-e", profileReceiver, profileContentStore}
+		// The receiver runs `tar`, whose errors must be in English.
+		args := []string{"env", "LC_ALL=C", "perl", "-e", profileReceiver, profileContentStore}
 		if destination != nil {
 			args = append(args, *destination)
 		}
