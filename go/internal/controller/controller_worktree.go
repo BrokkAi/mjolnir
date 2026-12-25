@@ -2818,38 +2818,96 @@ func gitDirHoldsUnsavedCommits(executor core.CommandExecutor, target core.Manage
 }
 
 // The changes in a checkout, and what Git printed about files it could not
-// inspect. Git leaves those out and still exits with status 0 (#2549).
+// inspect. Git leaves those out and still exits with status 0 (#2549). But a
+// clean filter, such as Git LFS, or configuration Git cannot read writes to
+// standard error too (#2740). So a warning only starts a check, and Git's own
+// answers decide, as they do for a checkpoint (#2627). Each listing answers
+// for the checkout as it is when the listing runs, not as status saw it, since
+// a folder can become readable in between. Status's own list of staged
+// changes compares the index with HEAD and reads no folder. A second process
+// writing to the checkout during the check can still hide work, as it can
+// after any check.
 func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (string, string, error) {
 	purpose := "inspect changes in " + checkout
 	// Naming the Git directory keeps Git from answering for an outer checkout
 	// when this one's is damaged.
-	args := []string{"--git-dir=.git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"}
+	stdout, problems, err := managedGitWithProblems(executor, target, checkout,
+		[]string{"--git-dir=.git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"}, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	status, err := stringFromUTF8(stdout)
+	if err != nil {
+		return "", "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+	}
+	status = strings.TrimRight(status, "\r\n")
+	if status != "" || problems == "" {
+		return status, "", nil
+	}
+	// Git looks up each tracked file once for both options. One it cannot look
+	// up is listed as deleted, and one it can is listed when it changed. The
+	// change check can run a filter, so only the output counts.
+	tracked, _, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--deleted", "--modified"}, purpose)
+	if err != nil || len(tracked) != 0 {
+		return "", problems, err
+	}
+	// Only the walk for untracked files opens folders, and it reads no file's
+	// contents, so it skipped a folder exactly when its warnings differ from
+	// those of a run that walks nothing.
+	others, walked, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--others", "--exclude-standard"}, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	// A folder status could not open may be readable by now. Whatever the walk
+	// finds is unsaved, even a name that is not UTF-8.
+	if untracked := strings.TrimRight(lossyText(others), "\r\n"); untracked != "" {
+		return untracked, "", nil
+	}
+	// The same options without --others read the index alone, and ".git"
+	// matches no index entry, so nothing is printed.
+	_, control, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--exclude-standard", "--", ".git"}, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	if walked != control {
+		return "", problems, nil
+	}
+	slog.Debug("Git inspected a checkout with a warning about no file in it", "checkout", checkout, "warning", problems)
+	return "", "", nil
+}
+
+// managedGitWithProblems runs Git in checkout and returns its standard output
+// and what Git itself wrote to standard error. A failure is an error. The
+// output must hold no NUL, so callers do not pass -z.
+func managedGitWithProblems(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string, args []string, purpose string) ([]byte, string, error) {
 	command := managedGitCommand(core.SshTrafficClassControl, target, checkout, args, purpose)
 	ssh := targets.ManagedTargetSSH(target)
 	if ssh != nil {
-		script := []string{"-c", gitStatusWithProblemsScript, "mj-git-problems", "-C", checkout, "-c", core.GitRefLockWaitConfig}
+		script := []string{"-c", gitWithProblemsScript, "mj-git-problems", "-C", checkout, "-c", core.GitRefLockWaitConfig}
 		command = targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", append(script, args...)).WithPurpose(purpose)
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
-	problems := lossyText(output.Stderr)
-	if ssh != nil && output.Status == 0 {
-		stdout, own, ended := bytes.Cut(output.Stdout, []byte{0})
+	if output.Status != 0 {
+		return nil, "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	stdout, problems := output.Stdout, output.Stderr
+	if ssh != nil {
+		var ended bool
+		stdout, problems, ended = bytes.Cut(output.Stdout, []byte{0})
 		if !ended {
-			return "", "", fmt.Errorf("%s: the output ended early", purpose)
+			return nil, "", fmt.Errorf("%s: the output ended early", purpose)
 		}
-		output.Stdout, problems = stdout, lossyText(own)
 	}
-	status, err := commandStdout(output, purpose)
-	return status, strings.TrimSpace(problems), err
+	return stdout, strings.TrimSpace(lossyText(problems)), nil
 }
 
 // The standard error of an SSH command can also hold a login banner or what the
 // account's shell prints as it starts. So the host sends Git's own in standard
-// output, after a NUL, which the status without -z never holds.
-const gitStatusWithProblemsScript = `exec 3>&1
+// output, after a NUL, which Git's output without -z never holds.
+const gitWithProblemsScript = `exec 3>&1
 problems=$(git "$@" 2>&1 >&3 3>&-)
 status=$?
 if [ "$status" -ne 0 ]; then
