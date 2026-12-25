@@ -702,15 +702,25 @@ func TestRelayLocalCommandIsAcceptedWithItsFinish(t *testing.T) {
 				root := t.TempDir()
 				relay, command := scenario.open(t, root)
 				relay.injectCommitWriteFaultAfter(succeeding)
-				relay.Handle(relayRequest("request-relay-local", core.RelayRequestSubmit{CommandID: "relay-local-command", Command: command}))
+				response := relay.Handle(relayRequest("request-relay-local", core.RelayRequestSubmit{CommandID: "relay-local-command", Command: command}))
 				relay.clearCommitFault()
-				want := scenario.before
-				if handled, accepted := relay.snapshot.HandledCommands["relay-local-command"]; accepted {
-					want = scenario.after
-					if handled.TerminalOrdinal == nil {
-						t.Errorf("the command was accepted unfinished: %+v", handled)
+				// The submit makes one commit: when it fails nothing is
+				// accepted; when it succeeds the command is finished, even if
+				// a later write fails.
+				committed := succeeding > 0
+				checkReceipt := func(where string, snapshot *core.RelaySnapshot) {
+					handled, accepted := snapshot.HandledCommands["relay-local-command"]
+					if accepted != committed || (committed && handled.TerminalOrdinal == nil) {
+						t.Errorf("%s: committed=%v, but accepted=%v receipt=%+v", where, committed, accepted, handled)
 					}
 				}
+				want := scenario.before
+				if committed {
+					want = scenario.after
+				} else if _, refused := response.Body.(core.RelayResponseBodyError); !refused {
+					t.Errorf("a submit whose commit failed answered %#v", response.Body)
+				}
+				checkReceipt("live", &relay.snapshot)
 				// A prompt queued after the command is never removed by it.
 				submitRelay(relay, "prompt-after-command", prompt("after the command"))
 				want = append(slices.Clone(want), "prompt-after-command")
@@ -719,6 +729,7 @@ func TestRelayLocalCommandIsAcceptedWithItsFinish(t *testing.T) {
 				relay.Shutdown()
 				reopened := rtMust(openRelayForCheckpoint(t, root, session, "test"))
 				defer reopened.Shutdown()
+				checkReceipt("reopened", &reopened.snapshot)
 				final := capturedWork(rtMust(reopened.liveSyncFields()))
 				if !reflect.DeepEqual(live, want) || !reflect.DeepEqual(captured, want) || !reflect.DeepEqual(final, want) {
 					t.Errorf("want %v; live %v, captured %v, reopened %v", want, live, captured, final)
