@@ -270,10 +270,9 @@ type dashboardIoUpdateGitStatus struct {
 }
 
 type dashboardIoUpdateGoPrepared struct {
-	workspaceID string
-	retry       tui.DashboardAction
-	recipe      core.GoRecipe
-	err         error
+	launch tui.DashboardActionGoLaunch
+	recipe core.GoRecipe
+	err    error
 }
 
 type dashboardIoUpdateRemotePreflight struct {
@@ -1407,17 +1406,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.goContextInFlight = false
 		c.dashboard.SetGoContext(update.sessionID, update.result)
 	case dashboardIoUpdateGoPrepared:
+		launch := update.launch
 		if update.err == nil {
-			action := c.dashboard.GoLaunchAction(update.workspaceID, update.recipe)
+			action := c.dashboard.GoLaunchAction(launch.WorkspaceID, update.recipe, launch.Simple)
 			startSessionLaunch(c, action)
 			return
 		}
-		if active, ok := c.dashboard.ActiveWorkspaceID(); ok && active == update.workspaceID {
-			c.dashboard.ShowLaunchFailure(update.err.Error(), update.retry)
+		if active, ok := c.dashboard.ActiveWorkspaceID(); ok && active == launch.WorkspaceID {
+			c.dashboard.ShowLaunchFailure(update.err.Error(), launch)
 		} else {
 			c.dashboard.SetFailureNotice(l10n.F(
 				"Session preparation failed in workspace %s: %s. Return to that workspace to retry.",
-				update.workspaceID, update.err.Error(),
+				launch.WorkspaceID, update.err.Error(),
 			))
 		}
 	case dashboardIoUpdateProviderProfileSelection:
@@ -2393,7 +2393,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		}
 		switch {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
-			showSuspensionFailure(c.dashboard, sessionID, message, operation)
+			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
 			var retry tui.DashboardAction
 			if !c.controller.State.Sessions.ContainsKey(sessionID) {
@@ -2537,15 +2537,16 @@ func workspaceRefreshFailureNotice(after tui.WorkspaceMutation) string {
 	}
 }
 
-// showSuspensionFailure shows a failed suspend: an interrupt refusal offers
-// the interrupt confirmation with the consent the operation was submitted
-// with, and any other failure the close-failure choices.
-func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, operation *activeLifecycleOperation) {
+// showSuspensionFailure shows a failed suspend: a refusal whose code says
+// interrupt consent clears it offers the interrupt confirmation with the
+// consent the operation was submitted with, and any other failure the
+// close-failure choices.
+func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, code string, operation *activeLifecycleOperation) {
 	var consent core.SuspendConsent
 	if operation != nil && operation.suspendConsent != nil {
 		consent = *operation.suspendConsent
 	}
-	if !consent.Interrupt && core.IsInterruptSuspendRefusal(err) {
+	if !consent.Interrupt && code == core.InterruptSuspendRefusalCode {
 		dashboard.ShowSuspendInterruptConfirmation(sessionID, err, consent)
 	} else {
 		dashboard.ShowCloseFailure(sessionID, err)

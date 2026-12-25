@@ -5261,6 +5261,13 @@ func newPreflightFailure(err error, direct, projectValidation bool) server.Prefl
 	if direct {
 		return server.PreflightFailureTerminal{Err: err}
 	}
+	if !server.IsCallerFailure(err) {
+		message := errorChainText(err)
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			slog.Warn("new-session preflight could not check the project", "error", message)
+		}
+		return server.PreflightFailureController{Message: message}
+	}
 	var invalidMount *invalidNewMount
 	switch {
 	case errors.As(err, &invalidMount):

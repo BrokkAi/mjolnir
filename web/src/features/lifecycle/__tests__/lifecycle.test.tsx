@@ -190,7 +190,7 @@ describe('Session lifecycle dialogs', () => {
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as ControllerAction);
         return actions.length === 1
-          ? jsonResponse({ error: 'session has a running monitor; pass --interrupt to stop it and suspend' }, { status: 409 })
+          ? jsonResponse({ error: 'cannot suspend: fixture monitor; retry later or pass --interrupt', code: 'suspend_needs_interrupt' }, { status: 409 })
           : new Response('', { status: 202 });
       },
     });
@@ -208,6 +208,24 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toHaveLength(2));
     expect(actions[1]).toEqual({ ...actions[0], interrupt: true });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('offers interrupting only for a refusal whose code says it helps', async () => {
+    // A blocker refusal can name a file called "pass --interrupt";
+    // interrupting does not clear blockers.
+    const error = 'Cannot suspend until these blockers are resolved:\n\n1. Untracked items (1 item)\n  - pass --interrupt\n  Fix: commit or remove it';
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, interrupting: false }),
+      '/api/v1/actions': () => jsonResponse({ error }, { status: 409 }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    await screen.findByText('/repo/scratch.txt');
+    fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('pass --interrupt');
+    expect(screen.queryByRole('button', { name: 'Interrupt & suspend' })).not.toBeInTheDocument();
   });
 
   it('shows a size refusal and clears consent when checking again', async () => {

@@ -195,7 +195,7 @@ func (f *Form[K]) SetActivates(id K, target K) {
 }
 
 // SetListKeepsPageKeys gives Page Up and Page Down to a declared list while it
-// has the focus, for a list drawn beside a scrolling body.
+// has the focus this frame, for a list drawn beside a scrolling body.
 func (f *Form[K]) SetListKeepsPageKeys(id K) {
 	f.core.SetListKeepsPageKeys(id)
 }

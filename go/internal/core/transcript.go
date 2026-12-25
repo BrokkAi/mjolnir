@@ -28,7 +28,6 @@ import (
 	"math"
 	"reflect"
 	"strings"
-	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -1773,8 +1772,10 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 	}
 }
 
-// SanitizeTerminalText removes terminal controls while preserving
-// user-visible whitespace.
+// SanitizeTerminalText draws prose for a terminal: it removes escape
+// sequences and every other draw control (see visible_text.go), turns a lone
+// carriage return into a line break, and keeps line feeds, tabs and all other
+// text, including the invisible runes emoji and translations need.
 func SanitizeTerminalText(text string) string {
 	var sanitized strings.Builder
 	sanitized.Grow(len(text))
@@ -1798,14 +1799,15 @@ func SanitizeTerminalText(text string) string {
 			if i >= len(chars) || chars[i] != '\n' {
 				sanitized.WriteByte('\n')
 			}
-		case ch == '\n' || ch == '\t' || !unicode.IsControl(ch):
+		case ch == '\n' || ch == '\t' || !drawControl(ch):
 			sanitized.WriteRune(ch)
 		}
 	}
 	return sanitized.String()
 }
 
-// SanitizeTerminalLine sanitizes terminal text for a single-line display.
+// SanitizeTerminalLine is SanitizeTerminalText for a single line: runs of
+// white space, line breaks included, become one space.
 func SanitizeTerminalLine(text string) string {
 	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
 }

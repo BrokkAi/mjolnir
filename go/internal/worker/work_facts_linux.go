@@ -67,23 +67,41 @@ func uptimeMs() (int64, error) {
 // the marker cannot be checked, which the scan reports instead of treating
 // the process as foreign.
 func sessionMarker(pid uint32, wanted []byte) WorkFactsMarker {
-	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-	switch {
-	case err == nil:
+	// read is the marker in directory's environment, and false when the read
+	// is refused, missing or empty: a thread that exits while it is read
+	// shows an empty environment, and an empty one carries no marker either.
+	refused := false
+	read := func(directory string) (WorkFactsMarker, bool) {
+		environ, err := os.ReadFile(directory + "/environ")
+		if err != nil || len(environ) == 0 {
+			refused = refused || errors.Is(err, fs.ErrPermission)
+			return WorkFactsMarkerAbsent, false
+		}
 		for _, entry := range bytes.Split(environ, []byte{0}) {
 			if bytes.Equal(entry, wanted) {
-				return WorkFactsMarkerPresent
+				return WorkFactsMarkerPresent, true
 			}
 		}
-		return WorkFactsMarkerAbsent
-	case errors.Is(err, fs.ErrPermission):
+		return WorkFactsMarkerAbsent, true
+	}
+	if marker, ok := read(fmt.Sprintf("/proc/%d", pid)); ok {
+		return marker
+	}
+	threads, err := threadDirectories(pid)
+	// A thread listing that fails leaves the marker unchecked.
+	refused = refused || err != nil
+	for _, thread := range threads {
+		if marker, ok := read(thread); ok {
+			return marker
+		}
+	}
+	if refused {
 		info, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
 		if err == nil {
 			if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == uint32(os.Geteuid()) {
 				return WorkFactsMarkerUnreadable
 			}
 		}
-		return WorkFactsMarkerAbsent
 	}
 	// The process exited, or has no environment to read.
 	return WorkFactsMarkerAbsent

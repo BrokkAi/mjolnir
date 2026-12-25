@@ -222,6 +222,7 @@ func suspendUpgradeFixture(t *testing.T) (*Controller, *sessionruntime.SessionMa
 
 type readinessHandoffExecutor struct {
 	*suspendHandoffExecutor
+	swapLabel   string
 	operationID string
 	closed      bool
 }
@@ -229,7 +230,7 @@ type readinessHandoffExecutor struct {
 // ConnectStartedWorker checks for cancellation after the durable launch.
 // Close admission there and let the replacement finish reporting readiness.
 func (e *readinessHandoffExecutor) CancellationRequested() bool {
-	if e.operationID != "" && !e.attempted && !slices.Contains(core.UpgradeActiveLabels(), workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()) {
+	if e.operationID != "" && e.slot == nil && !e.attempted && !slices.Contains(core.UpgradeActiveLabels(), e.swapLabel) {
 		e.attempted = true
 		gate := core.UpgradeGate()
 		gate.BeginDraining()
@@ -242,6 +243,79 @@ func (e *readinessHandoffExecutor) CancellationRequested() bool {
 }
 
 func TestSuspendUpgradeDoesNotPublishAfterHandoffCloses(t *testing.T) {
+	testReadinessHandoff(t, true, func(f readinessFixture) error {
+		f.executor.swapLabel = workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()
+		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, false, func() {
+			f.executor.operationID = f.owner.BootID()
+		})(f.ctx)
+	})
+}
+
+// The managed clone suspend's worker start takes the worker swap as its only
+// admission and waits for readiness after releasing it.
+func TestSuspendWorkerStartDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
+	testSuspendWorkerStartReadiness(t, true)
+}
+
+// Control: with the gate open, the same start retires its restart intent
+// once it has lifecycle admission again.
+func TestSuspendWorkerStartRetiresRestartWhenAdmitted(t *testing.T) {
+	testSuspendWorkerStartReadiness(t, false)
+}
+
+func testSuspendWorkerStartReadiness(t *testing.T, closeGate bool) {
+	testReadinessHandoff(t, closeGate, func(f readinessFixture) error {
+		backend, root, err := f.controller.workerPlacement(f.ctx, f.id)
+		requireNoError(t, err)
+		o := originDeltaSuspend{sessionID: f.id, backend: backend, root: root}
+		f.executor.swapLabel = startWorkerLabel
+		if closeGate {
+			f.executor.operationID = f.owner.BootID()
+		}
+		lease, err := o.startWorker(f.ctx, f.controller, f.admission, f.id, f.executor, &f.channels.Control, core.WorkerRunModeHarness, false, true)(f.ctx)
+		if lease != nil {
+			controllerRelayLeaseRelease(lease)
+		}
+		return err
+	})
+}
+
+// Resume repair yields admission before observing a live retained worker and
+// readmits only to publish it.
+func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
+	testReadinessHandoff(t, true, func(f readinessFixture) error {
+		_, root, err := f.controller.workerPlacement(f.ctx, f.id)
+		requireNoError(t, err)
+		// A live worker that a launch left awaiting readiness.
+		requireNoError(t, os.MkdirAll(root, 0o700))
+		requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte(f.script), 0o700))
+		requireNoError(t, f.owner.BeginRestart(f.ctx, f.before.Target, ""))
+		f.executor.operationID = f.owner.BootID()
+		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
+		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
+		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{})
+		return err
+	})
+}
+
+type readinessFixture struct {
+	ctx        context.Context
+	id         string
+	controller *Controller
+	channels   *sessionruntime.SessionManagerChannels
+	admission  *core.SessionAdmission
+	owner      *store.WorkerPermit
+	executor   *readinessHandoffExecutor
+	before     *core.SessionRecord
+	script     string
+}
+
+// testReadinessHandoff runs a worker start whose readiness wait holds no
+// admission. With closeGate, the executor closes the gate during that wait,
+// and the start must end interrupted for shutdown with its restart intent
+// pending and its native session unchanged. Without it, the start must
+// succeed and retire the intent.
+func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixture) error) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -278,17 +352,26 @@ esac
 	requireNoError(t, store.AdoptNativeSessionID(id, "previous"))
 	before, err := store.LoadSessionRecord(id)
 	requireNoError(t, err)
-	upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, false, func() {
-		executor.operationID = owner.BootID()
+	err = run(readinessFixture{
+		ctx: owner.Scope(ctx), id: id, controller: controller, channels: channels, admission: &admission,
+		owner: owner, executor: executor, before: before, script: script,
 	})
-	err = upgrade(owner.Scope(ctx))
+	pending, loadErr := store.LoadWorkerRestart(id)
+	requireNoError(t, loadErr)
+	if !closeGate {
+		if err != nil || executor.closed {
+			t.Fatalf("closed=%v err=%v", executor.closed, err)
+		}
+		if pending != nil {
+			t.Errorf("restart intent %s still pending after an admitted start", pending.OperationID)
+		}
+		return
+	}
 	reason, _ := core.RefusalOf(err)
 	code, _ := reason.Code()
 	if !executor.closed || code != core.HandoffRefusalCode || !executor.ShutdownInterrupted() {
 		t.Fatalf("closed=%v interrupted=%v err=%v", executor.closed, executor.ShutdownInterrupted(), err)
 	}
-	pending, err := store.LoadWorkerRestart(id)
-	requireNoError(t, err)
 	if pending == nil || pending.OperationID != executor.operationID {
 		t.Errorf("expected pending restart %s, got %+v", executor.operationID, pending)
 	}

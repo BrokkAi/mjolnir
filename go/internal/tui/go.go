@@ -114,7 +114,7 @@ func (d *DashboardState) BeginGo(mode GoMode, setup bool, startup *core.SessionR
 			return d.openSelectedSession()
 		}
 		if d.goMode != nil && d.goMode.Recipe != nil {
-			return DashboardActionGoLaunch{Recipe: *d.goMode.Recipe}
+			return d.goLaunch(d.goMode)
 		}
 		d.SetFailureNotice(l10n.T("Simple mode has no launch recipe; run `mj simple` again."))
 		return DashboardActionNone{}
@@ -135,13 +135,27 @@ func (d *DashboardState) BeginGo(mode GoMode, setup bool, startup *core.SessionR
 	}
 }
 
+// goLaunch is the launch of mode's recipe, fixed to the workspace and mode
+// it begins in. mode.Recipe must be set.
+func (d *DashboardState) goLaunch(mode *GoMode) DashboardActionGoLaunch {
+	workspaceID, _ := d.ActiveWorkspaceID()
+	return DashboardActionGoLaunch{
+		WorkspaceID: workspaceID,
+		Directory:   mode.Directory,
+		Simple:      mode.Simple,
+		Recipe:      *mode.Recipe,
+	}
+}
+
 // goSimpleStartupEligible says whether simple mode may reopen startup: a
-// live local session in its own worktree that is never reviewed.
+// live local session that is never reviewed, in its own worktree or in a
+// folder that had no Git commit to give it one.
 func goSimpleStartupEligible(session *core.SessionRecord) bool {
 	if !session.State.IsActive() || session.TargetTemplateID != simpleTargetID {
 		return false
 	}
-	if session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree {
+	ownWorktree := session.CreateManagedWorktree != nil && *session.CreateManagedWorktree
+	if !ownWorktree && (session.Project == nil || !session.Project.PrimaryIsPlainDirectory()) {
 		return false
 	}
 	if session.Review == nil {
@@ -223,7 +237,10 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 	return action
 }
 
-func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe) DashboardAction {
+// GoLaunchAction is the session a prepared fast-start launch creates. simple
+// is the launch's own marker (DashboardActionGoLaunch.Simple): a simple
+// launch asks for a worktree when the folder can have one.
+func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe, simple bool) DashboardAction {
 	// Normalize explicit choices from old recipes and let admission resolve
 	// omission.
 	var subagents *core.SubagentPolicy
@@ -264,6 +281,9 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		AdditionalMounts:      recipe.AdditionalMounts,
 		ResourceAllocation:    recipe.ResourceAllocation,
 		Carried:               CarriedLaunchSettings{},
+
+		// Registration decides from its own reading of the folder.
+		ManagedWorktreeWhenAvailable: simple,
 	}
 }
 
@@ -342,6 +362,14 @@ func (d *DashboardState) goContext() []string {
 			lines = append(lines, l10n.F("Working location unavailable: %s", *context.Err))
 		default:
 			lines = append(lines, l10n.F("Checking working location… · %s", sharing))
+		}
+		// The recorded project, read when the session was registered, so it
+		// stays true after a later first commit.
+		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
+			lines = append(lines, l10n.T("This conversation edits the folder directly: Mjolnir found no Git commit in it when it started."))
+			if mode.Simple {
+				lines = append(lines, l10n.T("With Git installed, a first commit gives the next conversation its own checkout."))
+			}
 		}
 	} else if recipe := mode.Recipe; recipe != nil {
 		lines[0] = fmt.Sprintf("%s · %s · %s", lines[0], recipe.ProfileID, recipe.TargetID)

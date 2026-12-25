@@ -130,7 +130,7 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
-func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool) error {
+func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool, settlement SuspendSettlement) error {
 	if !checkpointing {
 		return errorArg
 	}
@@ -140,9 +140,18 @@ func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool) erro
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.",
 		).Wrap(cause)
 	}
-	return core.RefusalPreconditionf(
-		"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
-	).Wrap(cause)
+	// Only a Suspend request accepts --without-checkpoint.
+	switch settlement {
+	case SuspendSettlementSuspend:
+		return core.RefusalPreconditionf(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+		).Wrap(cause)
+	case SuspendSettlementPermanentClose, SuspendSettlementTemporaryStop:
+		return core.RefusalPreconditionf(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.",
+		).Wrap(cause)
+	}
+	panic(fmt.Sprintf("unclassified suspend settlement %d", settlement))
 }
 
 // hasLifecycleFailureReason is Rust's
@@ -476,7 +485,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
-							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move)
+							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move, settlement)
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
@@ -522,7 +531,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
-						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move)
+						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move, settlement)
 					}
 					if checkedStop {
 						if *heldRelay == nil {
@@ -970,7 +979,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			true,
 		)(ctx)
 		if err != nil {
-			err = checkpointWorkerUpgradeError(err, true, move)
+			err = checkpointWorkerUpgradeError(err, true, move, settlement)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -978,7 +987,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
-			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move, settlement)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,

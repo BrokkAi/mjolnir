@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
@@ -843,6 +844,9 @@ type SessionLaunchOptions struct {
 	// Save the selected container size for this physical host.
 	RememberContainerSize bool
 	CreateManagedWorktree *bool
+	// Ask for a managed worktree when the project folder can have one;
+	// registration records its decision as CreateManagedWorktree.
+	ManagedWorktreeWhenAvailable bool
 	// Full commit ID to start the bundle's primary repository at.
 	At *string
 	// With `at`, the new branch created there; otherwise an existing branch.
@@ -1177,7 +1181,7 @@ func (c *Controller) ResolveInputPath(targetID string, path string, executor cor
 func (c *Controller) ValidateMountSource(targetID string, source string, executor core.CommandExecutor) (string, bool, error) {
 	target, ok := c.Config.Targets[targetID]
 	if !ok {
-		return "", false, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+		return "", false, core.RefusalUnusablef("unknown target template %q", targetID)
 	}
 	var exists bool
 	switch target := target.(type) {
@@ -1186,7 +1190,7 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		switch {
 		case err == nil:
 			exists = info.IsDir()
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			exists = false
 		default:
 			return "", false, fmt.Errorf("inspect resource source %s: %w", source, err)
@@ -1204,10 +1208,10 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		// says so (dropNitroHostDirectories), so none has to exist.
 		return "", false, nil
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-		return "", false, errors.New("resource attachments are unsupported for bare targets")
+		return "", false, core.RefusalUnusablef("resource attachments are unsupported for bare targets")
 	}
 	if !exists {
-		return "", false, fmt.Errorf("source path %s does not exist or is not a directory", source)
+		return "", false, core.RefusalUnusablef("source path %s does not exist or is not a directory", source)
 	}
 	reason, found := c.forcedReadOnlyReason(target, source, executor)
 	return reason, found, nil
@@ -1255,7 +1259,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.Base != nil {
 		base := strings.TrimSpace(*options.Base)
 		if base == "" {
-			return SessionRegistration{}, errors.New("`base` must not be empty")
+			return SessionRegistration{}, core.RefusalUnusablef("`base` must not be empty; name a branch, tag or commit, or omit `base`")
 		}
 		launchBase = &base
 	}
@@ -1263,18 +1267,18 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.Branch != nil {
 		trimmed := strings.TrimSpace(*options.Branch)
 		if trimmed == "" {
-			return SessionRegistration{}, errors.New("`branch` must not be empty")
+			return SessionRegistration{}, core.RefusalUnusablef("`branch` must not be empty; name a branch, or omit `branch`")
 		}
 		branch = &trimmed
 	}
 	if launchBase != nil && options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
-		return SessionRegistration{}, errors.New("`base` requires a managed worktree or a bundle session")
+		return SessionRegistration{}, core.RefusalUnusablef("`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.")
 	}
 	var sessionTitleOverride *string
 	if options.SessionTitleOverride != nil {
 		normalized, ok := core.NormalizeSessionTitle(*options.SessionTitleOverride)
 		if !ok {
-			return SessionRegistration{}, errors.New("session name cannot be empty")
+			return SessionRegistration{}, core.RefusalUnusablef("the session name cannot be empty; give it a name, or leave it unset")
 		}
 		sessionTitleOverride = &normalized
 	}
@@ -1288,7 +1292,15 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	_ = template.IsYolo()
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
-		return SessionRegistration{}, errors.New("managed worktree creation requires a bare Git project")
+		return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
+	}
+	if options.ManagedWorktreeWhenAvailable {
+		if options.CreateManagedWorktree != nil {
+			return SessionRegistration{}, core.RefusalUnusablef("`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.")
+		}
+		if !core.IsBareProjectTarget(template) {
+			return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
+		}
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
@@ -1305,7 +1317,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
-		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
+		return SessionRegistration{}, core.RefusalUnusablef("`project_directory` is required exactly for bare targets")
+	}
+	mountHost, hasMountHost := core.MountHistoryHost(template)
+	if len(options.AdditionalMounts) != 0 && !hasMountHost {
+		return SessionRegistration{}, core.RefusalUnusablef("attached directories are unsupported for bare targets")
 	}
 	if options.ProjectDirectory != nil {
 		validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
@@ -1323,7 +1339,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 	}
 	if options.ProjectDirectory == nil && bundle == nil {
-		return SessionRegistration{}, fmt.Errorf("unknown bundle %s", core.RustDebugString(bundleID))
+		return SessionRegistration{}, core.RefusalUnusablef("unknown bundle %s", core.RustDebugString(bundleID))
 	}
 	// `at` becomes an exact checkout of the bundle's primary repository,
 	// which then owns the branch. Without it, the branch is an existing
@@ -1332,10 +1348,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	var launchBranch *string
 	if options.At != nil {
 		if bundle == nil {
-			return SessionRegistration{}, errors.New("`at` requires a bundle-backed session")
+			return SessionRegistration{}, core.RefusalUnusablef("`at` requires `bundle_id`: it checks out the bundle's primary repository")
 		}
 		if options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
-			return SessionRegistration{}, errors.New("`at` requires an isolated workspace")
+			return SessionRegistration{}, core.RefusalUnusablef("`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.")
 		}
 		exact := core.ExactCheckout{
 			RepositoryID:   bundle.PrimaryRepo,
@@ -1350,18 +1366,18 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		checkout = &exact
 	} else {
 		if options.NoLaterHistory {
-			return SessionRegistration{}, errors.New("`no_later_history` requires `at`")
+			return SessionRegistration{}, core.RefusalUnusablef("`no_later_history` requires `at`: it limits the history of that checkout")
 		}
 		launchBranch = branch
 	}
 	if options.NoLaterHistory {
 		// The other repositories would start with their whole history.
 		if bundle == nil || len(bundle.Repositories) != 1 {
-			return SessionRegistration{}, errors.New("`no_later_history` requires a single-repository bundle")
+			return SessionRegistration{}, core.RefusalUnusablef("`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history")
 		}
 		if launchBase != nil {
 			if !core.IsObjectID(*launchBase) {
-				return SessionRegistration{}, errors.New("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
+				return SessionRegistration{}, core.RefusalUnusablef("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
 			}
 			lowered := asciiLower(*launchBase)
 			launchBase = &lowered
@@ -1369,7 +1385,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	if profile.Kind == core.HarnessKindMuse &&
 		(len(options.AdditionalMounts) != 0 || (bundle != nil && len(bundle.Repositories) > 1)) {
-		return SessionRegistration{}, fmt.Errorf(
+		return SessionRegistration{}, core.RefusalUnusablef(
 			"%s ACP supports one workspace root; use a single-repository bundle without attached directories",
 			profile.Kind.DisplayName())
 	}
@@ -1399,6 +1415,13 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			return SessionRegistration{}, err
 		}
 		plainDirectory = resolved.PlainDirectory
+		if options.ManagedWorktreeWhenAvailable {
+			// Decided from the reading that also records the project, so on
+			// a target that supports managed clones the session is plain
+			// exactly when it has no worktree.
+			managed := !plainDirectory && core.ManagedCloneSupported(template)
+			options.CreateManagedWorktree = &managed
+		}
 		// Refuse before the session exists, rather than fail at launch.
 		if plainDirectory {
 			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase); err != nil {
@@ -1439,10 +1462,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	var selectedContainerSize *store.HostContainerSizeChoice
 	if host, size, ok := selectedHostContainerSize(template, options.ResourceAllocation); ok && options.RememberContainerSize {
 		selectedContainerSize = &store.HostContainerSizeChoice{Host: host, Size: size}
-	}
-	mountHost, hasMountHost := core.MountHistoryHost(template)
-	if len(options.AdditionalMounts) != 0 && !hasMountHost {
-		return SessionRegistration{}, errors.New("attached resources are unsupported for this target")
 	}
 	if err := core.ValidateAdditionalMounts(options.AdditionalMounts); err != nil {
 		return SessionRegistration{}, err

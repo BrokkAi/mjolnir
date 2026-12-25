@@ -251,7 +251,7 @@ func ec2List(args ec2CommandList, root string) error {
 			l10n.T("MARKET"), l10n.T("STATE"), l10n.T("PUBLIC IP"), l10n.T("OPERATION"),
 		}, "\t"))
 		for _, row := range rows {
-			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			printReportLine(fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
 				ec2TextField(row, "target"),
 				ec2TextField(row, "instance_id"),
 				ec2TextField(row, "instance_type"),
@@ -260,12 +260,12 @@ func ec2List(args ec2CommandList, root string) error {
 				ec2TextField(row, "market"),
 				ec2DisplayState(ec2TextField(row, "state")),
 				ec2TextField(row, "public_ip"),
-				ec2TextField(row, "operation"))
+				ec2TextField(row, "operation")))
 			if token, ok := valueString(valueMember(row, "client_token")); ok {
-				fmt.Println("  " + l10n.F("Client token: %s; discovery: %s", token, ec2DisplayDiscovery(ec2TextField(row, "discovery"))))
+				printReportLine("  " + l10n.F("Client token: %s; discovery: %s", token, ec2DisplayDiscovery(ec2TextField(row, "discovery"))))
 			}
 			if message, ok := valueString(valueMember(row, "error")); ok {
-				fmt.Printf("  %s\n", message)
+				fmt.Printf("  %s\n", core.VisibleReport(message))
 			}
 			if attempts, ok := valueArray(valueMember(row, "attempts")); ok {
 				for _, value := range attempts {
@@ -452,6 +452,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		return err
 	}
 	defer lock.Drop()
+	warnEc2RecordsOwner(root)
 	saved, err := ec2FindRecord(root, args.host)
 	if err != nil {
 		return err
@@ -477,10 +478,10 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 			if saved.InstanceID != nil {
 				instanceID = *saved.InstanceID
 			}
-			fmt.Println(l10n.F("Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.",
+			printReportLine(l10n.F("Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.",
 				saved.Operation, instanceID))
 		} else {
-			fmt.Println(l10n.F("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.", saved.Operation))
+			printReportLine(l10n.F("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.", saved.Operation))
 		}
 		saved.DestroyRequested = true
 		if err := saved.Save(root); err != nil {
@@ -499,7 +500,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if err := controller.Ec2DestroyInactiveLocked(root, saved); err != nil {
 			return err
 		}
-		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
+		printReportLine(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
 	}
 	options := args.aws
@@ -558,7 +559,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
 		return err
 	}
-	fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", record.Target))
+	printReportLine(l10n.Fc("EC2 host", "Destroyed %s.", record.Target))
 	return nil
 }
 
