@@ -419,14 +419,16 @@ cache copy.
 
 ## Two useful facts
 
-If the `gh` CLI on the machine running Mjolnir is authenticated, Mjolnir continuously
-syncs its active GitHub token into every live non-local session. That includes
-managed containers, EC2, SSH Podman, and raw SSH targets, and lets `gh` and
-HTTPS Git pushes work without copying SSH keys. The token never goes into a
-recovery archive. Raw SSH targets are therefore inside the token's trust
-boundary; localhost sessions are deliberately excluded. A slopcop login on
-that machine reaches the same sessions the same way, so an agent can run
-`slopcop` checks there without signing in again.
+Mjolnir syncs a GitHub token into live sessions on every target, including
+local and remote containers, EC2, raw SSH targets and raw sessions on this
+machine. See [Credential synchronization and
+exclusion](/security/#credential-synchronization-and-exclusion) for where the
+token comes from, which sessions receive one, and the trust boundary. The token
+lets `gh` and HTTPS Git pushes work without copying SSH keys, and it never goes
+into a recovery archive. A slopcop
+login on that machine reaches every live session except raw sessions on this
+machine, which read that login directly, so an agent can run `slopcop` checks
+there without signing in again.
 
 If Mjolnir or the host crashes, containers it was managing can be orphaned —
 still running, but no longer tracked in Mjolnir's state. Use `mj recover` to

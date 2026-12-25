@@ -1536,28 +1536,19 @@ func terminalParams(terminalID string) map[string]any {
 	return map[string]any{"sessionId": "scripted", "terminalId": terminalID}
 }
 
-// terminalCloseReports is every close report a terminal made. Waits for the
-// first, then keeps watching: a second report would arrive right behind it.
+// terminalCloseReports is every close report a terminal made. Read it after
+// the runtime has stopped: teardown waits for every terminal's report, and
+// stop waits for the recorder to record it.
 func terminalCloseReports(observed *scriptedObservedEvents, terminalID string) []core.RuntimeEvent {
-	reports := func() []core.RuntimeEvent {
-		observed.mu.Lock()
-		defer observed.mu.Unlock()
-		var closed []core.RuntimeEvent
-		for _, event := range observed.events {
-			if report, ok := event.(core.RuntimeEventTerminalClosed); ok && report.TerminalID == terminalID {
-				closed = append(closed, event)
-			}
+	observed.mu.Lock()
+	defer observed.mu.Unlock()
+	var closed []core.RuntimeEvent
+	for _, event := range observed.events {
+		if report, ok := event.(core.RuntimeEventTerminalClosed); ok && report.TerminalID == terminalID {
+			closed = append(closed, event)
 		}
-		return closed
 	}
-	for range 100 {
-		if len(reports()) > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond)
-	return reports()
+	return closed
 }
 
 func createTerminal(t *testing.T, agent *scriptedAgent, params any) string {
@@ -1848,9 +1839,8 @@ func TestTerminalKillReportsTheSignalAndKeepsOutputReadable(t *testing.T) {
 
 	// The transcript gets one report per terminal, from whichever of kill,
 	// release, or teardown reaped the child.
-	observed := runner.observed
 	runner.stop(t)
-	reports := terminalCloseReports(observed, terminalID)
+	reports := terminalCloseReports(runner.observed, terminalID)
 	if len(reports) != 1 {
 		t.Fatalf("a killed and released terminal must report its close once: %#v", reports)
 	}

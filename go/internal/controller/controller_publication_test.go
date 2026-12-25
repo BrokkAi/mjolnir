@@ -397,13 +397,21 @@ func TestPublicationOfABranchWithNoCommitDependsOnTheOtherBranches(t *testing.T)
 	PublicationTestDeltaArchive(t.TempDir(), &session)
 	checkPublication(t, &session, core.PublicationStatePublished)
 	// An import writes the other archive format.
-	imported, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, source, &checkpoint.GitCollectionSpec{
-		ID: "project", RelativeDestination: "project", History: checkpoint.GitHistoryModeDeltaFrom("master"),
-	})
-	requireNoError(t, err)
-	input := CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{imported}, nil)
-	record := WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
-	session.Checkpoint = &record
+	importArchive := func() {
+		imported, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, source, &checkpoint.GitCollectionSpec{
+			ID: "project", RelativeDestination: "project", History: checkpoint.GitHistoryModeDeltaFrom("master"),
+		})
+		requireNoError(t, err)
+		input := CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{imported}, nil)
+		record := WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
+		session.Checkpoint = &record
+	}
+	importArchive()
+	checkPublication(t, &session, core.PublicationStatePublished)
+	// So can a linked worktree inside the checkout.
+	store.TestGit(source, []string{"worktree", "add", "-q", "--detach", "nested", "master"})
+	store.TestGit(filepath.Join(source, "nested"), []string{"switch", "-q", "--orphan", "lane"})
+	importArchive()
 	checkPublication(t, &session, core.PublicationStatePublished)
 	commit := store.TestGit(source, []string{"commit-tree", "master^{tree}", "-p", "master", "-m", "not pushed"})
 	store.TestGit(source, []string{"branch", "topic", commit})

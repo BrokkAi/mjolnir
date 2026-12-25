@@ -1437,6 +1437,7 @@ action: None
 
 
 action: None
+action: tui.DashboardActionCompletePath{Host:{ID:podman} Kind:0 Prefix:/opt/}
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │
@@ -1468,6 +1469,7 @@ action: None
 │ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
+action: None
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ defa                                                                                             │

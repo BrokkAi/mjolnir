@@ -203,6 +203,10 @@ type TerminalRegistry struct {
 	reports   *RuntimeEventSender
 	mu        sync.Mutex
 	terminals map[string]*terminalEntry
+	// released is the supervisors of released terminals that have not
+	// ended yet. A released terminal is gone for the agent, but its close
+	// report is still to come, and Shutdown waits for it like any other.
+	released map[string]*core.JoinHandle[struct{}]
 	// closed is set by Shutdown. No terminal is registered later.
 	closed bool
 	// connection is random per registry. The session transcript outlives
@@ -223,6 +227,7 @@ func NewTerminalRegistry(reports *RuntimeEventSender) (*TerminalRegistry, error)
 	return &TerminalRegistry{
 		reports:    reports,
 		terminals:  map[string]*terminalEntry{},
+		released:   map[string]*core.JoinHandle[struct{}]{},
 		connection: core.LowerHex(random[:]),
 	}, nil
 }
@@ -369,26 +374,44 @@ func (r *TerminalRegistry) KillLive() {
 	}
 }
 
-// Release kills a terminal if it still starts or runs, then forgets it. The
-// supervisor keeps the child until it reaps it, so the close report still
-// arrives exactly once; the returned handle is that supervisor. False for an
-// unknown id.
-func (r *TerminalRegistry) Release(terminalID string) (*core.JoinHandle[struct{}], bool) {
+// Release kills a terminal if it still starts or runs, then forgets it for
+// the agent. The supervisor keeps the child until it reaps it, so the close
+// report still arrives exactly once, and the registry keeps the supervisor
+// until it ends, so Shutdown waits for that report. False for an unknown id.
+func (r *TerminalRegistry) Release(terminalID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, ok := r.terminals[terminalID]
 	if !ok {
-		return nil, false
+		return false
 	}
 	delete(r.terminals, terminalID)
-	// Before the caller can await the supervisor.
 	entry.stop()
-	return entry.supervisor, true
+	r.released[terminalID] = entry.supervisor
+	go r.reapReleased(terminalID, entry.supervisor)
+	return true
 }
 
-// Shutdown stops every terminal and reaps its supervisor. A connection
-// must not leave process groups behind: nothing else in the container would
-// stop them.
+// reapReleased forgets a released terminal's supervisor once it has ended.
+// Once Shutdown has taken the supervisor, Shutdown reports its failure.
+func (r *TerminalRegistry) reapReleased(terminalID string, supervisor *core.JoinHandle[struct{}]) {
+	_, err := supervisor.Join(context.Background())
+	r.mu.Lock()
+	stillMine := r.released[terminalID] == supervisor
+	if stillMine {
+		delete(r.released, terminalID)
+	}
+	r.mu.Unlock()
+	if err != nil && stillMine {
+		slog.Warn("released terminal supervisor failed",
+			"terminal_id", terminalID, "operation", "terminal_release_reap", "error", err)
+	}
+}
+
+// Shutdown stops every terminal and reaps its supervisor, released
+// terminals' included, so every close report is sent before Shutdown
+// returns. A connection must not leave process groups behind: nothing else
+// in the container would stop them.
 //
 // Every group is killed before any supervisor is awaited, and the
 // supervisors are then reaped concurrently under one deadline, so teardown
@@ -396,12 +419,14 @@ func (r *TerminalRegistry) Release(terminalID string) (*core.JoinHandle[struct{}
 // delivery of failure reports.
 func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 	r.mu.Lock()
-	entries := r.terminals
+	supervisors := r.released
+	r.released = map[string]*core.JoinHandle[struct{}]{}
+	for terminalID, entry := range r.terminals {
+		entry.stop()
+		supervisors[terminalID] = entry.supervisor
+	}
 	r.terminals = map[string]*terminalEntry{}
 	r.closed = true
-	for _, entry := range entries {
-		entry.stop()
-	}
 	r.mu.Unlock()
 
 	type reaped struct {
@@ -409,11 +434,11 @@ func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 		err        error
 	}
 	unreaped := map[string]bool{}
-	results := make(chan reaped, len(entries))
-	for terminalID, entry := range entries {
+	results := make(chan reaped, len(supervisors))
+	for terminalID, supervisor := range supervisors {
 		unreaped[terminalID] = true
 		go func() {
-			_, err := entry.supervisor.Join(context.Background())
+			_, err := supervisor.Join(context.Background())
 			results <- reaped{terminalID: terminalID, err: err}
 		}()
 	}

@@ -131,7 +131,9 @@ func archiveEvidence(manifest *core.ArchiveManifest, repo *core.RepositoryManife
 		e.heads = append(e.heads, meta.HeadCommit)
 	}
 	for _, tree := range repo.LinkedWorktrees {
-		e.heads = append(e.heads, tree.Metadata.HeadCommit)
+		if tree.Metadata.HeadCommit != "" {
+			e.heads = append(e.heads, tree.Metadata.HeadCommit)
+		}
 	}
 	return e, nil
 }

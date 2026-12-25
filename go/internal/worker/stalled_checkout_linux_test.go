@@ -299,14 +299,8 @@ func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 		case "turn":
 			terminals.KillLive()
 		case "release":
-			supervisor, ok := terminals.Release(id)
-			if !ok {
+			if !terminals.Release(id) {
 				t.Fatalf("a starting terminal cannot be released")
-			}
-			waiting, giveUp := context.WithTimeout(t.Context(), 10*time.Second)
-			defer giveUp()
-			if _, err := supervisor.Join(waiting); err != nil {
-				t.Errorf("the released terminal does not end: %v", err)
 			}
 		case "connection":
 			terminals.Shutdown(t.Context())
