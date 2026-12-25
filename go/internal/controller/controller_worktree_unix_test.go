@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -160,13 +161,24 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 	}}
 	config := core.DefaultConfig()
 	config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}}
+	t.Run("Git missing", func(t *testing.T) {
+		directory := t.TempDir()
+		controller := worktreeTestsController(config, RawSessionOn("builder", directory))
+		unavailable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Status: 127, Stderr: []byte("git: command not found")}, nil
+		}}
+		err := controller.ValidateProjectDirectory("builder", directory, unavailable)
+		if _, ok := core.RefusalOf(err); ok || !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
+			t.Errorf("expected private Git failure, got %v", err)
+		}
+	})
 	for _, test := range []struct {
-		name          string
-		prepare       func(directory string)
-		existing, new bool
+		name                   string
+		prepare                func(directory string)
+		existing, new, refused bool
 	}{
 		{name: "branch with a commit", prepare: func(string) {}, existing: true, new: true},
-		{name: "branch with no commit", existing: true, prepare: func(directory string) {
+		{name: "branch with no commit", refused: true, existing: true, prepare: func(directory string) {
 			store.TestGit(directory, []string{"checkout", "-q", "--orphan", "pages"})
 		}},
 		{name: "damaged branch", prepare: func(directory string) {
@@ -176,10 +188,10 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		{name: "missing tag", prepare: func(directory string) {
 			store.TestGit(directory, []string{"symbolic-ref", "HEAD", "refs/tags/missing"})
 		}},
-		{name: "not a repository", prepare: func(directory string) {
+		{name: "not a repository", refused: true, prepare: func(directory string) {
 			requireNoError(t, os.RemoveAll(filepath.Join(directory, ".git")))
 		}},
-		{name: "missing directory", prepare: func(directory string) { requireNoError(t, os.RemoveAll(directory)) }},
+		{name: "missing directory", refused: true, prepare: func(directory string) { requireNoError(t, os.RemoveAll(directory)) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := CommittedRepository(t)
@@ -190,7 +202,14 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			if err := controller.validateExistingProjectDirectory(&session, "builder", directory, host); (err == nil) != test.existing {
 				t.Errorf("the session's own checkout: accepted = %t, want %t: %v", err == nil, test.existing, err)
 			}
-			if err := controller.ValidateProjectDirectory("builder", directory, host); (err == nil) != test.new {
+			err := controller.ValidateProjectDirectory("builder", directory, host)
+			if refusal, ok := core.RefusalOf(err); ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
+				t.Errorf("unexpected refusal classification: %v", err)
+			}
+			if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
+				t.Errorf("lost HEAD diagnostic: %v", err)
+			}
+			if (err == nil) != test.new {
 				t.Errorf("a new session's project: accepted = %t, want %t: %v", err == nil, test.new, err)
 			}
 		})

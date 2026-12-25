@@ -1073,6 +1073,7 @@ func DecodePreflightResume(data []byte) (PreflightResume, error) {
 //sumtype:decl
 type PreflightFailure interface{ isPreflightFailure() }
 
+type PreflightFailureRefused struct{ Refusal core.Refusal }
 type PreflightFailureTerminal struct{ Message string }
 type PreflightFailureInvalidMount struct{}
 type PreflightFailureValidation struct{}
@@ -1084,6 +1085,7 @@ type PreflightFailureValidation struct{}
 type PreflightFailureInvalidRepository struct{ Detail string }
 type PreflightFailureController struct{ Message string }
 
+func (PreflightFailureRefused) isPreflightFailure()           {}
 func (PreflightFailureTerminal) isPreflightFailure()          {}
 func (PreflightFailureInvalidMount) isPreflightFailure()      {}
 func (PreflightFailureValidation) isPreflightFailure()        {}
