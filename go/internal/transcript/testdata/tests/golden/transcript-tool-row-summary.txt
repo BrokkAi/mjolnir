@@ -375,7 +375,7 @@ nice timeout nice cargo test
 uv run timeout git status
 
 === wrapped shell command (transcript row) ===
-timeout bash -c git status && cargo test
+timeout bash -c { git status && cargo test }
 
 === timeout in a pipeline (transcript row) ===
 timeout git status | cat && timeout gh pr list
@@ -408,10 +408,10 @@ ssh builder git status
 ssh builder git worktree list
 
 === ssh quoted remote script (transcript row) ===
-ssh builder cd && git status | cat
+ssh builder { cd && git status | cat }
 
 === ssh quoted remote argv script (transcript row) ===
-ssh builder git status && cargo test
+ssh builder { git status && cargo test }
 
 === ssh connection options (transcript row) ===
 ssh builder git status
@@ -420,7 +420,7 @@ ssh builder git status
 ssh builder uv run pytest
 
 === ssh wrapped remote shell (transcript row) ===
-timeout ssh builder bash -c git status && cargo test
+timeout ssh builder bash -c { git status && cargo test }
 
 === ssh without remote command (transcript row) ===
 ssh builder
@@ -429,7 +429,7 @@ ssh builder
 ssh
 
 === ssh dynamic remote script (transcript row) ===
-ssh builder cd && git status
+ssh builder { cd && git status }
 
 === ssh dynamic remote command (transcript row) ===
 ssh builder

@@ -342,6 +342,8 @@ func fileRedirects(redirs []*syntax.Redirect, source string) shellCommandToken {
 
 // Unknown options invalidate the operand list. Their values could otherwise
 // be mistaken for files. Long names are space-separated without leading "--".
+// Redirect operators (`>`, `<`, etc.) come only from real shell redirections;
+// recognized explicit output flags (`-o`/`--output`) keep their `-o` spelling.
 type fileOptions struct {
 	flags, values, longFlags, longValues string
 }
@@ -462,16 +464,18 @@ func invocationFiles(name string, args []invocationArgument) []string {
 	}
 	hasOutputOption := name == "sort" || name == "zstd" || name == "patch"
 	var outputFile string
-	setOutputArg := func(arg invocationArgument) {
+	recordOutput := func(attached bool, arg invocationArgument, attachedVal string, nextIdx int) {
 		outputFile = ""
-		if names := arg.fileNames(); len(names) == 1 {
-			outputFile = names[0]
+		if !attached {
+			if nextIdx < len(args) {
+				if names := args[nextIdx].fileNames(); len(names) == 1 {
+					outputFile = names[0]
+				}
+			}
+			return
 		}
-	}
-	setOutputAttached := func(arg invocationArgument, val string) {
-		outputFile = ""
 		if arg.literal {
-			if base, ok := summaryFileName(val); ok {
+			if base, ok := summaryFileName(attachedVal); ok {
 				outputFile = formatShellFileName(base)
 			}
 		} else if arg.word != nil {
@@ -511,15 +515,9 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			case slices.Contains(strings.Fields(opts.longValues), key):
 				if !attached {
 					i++
-					if hasOutputOption && key == "output" {
-						if i < len(args) {
-							setOutputArg(args[i])
-						} else {
-							outputFile = ""
-						}
-					}
-				} else if hasOutputOption && key == "output" {
-					setOutputAttached(a, val)
+				}
+				if hasOutputOption && key == "output" {
+					recordOutput(attached, a, val, i)
 				}
 			case slices.Contains(strings.Fields(opts.longFlags), key):
 			default:
@@ -561,17 +559,12 @@ func invocationFiles(name string, args []invocationArgument) []string {
 				if flag == 'E' && name == "awk" || flag == 'f' && (name == "jq" || name == "awk") || (flag == 'e' || flag == 'f') && (name == "grep" || name == "rg" || name == "sed") {
 					skip = false
 				}
-				if j+1 == len(v) {
+				attached := j+1 < len(v)
+				if !attached {
 					i++
-					if hasOutputOption && flag == 'o' {
-						if i < len(args) {
-							setOutputArg(args[i])
-						} else {
-							outputFile = ""
-						}
-					}
-				} else if hasOutputOption && flag == 'o' {
-					setOutputAttached(a, v[j+1:])
+				}
+				if hasOutputOption && flag == 'o' {
+					recordOutput(attached, a, v[j+1:], i)
 				}
 				break
 			}
@@ -606,7 +599,7 @@ func invocationFiles(name string, args []invocationArgument) []string {
 	}
 	out := formatFileList(files, preserveOrder)
 	if outputFile != "" {
-		out = append(out, "> "+outputFile)
+		out = append([]string{"-o", outputFile}, out...)
 	}
 	return out
 }

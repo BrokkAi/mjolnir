@@ -310,18 +310,32 @@ func TestFileSummaryOperandSelection(t *testing.T) {
 		{"result=$(cat input.txt) > out.txt", "cat input.txt ; > out.txt"},
 		{"export result=$(cat input.txt) > out.txt", "cat input.txt ; > out.txt"},
 		{"export x=1 > out.txt", "> out.txt"},
-		{"sort -o /tmp/results.csv", "sort > results.csv"},
-		{"sort -uo /tmp/results.csv dir/in.csv", "sort in.csv > results.csv"},
-		{"sort -o/tmp/results.csv", "sort > results.csv"},
-		{"sort --output=/tmp/results.csv", "sort > results.csv"},
-		{`sort --output="$DIR/results.csv"`, "sort > results.csv"},
+		{"sort -o /tmp/results.csv", "sort -o results.csv"},
+		{"sort -uo /tmp/results.csv dir/in.csv", "sort -o results.csv in.csv"},
+		{"sort -o /tmp/results.csv src/input.csv > stdout.log", "sort -o results.csv input.csv > stdout.log"},
+		{"sort -o /tmp/cl-master.txt /tmp/cl-master.txt", "sort -o cl-master.txt cl-master.txt"},
+		{"sort -o/tmp/results.csv", "sort -o results.csv"},
+		{"sort --output=/tmp/results.csv", "sort -o results.csv"},
+		{"sort --output=dir/results.csv src/input.csv > stdout.log", "sort -o results.csv input.csv > stdout.log"},
+		{`sort --output="$DIR/results.csv"`, "sort -o results.csv"},
+		{"sort -o /tmp/out.csv a.csv b.csv c.csv", "sort -o out.csv a.csv b.csv +1"},
 		{"sort -o /tmp/a.csv -o /dev/null", "sort"},
-		{"zstd -o /tmp/out.zst dir/in.bin", "zstd in.bin > out.zst"},
-		{"patch -o /tmp/out.go dir/in.go", "patch in.go > out.go"},
+		{"zstd -o /tmp/out.zst dir/in.bin", "zstd -o out.zst in.bin"},
+		{"patch -o /tmp/out.go dir/in.go", "patch -o out.go in.go"},
+		{"bash -c 'echo a; echo b' > out.log", "bash -c { echo ; echo } > out.log"},
+		{"{ bash -c 'echo a; echo b'; } > out.log", "bash -c { echo ; echo } > out.log"},
+		{"bash -c 'echo a > inner.log' > out.log", "bash -c { echo > inner.log } > out.log"},
+		{"timeout 30 bash -lc 'grep x | head' 2> err.log", "timeout bash -c { grep | head } 2> err.log"},
+		{"ssh builder 'cat > report'", "ssh builder { cat > report }"},
+		{"ssh builder cat > report", "ssh builder cat > report"},
+		{"ssh builder 'cat > report' > local.log", "ssh builder { cat > report } > local.log"},
 		{"cmd >& out.log", "cmd >& out.log"},
 		{"cmd >&2; cmd >&-; cmd 2>&1", "cmd ; cmd ; cmd"},
 	})
 	if got := transcriptExecuteSummary(transcriptCommand([]string{"cat", "dir/{a,b}"})); got != "cat {a,b}" {
 		t.Errorf("argv %q", got)
+	}
+	if got := transcriptExecuteSummary(transcriptCommand([]string{"sort", "-o", "/tmp/results.csv", "src/input.csv"})); got != "sort -o results.csv input.csv" {
+		t.Errorf("sort argv %q", got)
 	}
 }

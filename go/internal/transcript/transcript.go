@@ -1291,36 +1291,55 @@ func boundSummarySource(source string) string {
 	return source[:end]
 }
 
+type shellSummary struct {
+	text       string
+	named      bool
+	needsGroup bool
+}
+
+func (s shellSummary) grouped() string {
+	if s.needsGroup {
+		return "{ " + s.text + " }"
+	}
+	return s.text
+}
+
 func summarizeShell(source string, nesting int) (string, bool) {
+	summary, ok := summarizeShellSummary(source, nesting)
+	return summary.text, ok
+}
+
+func summarizeShellSummary(source string, nesting int) (shellSummary, bool) {
 	// SSH chains need no quoting, so the byte bound alone cannot bound their
 	// recursive parsing. Keep nested shell scripts within the same budget.
 	if nesting >= toolSummaryMaxNesting {
-		return "…", true
+		return shellSummary{text: "…", named: true}, true
 	}
 	file, err := parseShell(source)
 	if err != nil {
-		return "", false
+		return shellSummary{}, false
 	}
-	summary, _, _, named := collectShell(file, source, nesting)
+	summary := collectShell(file, source, nesting)
 	// A script whose every command is named by an expansion says nothing the
 	// tool's title does not.
-	if !named {
-		return "", false
+	if !summary.named {
+		return shellSummary{}, false
 	}
 	return summary, true
 }
 
-func collectShell(root syntax.Node, source string, nesting int) (summary string, count int, hasRedirect, named bool) {
+func collectShell(root syntax.Node, source string, nesting int) shellSummary {
 	collector := shellCollector{source: source, nesting: nesting}
 	syntax.Walk(root, collector.visit)
 	commands, operators := collector.commands, collector.operators
 	if len(commands) == 0 {
-		return "", 0, false, false
+		return shellSummary{}
 	}
 	slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
 	slices.SortStableFunc(operators, func(a, b shellOperatorToken) int { return cmp.Compare(a.start, b.start) })
 
 	var out strings.Builder
+	var hasRedirect, named bool
 	for i := range commands {
 		cmd := &commands[i]
 		if i > 0 {
@@ -1333,7 +1352,11 @@ func collectShell(root syntax.Node, source string, nesting int) (summary string,
 		hasRedirect = hasRedirect || cmd.hasRedirect
 		named = named || cmd.named
 	}
-	return out.String(), len(commands), hasRedirect, named
+	return shellSummary{
+		text:       out.String(),
+		named:      named,
+		needsGroup: len(commands) > 1 || hasRedirect,
+	}
 }
 
 type shellCommandToken struct {
@@ -1381,7 +1404,7 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 		redirs := fileRedirects(node.Redirs, c.source)
 		var summary string
 		var start, end int
-		var hasRedirect, named bool
+		var named bool
 		switch cmd := node.Cmd.(type) {
 		case nil:
 		case *syntax.CallExpr:
@@ -1402,11 +1425,10 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 		case *syntax.Subshell:
 			// Parentheses are meaningful only for subshells that contain a
 			// command we retained.
-			if inner, _, innerRedir, innerNamed := collectShell(cmd, c.source, c.nesting); inner != "" {
-				summary = "(" + inner + ")"
+			if inner := collectShell(cmd, c.source, c.nesting); inner.text != "" {
+				summary = "(" + inner.text + ")"
 				start, end = int(cmd.Pos().Offset()), int(cmd.End().Offset())
-				hasRedirect = innerRedir
-				named = innerNamed
+				named = inner.named
 			}
 		default:
 			// Unredirected control structures stay flat; redirected compounds
@@ -1415,23 +1437,18 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 			if redirs.summary == "" {
 				return true
 			}
-			if inner, count, innerRedir, innerNamed := collectShell(cmd, c.source, c.nesting); inner != "" {
-				if count > 1 || innerRedir {
-					summary = "{ " + inner + " }"
-				} else {
-					summary = inner
-				}
+			if inner := collectShell(cmd, c.source, c.nesting); inner.text != "" {
+				summary = inner.grouped()
 				start, end = int(cmd.Pos().Offset()), int(cmd.End().Offset())
-				hasRedirect = innerRedir
-				named = innerNamed
+				named = inner.named
 			}
 		}
 		if summary != "" {
-			if redirs.summary != "" {
+			hasRedirect := redirs.summary != ""
+			if hasRedirect {
 				start = min(start, redirs.start)
 				end = max(end, redirs.end)
 				summary += " " + redirs.summary
-				hasRedirect = true
 				named = true
 			}
 			c.commands = append(c.commands, shellCommandToken{
@@ -1596,8 +1613,8 @@ invocations:
 			}
 			script := strings.Join(values, " ")
 			if script != "" {
-				if inner, ok := summarizeShell(script, nesting+1); ok {
-					words = append(words, inner)
+				if inner, ok := summarizeShellSummary(script, nesting+1); ok {
+					words = append(words, inner.grouped())
 				}
 			}
 			break invocations
@@ -1704,8 +1721,8 @@ func summarizeShellInvocation(shell string, arguments []invocationArgument, nest
 		}
 		return shell
 	}
-	if inner, ok := summarizeShell(script, nesting+1); ok {
-		return fmt.Sprintf("%s -c %s", shell, inner)
+	if inner, ok := summarizeShellSummary(script, nesting+1); ok {
+		return fmt.Sprintf("%s -c %s", shell, inner.grouped())
 	}
 	return shell + " -c"
 }

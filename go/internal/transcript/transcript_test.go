@@ -341,7 +341,7 @@ func TestANestedShellIsNamedWithoutItsPathAndShowsItsScript(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
 		{"cd dir && bash -c 'python x.py'", "cd && bash -c python x.py"},
 		{"/bin/bash -c \"python x.py\" | tee log", "bash -c python x.py | tee log"},
-		{"true; /usr/bin/zsh -lc 'git status && cargo test'", "true ; zsh -c git status && cargo test"},
+		{"true; /usr/bin/zsh -lc 'git status && cargo test'", "true ; zsh -c { git status && cargo test }"},
 		{"bash -c \"$script\"", "bash -c"},
 		{"/bin/bash script.sh", "bash script.sh"},
 		{"bash -c 'bash -c \"uv run pytest\"'", "bash -c uv run pytest"},
