@@ -21,6 +21,7 @@ import (
 // API mailbox, wake and child-report tests.
 type parkingTestExports struct {
 	ExportRuntime
+	config            core.Config
 	mu                sync.Mutex
 	records           map[string]core.SessionRecord
 	checkins          []string
@@ -47,7 +48,7 @@ func newParkingTestExports(state core.SessionState, failure error, modern bool) 
 }
 func (e *parkingTestExports) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
 	record, found := e.SessionRecord(host.SessionID)
-	return core.Config{}, record, found
+	return e.config, record, found
 }
 
 func (e *parkingTestExports) SessionRecord(id string) (core.SessionRecord, bool) {

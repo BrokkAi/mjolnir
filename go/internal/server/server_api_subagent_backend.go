@@ -59,7 +59,8 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // whose runtime it shares (a sub-agent's or oracle's parent, a reviewed
 // session, a session moved in place), TargetTemplateID the template a new
 // session starts from. The zero value means the target is not chosen yet; a
-// profile then qualifies when any runtime for new sessions can use it.
+// profile is then checked by this machine's rules, and checked again where it
+// runs once its target is known.
 type CandidateHost struct {
 	SessionID        string
 	TargetTemplateID string

@@ -170,12 +170,13 @@ func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	}
 }
 
-// A profile drawn before the destination was chosen is checked again there.
-// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key`, or
-// a custom provider whose `env_key = "MY_KEY"` is supplied as `my_key`, is
-// usable on a Windows runtime only. A new session's draw is provisional, so
-// another OpenAI profile is drawn for a POSIX target; a Move names its profile,
-// so it is refused there with the reason.
+// A new session's profile drawn before its target was chosen is checked again
+// there. A Codex profile without auth.json whose key is spelled
+// `OpenAI_Api_Key`, or a custom provider whose `env_key = "MY_KEY"` is supplied
+// as `my_key`, is usable on a Windows runtime only, so another OpenAI profile
+// is drawn for a POSIX target. A Move keeps the profile it names: whether it
+// keeps its recorded runtime is decided when it is prepared, and the launch
+// checks the profile there.
 func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
@@ -245,10 +246,9 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	if got, err := selectAt("codex-windows", "pos", nil); err != nil || got != "codex-signed-in" {
 		t.Errorf("new session to pos: selected %q, %v; want codex-signed-in", got, err)
 	}
-	for profile, reason := range map[string]string{"codex-windows": "auth.json is missing", "codex-proxy": "rename my_key to MY_KEY"} {
-		got, err := selectAt(profile, "pos", &moved.ID)
-		if err == nil || !strings.Contains(err.Error(), "cannot launch on target pos") || !strings.Contains(err.Error(), reason) {
-			t.Errorf("move of %s to pos: selected %q, %v; want a refusal naming %q", profile, got, err, reason)
+	for _, profile := range []string{"codex-windows", "codex-proxy"} {
+		if got, err := selectAt(profile, "pos", &moved.ID); err != nil || got != profile {
+			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
 	}
 }

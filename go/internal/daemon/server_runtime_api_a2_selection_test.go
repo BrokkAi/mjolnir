@@ -150,7 +150,7 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 	}
 	_, updates := async.NewWatch(quotas)
 	refreshes := async.NewUnbounded[quotaRefreshIntent]()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaReports(async.NewMutex(quotas))
@@ -307,6 +307,7 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 	profile := config.Profiles["codex-high"]
 	profile.LoadBalancingMayConsumeCredits = true
 	config.Profiles["codex-high"] = profile
+	exports.config = config
 	backend.profileCatalogField.SyncNow(t.Context(), &config)
 	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if !strings.Contains(result.Message, "registration recorded") {
@@ -474,7 +475,7 @@ func TestReviewerReadyCandidatesDoNotTriggerStalledMuseRefresh(t *testing.T) {
 	}
 	stalled.Store(true)
 	before := calls.Load()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	bounded, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -495,7 +496,7 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	backend, _ := selectionBackend(t, map[string][]string{})
+	backend, exports := selectionBackend(t, map[string][]string{})
 	config := selectionConfig()
 	delete(config.Profiles, "codex-high")
 	delete(config.Profiles, "deepseek")
@@ -534,6 +535,7 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 		}
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(probe)
+	exports.config = config
 	catalog.Sync(&config)
 	backend.profileCatalogField = catalog
 	select {
@@ -586,7 +588,7 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	backend, _ := selectionBackend(t, sameModels)
+	backend, exports := selectionBackend(t, sameModels)
 	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "selected", Kind: core.HarnessKindCodex}, {ID: "unrelated", Kind: core.HarnessKindKimi}})
 	profile := config.Profiles["selected"]
 	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
@@ -614,6 +616,7 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 		}
 		return base(id)
 	})
+	exports.config = config
 	catalog.Sync(&config)
 	<-started
 	replacement := backend.WithProfileCatalog(catalog)

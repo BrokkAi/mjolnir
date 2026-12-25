@@ -848,18 +848,22 @@ func (q *quotaWait) wait(ctx context.Context) error {
 }
 
 // candidatePlacement is what a candidate check for host reads: the
-// configuration that places launches, and the launch site host names (nil
-// when the target is not chosen yet). The runtime that places the launch
-// answers it (ExportRuntime.CandidatePlacement), not the profile catalogue's
-// adopted copy of the configuration, which can lag behind a runtime just
-// added or edited; the catalogue answers only for capabilities.
-func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, *core.LaunchSite, error) {
+// configuration that places launches, and the launch site host names. A host
+// with no target chosen yet is checked by this machine's rules. The runtime
+// that places the launch answers it (ExportRuntime.CandidatePlacement), not
+// the profile catalogue's adopted copy of the configuration, which can lag
+// behind a runtime or profile just added or edited; the catalogue answers only
+// for capabilities.
+func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, core.LaunchSite, error) {
 	config, record, found := a.exports.CandidatePlacement(host)
 	if host == (server.CandidateHost{}) {
-		return config, nil, nil
+		return config, core.ProfileOnlySite(core.ThisMachineOS()), nil
 	}
 	site, err := resolveCandidateSite(host, record, found, &config)
-	return config, site, err
+	if err != nil {
+		return core.Config{}, core.LaunchSite{}, err
+	}
+	return config, *site, nil
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -911,14 +915,14 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (core.Confi
 // filterEligibleProfiles partitions ids into eligible profiles and those
 // unavailable because their login was refused, the provider refuses the
 // account until its owner verifies it, or a launch where host places it would
-// refuse the profile itself (core.Config.ProfileRefusal): a key or reference
+// refuse the profile itself (core.HarnessProfile.RefusalAt): a key or reference
 // that runtime's system does not read, or a missing login file. The file
 // checks run on a blocking goroutine so they never hold up the caller's
 // context.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
-}, config *core.Config) ([]struct {
+}) ([]struct {
 	V0 string
 	V1 core.HarnessKind
 }, []struct {
@@ -940,7 +944,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	type pendingCheck struct {
 		profileID string
 		harness   core.HarnessKind
-		profile   *core.HarnessProfile
+		profile   core.HarnessProfile
 	}
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
@@ -968,9 +972,12 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 				unavailable = append(unavailable, profileReason{profileID, reason})
 				continue
 			}
-			var profile *core.HarnessProfile
-			if enabled, ok := config.EnabledProfile(profileID); ok {
-				profile = &enabled
+			// The profile comes from the same configuration as the site, so
+			// a profile just edited is checked as it now is.
+			profile, enabled := placing.EnabledProfile(profileID)
+			if !enabled {
+				unavailable = append(unavailable, profileReason{profileID, "it is no longer an enabled profile"})
+				continue
 			}
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
 		}
@@ -984,10 +991,8 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		out := make([]checkedProfile, 0, len(toCheck))
 		for _, pending := range toCheck {
 			var missing *string
-			if pending.profile != nil {
-				if reason, found := placing.ProfileRefusal(pending.profileID, *pending.profile, site); found {
-					missing = &reason
-				}
+			if reason, refused := pending.profile.RefusalAt(pending.profileID, site); refused {
+				missing = &reason
 			}
 			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})
 		}
@@ -1049,7 +1054,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// A profile whose login the provider has refused or whose required
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
-	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, ids, &config)
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, ids)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -5940,13 +5945,9 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server
 	candidates = slices.DeleteFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool {
 		return slices.Contains(tried, candidate.ID) || (choice != nil && choice.Harness != nil && candidate.Kind != *choice.Harness)
 	})
-	config, err := a.profileCatalogField.Live()
-	if err != nil {
-		return accounts.SubagentCandidates{}, err
-	}
 	// Refused logins and missing login files fail at launch, so they
 	// are reported instead of probed.
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6010,7 +6011,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailableReasonsList, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
+	ids, unavailableReasonsList, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6108,7 +6109,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}

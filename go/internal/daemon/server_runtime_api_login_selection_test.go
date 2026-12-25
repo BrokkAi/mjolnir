@@ -158,7 +158,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	catalog.SyncNow(t.Context(), &config)
 	_, feed := async.NewWatch(accounts.QuotaReportMap{})
 	refresh := async.NewUnbounded[quotaRefreshIntent]()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "codex-healthy")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "codex-healthy")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaPublications(feed)
@@ -207,10 +207,11 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 
 // A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key`, and
 // a custom provider whose `env_key = "MY_KEY"` is supplied as `my_key`, are
-// offered for a Windows runtime and refused for a POSIX one. The runtime that
-// places the launch decides what the runtimes are: the catalogue still holds a
-// configuration from before "win" was added and "pos" was moved to a POSIX
-// host, for a chosen target and for one not chosen yet alike.
+// offered for a Windows runtime and refused for a POSIX one; with no target
+// chosen, this machine's rules decide. The runtime that places the launch
+// owns both the runtimes and the profiles: the catalogue still holds a
+// configuration from before "win" was added, "pos" was moved to a POSIX host,
+// the key was respelled and the proxy profile was removed.
 func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
 		t.Setenv(k, "")
@@ -247,8 +248,16 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "auth.json") || !strings.Contains(err.Error(), "rename my_key to MY_KEY") {
 		t.Errorf("POSIX refusal = %v", err)
 	}
-	posixOnly := placedBy(map[string]core.TargetTemplate{"pos": posix})
-	if _, err := posixOnly.SubagentCandidates(t.Context(), server.CandidateHost{}, nil); err == nil {
-		t.Error("offered with only a POSIX runtime configured")
+	unplaced, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
+	if here := core.ThisMachineOS(); here.IsWindows() != (err == nil && len(unplaced.Offered) == 2) {
+		t.Errorf("no target chosen on %v: %+v, %v", here, unplaced, err)
+	}
+	fixed := native
+	fixed.Environment = core.EnvironmentFromMap(map[string]string{"OPENAI_API_KEY": "key"})
+	edited := placedBy(map[string]core.TargetTemplate{"pos": posix})
+	edited.exports.(*recordingExports).config.Profiles = map[string]core.HarnessProfile{"native": fixed}
+	candidates, err = edited.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
+	if err != nil || len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "native" || len(candidates.Unavailable) != 1 || candidates.Unavailable[0][0] != "proxy" {
+		t.Errorf("edited profiles = %+v, %v", candidates, err)
 	}
 }
