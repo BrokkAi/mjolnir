@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -330,7 +329,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 func (r *RuntimeState) reportMissingTargetRetry(sessionID string, errorArg error, reported *bool) {
 	slog.Warn("could not persist missing worker target; retrying", "session_id", sessionID, "error", errorArg)
 	if !*reported {
-		r.pushNoticef(sessionID, "Could not record missing session target: %s; retrying", strings.Join(core.ErrorChain(errorArg), ": "))
+		r.pushNoticef(sessionID, "Could not record missing session target: %s; retrying", errorChainWords(errorArg))
 		*reported = true
 	}
 }

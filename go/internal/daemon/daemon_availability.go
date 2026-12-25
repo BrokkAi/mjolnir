@@ -452,22 +452,18 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	}
 	projection.NoContainerEngine = localContainers > 0 && !localEngineInstalled
 	// A profile is judged by the runtimes as they are now, not as they were
-	// when it was checked: every one the user configured, and each standard one
-	// whose engine is not known to be missing.
-	offered := *config
-	offered.Targets = maps.Clone(config.Targets)
-	for id, verdict := range projection.Targets {
-		if _, missing := verdict.MissingReason(); missing && config.IsDefaultTarget(id) {
-			delete(offered.Targets, id)
-		}
-	}
+	// when it was checked, and by the same rule doctor uses.
+	offered := config.OfferedTargets(func(id string) bool {
+		_, missing := projection.Targets[id].MissingReason()
+		return missing
+	})
 	for id, current := range config.EnabledProfiles() {
 		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
 		if report != nil {
 			if checked, ok := report.Profiles[id]; ok && checked.Profile.Equal(current) {
 				// Unknown, as for a profile changed since its check, when the
 				// check did not cover the runtimes as they are now.
-				if failure, known := checked.MissingOn(offered.SessionSites(current.Kind)); known {
+				if failure, known := checked.MissingOn(config.ProfileSites(current.Kind, offered)); known {
 					verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
 					if failure != nil {
 						browserReason(&projection.Browser.Profiles, id, failure.BrowserReason)

@@ -2138,7 +2138,7 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		if err != nil {
 			if !isUpgradeHandoffRefusal(err) {
 				slog.Warn("could not resume deferred Podman cleanup", "session_id", sessionID, "error", errorChainText(err))
-				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainText(err))
+				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainWords(err))
 			}
 			continue
 		}
