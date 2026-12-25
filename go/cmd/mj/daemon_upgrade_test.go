@@ -198,6 +198,8 @@ func TestDaemonAPITokenOverrideHonorsNonemptyValues(t *testing.T) {
 
 // A replacement daemon is a new start, and a client proves that from the
 // daemon alone: no PID, no `/proc`, and the same answer on every platform.
+// The daemon's control connection, its API endpoint and its runtime feed
+// give the same identity.
 func TestADaemonReportsAFreshIdentityForEachStart(t *testing.T) {
 	t.Parallel()
 	identity := func(storage *daemonStorage) client.DaemonIdentity {
@@ -241,6 +243,15 @@ func TestADaemonReportsAFreshIdentityForEachStart(t *testing.T) {
 		}
 		if config.Phone.Enabled {
 			t.Fatal("the daemon reports phone access enabled")
+		}
+		// The runtime feed publishes under the same identity, so a client
+		// can tell whether a quota snapshot came from the daemon it reached.
+		frame, err := http.RuntimeChanges(ctx, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frame.Cursor.Incarnation != identity.InstanceID {
+			t.Fatalf("runtime feed incarnation %q, daemon instance %q", frame.Cursor.Incarnation, identity.InstanceID)
 		}
 		return identity
 	}

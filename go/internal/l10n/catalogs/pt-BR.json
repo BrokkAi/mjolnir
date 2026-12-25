@@ -3676,6 +3676,7 @@
     "Sessions cannot start until the account's shell environment can be read: %s": "As sessões não podem iniciar até que o ambiente do shell da conta possa ser lido: %s",
     "Sessions here share the build cache (%s).": "As sessões aqui compartilham o cache de compilação (%s).",
     "Sessions on %s cannot use this profile, although other targets can: %s": "As sessões em %s não podem usar este perfil, embora outros destinos possam: %s",
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": "As sessões em %s precisam do login salvo do perfil, embora outros destinos possam iniciar sem ele: %s",
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": "As sessões em %s recebem as credenciais da AWS do próprio host do controlador, sem restrição de escopo: qualquer coisa que rode em uma sessão pode usar tudo o que essas credenciais permitem.",
     "Sessions pane": "Painel Sessões",
     "Sessions run the worker baked into %s, this release's own image, so no host worker is needed.": "As sessões executam o worker embutido em %s, a imagem própria desta versão, então nenhum worker do host é necessário.",
