@@ -158,6 +158,16 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 		!strings.Contains(registered, "branch refs/heads/other") {
 		t.Fatalf("worktree registrations after the rebuild:\n%s", registered)
 	}
+	kept, err := filepath.Glob(filepath.Join(l.project, ".git", "mj-kept", "*", "*"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("kept registrations = %q, %v, want one", kept, err)
+	}
+	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+		var told bool
+		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
+			WHERE session_id=?1 AND instr(body_json,?2)>0)`, l.session, kept[0]).Scan(&told)
+		return err == nil && told
+	}, "the conversation does not say where the Git data is")
 	l.succeed("suspend", "--session", l.session)
 	l.wait("suspended", "after cleanup")
 }

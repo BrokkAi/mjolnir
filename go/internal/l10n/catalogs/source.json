@@ -11464,6 +11464,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Mjolnir kept the Git data of the deleted worktree in %s. It includes any staged changes and the repositories of any submodules. To open one of those repositories, run Git with `--git-dir=<repository> --work-tree=.`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
@@ -18583,11 +18588,6 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "The deleted worktree had submodules. Mjolnir kept their Git repositories, with any unpushed commits and stashes, in %s. To open one, run Git with `--git-dir=<repository> --work-tree=.`.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
       ]
     },
     "The drafts were discarded, but the list could not be refreshed.": {

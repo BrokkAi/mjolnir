@@ -175,24 +175,29 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 }
 
 func TestADeletedLocalWorktreeIsRecreatedWithoutTouchingOthers(t *testing.T) {
-	checkRecreatingADeletedWorktree(t, core.ManagedWorktreeTargetLocal{})
+	if inIsolatedStore(t) {
+		checkRecreatingADeletedWorktree(t, core.ManagedWorktreeTargetLocal{})
+	}
 }
 
 // checkRecreatingADeletedWorktree deletes a session's worktree by hand, so Git
 // still has it registered on its branch.
 func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTarget) {
 	t.Helper()
+	installIsolatedWriter(t)
 	repository := filepath.Join(t.TempDir(), "my project")
 	requireNoError(t, os.Rename(CommittedRepository(t), repository))
-	worktree := *ManagedWorktreeSession(repository, wtcSessionID).ManagedWorktree
-	worktree.Target = target
+	session := ManagedWorktreeSession(repository, wtcSessionID)
+	session.ManagedWorktree.Target = target
+	requireNoError(t, store.SaveSession(&session))
+	worktree := session.ManagedWorktree
 	other := filepath.Join(t.TempDir(), "other")
 	store.TestGit(repository, []string{"worktree", "add", "-b", "other", other})
 	requireNoError(t, os.RemoveAll(other))
 	store.TestGit(repository, []string{"worktree", "lock", worktree.WorktreeRoot})
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
-	_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+	_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
 	quote := "'"
 	if runtime.GOOS == "windows" {
 		quote = `"`
@@ -203,10 +208,13 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	}
 	store.TestGit(repository, []string{"worktree", "unlock", worktree.WorktreeRoot})
 
-	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
 	requireNoError(t, err)
 	if !restored || !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the worktree was not recreated")
+	}
+	if !wtcIsFile(filepath.Join(keptRegistration(t, repository, target), "index")) {
+		t.Fatal("the staged changes of the deleted worktree were not kept")
 	}
 
 	if registered := store.TestGit(repository, []string{"worktree", "list", "--porcelain"}); !strings.Contains(registered, "branch refs/heads/other") {
@@ -217,7 +225,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
 	live := filepath.Join(t.TempDir(), "live")
 	store.TestGit(repository, []string{"worktree", "add", live, worktree.Branch})
-	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree); err == nil {
+	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree); err == nil {
 		t.Fatal("the branch of a live worktree was taken")
 	}
 	if got := store.TestGit(live, []string{"symbolic-ref", "--short", "HEAD"}); got != worktree.Branch {
@@ -227,13 +235,13 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 
 func TestRecreatingALocalWorktreeKeepsItsSubmoduleRepositories(t *testing.T) {
 	if inIsolatedStore(t) {
-		checkKeepingSubmodulesOfADeletedWorktree(t, core.ManagedWorktreeTargetLocal{}, "")
+		checkKeepingSubmodulesOfADeletedWorktree(t, core.ManagedWorktreeTargetLocal{})
 	}
 }
 
 // checkKeepingSubmodulesOfADeletedWorktree deletes a worktree by hand whose
 // submodule has a commit that is nowhere else.
-func checkKeepingSubmodulesOfADeletedWorktree(t *testing.T, target core.ManagedWorktreeTarget, host string) {
+func checkKeepingSubmodulesOfADeletedWorktree(t *testing.T, target core.ManagedWorktreeTarget) {
 	t.Helper()
 	installIsolatedWriter(t)
 	library, repository := CommittedRepository(t), CommittedRepository(t)
@@ -253,20 +261,32 @@ func checkKeepingSubmodulesOfADeletedWorktree(t *testing.T, target core.ManagedW
 		t.Fatal("the worktree was not recreated")
 	}
 
-	kept, err := filepath.Glob(filepath.Join(repository, ".git/mj-kept/*/*/modules"))
+	// The notice tells the user to open a repository with these options.
+	kept := filepath.Join(keptRegistration(t, repository, target), "modules/vendor/library")
+	if got := store.TestGit(repository, []string{"--git-dir=" + kept, "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
+		t.Fatalf("the kept repository is at %s, want the unpushed commit %s", got, unpushed)
+	}
+}
+
+// keptRegistration returns where the registration of the deleted worktree was
+// moved, after checking that the session's only notice names that place.
+func keptRegistration(t *testing.T, repository string, target core.ManagedWorktreeTarget) string {
+	t.Helper()
+	kept, err := filepath.Glob(filepath.Join(repository, ".git/mj-kept/*/*"))
 	requireNoError(t, err)
 	if len(kept) != 1 {
 		t.Fatalf("kept registrations = %q, want one", kept)
 	}
-	// The notice tells the user to open a repository with these options.
-	if got := store.TestGit(repository, []string{"--git-dir=" + filepath.Join(kept[0], "vendor/library"), "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
-		t.Fatalf("the kept repository is at %s, want the unpushed commit %s", got, unpushed)
+	place := kept[0]
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		place = ssh.Destination + ":" + place
 	}
 	notices, err := store.LoadSessionNotices(wtcSessionID)
 	requireNoError(t, err)
-	if len(notices) != 1 || !strings.Contains(notices[0].Text, " in "+host+kept[0]+". ") {
-		t.Fatalf("notices = %+v, want one that names %s", notices, host+kept[0])
+	if len(notices) != 1 || !strings.Contains(notices[0].Text, " in "+place+". ") {
+		t.Fatalf("notices = %+v, want one that names %s", notices, place)
 	}
+	return kept[0]
 }
 
 func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *testing.T) {
