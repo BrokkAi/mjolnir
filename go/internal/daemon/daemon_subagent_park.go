@@ -642,6 +642,10 @@ func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, pa
 		return daemonLifecycleResultPark{value: outcome, refused: refused}, nil
 	})
 	if err != nil {
+		var dead *parkDeadEc2Host
+		if errors.As(err, &dead) {
+			return idleParkNotRunning, nil
+		}
 		var deferred *parkDeferred
 		if errors.As(err, &deferred) {
 			return idleParkOtherOperation, nil

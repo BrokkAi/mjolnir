@@ -96,8 +96,16 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		case <-ctx.Done():
 		}
 	})
+	const hook = "ec2_imds_eligibility_error"
+	dir := t.TempDir()
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", dir)
+	core.EnableTestHooks()
+	release := filepath.Join(dir, hook+".continue")
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	defer func() { _ = os.WriteFile(release, nil, 0600) }()
 	s.ensureImdsWatcher("spot", op1)
 	receiveCall := func() {
 		t.Helper()
@@ -141,21 +149,25 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		t.Fatal("missing recovery notice")
 	}
 	receiveCall()
-	configBytes, err := os.ReadFile(core.ConfigPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0600); err != nil {
+	// Hold the watcher at its first failed eligibility check. A fixed sleep
+	// can miss the check entirely or let retries race the config restore.
+	if err := core.AtomicWrite(core.ConfigPath(), []byte("invalid = [")); err != nil {
 		t.Fatal(err)
 	}
 	responses <- 75
-	time.Sleep(50 * time.Millisecond)
-	select {
-	case <-calls:
-		t.Fatal("probed while config was corrupt")
-	default:
+	pollDaemonTest(t, 5*time.Second, "invalid IMDS config", func() bool {
+		select {
+		case <-calls:
+			t.Fatal("probed while config was corrupt")
+		default:
+		}
+		_, err := os.Stat(filepath.Join(dir, hook+".reached"))
+		return err == nil
+	})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(core.ConfigPath(), configBytes, 0600); err != nil {
+	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	receiveCall()
