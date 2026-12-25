@@ -813,6 +813,7 @@
     "%s (resolving)": "%s (résolution en cours)",
     "%s (stale)": "%s (périmé)",
     "%s (target %s)": "%s (cible %s)",
+    "%s (target unknown)": "%s (cible inconnue)",
     "%s (timed out)": "%s (délai dépassé)",
     "%s (unavailable)": "%s (indisponible)",
     "%s +%d line": {
@@ -2809,6 +2810,7 @@
     "No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.": "Aucun point de contrôle vérifié n'existe pour cette session ; une suspension sans point de contrôle ne peut pas être reprise. Confirmez explicitement (CLI : passez --yes) pour continuer.",
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": "Aucun processus visible à l'écoute n'a été trouvé. Il s'est peut-être arrêté, ou votre compte n'a peut-être pas l'autorisation de l'inspecter. Réessayez ou utilisez un autre port.",
     "No worker binary resolves for %s: %s": "Aucun binaire de worker ne se résout pour %s : %s",
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "Aucun worker de la session %s n'est connu comme appartenant à la cible %s, qui atteint : %s. Rien n'a été modifié. Relancez la commande avec le --target de celui que vous voulez, ou gardez cette cible et ajoutez --resource avec son nom.",
     "No workspaces.": "Aucun espace de travail.",
     "None (HTTP only)": "Aucun (HTTP uniquement)",
     "None yet": "Rien pour l'instant",
@@ -3950,7 +3952,6 @@
     "Tank": "Solde",
     "Target %s clones the repository itself and takes no project directory.": "La cible %s clone elle-même le dépôt et n'accepte pas de répertoire de projet.",
     "Target %s environment": "Environnement de la cible %s",
-    "Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "La cible %s n'a aucun worker de la session %s. D'autres cibles qui atteignent le même endroit ont : %s. Rien n'a été modifié. Relancez la commande avec le --target de celui que vous voulez, ou gardez cette cible et ajoutez --resource avec son nom.",
     "Target %s is no longer configured.": "La cible %s n'est plus configurée.",
     "Target access settings changed before provisioning. Destroy the session and create it again.": "Les paramètres d’accès à la cible ont changé avant le provisionnement. Détruisez la session et créez-la à nouveau.",
     "Target actions": "Actions de la cible",

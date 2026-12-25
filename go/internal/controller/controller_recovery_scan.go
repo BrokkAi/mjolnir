@@ -191,7 +191,7 @@ func (c *Controller) filterOrphanCandidates(scan *core.RecoveryScan, candidates 
 			continue
 		}
 		if index := slices.IndexFunc(held, func(held store.MoveHeldEnvironment) bool {
-			return held.Target.SameResource(candidate.Locator)
+			return c.placementNames(&candidate, held.SessionID, &held.Placement)
 		}); index >= 0 {
 			scan.Warnings = append(scan.Warnings, moveHeldNote(&candidate, &held[index]))
 			continue
@@ -239,7 +239,7 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 		}
 		return cmp.Or(strings.Compare(left.TargetTemplateID, right.TargetTemplateID), strings.Compare(left.Resource(), right.Resource()))
 	})
-	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
+	scan.Candidates = mergeRecoveryEC2(scan.Candidates, &c.Config)
 	if !allInstances {
 		restrictToInstance(scan)
 	}
@@ -277,6 +277,10 @@ func dropMisnamedContainers(scan *core.RecoveryScan) {
 // target or resource, even when the target has no worker of its own. If more
 // than one is left, only the caller can say which one is the session's work, so
 // nothing is chosen.
+//
+// Accepted limitation: the choice is among the workers that exist now. If the
+// caller's scan listed two under this target and one has gone since, a command
+// without resource acts on the other. Naming the resource rules that out.
 func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string, allInstances bool) (core.RecoveryCandidate, error) {
 	var none core.RecoveryCandidate
 	var refused error
@@ -293,6 +297,9 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 			found = append(found, candidate)
 		}
 	}
+	if resource == nil && len(found) == 1 && c.mayBelongElsewhere(&found[0], targetID) {
+		found, elsewhere = nil, append(elsewhere, found[0])
+	}
 	switch {
 	case len(found) == 1:
 		return found[0], nil
@@ -307,7 +314,10 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 	case len(elsewhere) != 0:
 		var workers any
 		for index := range elsewhere {
-			worker := l10n.Msg("%s (target %s)", elsewhere[index].Resource(), elsewhere[index].Ownership.TargetTemplateID)
+			worker := l10n.Msg("%s (target unknown)", elsewhere[index].Resource())
+			if owner := elsewhere[index].Ownership; owner != nil {
+				worker = l10n.Msg("%s (target %s)", elsewhere[index].Resource(), owner.TargetTemplateID)
+			}
 			if index == 0 {
 				workers = worker
 			} else {
@@ -315,8 +325,8 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 			}
 		}
 		return none, core.RefusalPreconditionf(
-			"Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",
-			targetID, sessionID, workers)
+			"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",
+			sessionID, targetID, workers)
 	case refused != nil:
 		return none, refused
 	}
@@ -324,52 +334,75 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 }
 
 // listedElsewhere reports whether a full scan lists the worker under another
-// target than targetID, because its marker names one that shares the scan. A
-// bare machine has one worker for each session, which all its targets share.
+// target than targetID, because its marker names one that lists the same place.
+// A bare machine has one worker for each session, which all its targets share.
 func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID string) bool {
-	if candidate.Ownership == nil || candidate.Ownership.TargetTemplateID == targetID || candidate.Resource() == "" {
+	return candidate.Ownership != nil && candidate.Resource() != "" &&
+		listsOtherTarget(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
+}
+
+// mayBelongElsewhere reports whether targetID could not read an EC2 worker's
+// marker while another target lists the same instances. That one's login may read
+// the marker, and a full scan then lists the worker there.
+func (c *Controller) mayBelongElsewhere(candidate *core.RecoveryCandidate, targetID string) bool {
+	if _, isEC2 := candidate.Locator.(core.TargetLocatorAwsEc2); !isEC2 || candidate.Ownership != nil {
 		return false
 	}
-	_, configured := c.Config.Targets[candidate.Ownership.TargetTemplateID]
-	return configured && sharesRecoveryScan(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
+	for other := range c.Config.Targets {
+		if listsOtherTarget(&c.Config, targetID, other) {
+			return true
+		}
+	}
+	return false
+}
+
+// listsOtherTarget reports whether other is a different configured target whose
+// scan lists the workers that targetID's does.
+func listsOtherTarget(config *core.Config, targetID, other string) bool {
+	_, configured := config.Targets[other]
+	return configured && other != targetID && listSamePlace(config, targetID, other)
+}
+
+// listSamePlace reports whether two targets list the same workers, so that a full
+// scan has one row for a worker they both see. EC2 targets of one region can do
+// that with different profiles and logins, which do not share a scan. For other
+// accounts it answers yes too, but then no instance is in both listings.
+func listSamePlace(config *core.Config, left, right string) bool {
+	leftEC2, leftIsEC2 := config.Targets[left].(core.TargetTemplateAwsEc2)
+	rightEC2, rightIsEC2 := config.Targets[right].(core.TargetTemplateAwsEc2)
+	if leftIsEC2 && rightIsEC2 {
+		return leftEC2.Region == rightEC2.Region
+	}
+	return sharesRecoveryScan(config, left, right)
 }
 
 // Keep the best observation of each EC2 worker before counting hidden workers.
 // Each profile and login has already run the same scan a named adoption would.
 // Only equally successful scans can offer alternative targets.
-func mergeRecoveryEC2(rows []core.RecoveryCandidate, targets map[string]core.TargetTemplate) []core.RecoveryCandidate {
-	type worker struct{ session, region, instance string }
-	best := make(map[worker]int)
-	drop := make(map[int]bool)
-	for i, row := range rows {
-		locator, ok := row.Locator.(core.TargetLocatorAwsEc2)
-		if !ok {
+func mergeRecoveryEC2(rows []core.RecoveryCandidate, config *core.Config) []core.RecoveryCandidate {
+	var merged []core.RecoveryCandidate
+	for _, row := range rows {
+		_, isEC2 := row.Locator.(core.TargetLocatorAwsEc2)
+		index := slices.IndexFunc(merged, func(kept core.RecoveryCandidate) bool {
+			return isEC2 && kept.SessionID == row.SessionID && sameResource(kept.Locator, row.Locator) &&
+				listSamePlace(config, kept.TargetTemplateID, row.TargetTemplateID)
+		})
+		if index < 0 {
+			merged = append(merged, row)
 			continue
 		}
-		key := worker{row.SessionID, targets[row.TargetTemplateID].(core.TargetTemplateAwsEc2).Region, locator.InstanceID}
-		j, found := best[key]
-		if !found || recoveryEC2Rank(row) < recoveryEC2Rank(rows[j]) {
-			if found {
-				drop[j] = true
-			}
-			best[key] = i
+		kept := &merged[index]
+		if recoveryEC2Rank(row) < recoveryEC2Rank(*kept) {
+			merged = append(slices.Delete(merged, index, index+1), row)
 			continue
 		}
-		drop[i] = true
-		kept := &rows[j]
 		if rank := recoveryEC2Rank(row); rank > 0 && rank == recoveryEC2Rank(*kept) {
 			others := slices.Concat(kept.OtherTargets, []string{row.TargetTemplateID}, row.OtherTargets)
 			slices.Sort(others)
 			kept.OtherTargets = slices.DeleteFunc(slices.Compact(others), func(id string) bool { return id == kept.TargetTemplateID })
 		}
 	}
-	kept := rows[:0]
-	for i, row := range rows {
-		if !drop[i] {
-			kept = append(kept, row)
-		}
-	}
-	return kept
+	return merged
 }
 
 func recoveryEC2Rank(row core.RecoveryCandidate) int {
@@ -428,40 +461,51 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 // clear the locator and leave the session in `error`, and such a record
 // has no way of its own to reach the resource it left running.
 //
-// A bare SSH worker is the exception. Its root is named by the session id
-// alone, so one login has one worker per session, and a Move between bare
-// targets of one login keeps it. The session's record placed at that login
-// therefore stands for it whatever the workspace paths say: for a worker whose
-// files name no workspace, the scan derives the path from the prefix as
-// configured now, and the record keeps the one the session was created with.
-// The record's own settings say which login that is, because its target may
-// have been changed or removed since.
-//
 // While the controller is provisioning or tearing a session down it is
 // writing that locator, so a record in one of those states is taken as
 // representing its resource whatever the locator says at this instant.
 func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 	if record := c.State.Sessions.GetShared(candidate.SessionID); record != nil {
-		_, bare := record.Target.(core.TargetLocatorSshHostBare)
-		if locatorInFlight(record.State) || bare {
+		if _, bare := record.Target.(core.TargetLocatorSshHostBare); bare || locatorInFlight(record.State) {
 			return true
-		}
-		recorded, recordedBare := record.Target.(core.TargetLocatorSshBare)
-		scanned, scannedBare := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare)
-		if recordedBare && scannedBare {
-			// Without settings the login is unknown, and the paths below decide.
-			settings, err := record.TargetRuntimeSettings(&c.Config)
-			if err == nil && core.MachineHostsPlacement(core.MachineSsh{SSH: scanned.SSH}, &recorded.Host, settings) {
-				return true
-			}
 		}
 	}
 	for record := range c.State.Sessions.Values() {
-		if record.Target != nil && sameResource(record.Target, candidate.Locator) {
+		placement := store.EnvironmentPlacement{Target: record.Target, MachineID: record.MachineID, TargetTemplateID: record.TargetTemplateID, Runtime: record.TargetRuntime}
+		if c.placementNames(candidate, record.ID, &placement) {
 			return true
 		}
 	}
 	return false
+}
+
+// placementNames reports whether a session's placement is where the candidate
+// runs. Session records and Moves are both asked here.
+//
+// A bare SSH worker's root is named by the session id alone, so one login has
+// one worker per session, and a Move between bare targets of one login keeps
+// it. The placement's login therefore answers for it whatever the workspace
+// paths say: for a worker whose files name no workspace, the scan derives the
+// path from the prefix as configured now, and the placement keeps the one the
+// session was created with. The placement's own settings say which login that
+// is, because its target may have been changed or removed since.
+//
+// This says whose worker it is, not whose files: deleting a workspace still
+// needs the exact path (DestroyOrphanWorker).
+func (c *Controller) placementNames(candidate *core.RecoveryCandidate, sessionID string, placement *store.EnvironmentPlacement) bool {
+	if placement.Target == nil {
+		return false
+	}
+	bare, isBare := placement.Target.(core.TargetLocatorSshBare)
+	scanned, scannedBare := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare)
+	if isBare && scannedBare && sessionID == candidate.SessionID {
+		// Without settings the login is unknown, and the paths below decide.
+		settings, err := core.TargetRuntimeSettingsFor(sessionID, placement.TargetTemplateID, placement.MachineID, placement.Target, placement.Runtime, &c.Config)
+		if err == nil && core.MachineHostsPlacement(core.MachineSsh{SSH: scanned.SSH}, &bare.Host, settings) {
+			return true
+		}
+	}
+	return sameResource(placement.Target, candidate.Locator)
 }
 
 // adoptionStop is which of the two outside events, if any, ended a raced

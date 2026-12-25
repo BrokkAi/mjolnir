@@ -1101,7 +1101,8 @@ func RetainedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 // its session's record names.
 type MoveHeldEnvironment struct {
 	SessionID string
-	Target    core.TargetLocator
+	// Placement always names a target.
+	Placement EnvironmentPlacement
 	// Retained is a source that a Move of an earlier release kept after it
 	// completed; `mj move-sources` deletes it.
 	Retained bool
@@ -1128,7 +1129,7 @@ func MoveHeldEnvironments() ([]MoveHeldEnvironment, error) {
 		if err != nil || environment == nil || environment.Phase == EnvironmentPhaseReclaimed || environment.Placement.Target == nil {
 			return err
 		}
-		held = append(held, MoveHeldEnvironment{SessionID: sessionID, Target: environment.Placement.Target, Retained: retained})
+		held = append(held, MoveHeldEnvironment{SessionID: sessionID, Placement: environment.Placement, Retained: retained})
 		return nil
 	}
 	operations, err := loadMoveOperationsWith(connection)

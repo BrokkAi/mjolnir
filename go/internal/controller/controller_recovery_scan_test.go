@@ -1100,6 +1100,28 @@ func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
 		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) != 0 {
 			t.Errorf("%s: %+v", name, scan)
 		}
+		if test.target == nil {
+			continue
+		}
+		// The same placement as the source that a failed Move keeps, while the
+		// record names the destination (#2556).
+		requireNoError(t, store.SaveSession(&record))
+		operation := SourceRecoveryOperation(&record)
+		operation.OperationID = name
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		sealed := record
+		operation.RecoverySession, operation.Phase = &sealed, core.MovePhaseFailed
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		record.State, record.Target = core.SessionStateError, core.TargetLocatorLocalDocker{ContainerID: "mj-destination"}
+		requireNoError(t, store.SaveLifecycleSession(&record))
+		controller.State.Sessions.Insert(sessionID, record)
+
+		scan = controller.ScanOrphanWorkers(executor, true)
+
+		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) == 0 != test.orphaned {
+			t.Errorf("%s, kept by a Move: %+v", name, scan)
+		}
+		requireNoError(t, store.DeleteSession(sessionID))
 	}
 }
 
@@ -1621,22 +1643,25 @@ aws_secret_access_key = fixture
 		marker, address         string
 		unmarked                bool
 		others                  []string
+		// refusal is what a command for target "a" without a resource says about
+		// the worker it can see; empty when it acts on that one.
+		refusal string
 	}{
-		{name: "what they launch", targets: []core.TargetTemplateAwsEc2{template, large, named}, rows: []string{"b"}, describes: 1, reads: 1},
-		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@"},
-		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7"},
-		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key"},
-		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true},
+		{name: "what they launch", targets: []core.TargetTemplateAwsEc2{template, large, named}, rows: []string{"b"}, describes: 1, reads: 1, refusal: "(target b)"},
+		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", refusal: "(target unknown)"},
+		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7", refusal: "(target unknown)"},
+		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key", refusal: "(target unknown)"},
+		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true, refusal: "(target b)"},
 		{name: "first profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 1, denyDescribe: "Credential=fixture/"},
-		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/"},
-		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2},
+		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/", refusal: "(target b)"},
+		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2, refusal: "(target b)"},
 		{name: "different regions", targets: []core.TargetTemplateAwsEc2{template, west}, rows: []string{"a", "b"}, describes: 2, reads: 2},
-		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}},
-		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7"},
+		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}, refusal: "(target unknown)"},
+		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7", refusal: "(target unknown)"},
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
-		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
-		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a", "a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
-		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b", "b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
+		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true, refusal: "(target unknown)"},
+		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a", "a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a", refusal: "more than one worker"},
+		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b", "b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@", refusal: "more than one worker"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
@@ -1721,6 +1746,18 @@ aws_secret_access_key = fixture
 				}
 			} else if len(scan.Warnings) != 0 {
 				t.Errorf("unexpected warnings: %q", scan.Warnings)
+			}
+			if !strings.Contains(test.denyDescribe, "fixture") {
+				named, err := controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
+				requireNoError(t, err)
+				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false)
+				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) {
+					t.Errorf("without a resource: chose %+v, want the refusal %q: %v", chosen, test.refusal, err)
+				}
+				resource := named.Candidates[0].Resource()
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false); err != nil || chosen.Resource() != resource {
+					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)
+				}
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {
 				t.Errorf("hidden = %d", scan.HiddenOtherInstances)

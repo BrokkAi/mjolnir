@@ -813,6 +813,7 @@
     "%s (resolving)": "%s (resolviendo)",
     "%s (stale)": "%s (desactualizado)",
     "%s (target %s)": "%s (destino %s)",
+    "%s (target unknown)": "%s (destino desconocido)",
     "%s (timed out)": "%s (tiempo agotado)",
     "%s (unavailable)": "%s (no disponible)",
     "%s +%d line": {
@@ -2809,6 +2810,7 @@
     "No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.": "No existe ningún punto de control verificado para esta sesión; una suspensión sin punto de control no se puede reanudar. Confirma de forma explícita (CLI: pasa --yes) para continuar.",
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": "No se encontró ningún proceso visible escuchando. Puede que haya terminado o que tu cuenta no tenga permiso para inspeccionarlo. Reintenta o usa otro puerto.",
     "No worker binary resolves for %s: %s": "Ningún binario de worker se resuelve para %s: %s",
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "No consta que ningún worker de la sesión %s pertenezca al destino %s, que llega a: %s. No se cambió nada. Vuelve a ejecutar el comando con el --target del que quieras, o conserva este destino y añade --resource con su nombre.",
     "No workspaces.": "No hay espacios de trabajo.",
     "None (HTTP only)": "Ninguno (solo HTTP)",
     "None yet": "Nada todavía",
@@ -3950,7 +3952,6 @@
     "Tank": "Saldo",
     "Target %s clones the repository itself and takes no project directory.": "El destino %s clona el repositorio por sí mismo y no admite un directorio de proyecto.",
     "Target %s environment": "Entorno del destino %s",
-    "Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "El destino %s no tiene ningún worker de la sesión %s. Otros destinos que llegan al mismo lugar tienen: %s. No se cambió nada. Vuelve a ejecutar el comando con el --target del que quieras, o conserva este destino y añade --resource con su nombre.",
     "Target %s is no longer configured.": "El destino %s ya no está configurado.",
     "Target access settings changed before provisioning. Destroy the session and create it again.": "La configuración de acceso del destino cambió antes del aprovisionamiento. Destruye la sesión y vuelve a crearla.",
     "Target actions": "Acciones del destino",
