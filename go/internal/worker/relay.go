@@ -425,6 +425,10 @@ type DurableRelay struct {
 	// timing is process-local measurements; relay mutations are serialized
 	// by RelayCell.
 	timing relayTiming
+	// replayPageAssembly runs as an attach starts assembling its page from
+	// the raw rows. Only tests set it, to hold an assembly while they check
+	// what the writer is free to do meanwhile.
+	replayPageAssembly func()
 	// initialCommands is immutable input supplied when this worker was
 	// created; execution and completion live exclusively in the ordinary
 	// durable command queue.
