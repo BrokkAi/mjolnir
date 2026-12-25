@@ -1221,9 +1221,9 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 		mode = 0o664
 	}
 	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
-	if refused == nil && runtime.GOOS != "windows" {
+	if refused == nil {
 		// This update can use the file either way.
-		if err := errors.Join(unknown, shareUpdateLock(file, mode)); err != nil {
+		if err := errors.Join(unknown, shareUpdateLock(file, directory, mode)); err != nil {
 			slog.Warn("other users may be unable to lock the update lock file; continuing", "path", path, "error", err)
 		}
 	}
@@ -1255,17 +1255,6 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 		return nil, fmt.Errorf("acquire update lock %s: %w", path, err)
 	}
 	return lock, nil
-}
-
-// shareUpdateLock gives a new lock file its mode whatever the umask of this
-// user. The caller must have created the file: a path that was already there can
-// be a link to any file of this user, such as a credential.
-func shareUpdateLock(created *os.File, mode fs.FileMode) error {
-	info, err := created.Stat()
-	if err != nil || info.Mode().Perm()&mode == mode {
-		return err
-	}
-	return created.Chmod(info.Mode().Perm() | mode)
 }
 
 // Extract the complete application bundle before changing any installed file.

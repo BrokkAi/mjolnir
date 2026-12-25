@@ -194,7 +194,7 @@ func (d *DashboardState) beginSessionUsageReport(profile *string) {
 // SessionUsageRequest is the identity the terminal task owner uses to cancel
 // obsolete reads, while the dialog is open.
 func (d *DashboardState) SessionUsageRequest() (uint64, core.SessionUsageQuery, bool) {
-	dialog, ok := d.mode.(ModeSessionUsageReport)
+	dialog, ok := openMode[ModeSessionUsageReport](d.mode)
 	if !ok {
 		return 0, core.SessionUsageQuery{}, false
 	}
@@ -232,7 +232,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 	if err != nil {
 		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", err))
 	}
-	dialog, ok := d.mode.(ModeSessionUsageReport)
+	dialog, ok := openMode[ModeSessionUsageReport](d.mode)
 	if !ok {
 		return
 	}

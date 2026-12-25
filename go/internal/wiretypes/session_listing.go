@@ -32,8 +32,13 @@ func (l *SessionListing) UnmarshalJSON(data []byte) error {
 }
 
 type ListedEntry struct {
-	Name string     `json:"name"`
-	Kind ListedKind `json:"kind"`
+	// Name is the entry's name as text: U+FFFD stands for a byte that is not
+	// UTF-8, so it is for reading, not for opening the entry.
+	Name string `json:"name"`
+	// EncodedPath is the entry's whole path as core.EncodePath writes it,
+	// present when that path is not valid UTF-8.
+	EncodedPath string     `json:"encoded_path,omitempty"`
+	Kind        ListedKind `json:"kind"`
 	// Size is the entry's own size in bytes; a symlink's is the length of
 	// its target.
 	Size uint64 `json:"size"`

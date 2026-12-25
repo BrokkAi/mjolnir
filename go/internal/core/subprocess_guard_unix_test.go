@@ -8,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,16 @@ func TestACommandThatCannotStartLeavesNoGuard(t *testing.T) {
 	}
 	if strings.Contains(string(running), command.Dir) {
 		t.Fatalf("the guard is still there:\n%s", running)
+	}
+}
+
+func TestReexecHelperEnvDisablesRaceExitSleep(t *testing.T) {
+	t.Setenv("GORACE", "")
+	if got, want := reexecHelperEnv("A=1"), []string{"GORACE=atexit_sleep_ms=0", "A=1"}; !slices.Equal(got, want) {
+		t.Fatalf("unset GORACE: got %q, want %q", got, want)
+	}
+	t.Setenv("GORACE", "halt_on_error=1")
+	if got, want := reexecHelperEnv("A=1"), []string{"GORACE=halt_on_error=1 atexit_sleep_ms=0", "A=1"}; !slices.Equal(got, want) {
+		t.Fatalf("set GORACE: got %q, want %q", got, want)
 	}
 }

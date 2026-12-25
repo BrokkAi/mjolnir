@@ -23,7 +23,7 @@ func TestWindowsReportReadUsesTargetAbsolutePathAndDirectWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(args, report) || !slices.Contains(args, layout.ReportRoot) {
+	if !slices.Contains(args, core.EncodePath(report)) || !slices.Contains(args, layout.ReportRoot) {
 		t.Fatalf("read arguments %q", args)
 	}
 	command, err := workerCommandSpecFor(&layout, workerCommandTestSession, "hel", args, "read report")
@@ -31,7 +31,7 @@ func TestWindowsReportReadUsesTargetAbsolutePathAndDirectWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := strings.Join(command.Args, " ")
-	if !strings.Contains(line, `hel.exe`) || !strings.Contains(line, "read-lines") || !strings.Contains(line, report) || strings.Contains(line, "sh -c") {
+	if !strings.Contains(line, `hel.exe`) || !strings.Contains(line, "read-lines") || !strings.Contains(strings.ReplaceAll(line, `"^%"`, "%"), core.EncodePath(report)) || strings.Contains(line, "sh -c") {
 		t.Fatalf("read command %s %s", command.Program, line)
 	}
 }

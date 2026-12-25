@@ -499,16 +499,31 @@ lock_install_dir() {
   if [[ -n "$(find -H "$INSTALL_DIR" -prune -perm -020 2>/dev/null)" ]]; then
     mask=002
   fi
+  # The group is the directory's: Linux gives a new file the user's own unless
+  # the directory has the setgid bit. With noclobber, a regular file that
+  # opens is one this command created. The change goes through the descriptor,
+  # because sudo can run this and whoever may write the directory can put a link
+  # at the path.
   # When this needs sudo, it asks for the password here, before anything waits
   # for this installer. It can fail because another user has created the file
   # since the check, and that one serves as well.
   # shellcheck disable=SC2016 # expanded by the inner shell
-  in_install_dir bash -c '[[ -e "$2" ]] || { umask "$1"; : >>"$2"; }' bash "$mask" "$lock" ||
+  in_install_dir bash -c '
+    [[ -e "$2" ]] && exit
+    umask "$1"
+    set -o noclobber
+    { exec 9>"$2"; } 2>/dev/null || exit
+    [[ "$1" == 002 && -f /dev/fd/9 ]] || exit 0
+    read -r _ _ _ group _ < <(ls -dn -- "${2%/*}/")
+    read -r _ _ _ own _ < <(ls -dnL -- /dev/fd/9)
+    [[ "$own" == "$group" ]] || chgrp -- "$group" /dev/fd/9 ||
+      echo "mjolnir-installer: warning: cannot give $2 the group of its directory; other users may be unable to lock it" >&2
+  ' bash "$mask" "$lock" ||
     [[ -f "$lock" && ! -L "$lock" ]] || return 1
-  # For writing where possible: NFS refuses an exclusive lock otherwise.
-  if [[ -w "$lock" ]]; then
-    exec 9<>"$lock" || return 1
-  else
+  # For writing where possible: NFS refuses an exclusive lock otherwise. In a
+  # directory with the sticky bit, Linux can refuse Bash that for a file of
+  # another user, even one that this user may write.
+  if [[ ! -w "$lock" ]] || ! { exec 9<>"$lock"; } 2>/dev/null; then
     exec 9<"$lock" || return 1
   fi
 

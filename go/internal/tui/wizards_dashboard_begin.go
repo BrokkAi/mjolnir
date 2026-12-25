@@ -202,6 +202,15 @@ func (d *DashboardState) BeginResumeFor(sessionID string) DashboardAction {
 	return d.beginResumeInWorkspace(sessionID, workspaceID)
 }
 
+// BeginResumeImported opens the resume wizard for a session just imported,
+// unless the person has opened something else: the import's notice names the
+// session, and Sessions lists it.
+func (d *DashboardState) BeginResumeImported(sessionID string) DashboardAction {
+	var action DashboardAction = DashboardActionNone{}
+	d.openLate(func() { action = d.BeginResumeFor(sessionID) })
+	return action
+}
+
 func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID string) DashboardAction {
 	record := d.SessionRecord(sessionID)
 	if record == nil {

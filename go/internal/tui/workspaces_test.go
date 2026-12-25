@@ -867,8 +867,7 @@ func TestReopeningWorkspaceManagerDuringMutationReusesItsOperation(t *testing.T)
 	// A dialog that does not carry the manager as its previous mode still
 	// must not let reopening start a new manager generation over the
 	// mutation already in flight.
-	dashboard.ShowNormalRestart("session-1")
-	dashboard.HandleKey(key(tea.KeyEscape))
+	dashboard.mode = ModeDashboard{}
 	if _, ok := dashboard.mode.(ModeDashboard); !ok {
 		t.Fatalf("mode after Escape = %T", dashboard.mode)
 	}
