@@ -231,6 +231,27 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	container.HandleKey(key('d'))
 	state("container: d returns to the list it shortens", container, 60, 12)
 
+	container = dashboardWithContainerSession()
+	container.beginContainerEdit()
+	for containerEditor(t, container).focused() != ContainerEditFocusSave {
+		container.HandleKey(key(tea.KeyTab))
+	}
+	drawn(container, 60, 12)
+	save, ok := container.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
+	if !ok {
+		t.Fatal("Save did not save")
+	}
+	state("container: a save shows its status", container, 60, 12)
+	container.HandleKey(key(tea.KeyTab))
+	container.HandleKey(key('x'))
+	state("container: other keys leave the status in view", container, 60, 12)
+	container.HandleKey(key(tea.KeyPgDown))
+	state("container: Page Down while saving", container, 60, 12)
+	state("container: saving", container, 80, 40)
+	container.ContainerSettingsFailed(save.SaveID, errors.New(failure))
+	state("container: a failed save comes into view", container, 60, 12)
+	state("container: the failed save", container, 80, 40)
+
 	wizard := dashboardAtMountEditor("/opt")
 	newWizard(wizard).form.Focus(WizardControlMountSource)
 	drawn(wizard, 60, 14)

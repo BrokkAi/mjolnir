@@ -1516,6 +1516,7 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, updates *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
+	saveID             uint64
 	sessionID          string
 	resourceAllocation *core.SessionResourceAllocation
 	additionalMounts   []core.AdditionalMount
@@ -1561,6 +1562,7 @@ func spawnDashboardContainerSettings(
 		func(outcome containerSettingsOutcome, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
 				progressNotice: progress,
+				saveID:         request.saveID,
 				sessionID:      sessionID,
 				metadata:       outcome.metadata,
 				upgradePreview: outcome.upgradePreview,

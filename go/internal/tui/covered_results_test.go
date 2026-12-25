@@ -75,7 +75,15 @@ func dialogAnswers() map[string]coveredAnswer {
 		dashboard.mode = ModeGitIdentity{&dialog}
 		return dashboard
 	}
+	container := func(t *testing.T) *DashboardState {
+		dashboard, _ := savingContainerEditor(t)
+		return dashboard
+	}
+	recreate := core.ContainerUpgradePreview{SessionID: "session-1", Available: true, Settings: &core.ContainerSettingsChange{}}
 	return map[string]coveredAnswer{
+		"container settings: saved":       {container, func(d *DashboardState) { d.ContainerSettingsSaved(1) }},
+		"container settings: save failed": {container, func(d *DashboardState) { d.ContainerSettingsFailed(1, failed) }},
+		"container settings: recreate":    {container, func(d *DashboardState) { d.ContainerSettingsNeedRecreation(1, recreate) }},
 		"sessions: stopped sessions": {func(t *testing.T) *DashboardState {
 			dashboard := openedSessions(t)
 			resumeSwitchToHel(t, dashboard)
@@ -267,7 +275,7 @@ func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 		"restart":            {func(d *DashboardState) { d.ShowNormalRestart("session-1") }, "Restart agent"},
 		"upgrade":            {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, true) }, "Upgrade container"},
 		"restart upgrade":    {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, false) }, "Restart agent"},
-		"container settings": {func(d *DashboardState) { d.ShowContainerUpgradePreview(settings, true) }, "were not saved: they need the container recreated. Choose Container settings again."},
+		"container settings": {func(d *DashboardState) { d.ContainerSettingsNeedRecreation(1, settings) }, "were not saved: they need the container recreated. Choose Container settings again."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, covered := range []bool{false, true} {

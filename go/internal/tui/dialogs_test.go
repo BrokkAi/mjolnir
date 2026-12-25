@@ -635,6 +635,7 @@ func TestContainerEditorEditsAListedMountInPlace(t *testing.T) {
 		dashboard.HandleKey(key(tea.KeyTab))
 	}
 	want := DashboardActionSaveContainerSettings{
+		SaveID:    1,
 		SessionID: "session-1",
 		AdditionalMounts: []core.AdditionalMount{
 			{Source: "/srv/data", Destination: "/mnt/data", Access: core.MountAccessRw},
