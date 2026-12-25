@@ -7951,11 +7951,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination uses fixed/default resources; inherited sizing will be removed.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9323,11 +9318,6 @@
     "Fix:": {
       "in": [
         "internal/tui/setup_report.go"
-      ]
-    },
-    "Fixed/default destination resources will replace the source sizing.": {
-      "in": [
-        "internal/tui/wizards_render.go"
       ]
     },
     "Fixing safe blockers…": {
@@ -19491,6 +19481,21 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Move drops this session's attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size, which doesn't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"
@@ -19816,12 +19821,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+    "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size doesn't apply on a bare target and was dropped.": {
+    "This session's saved size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -19879,11 +19884,6 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
-      ]
-    },
-    "This target cannot attach directories. The session loses these: %s": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

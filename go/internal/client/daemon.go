@@ -3383,8 +3383,11 @@ const (
 	relayStateConnectingProtocol = recoveryResourceProtocol + 1
 	// Recovery destroy now returns an outcome that older unit readers reject.
 	recoveryDestroyProtocol = relayStateConnectingProtocol + 1
-	ProtocolVersion         = recoveryDestroyProtocol
-	MaxFrameBytes           = 8 * 1024 * 1024
+	// Older clients expect unit results for target tests and reject the new
+	// dropped_settings field in Move preparations.
+	targetTestResultProtocol = recoveryDestroyProtocol + 1
+	ProtocolVersion          = targetTestResultProtocol
+	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
