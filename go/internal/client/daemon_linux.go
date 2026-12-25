@@ -2,11 +2,7 @@
 
 package client
 
-import (
-	"bytes"
-	"fmt"
-	"os"
-)
+import "github.com/BrokkAi/mjolnir/go/internal/core"
 
 // ProcessIsZombie reports whether a non-child process has exited but not yet
 // been reaped.
@@ -24,18 +20,16 @@ import (
 // zombie's PID cannot be reused until it is reaped, so nothing else can be
 // occupying that number while this returns true.
 //
+// A daemon whose leader thread has exited while its other threads still run
+// and hold its socket and store lock is not a zombie yet (core.ProcStat's
+// Zombie).
+//
 // On Linux this reads the one `/proc/<pid>/stat` file, not a scan of every
 // process: this probe runs every 250 ms while an upgrade waits on an older
 // daemon.
 func ProcessIsZombie(pid uint32) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	// The command name in parentheses may itself contain ") ", so the state
-	// is the first field after the last closing parenthesis.
-	end := bytes.LastIndexByte(stat, ')')
-	return end >= 0 && end+2 < len(stat) && stat[end+2] == 'Z'
+	stat, found, err := core.ReadProcStat(pid)
+	return err == nil && found && stat.Zombie()
 }
 
 // daemonNonChildIsAlive is the liveness of a daemon this process cannot

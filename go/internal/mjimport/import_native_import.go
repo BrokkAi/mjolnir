@@ -694,13 +694,15 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 
 // importDeltaBase is the upstream revision an imported repository deltas
 // from: the branch's upstream or the remote's HEAD when the source's remotes
-// own them, and otherwise the nearest commit that the remote-tracking refs of
-// the source's remotes have. When only an upstream or remote HEAD that the
-// fetch refspecs do not show to be the source's is left, it is returned
+// own them and capture can delta from them, and otherwise the nearest commit
+// that the remote-tracking refs of the source's remotes have. When only an
+// upstream or remote HEAD that the fetch refspecs do not show to be the
+// source's, or that shares no history with HEAD, is left, it is returned
 // with unverifiable, the reason it may only serve as a hint that the live
-// source checks. A repository without remote-tracking refs cannot tell us
-// which ancestry a newly provisioned clone has, and Hel never bundles full
-// history, so it fails here.
+// source checks. When the remote-tracking refs give no base at all, base is
+// empty and unverifiable says why: the live source can still find one from
+// HEAD, but offline the import cannot tell which ancestry a newly
+// provisioned clone has, and Hel never bundles full history.
 func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
 	remotes, _, err := gitOptionalText(path, "remote")
 	if err != nil {
@@ -743,22 +745,38 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if err != nil {
 		return "", nil, err
 	}
+	_, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return "", nil, err
+	}
 	// Each remote's upstream or HEAD, looked up by name as before #2700, is
-	// the base when the source's remotes own the ref it names. A symbolic
-	// HEAD is checked by the ref it names.
+	// the base when the source's remotes own the ref it names and capture
+	// can delta from it. A symbolic HEAD is checked by the ref it names.
 	var hint, hintRef string
-	// tryRef is ref's commit when the source's remotes own the ref, and
-	// keeps the first other resolvable ref as the hint.
+	// hintUnrelated tells that the hint's remotes own it, but it shares no
+	// history with HEAD; otherwise they do not own it.
+	hintUnrelated := false
+	// tryRef is ref's commit when it is such a base, and keeps the first
+	// other resolvable ref as the hint.
 	tryRef := func(ref string) (string, bool, error) {
 		commit, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		if err != nil || !ok {
 			return "", false, err
 		}
-		if filter.Owns(ref) {
+		owned, unrelated := filter.Owns(ref), false
+		if owned && hasHead {
+			// A branch with no commit deltas from the base itself.
+			merged, err := checkpoint.MergeBase(checkpoint.SystemGit{}, path, commit)
+			if err != nil {
+				return "", false, err
+			}
+			unrelated = merged == nil
+		}
+		if owned && !unrelated {
 			return commit, true, nil
 		}
 		if hint == "" {
-			hint, hintRef = commit, ref
+			hint, hintRef, hintUnrelated = commit, ref, unrelated
 		}
 		return "", false, nil
 	}
@@ -795,15 +813,23 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	}
 	// Imports took such a ref before. The live source still shows whether a
 	// clone has its commit, or finds a base that it has.
+	if hint != "" && hintUnrelated {
+		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which shares no history with HEAD; import it again when the source can be reached, or fetch a branch that shares history with HEAD first", path, hintRef), nil
+	}
 	if hint != "" {
 		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which the fetch refspecs of its remotes do not show to come from that source; import it again when the source can be reached, or fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, hintRef, matching[0]), nil
 	}
-	if refusal != nil {
+	if refusal == nil {
+		// Refs fetched by a shorthand or HEAD refspec do not show the remote's
+		// branches (#2726), so a fetch with the same refspec would not help.
+		refusal = fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+	}
+	// A branch with no commit has no history that the live source could
+	// show a clone to share, so only a local ref can give its base.
+	if !hasHead {
 		return "", nil, refusal
 	}
-	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
-	// branches (#2726), so a fetch with the same refspec would not help.
-	return "", nil, fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+	return "", refusal, nil
 }
 
 // nearestRemoteTrackingBase is the commit on HEAD's history that the

@@ -1084,6 +1084,9 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			observed, observeErr := controller.observeStartedWorker(ctx, sessionID, executor, restart)
 			if err := executor.EndResumableWork("reattach to the retained suspend worker"); err != nil {
+				if observeErr == nil {
+					observed.Close()
+				}
 				return nil, err
 			}
 			if observeErr != nil {
@@ -1092,6 +1095,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			connection = observed
 			if pending != nil {
 				if err := store.FinishWorkerRestart(ctx, sessionID, pending.OperationID); err != nil {
+					connection.Close()
 					return nil, err
 				}
 			}
@@ -1120,12 +1124,24 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			restart.SwapAdmission = swap
 			restarted, restartErr := controller.restartWorkerWithInstalledBinary(ctx, sessionID, executor, restart)
 			// The restart released the swap on every exit, and nothing
-			// under it refilled the lifecycle slot.
+			// under it refilled the lifecycle slot. If a handoff closed the
+			// gate meanwhile, the restart intent stays for the next daemon.
 			if err := executor.EndResumableWork("record managed clone suspend worker readiness"); err != nil {
+				if restartErr == nil {
+					restarted.Close()
+				}
 				return nil, err
 			}
 			if restartErr != nil {
 				return nil, restartErr
+			}
+			owner, err := store.Require(ctx, sessionID)
+			if err == nil {
+				err = owner.FinishRestart(ctx)
+			}
+			if err != nil {
+				restarted.Close()
+				return nil, err
 			}
 			connection = restarted
 		}

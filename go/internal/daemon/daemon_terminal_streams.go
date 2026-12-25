@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -33,7 +34,7 @@ func (r *RuntimeState) TerminalRuntimeChanges(ctx context.Context, request clien
 }
 
 // Rust: `TerminalStreams::terminal_adopt_recovery`.
-func (r *RuntimeState) TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, shutdown context.Context, upgradeGate *core.Gate) server.TerminalStream {
+func (r *RuntimeState) TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, localizer l10n.Localizer, shutdown context.Context, upgradeGate *core.Gate) server.TerminalStream {
 	token, cancelToken := context.WithCancel(shutdown)
 	control := adoptionCancellation{token: token, cancelToken: cancelToken, processes: new(atomic.Bool)}
 	tx, rx := async.NewMpsc[*ndjsonLineLine](1)
@@ -48,7 +49,7 @@ func (r *RuntimeState) TerminalAdoptRecovery(request client.RecoveryAdoptionRequ
 			defer close(stopped)
 			workControl.cancelWhenStopping(finished, upgradeGate)
 		}()
-		r.streamAdoption(context.Background(), request, tx, &workControl)
+		r.streamAdoption(context.Background(), request, localizer, tx, &workControl)
 		workDone()
 		<-stopped
 	})
@@ -267,7 +268,7 @@ func (s *loginStream) Close() {
 	s.closeOutput.Do(func() { close(s.outputClosed) })
 }
 
-func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, output async.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
+func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, localizer l10n.Localizer, output async.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
 	progress, waiting := async.NewWatch[*[]string](nil)
 	defer waiting.Close()
 	installed, installation := async.NewOneshot[controller.AdoptionPublication]()
@@ -436,7 +437,14 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	}
 	var event client.AdoptionEvent = client.AdoptionEventDone{}
 	if adoptionErr != nil {
-		event = client.AdoptionEventFailed{Error: errorChainText(adoptionErr)}
+		// A refusal is worded for the adopting client. An error that only
+		// wraps one keeps its whole English chain, which says what the
+		// refusal's words do not.
+		text := errorChainText(adoptionErr)
+		if worded, ok := adoptionErr.(l10n.Worded); ok && !worded.Words().IsZero() {
+			text = worded.Words().In(localizer)
+		}
+		event = client.AdoptionEventFailed{Error: text}
 	}
 	sendAdoptionResult(ctx, output, cancellation.token, event, adopted.Admission, nil)
 }

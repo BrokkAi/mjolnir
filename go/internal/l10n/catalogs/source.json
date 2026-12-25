@@ -2467,6 +2467,7 @@
     },
     "%s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
@@ -3781,6 +3782,7 @@
     },
     "%s; %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/config_secrets.go",
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
@@ -6108,6 +6110,11 @@
     "Claude profiles only: mint a long-lived subscription token with `claude setup-token` and store it for every session of this profile": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Claude setup token for profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Claude subscription quota": {
@@ -9453,6 +9460,11 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Forecast / Models": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -12304,6 +12316,11 @@
     "No %s sessions": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "No Git commit found: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
       ]
     },
     "No Guardian reviews recorded yet.": {
@@ -16885,7 +16902,17 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Sessions of this profile have %s set, which keeps them from using the stored setup token.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Sessions on %s have %s set, which keeps them from using the stored setup token.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -19378,6 +19405,11 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "The shared Jev proxy rate limit was reached. Turn, question, handback, or GitHub relevance checks may fall back. Add your Fastino key in Settings → Jev to use your own quota.": {
       "in": [
         "internal/daemon/daemon_jev_limit.go"
@@ -19710,6 +19742,11 @@
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "This conversation edits the folder directly: Mjolnir found no Git commit in it when it started.": {
+      "in": [
+        "internal/tui/go.go"
       ]
     },
     "This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.": {
@@ -20114,6 +20151,11 @@
     "To recover it, open Workspaces and choose Drafts.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Toggle transcript rendering": {
@@ -20969,6 +21011,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "With Git installed, a first commit gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
     "With no --profile, include disabled profiles in the aggregate": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21586,6 +21633,11 @@
     "`loginctl` was not found; this host may not use systemd": {
       "in": [
         "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`memory` %s must be positive": {
@@ -22297,6 +22349,16 @@
     "cannot preserve workspace: %s lives in the container writable layer; use independent workspace storage before upgrading": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
+      ]
+    },
+    "cannot read Move resource ownership: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "cannot resolve this daemon's ownership identity: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry": {
@@ -24848,6 +24910,16 @@
         "internal/setup/doctor.go"
       ]
     },
+    "no managed orphan %s was found on target %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "no managed orphan %s with the resource %q was found on target %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "no match": {
       "in": [
         "internal/chat/chat_history.go"
@@ -27168,6 +27240,12 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "target %[1]s: %[2]s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ],
+      "other": "targets %[1]s: %[2]s"
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27238,6 +27316,21 @@
         "internal/core/config_targets.go"
       ]
     },
+    "target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: %s; workers found there without a usable recorded workspace (%d) cannot be recovered until it is corrected": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: a Nitro sandbox runs on an SSH machine, not on this machine": {
       "in": [
         "internal/core/config_machines.go"
@@ -27252,6 +27345,16 @@
     "target %s: an EC2 machine runs a bare harness only": {
       "in": [
         "internal/core/config_machines.go"
+      ]
+    },
+    "target %s: container %q is labelled for session %s but does not have one of that session's names, so it was ignored": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: worker %s records the unsafe workspace %q, which was ignored": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
@@ -27881,6 +27984,11 @@
     "the turn ended as %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the worker": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
