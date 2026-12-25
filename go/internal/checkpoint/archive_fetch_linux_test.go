@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,17 +11,39 @@ import (
 )
 
 // Every file in a fetched directory's zip has its own entry name, also where
-// letter case is ignored, and a reader finds each file's exact name.
+// letter case is ignored. A reader finds each file's exact name and each
+// link's exact target, and an unpacked link opens the file it opened before.
 func TestAFetchedZipNamesEveryFileAndSaysItsExactName(t *testing.T) {
 	digest := FetchComponentDigest("bad\xff")
 	files := []string{
 		"bad\xff", "bad\xfe", "bad\uFFFD", "bad", digest, strings.ToUpper(digest), "50%FF+ &", "é",
-		"dir\xff/same", "dir\xff/in\xff", "dir\xfe/same", "dir\uFFFD/same",
+		"dir\xff/same", "dir\xff/in\xff", "dir\xfe/same", "dir\uFFFD/same", "sub/mj-fetch-notes",
 	}
-	links := map[string]string{"link": "bad\xff", "link\xff": "../\xfe\xff/é", "plain link": "bad"}
+	links := map[string]struct {
+		target string
+		// opens is the file that path, below the link, opens. A link without
+		// one leaves the directory, so its target is stored as it is.
+		path, opens string
+	}{
+		"plain":          {"bad", "", "bad"},
+		"to-bad":         {"bad\xff", "", "bad\xff"},
+		"link -> \xff":   {"./bad\xfe", "", "bad\xfe"},
+		"to-reserved":    {"sub/mj-fetch-notes", "", "sub/mj-fetch-notes"},
+		"to-file":        {"dir\xff//in\xff", "", "dir\xff/in\xff"},
+		"to-directory":   {"dir\xff/", "/same", "dir\xff/same"},
+		"to-top":         {"dir\xfe/..", "/bad\xff", "bad\xff"},
+		"sub/up":         {"../bad\xff", "", "bad\xff"},
+		"dir\xff/across": {"../dir\xfe/same", "", "dir\xfe/same"},
+		"dir\xff/beside": {"in\xff", "", "dir\xff/in\xff"},
+		"outside":        {"../bad\xff", "", ""},
+		"sub/outside":    {"../../mj-fetch-notes", "", ""},
+		"out and in":     {"../work/bad\xff", "", ""},
+		"absolute":       {"/abs/bad\xff", "", ""},
+		"absolute-top":   {"//mj-fetch-notes", "", ""},
+	}
 	for _, top := range []string{"work", "work\xff"} {
 		root := filepath.Join(t.TempDir(), top)
-		want := map[string]string{top + "/": ""}
+		want := map[string]string{top + "/": "", top + "/sub/": ""}
 		for _, name := range files {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700); err != nil {
 				t.Fatal(err)
@@ -31,11 +54,11 @@ func TestAFetchedZipNamesEveryFileAndSaysItsExactName(t *testing.T) {
 				want[top+"/"+dir+"/"] = ""
 			}
 		}
-		for name, target := range links {
-			if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+		for name, link := range links {
+			if err := os.Symlink(link.target, filepath.Join(root, name)); err != nil {
 				t.Fatal(err)
 			}
-			want[top+"/"+name] = target
+			want[top+"/"+name] = link.target
 		}
 		fetched, err := FetchSessionPath(root, []string{root}, nil, FetchMode{}, fetchTestFile(t))
 		if err != nil {
@@ -45,12 +68,20 @@ func TestAFetchedZipNamesEveryFileAndSaysItsExactName(t *testing.T) {
 		if len(archive.File) != len(want) {
 			t.Errorf("%d entries, want %d", len(archive.File), len(want))
 		}
+		unpacked := t.TempDir()
 		taken := map[string]string{}
 		for _, entry := range archive.File {
-			exact := entry.Name
+			stored := readFetchedZipEntry(t, archive, entry.Name)
+			exact, content := entry.Name, string(stored)
 			if entry.Comment != "" {
-				if exact, err = core.DecodePath(entry.Comment); err != nil {
+				name, target, changed := strings.Cut(entry.Comment, " -> ")
+				if exact, err = core.DecodePath(name); err != nil {
 					t.Fatal(err)
+				}
+				if changed {
+					if content, err = core.DecodePath(target); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if other, found := taken[strings.ToLower(entry.Name)]; found {
@@ -60,11 +91,34 @@ func TestAFetchedZipNamesEveryFileAndSaysItsExactName(t *testing.T) {
 			if entry.NonUTF8 {
 				t.Errorf("the entry name %q is not text", entry.Name)
 			}
-			content, found := want[exact]
-			if !found {
+			if wanted, found := want[exact]; !found {
 				t.Errorf("no file is named %q", exact)
-			} else if got := string(readFetchedZipEntry(t, archive, entry.Name)); got != content {
-				t.Errorf("%q holds %q, want %q", exact, got, content)
+			} else if content != wanted {
+				t.Errorf("%q holds %q, want %q", exact, content, wanted)
+			}
+			local := filepath.Join(unpacked, entry.Name)
+			switch {
+			case entry.Mode().IsDir():
+				err = os.MkdirAll(local, 0o700)
+			case entry.Mode()&fs.ModeSymlink != 0:
+				if link := links[strings.TrimPrefix(exact, top+"/")]; link.opens == "" && string(stored) != link.target {
+					t.Errorf("%q is stored with the target %q, want %q", exact, stored, link.target)
+				}
+				err = os.Symlink(string(stored), local)
+			default:
+				err = os.WriteFile(local, stored, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, link := range links {
+			if link.opens == "" {
+				continue
+			}
+			got, err := os.ReadFile(filepath.Join(unpacked, FetchComponents(top+"/"+name+link.path, "/")))
+			if err != nil || string(got) != link.opens {
+				t.Errorf("the unpacked link %q opens %q, want %q: %v", name, got, link.opens, err)
 			}
 		}
 	}

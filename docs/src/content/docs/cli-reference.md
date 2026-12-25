@@ -825,7 +825,9 @@ for a name that itself starts with `mj-fetch-`.
 
 In a directory's zip archive the same digests stand for such names. Each entry
 whose path changes this way has its exact path in the archive, percent-encoded,
-as its comment, which `unzip -l` shows. A symlink keeps its exact target.
+as its comment, which `unzip -l` shows. A symlink to a renamed file in the
+archive leads to its new name; the link's comment is then its exact path, ` -> `,
+and its exact target. Every other symlink keeps its exact target.
 
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.

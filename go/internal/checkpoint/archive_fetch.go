@@ -1136,6 +1136,32 @@ func fetchedZipHeader(source string, method uint16, mode fs.FileMode) *zip.FileH
 	return header
 }
 
+// fetchedZipLinkTarget is the target stored for the symlink whose exact path
+// in the archive is link. A relative target that stays in the archive gets the
+// names of the entries it leads through, so the unpacked link still opens what
+// it opened. Any other target leads out of the archive and is kept as it is.
+func fetchedZipLinkTarget(link, target string) string {
+	if target == "" || os.IsPathSeparator(target[0]) || filepath.VolumeName(target) != "" {
+		return target
+	}
+	// The directories between the archive's top one and the link.
+	depth := strings.Count(link, "/") - 1
+	for part := range strings.FieldsFuncSeq(target, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	}) {
+		switch part {
+		case ".":
+		case "..":
+			if depth--; depth < 0 {
+				return target
+			}
+		default:
+			depth++
+		}
+	}
+	return FetchComponents(target, "/"+string(filepath.Separator))
+}
+
 // zipEntries archives dir as zipName and then everything below it, in name
 // order. zipName holds the exact names, which fetchedZipHeader maps, and uses
 // `/` whatever the target's separator is.
@@ -1167,12 +1193,17 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		if err != nil {
 			return fmt.Errorf("read link %s: %w", path, err)
 		}
-		link, err := writer.CreateHeader(fetchedZipHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
+		header := fetchedZipHeader(zipName, zip.Store, fs.ModeSymlink|0o777)
+		stored := fetchedZipLinkTarget(zipName, target)
+		if stored != target {
+			// EncodePath escapes spaces, so the arrow is not part of a name.
+			header.Comment = core.EncodePath(zipName) + " -> " + core.EncodePath(target)
+		}
+		link, err := writer.CreateHeader(header)
 		if err != nil {
 			return err
 		}
-		// A link's target is the entry's content, which can be any bytes.
-		_, err = io.WriteString(link, target)
+		_, err = io.WriteString(link, stored)
 		return err
 	case mode.IsDir():
 		child, err := core.OpenCheckedDirectory(dir, name, info)
