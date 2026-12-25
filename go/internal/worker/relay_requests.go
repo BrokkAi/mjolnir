@@ -1229,6 +1229,9 @@ func (r *DurableRelay) safeToMove(harness core.HarnessKind, purpose core.MovePur
 
 func (r *DurableRelay) workerIdleContext(context core.IdleContext, ignoreBarrier *string) core.IdleContext {
 	context = context.WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
+	if r.unfinishedToolRequests != nil {
+		context.UnfinishedToolRequests = r.unfinishedToolRequests()
+	}
 	// Non-waking notices travel in the checkpoint. A wake owns the next
 	// turn, and a hook is already delivering every event in its lease.
 	if lease := r.hookLease(); lease != nil {
