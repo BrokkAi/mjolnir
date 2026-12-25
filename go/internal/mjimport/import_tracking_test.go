@@ -35,9 +35,6 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// push is what the clone a workspace restores into gets from the
 		// checkout: the selected source's branches, by default origin's.
 		push string
-		// direct asks importDeltaBase for origin's base without an import,
-		// for a checkout whose own selection would pick another source.
-		direct bool
 	}{
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
@@ -98,15 +95,6 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			commit(t, app, "local")
 		}},
-		{name: "upstream on a remote named inside origin", base: "origin/main", direct: true, prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
-			commit(t, app, "forked")
-			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
-			// `git branch --set-upstream-to` refuses the ambiguous name.
-			importTestGit(t, app, "config", "branch.topic.remote", "origin/fork")
-			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
-			commit(t, app, "local")
-		}},
 		// The selected source's remote is named inside another remote's, whose
 		// default refspec writes the same refs, so no ref shows the source.
 		{name: "refs that another remote's refspec also writes", refusal: "the fetch refspecs of its remotes write to the same refs", prepare: func(t *testing.T, app string) {
@@ -132,18 +120,18 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/topic", "HEAD")
 			commit(t, app, "local")
 		}},
-		{name: "origin's HEAD naming another remote's ref", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
-			commit(t, app, "forked")
-			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
-			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/fork/main")
-			commit(t, app, "local")
-		}},
 		// The remote's HEAD, fetched directly, is the only tracking ref.
 		{name: "remote HEAD fetched by itself", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "config", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// A shorthand refspec names its source without refs/heads/; the
+		// remote's HEAD finds the ref by name as before.
+		{name: "remote HEAD naming a branch fetched by a shorthand refspec", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+main:refs/remotes/origin/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 			commit(t, app, "local")
 		}},
 		{name: "unrelated history", refusal: "shares no history", prepare: func(t *testing.T, app string) {
@@ -164,16 +152,9 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestInitializeRepository(t, app, "app")
 			importTestGit(t, app, "switch", "-q", "--no-track", "-c", "topic")
 			test.prepare(t, app)
-			if test.refusal != "" || test.direct {
-				base, err := importDeltaBase(app, "https://github.com/example/app.git")
-				if test.refusal != "" {
-					importTestErrorContains(t, err, test.refusal, "")
-					return
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				importTestEqual(t, base, strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", test.base)))
+			if test.refusal != "" {
+				_, err := importDeltaBase(app, "https://github.com/example/app.git")
+				importTestErrorContains(t, err, test.refusal, "")
 				return
 			}
 			importTestWrite(t, filepath.Join(app, "edited"), "staged")

@@ -630,8 +630,8 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 }
 
 // importDeltaBase is the upstream revision an imported repository deltas
-// from: the branch's upstream or the remote's HEAD when it has them, and
-// otherwise the nearest commit that the remote-tracking refs of the source's
+// from: the branch's upstream or the remote's HEAD when it has them, taken
+// by name, and otherwise the nearest commit that the remote-tracking refs of the source's
 // remotes have. A repository without remote-tracking refs cannot tell us
 // which ancestry a newly provisioned clone has, and Hel never bundles full
 // history, so it fails here.
@@ -668,43 +668,29 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			continue
 		}
 		matching = append(matching, remote)
-	}
-	if len(matching) == 0 {
-		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
-	}
-	// A ref names its remote by where the fetch refspecs put it, not by its
-	// path: a remote's name can hold a slash, and a refspec can write into
-	// another remote's refs/remotes/<name>/.
-	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
-	if err != nil {
-		return "", err
-	}
-	preferred := []string{}
-	if hasUpstream {
-		preferred = append(preferred, upstreamRef)
-	}
-	for _, remote := range matching {
-		head := "refs/remotes/" + remote + "/HEAD"
-		target, symbolic, err := gitOptionalText(path, "symbolic-ref", "--quiet", head)
-		if err != nil {
-			return "", err
+		prefix := "refs/remotes/" + remote + "/"
+		revision := prefix + "HEAD"
+		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
+			revision = upstreamRef
 		}
-		if symbolic {
-			head = target
-		}
-		preferred = append(preferred, head)
-	}
-	for _, revision := range preferred {
-		if usable, _ := filter.Classify(revision); !usable {
-			continue
-		}
-		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision+"^{commit}")
+		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision)
 		if err != nil {
 			return "", err
 		}
 		if ok {
 			return base, nil
 		}
+	}
+	if len(matching) == 0 {
+		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+	}
+	// The fallback picks among every tracking ref, so a ref names its remote
+	// by the fetch refspecs that write it, not by its path: a remote's name
+	// can hold a slash, and a refspec can write into another remote's
+	// refs/remotes/<name>/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	if err != nil {
+		return "", err
 	}
 	base, ok, err := nearestRemoteTrackingBase(path, filter)
 	if err != nil || ok {

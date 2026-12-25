@@ -2747,8 +2747,7 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 }
 
 // Classify tells whether a selected remote fetches destination, a ref under
-// `refs/remotes/`, from one of its branches or tags, or from its HEAD, which
-// names one of its branches when fetched. It is usable when no
+// `refs/remotes/`, from one of its branches or tags. It is usable when no
 // other mapping can fill it; contested when one can: a mapping of another
 // remote, or a selected remote's from elsewhere, such as pull or review refs.
 func (f TrackingRefFilter) Classify(destination string) (usable bool, contested bool) {
@@ -2756,7 +2755,7 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 		return false, false
 	}
 	eligible := func(source string) bool {
-		return source == "HEAD" || strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
+		return strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
 	}
 	tracked := false
 	for _, specs := range f.selected {
