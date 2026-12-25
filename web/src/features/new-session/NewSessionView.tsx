@@ -237,6 +237,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [branch, setBranch] = useState('');
   const [base, setBase] = useState('');
   const startPointHintId = useId();
+  const exactCheckoutHintId = useId();
   const [noLaterHistory, setNoLaterHistory] = useState(false);
   const [title, setTitle] = useState('');
 
@@ -782,6 +783,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // stands, so the daemon refuses Branch and Diff base there. A container
   // checks them out in its own workspace either way.
   const startPointUnavailable = requiresProjectDirectory && !(worktreeAvailable && createManagedWorktree);
+  // At checks out a commit of the project bundle's primary repository, and a
+  // bare target opens a directory instead of a bundle, so the daemon refuses
+  // At and the history limit that depends on it there.
+  const exactCheckoutUnavailable = requiresProjectDirectory;
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const canLaunch =
@@ -822,12 +827,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (requiresProjectDirectory) {
       action.create_managed_worktree = worktreeAvailable ? createManagedWorktree : false;
     }
-    if (at.trim()) action.at = at.trim();
+    if (!exactCheckoutUnavailable && at.trim()) {
+      action.at = at.trim();
+      if (noLaterHistory) action.no_later_history = true;
+    }
     if (!startPointUnavailable) {
       if (branch.trim()) action.branch = branch.trim();
       if (base.trim()) action.base = base.trim();
     }
-    if (noLaterHistory && at.trim()) action.no_later_history = true;
     action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
@@ -865,6 +872,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     worktreeAvailable,
     createManagedWorktree,
     startPointUnavailable,
+    exactCheckoutUnavailable,
     at,
     branch,
     base,
@@ -1320,8 +1328,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <input
                   value={at}
                   onChange={event => setAt(event.target.value)}
+                  disabled={exactCheckoutUnavailable}
+                  aria-describedby={exactCheckoutUnavailable ? exactCheckoutHintId : undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
               <Field label={t('Branch')}>
@@ -1350,14 +1360,21 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 {t('Branch and Diff base apply only with an isolated managed checkout.')}
               </p>
             )}
-            <label className="flex items-center gap-2 text-sm text-fg">
+            <label className="flex items-center gap-2 text-sm text-fg has-[:disabled]:text-muted">
               <input
                 type="checkbox"
                 checked={noLaterHistory}
                 onChange={event => setNoLaterHistory(event.target.checked)}
+                disabled={exactCheckoutUnavailable}
+                aria-describedby={exactCheckoutUnavailable ? exactCheckoutHintId : undefined}
               />
               {t('Keep only commits reachable from At and Diff base')}
             </label>
+            {exactCheckoutUnavailable && (
+              <p id={exactCheckoutHintId} className="text-xs text-muted">
+                {t('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.')}
+              </p>
+            )}
             <label className="flex items-center gap-2 text-sm text-fg">
               <input
                 type="checkbox"

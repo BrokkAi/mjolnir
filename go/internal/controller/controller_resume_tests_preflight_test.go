@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -214,7 +215,7 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 			})
 		}
 
-		preflight, err := controller.preflightVerifiedRepositorySources(preflightSessionID, verified, nil, false, nil, executor)
+		preflight, err := controller.preflightVerifiedRepositorySources(preflightSessionID, verified, nil, false, fixedGithubToken(nil), executor)
 		requireNoError(t, err)
 		receipt, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
 		if !ok {
@@ -234,4 +235,84 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 			t.Fatal("a receipt for another source is current")
 		}
 	})
+}
+
+// Repository source preflight looks up the session's GitHub token only for
+// a fetch that uses it, once however many fetches run in parallel: a
+// directory project's accepted GitHub HTTPS source does (#2923), an SSH
+// source and archived provenance (no fetch) do not, and the legacy
+// worktree probe decides from the archive's HTTPS origin, not the accepted
+// SSH source.
+func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
+	const https = "https://github.com/acme/widgets.git"
+	const ssh = "git@github.com:acme/widgets.git"
+	for _, tc := range []struct {
+		name, accepted           string
+		archived, legacy         bool
+		wantFetches, wantLookups int32
+	}{
+		{"directory HTTPS", https, false, false, 2, 1},
+		{"accepted SSH", ssh, false, false, 2, 0},
+		{"archived provenance", https, true, false, 0, 0},
+		{"legacy HTTPS origin", ssh, false, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := store.CheckpointTestSession(preflightSessionID)
+			session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{PrimaryRepo: "one"}, NetworkSources: map[string]core.NetworkGitSource{}}
+			var verified resumeRepositoryBundles
+			for _, id := range []string{"one", "two"} {
+				local := "/origin/" + id
+				repo := core.ProjectRepository{ID: id, Destination: id, Local: &local}
+				session.Project.Bundle.Repositories = append(session.Project.Bundle.Repositories, repo)
+				session.Project.NetworkSources[id] = core.NetworkGitSource{FetchURL: tc.accepted}
+				metadata := preflightMetadata(repo, strings.Repeat("a", 40))
+				metadata.RemoteWorkspace = tc.archived
+				metadata.Origin = https
+				verified.repositories = append(verified.repositories, checkpoint.CheckpointRepositoryBundle{Metadata: metadata})
+			}
+			var lookups, fetches atomic.Int32
+			source := githubTokenSource(func() (*string, error) {
+				lookups.Add(1)
+				return ctlStr("test-token"), nil
+			}).once()
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if cmd.Purpose == "check checkpoint base commit" {
+					fetches.Add(1)
+					url := tc.accepted
+					if tc.legacy {
+						url = https
+					}
+					if !slices.Contains(cmd.Args, url) {
+						t.Errorf("missing %s in %v", url, cmd.Args)
+					}
+					config := core.GithubTokenCredentialConfig()
+					if url == https {
+						if cmd.Env["GH_TOKEN"] != "test-token" || len(cmd.Args) < len(config) || !slices.Equal(cmd.Args[:len(config)], config) {
+							t.Error("missing GitHub credentials")
+						}
+					} else if _, ok := cmd.Env["GH_TOKEN"]; ok || slices.Contains(cmd.Args, config[1]) {
+						t.Error("credentials sent to SSH")
+					}
+				}
+				return core.CommandOutput{}, nil
+			}}
+			if tc.legacy {
+				path := filepath.Join(t.TempDir(), "legacy.zip")
+				input := worktreeTestsArchiveInput(core.SessionManifest{ID: session.ID, HarnessKind: core.HarnessKindClaude, ProfileID: "default", HelVersion: core.PackageVersion}, "one", worktreeTestsCanonicalIdle(0, core.EventFrontierGenesisDigest, nil), []checkpoint.RepositorySnapshot{{Metadata: verified.repositories[0].Metadata}})
+				_, err := checkpoint.WriteArchiveAtomic(path, &input)
+				requireNoError(t, err)
+				archive, err := checkpoint.ReadArchiveVerified(path)
+				requireNoError(t, err)
+				requireNoError(t, ensureLegacyWorktreeCrossTargetBaseOnOrigin(&session, &core.ManagedWorktree{}, path, &archive.Manifest, executor, source))
+			} else {
+				controller := preflightController(core.DefaultConfig(), session)
+				result, err := controller.preflightVerifiedRepositorySources(session.ID, verified, nil, tc.archived, source, executor)
+				requireNoError(t, err)
+				preflightReady(t, result)
+			}
+			if fetches.Load() != tc.wantFetches || lookups.Load() != tc.wantLookups {
+				t.Fatalf("fetches %d, lookups %d, want %d and %d", fetches.Load(), lookups.Load(), tc.wantFetches, tc.wantLookups)
+			}
+		})
+	}
 }

@@ -797,7 +797,7 @@ describe('new session wizard', () => {
     expect(bodies[0].dirty_ack).toEqual(['repo-a', 'repo-b']);
   });
 
-  describe('Branch and Diff base', () => {
+  describe('Git start point', () => {
     const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
     let bodies: Record<string, unknown>[];
     const serve = (worktree: PreflightNew['managed_worktree']) => {
@@ -820,10 +820,21 @@ describe('new session wizard', () => {
       });
     };
     const typeStartPoint = () => {
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: 'abc1234' } });
+      fireEvent.click(screen.getByLabelText('Keep only commits reachable from At and Diff base'));
       fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'topic' } });
       fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
     };
     const hint = () => screen.queryByText('Branch and Diff base apply only with an isolated managed checkout.');
+    const atHint = () =>
+      screen.queryByText('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.');
+    const expectAtDisabledButKept = () => {
+      expect(screen.getByLabelText('At (commit)')).toBeDisabled();
+      expect(screen.getByLabelText('At (commit)')).toHaveValue('abc1234');
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeDisabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeChecked();
+      expect(atHint()).toBeInTheDocument();
+    };
 
     beforeEach(() => {
       useSessionStore.setState(state => ({
@@ -836,13 +847,22 @@ describe('new session wizard', () => {
       render(<NewSessionView workspaceId="w1" />);
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
       typeStartPoint();
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeEnabled();
       expect(screen.getByLabelText('Branch')).toBeEnabled();
       expect(screen.getByLabelText('Diff base')).toBeEnabled();
       expect(hint()).not.toBeInTheDocument();
+      expect(atHint()).not.toBeInTheDocument();
 
       fireEvent.click(launchButton());
       await waitFor(() => expect(bodies).toHaveLength(1));
-      expect(bodies[0]).toMatchObject({ target_id: 't1', branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).toMatchObject({
+        target_id: 't1',
+        at: 'abc1234',
+        no_later_history: true,
+        branch: 'topic',
+        base: 'HEAD~1',
+      });
       expect(bodies[0]).not.toHaveProperty('create_managed_worktree');
     });
 
@@ -856,6 +876,9 @@ describe('new session wizard', () => {
       await waitFor(() => expect(checkout).toBeChecked(), { timeout: 3000 });
       expect(screen.getByLabelText('Branch')).toBeEnabled();
       expect(hint()).not.toBeInTheDocument();
+      // Registration refuses At without a project bundle, which a bare
+      // target never sends, managed checkout or not.
+      expectAtDisabledButKept();
 
       // Turning the checkout off keeps what was typed for when it comes back.
       fireEvent.click(checkout);
@@ -869,6 +892,8 @@ describe('new session wizard', () => {
       expect(bodies[0]).toMatchObject({ target_id: 't2', project_directory: '/home/me/app', create_managed_worktree: false });
       expect(bodies[0]).not.toHaveProperty('branch');
       expect(bodies[0]).not.toHaveProperty('base');
+      expect(bodies[0]).not.toHaveProperty('at');
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
     });
 
     it('disables them on a bare target where a managed checkout is unavailable', async () => {
@@ -882,12 +907,42 @@ describe('new session wizard', () => {
       expect(screen.getByLabelText('Branch')).toBeDisabled();
       expect(screen.getByLabelText('Diff base')).toBeDisabled();
       expect(hint()).toBeInTheDocument();
+      expectAtDisabledButKept();
 
       fireEvent.click(launchButton());
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toMatchObject({ target_id: 't2', create_managed_worktree: false });
       expect(bodies[0]).not.toHaveProperty('branch');
       expect(bodies[0]).not.toHaveProperty('base');
+      expect(bodies[0]).not.toHaveProperty('at');
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+    });
+
+    it('brings back what was typed when switching from a bare target to a container target', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expectAtDisabledButKept();
+
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeEnabled();
+      expect(atHint()).not.toBeInTheDocument();
+      expect(hint()).not.toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({
+        target_id: 't1',
+        at: 'abc1234',
+        no_later_history: true,
+        branch: 'topic',
+        base: 'HEAD~1',
+      });
     });
   });
 });

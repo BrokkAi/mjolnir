@@ -156,7 +156,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, nil)
+		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil))
 		requireNoError(t, err)
 		if found {
 			t.Fatalf("the original source is missing %s", missing)
@@ -173,7 +173,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, nil); err != nil {
+		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil)); err != nil {
 			t.Fatal(err)
 		} else if !found {
 			t.Fatal("a reused name with different history passed the source check")
@@ -204,7 +204,7 @@ func TestRepositoryPreflightAsksForTheBaseOfABranchWithNoCommit(t *testing.T) {
 		missing, found, err := checkpointSourceMissingCommit(
 			&core.ProjectRepository{ID: "project", Local: &repository, Destination: "project"}, nil,
 			&checkpoint.CheckpointRepositoryBundle{Metadata: snapshot.Metadata, CommittedBundle: snapshot.CommittedBundle},
-			core.ProcessExecutor{}, nil)
+			core.ProcessExecutor{}, fixedGithubToken(nil))
 		requireNoError(t, err)
 		return missing, found
 	}
@@ -265,7 +265,7 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		}}
 
 		token := "secret-token"
-		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, &token); err != nil {
+		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, fixedGithubToken(&token)); err != nil {
 			t.Fatal(err)
 		} else if found {
 			t.Fatalf("missing commit %s", missing)

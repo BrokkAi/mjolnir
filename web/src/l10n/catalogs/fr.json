@@ -478,6 +478,7 @@
     "Assistant": "Assistant",
     "At": "Commit actuel",
     "At (commit)": "Commit de départ",
+    "At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.": "Commit de départ et Ne garder que les commits accessibles depuis le commit de départ et la base de comparaison ne s'appliquent qu'à une cible isolée.",
     "At least %v.": "Au moins %v.",
     "At most %v.": "Au plus %v.",
     "Attach file": "Joindre un fichier",
