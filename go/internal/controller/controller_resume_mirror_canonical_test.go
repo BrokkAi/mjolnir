@@ -1718,22 +1718,27 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 	const user = "user-prompt-1"
 	const wake = "mailbox-wake-active123"
 	const restart = "auto-continue-restart-1-user-prompt-1"
-	for _, tc := range []struct{ name, id, atCut, want string }{
-		{"active", user, user, restart},
-		{"slash", user, user, restart},
-		{"active-attachment", user, user, restart},
-		{"wake", wake, wake, "auto-continue-restart-1-" + wake},
-		{"reclaimed", restart, restart, "auto-continue-restart-2-" + user},
-		{"steered", user, user, restart},
-		{"legacy", user, "", restart},
-		{"idle", "", "", ""},
-		{"autonomous", "", "", ""},
-		{"park", "park-question-123", "park-question-123", ""},
-		{"queued", user, "", ""},
-		{"late-wake", wake, "", ""},
-		{"late-user", user, "", "mirror-replay-1-" + user},
-		{"late-user-attachment", user, "", ""},
-		{"other-turn", user, "another-prompt", ""},
+	for _, tc := range []struct {
+		name, id, atCut, want string
+		wantContext           bool
+	}{
+		{"active", user, user, restart, true},
+		{"slash", user, user, restart, true},
+		{"active-attachment", user, user, restart, true},
+		{"wake", wake, wake, "auto-continue-restart-1-" + wake, true},
+		{"reclaimed", restart, restart, "auto-continue-restart-2-" + user, true},
+		{"steered", user, user, restart, true},
+		{"legacy", user, "", restart, true},
+		{"idle", "", "", "", false},
+		{"autonomous", "", "", "", false},
+		{"park", "park-question-123", "park-question-123", "", false},
+		{"queued", user, "", "", true},
+		{"late-wake", wake, "", "", true},
+		{"late-user", user, "", "mirror-replay-1-" + user, true},
+		{"late-slash", user, "", "mirror-replay-1-" + user, true},
+		{"late-user-attachment", user, "", "mirror-replay-1-" + user, true},
+		{"late-user-attachment-only", user, "", "mirror-replay-1-" + user, true},
+		{"other-turn", user, "another-prompt", "mirror-replay-1-" + user, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "replacement-" + tc.name
@@ -1746,12 +1751,17 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 			if tc.id != "" {
 				var command core.RelayCommand = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}}
 				switch tc.name {
-				case "slash":
+				case "slash", "late-slash":
 					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("/compact")}}
 				case "active-attachment", "late-user-attachment":
 					uri := (&core.AttachmentRef{Sha256: strings.Repeat("a", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}).URI()
 					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
 						mirrorCanonicalText("look"),
+						{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", URI: &uri}},
+					}}
+				case "late-user-attachment-only":
+					uri := (&core.AttachmentRef{Sha256: strings.Repeat("b", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}).URI()
+					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
 						{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", URI: &uri}},
 					}}
 				}
@@ -1824,28 +1834,53 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 			if result.ContinuationID != tc.want {
 				t.Fatalf("continuation %q, want %q", result.ContinuationID, tc.want)
 			}
-			if tc.want == "" {
-				if len(canonical.QueuedPrompts) != len(queue) || canonical.PendingPromptContext != nil {
+			pending := canonical.PendingPromptContext
+			if !tc.wantContext {
+				if len(canonical.QueuedPrompts) != len(queue) || pending != nil {
 					t.Fatalf("unexpected recovery %+v", canonical)
 				}
 				return
 			}
-			pending := canonical.PendingPromptContext
-			if len(canonical.QueuedPrompts) != 1 || canonical.QueuedPrompts[0].CommandID != tc.want ||
-				pending == nil || !strings.HasPrefix(*pending, hostReplacementRecoveryContext) ||
+			if pending == nil || !strings.HasPrefix(*pending, hostReplacementRecoveryContext) ||
 				strings.Count(*pending, hostReplacementRecoveryContext) != 1 {
-				t.Fatalf("recovery %+v", canonical)
+				t.Fatalf("missing or duplicated recovery context %+v", canonical)
+			}
+			if tc.want == "" {
+				if len(canonical.QueuedPrompts) != len(queue) {
+					t.Fatalf("unexpected queued prompts %+v", canonical.QueuedPrompts)
+				}
+				return
+			}
+			if len(canonical.QueuedPrompts) != 1 || canonical.QueuedPrompts[0].CommandID != tc.want {
+				t.Fatalf("recovery queue %+v", canonical.QueuedPrompts)
 			}
 			content := canonical.QueuedPrompts[0].Content
 			wantText := core.RestartRecoveryNote
 			switch tc.name {
-			case "slash":
-				wantText = "/compact"
-			case "late-user":
+			case "late-user", "other-turn":
 				wantText = "work"
+			case "late-slash":
+				wantText = core.RestartRecoveryNote + "\n\nInterrupted command: /compact"
+			case "late-user-attachment":
+				wantText = "look"
+				if !strings.Contains(*pending, missingPostCheckpointAttachmentsContext) {
+					t.Fatalf("expected missing attachment context in %q", *pending)
+				}
+			case "late-user-attachment-only":
+				wantText = missingPostCheckpointAttachmentsContext
+				if strings.Contains(*pending, missingPostCheckpointAttachmentsContext) {
+					t.Fatalf("duplicated missing attachment context in %q", *pending)
+				}
 			}
 			if len(content) != 1 || core.MaterializedContentText(content) != wantText {
 				t.Fatalf("content %s, want %q", content, wantText)
+			}
+			// Every replacement prompt must accept PendingPromptContext so the Spot
+			// recovery warning attaches to that turn (not deferred past a slash command).
+			var firstBlock acpschema.ContentBlock
+			requireNoError(t, json.Unmarshal(content[0], &firstBlock))
+			if core.PromptIsSlashCommand([]acpschema.ContentBlock{firstBlock}) {
+				t.Fatalf("replacement prompt %q still routes as a slash command", wantText)
 			}
 			retry := prepare(true)
 			before, err := json.Marshal(canonical)
@@ -1871,6 +1906,17 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				requireNoError(t, err)
 				if len(restored.QueuedPrompts) != 0 || len(canonical.QueuedPrompts) != 1 {
 					t.Fatal("failed resume leaked recovery prompt or mutated archive")
+				}
+				// Fresh native session (!nativeContinuity) defers and replays the queue
+				// because replacement leaves DiscardQueue=false (ReplayQueue=true).
+				if got := restoreQueuePolicyBody(nil, false, true, true); got != checkpoint.QueueRestorePolicyDefer {
+					t.Fatalf("fresh-native policy = %v, want Defer", got)
+				}
+				deferredSeed, err := checkpoint.RelaySeedForRestore(canonical, false, checkpoint.QueueRestorePolicyDefer)
+				requireNoError(t, err)
+				requireNoError(t, deferredSeed.Validate())
+				if deferredSeed.PendingPromptContext == nil || !strings.Contains(*deferredSeed.PendingPromptContext, hostReplacementRecoveryContext) {
+					t.Fatalf("deferred seed dropped recovery context: %+v", deferredSeed.PendingPromptContext)
 				}
 			}
 			if tc.name == "wake" {
