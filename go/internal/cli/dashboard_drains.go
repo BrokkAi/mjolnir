@@ -442,7 +442,7 @@ func (c *dashboardContext) drainQuotaUpdates() {
 		return
 	}
 	c.dashboard.SetQuotaSnapshot(latest.Snapshot)
-	c.advanceRefresh()
+	c.advanceQuotaRefresh()
 }
 
 func (c *dashboardContext) drainWorkerUpdates() {

@@ -376,16 +376,15 @@ type dashboardIoUpdateConfigRename struct {
 	err      error
 }
 
-// dashboardIoUpdateRefreshRequested is the daemon's answer to a Refresh,
-// which asks it to refresh quota and target capacity.
-type dashboardIoUpdateRefreshRequested struct {
-	request *refreshRequest
-	// quota and capacity are each request's failure, nil when the daemon
-	// accepted it.
-	quota, capacity error
-	// answered is whether a daemon answered both requests (daemonAnswered).
-	answered bool
+// dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
+// Refresh: it accepted the request, refused it, or could not be reached
+// (daemonAnswered).
+type dashboardIoUpdateQuotaRefreshRequested struct {
+	request *manualQuotaRequest
+	err     error
 }
+
+type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 
 // dashboardIoUpdateQuotaProbeRequested is the daemon's answer to a single
 // profile's Refresh: it accepted the probe, or it could not be reached.
@@ -829,7 +828,8 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateRefreshRequested) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateGitIdentityChecked) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateGitIdentitySaved) isDashboardIoUpdate()              {}
@@ -1630,8 +1630,33 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
 		c.dashboard.ApplyGitIdentitySave(update.identity, update.err)
-	case dashboardIoUpdateRefreshRequested:
-		c.applyRefreshAnswer(update)
+	case dashboardIoUpdateCapacityRefreshRequested:
+		if update.err != nil {
+			logRefreshFailure(update.err)
+			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.err.Error()))
+		}
+	case dashboardIoUpdateQuotaRefreshRequested:
+		switch {
+		case update.request != c.manualQuotaRefresh:
+			// A request ends only after its own answer, so a later request
+			// replaced this one. The answer to that one decides.
+			slog.Debug("ignored the answer to a replaced quota refresh request", "error", update.err)
+		case update.err != nil:
+			logRefreshFailure(update.err)
+			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
+			if daemonAnswered(update.err) {
+				c.manualQuotaRefresh = nil
+				break
+			}
+			// The daemon that was asked is gone or going. The failure takes
+			// the progress notice down, but the request stays: the daemon
+			// that takes over is asked again, also when it has already
+			// published.
+			c.advanceQuotaRefresh()
+		default:
+			c.manualQuotaRefresh.accepted = true
+			c.advanceQuotaRefresh()
+		}
 	case dashboardIoUpdateQuotaProbeRequested:
 		if update.err != nil {
 			c.dashboard.SetNotice(l10n.F("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))

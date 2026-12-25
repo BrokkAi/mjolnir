@@ -487,119 +487,53 @@ func (c *dashboardContext) refreshControllerDerivedState() {
 	}
 }
 
-// refreshRequest is one request to a daemon for the person's Refresh, which
-// asks it to refresh quota and target capacity. Its address identifies it.
-type refreshRequest struct {
+// manualQuotaRequest is one request to a daemon for the person's refresh. Its
+// address identifies it.
+type manualQuotaRequest struct {
 	// asked is the finished-cycle count published last before the request.
 	asked daemonfeed.QuotaCycles
-	// answer is what the daemon said so far.
-	answer refreshAnswer
+	// accepted is whether the daemon accepted the request. Until then the
+	// request can still fail, whatever cycles end meanwhile. A request no
+	// daemon answered stays unaccepted: only a daemon that takes over can
+	// serve it (advanceQuotaRefresh).
+	accepted bool
 }
 
-// refreshAnswer is how far a daemon answered a refreshRequest.
-type refreshAnswer uint8
-
-const (
-	// refreshUnanswered: the request is still on its way. It can still fail,
-	// whatever cycles end meanwhile.
-	refreshUnanswered refreshAnswer = iota
-	// refreshAccepted: the daemon answered both requests and accepted the
-	// quota one, so its next finished quota cycle completes the refresh.
-	refreshAccepted
-	// refreshUnreachable: no daemon answered one of the requests. The failure
-	// is on the bar and nothing completes the refresh, but the daemon that
-	// takes over is asked again (advanceRefresh).
-	refreshUnreachable
-)
-
-// requestRefresh asks the daemon to refresh quota and target capacity now, in
-// place of any earlier request, and shows that it is refreshing. The daemon
-// is the only process that asks a provider; the reports and the refreshing
-// marks come back through the runtime feed, and a refusal or a missing daemon
-// comes back as a notice. Returns nothing to wait for: advanceRefresh
-// completes the notice.
-func (c *dashboardContext) requestRefresh() {
-	c.sendRefresh()
-	c.refreshNotice = c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
+// requestQuotaRefresh asks the daemon to probe quota now, in place of any
+// earlier request. The daemon is the only process that asks a provider; the
+// reports and the refreshing marks come back through the runtime feed, and a
+// refusal or a missing daemon comes back as a notice. Returns nothing to wait
+// for: advanceQuotaRefresh completes the notice. A request is asked again
+// without a notice, so it never covers a later one.
+func (c *dashboardContext) requestQuotaRefresh() {
+	c.manualQuotaRefresh = &manualQuotaRequest{asked: c.quota.Latest().Cycles()}
+	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
 }
 
-// sendRefresh sends a new request for the refresh, in place of any earlier
-// one, without touching the bar.
-func (c *dashboardContext) sendRefresh() {
-	c.refresh = &refreshRequest{asked: c.quota.Latest().Cycles(), answer: refreshUnanswered}
-	spawnRefreshRequest(c.refresh, c.dashboardIoTx)
-}
-
-// applyRefreshAnswer takes the daemon's answer to a refresh request. Only the
-// answer to the latest request counts.
-func (c *dashboardContext) applyRefreshAnswer(update dashboardIoUpdateRefreshRequested) {
-	if update.request != c.refresh {
-		// A request ends only after its own answer, so a later request
-		// replaced this one. The answer to that one decides.
-		slog.Debug("ignored the answer to a replaced refresh request",
-			"quota_error", update.quota, "capacity_error", update.capacity)
-		return
-	}
-	for _, err := range []error{update.quota, update.capacity} {
-		if err != nil && daemonAnswered(err) && !isConfirmedRefusal(err) {
-			slog.Error("the daemon refused a refresh request", "error", err.Error())
-		}
-	}
-	if !update.answered {
-		// The daemon that was asked is gone or going. Say so, as a
-		// failure the person can read, but keep the request: a replacement
-		// shows up as a new incarnation on the feed, which asks it again.
-		c.refresh.answer = refreshUnreachable
-		slog.Debug("no daemon answered a refresh request; the next daemon is asked again",
-			"quota_error", update.quota, "capacity_error", update.capacity)
-		// Name a request that went unanswered, not a refusal of the other.
-		if !daemonAnswered(update.quota) {
-			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.quota.Error()))
-		} else {
-			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.capacity.Error()))
-		}
-		c.advanceRefresh()
-		return
-	}
-	if update.capacity != nil {
-		c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.capacity.Error()))
-	}
-	if update.quota != nil {
-		c.refresh = nil
-		c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.quota.Error()))
-		return
-	}
-	c.refresh.answer = refreshAccepted
-	c.advanceRefresh()
-}
-
-// advanceRefresh moves the person's refresh on after a new quota snapshot or
-// an answer to its request. It is the only place a refresh completes.
-func (c *dashboardContext) advanceRefresh() {
-	request := c.refresh
+// advanceQuotaRefresh moves the person's refresh on after a new quota snapshot
+// or after the daemon accepted the request. It is the only place a refresh
+// completes.
+func (c *dashboardContext) advanceQuotaRefresh() {
+	request := c.manualQuotaRefresh
 	if request == nil {
 		return
 	}
 	cycles := c.quota.Latest().Cycles()
 	switch {
 	case cycles.Incarnation != request.asked.Incarnation:
-		// The refresh ended with the daemon that was asked, answered or not.
-		// Its replacement finishes no cycle of its own while the stored
-		// reports are fresh, so ask it too: a requested refresh always is a
-		// cycle, which then ends the notice. A refresh only reads, so asking
-		// twice does no harm. A failure took the progress notice down, so
-		// it goes up again.
-		if request.answer == refreshUnreachable {
-			c.requestRefresh()
-		} else {
-			c.sendRefresh()
-		}
-	case request.answer == refreshAccepted && cycles.Finished > request.asked.Finished:
+		// The refresh ended with the daemon that was asked, whether it
+		// answered or not. Its replacement finishes no cycle of its own while
+		// the stored reports are fresh, so ask it too: a requested refresh
+		// always is a cycle, which then ends the notice. A refresh only reads,
+		// so asking twice does no harm. Capacity needs no such request: every
+		// daemon probes all targets when it starts (runCapacityPoller).
+		c.requestQuotaRefresh()
+	case request.accepted && cycles.Finished > request.asked.Finished:
 		// A cycle that began before the request can end first and complete the
 		// notice early. The report itself is what the row shows, so that is
 		// harmless.
-		c.refresh = nil
-		c.dashboard.ReplaceNotice(c.refreshNotice, l10n.T(quotaRefreshedNotice))
+		c.manualQuotaRefresh = nil
+		c.dashboard.ReplaceNotice(c.quotaRefresh, l10n.T(quotaRefreshedNotice))
 	}
 }
 
