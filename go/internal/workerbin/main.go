@@ -896,7 +896,7 @@ func workerMain(argv []string) int {
 	if probe, ok := args.command.(workerCommandWindowsProbe); ok {
 		status := 0
 		if err := runWindowsProbe(probe); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, core.VisibleReport(err.Error()))
 			status = 1
 		}
 		return status

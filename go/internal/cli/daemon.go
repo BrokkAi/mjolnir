@@ -128,8 +128,8 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		}
 	}
 	if status.ExitCode() == 127 {
-		fmt.Fprintln(os.Stderr, l10n.F("[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel",
-			core.RustDebugString(placement.RemoteCommandOrDefault()), host))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel",
+			core.RustDebugString(placement.RemoteCommandOrDefault()), host)))
 	}
 	if !status.Success() {
 		code := status.ExitCode()
@@ -139,7 +139,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		os.Exit(code)
 	}
 	if discoveryError != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("Daemon build unavailable: %s", discoveryError))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Daemon build unavailable: %s", discoveryError)))
 	}
 	return true, nil
 }
@@ -235,7 +235,7 @@ func writeNoticeStderr(message string) {
 		*terminalNotices.stderr = append(*terminalNotices.stderr, message)
 		return
 	}
-	fmt.Fprintln(os.Stderr, message)
+	fmt.Fprintln(os.Stderr, core.VisibleReport(message))
 }
 
 // startupNotice reports startup that is taking a while. A splash on the
@@ -2995,7 +2995,7 @@ func waitForExitWaiter(ctx context.Context, id string, callerCancelled *atomic.B
 	if waiter := strings.TrimSpace(core.LossyUTF8(pid)); waiter == "" {
 		fmt.Fprintln(os.Stderr, l10n.T("waiting for the daemon exit waiter to finish"))
 	} else {
-		fmt.Fprintln(os.Stderr, l10n.F("waiting for the daemon exit waiter (pid %s) to finish", waiter))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("waiting for the daemon exit waiter (pid %s) to finish", waiter)))
 	}
 	lock, err := core.AcquireFileLockCancellable(file, func() bool {
 		return ctx.Err() != nil || callerCancelled != nil && callerCancelled.Load()
@@ -3018,7 +3018,7 @@ func clearUnreadableContainerOwner() error {
 	if err := client.RemoveFile(path); err != nil {
 		return l10n.Errorf("remove %s: %w", path, err)
 	}
-	fmt.Fprintln(os.Stderr, l10n.F("Cleared the unreadable container daemon record in %s.", path))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Cleared the unreadable container daemon record in %s.", path)))
 	return nil
 }
 
@@ -4603,7 +4603,7 @@ func clearUnreachableContainerRecord(ctx context.Context, metadata *client.Daemo
 	}); err != nil {
 		return false, err
 	}
-	fmt.Fprintln(os.Stderr, l10n.F("Cleared the stale container daemon record in %s.", client.MetadataPath()))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Cleared the stale container daemon record in %s.", client.MetadataPath())))
 	if ownerErr != nil {
 		if err := clearUnreadableContainerOwner(); err != nil {
 			return false, err
@@ -4856,7 +4856,7 @@ type UpgradeTarget struct {
 func continueUnderUpgradedBuild(target *UpgradeTarget, args []string) error {
 	slog.Info("continuing this command under the daemon's newer build",
 		"executable", target.Executable, "args", fmt.Sprintf("%q", args))
-	fmt.Fprintln(os.Stderr, l10n.F("Mjolnir upgraded; continuing with %s.", target.Executable))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Mjolnir upgraded; continuing with %s.", target.Executable)))
 	environment := setCommandEnv(os.Environ(), "MJ_UPGRADE_DAEMON", target.Generation)
 	environment = setCommandEnv(environment, "MJOLNIR_NO_UPDATE_CHECK", "1")
 	if runtime.GOOS != "windows" {

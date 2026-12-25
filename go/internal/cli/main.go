@@ -1673,7 +1673,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			return l10n.Errorf("Container settings replacement waits for accepted work. Omit --queue or clear the queue before confirming.")
 		}
 		if args.yes {
-			fmt.Fprintln(os.Stderr, preview.Warning)
+			fmt.Fprintln(os.Stderr, core.VisibleReport(preview.Warning))
 		} else {
 			confirmed, err := promptMoveConfirmation(ctx, &preparation, nil)
 			if err != nil {
@@ -1750,7 +1750,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		queue = &chosen
 	}
 
-	fmt.Fprint(os.Stderr, moveConversionText(&preparation))
+	fmt.Fprint(os.Stderr, core.VisibleReport(moveConversionText(&preparation)))
 	if !args.json {
 		printMoveDestinationSize(&preparation)
 	}
@@ -1779,7 +1779,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		if preparation.Selection.TargetTemplateID != nil {
 			target = *preparation.Selection.TargetTemplateID
 		}
-		fmt.Fprintln(os.Stderr, l10n.F("Moving %s to %s/%s (operation %s)…", preparation.Selection.SessionID, profile, target, preparation.OperationID))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Moving %s to %s/%s (operation %s)…", preparation.Selection.SessionID, profile, target, preparation.OperationID)))
 	}
 	request := core.MoveSessionRequest{Preparation: preparation, Queue: queue, AcknowledgeInterruption: preparation.Active}
 	warnings := newLaunchWarnings(ctx)
@@ -1959,7 +1959,7 @@ type launchWarnings struct {
 func newLaunchWarnings(ctx context.Context) *launchWarnings {
 	warnings, err := launchWarningsConnect(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("Could not read launch notices: %s", err))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read launch notices: %s", err)))
 		return &launchWarnings{}
 	}
 	return warnings
@@ -1997,7 +1997,7 @@ func (w *launchWarnings) close() {
 // read.
 func (w *launchWarnings) report(ctx context.Context, sessionID string) {
 	if err := w.read(ctx, sessionID); err != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, l10n.F("Could not read launch notices: %s", err))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read launch notices: %s", err)))
 	}
 }
 
@@ -2125,13 +2125,13 @@ func printMoveDestinationSize(preparation *core.MovePreparation) {
 func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparation, queue *core.ResumeQueueDisposition) (bool, error) {
 	if preview := preparation.ContainerUpgrade; preview != nil {
 		fmt.Fprintln(os.Stderr, l10n.T("Apply container settings and restart?"))
-		fmt.Fprintln(os.Stderr, preview.Warning)
+		fmt.Fprintln(os.Stderr, core.VisibleReport(preview.Warning))
 		return confirmMovePrompt(ctx)
 	}
 	profile := valueOr(preparation.Selection.ProfileID, preparation.SourceProfileID)
 	target := valueOr(preparation.Selection.TargetTemplateID, preparation.SourceTargetTemplateID)
-	fmt.Fprintln(os.Stderr, l10n.F("Move session %s from %s/%s to %s/%s.", preparation.Selection.SessionID,
-		preparation.SourceProfileID, preparation.SourceTargetTemplateID, profile, target))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Move session %s from %s/%s to %s/%s.", preparation.Selection.SessionID,
+		preparation.SourceProfileID, preparation.SourceTargetTemplateID, profile, target)))
 	if preparation.CrossHarness {
 		fmt.Fprintln(os.Stderr, l10n.T("This changes the harness or model service; the transcript handoff is text-only."))
 	}
@@ -2158,7 +2158,7 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 				if runes := []rune(text); len(runes) > 180 {
 					text = string(runes[:179]) + "…"
 				}
-				fmt.Fprintf(os.Stderr, "  %d. %s: %s\n", index+1, kind, text)
+				fmt.Fprintln(os.Stderr, core.VisibleReport(fmt.Sprintf("  %d. %s: %s", index+1, kind, text)))
 			}
 		}
 		if *queue == core.ResumeQueueDispositionStart {
@@ -3281,7 +3281,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				continue
 			}
 			if len(candidate.OtherTargets) != 0 {
-				fmt.Fprintln(os.Stderr, l10n.F("note: %s", chosenTargetNote(&candidate)))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("note: %s", chosenTargetNote(&candidate))))
 			}
 			if candidate.GuessedWorkspace != "" {
 				guessed = true
@@ -3298,7 +3298,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				scan.HiddenOtherInstances))
 		}
 		for _, warning := range scan.Warnings {
-			fmt.Fprintln(os.Stderr, l10n.F("warning: %s", warning))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", warning)))
 		}
 		return nil
 	case recoverCommandAdopt:
@@ -3316,20 +3316,20 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}, func(event client.RecoveryAdoptionProgress) {
 			switch event := event.(type) {
 			case client.RecoveryAdoptionProgressWaiting:
-				fmt.Fprintln(os.Stderr, l10n.F("Waiting for %s.", core.SanitizeTerminalText(strings.Join(event.Blockers, "; "))))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Waiting for %s.", core.SanitizeTerminalText(strings.Join(event.Blockers, "; ")))))
 				if event.DestroyCommand != nil {
-					fmt.Fprintln(os.Stderr, l10n.F("If the worker never becomes idle, the only way forward is to destroy it: %s", *event.DestroyCommand))
+					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("If the worker never becomes idle, the only way forward is to destroy it: %s", *event.DestroyCommand)))
 				}
 			case client.RecoveryAdoptionProgressInstalled:
 				mu.Lock()
 				installed = true
 				mu.Unlock()
-				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("adopted worker %s; reattaching", event.SessionID)))
 				if event.GuessedWorkspace != "" {
 					// The guess is the adoption's own: on a retry the setting can
 					// have changed since.
-					fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
-						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target)))
+					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
+						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target))))
 				}
 			}
 		})
@@ -3372,8 +3372,8 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 
 // warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
-	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
-		sessionID, core.SanitizeTerminalText(workspace), targetID)))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
+		sessionID, core.SanitizeTerminalText(workspace), targetID))))
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for

@@ -119,6 +119,14 @@ func TestGoldenRepeatedArgumentsAreRefusedPerCommandLevel(t *testing.T) {
 	}
 }
 
+// A usage error repeats the arguments as typed. Their control characters
+// must print escaped, so none clears the screen, rings the bell, moves the
+// cursor or reorders the text.
+func TestGoldenUsageErrorEscapesControlCharactersInArguments(t *testing.T) {
+	assertParseErrorGolden(t, "control-characters-in-arguments", "", []string{"--instance", "go-port-golden", "sessions", "a\x1b[2Jb\rc\x07\u202eevil\xff"})
+	assertParseErrorGolden(t, "control-characters-in-a-value", "", []string{"--instance", "go-port-golden", "move", "--queue", "x\x1b]0;title\x07"})
+}
+
 // Hard-won: 9fd6c692b: an option given no value did not list the values it takes
 func TestGoldenMissingValueListsThePossibleValues(t *testing.T) {
 	assertParseErrorGolden(t, "missing-value-of-enumerated-option", "", []string{"--instance", "go-port-golden", "move", "--queue"})

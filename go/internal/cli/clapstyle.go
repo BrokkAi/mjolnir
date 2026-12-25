@@ -930,7 +930,8 @@ func reportError(stderr io.Writer, err error) int {
 		} else {
 			b.WriteString("\n\n" + l10n.T("For more information, try '--help'.") + "\n")
 		}
-		_, _ = io.WriteString(stderr, b.String())
+		// The message and tips repeat arguments as typed.
+		_, _ = io.WriteString(stderr, core.VisibleReport(b.String()))
 		return 2
 	}
 	var help *helpRequested
