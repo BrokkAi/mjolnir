@@ -109,7 +109,8 @@ func askOracleRequest(id, message string) core.SubagentToolRequest {
 	return core.SubagentToolRequest{RequestID: id, CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionAskOracle{Message: message}}
 }
 func oracleTestBackend(t *testing.T, exports *oracleTestExports) *ApiBackend {
-	backend, _ := selectionBackend(t, sameModels)
+	backend, base := selectionBackend(t, sameModels)
+	exports.parkingTestExports.config = base.config
 	view := continuationTestView("oracle-1", false)
 	protocol := core.RelayProtocolVersion
 	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol

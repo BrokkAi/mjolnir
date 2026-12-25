@@ -59,6 +59,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
+	var destinationID string
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
 		target, configured := config.Targets[id]
@@ -66,13 +67,25 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", fmt.Errorf("target %s is no longer configured", id)
 		}
 		destination = target
+		destinationID = id
 	}
-	profileCompatibleWithTarget := func(profile core.HarnessProfile) bool {
+	// profileUsableAtTarget: a new session's profile drawn before its target
+	// was chosen is checked again there, as its launch will be: its harness
+	// must launch on the target and the profile itself be usable there, for
+	// example with a key spelled the way that system reads it. It reads the
+	// profile's home.
+	profileUsableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
 		if destination == nil {
-			return true
+			return true, nil
 		}
-		_, refused := core.TargetLaunchRefusal(profile.Kind, destination)
-		return !refused
+		if _, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
+			return false, nil
+		}
+		site := core.TemplateSite(destination)
+		return blocking(ctx, func() (bool, error) {
+			_, refused := profile.RefusalAt(id, site)
+			return !refused, nil
+		})
 	}
 	if request.MoveSessionID != nil {
 		profiles := make(map[string]core.HarnessProfile)
@@ -115,7 +128,13 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
-			if profileCompatibleWithTarget(profile) {
+			// The draw below chooses again for the target when it refuses this
+			// profile.
+			usable, err := profileUsableAtTarget(*request.ProfileID, profile)
+			if err != nil {
+				return "", err
+			}
+			if usable {
 				return *request.ProfileID, nil
 			}
 		}
@@ -128,7 +147,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if err != nil {
 		return "", err
 	}
-	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, destination)
+	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, destinationID)
 	if err != nil {
 		return "", errors.New(apiFailureMessage(err))
 	}

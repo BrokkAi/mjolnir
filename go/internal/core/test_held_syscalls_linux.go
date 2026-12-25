@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -19,13 +20,19 @@ const heldCallsVariable = "MJ_TEST_HELD_CALLS"
 // InAProcessOfItsOwn runs the calling test again in a process of its own, and
 // answers whether this is that process. The filter of HoldCalls stays for as
 // long as the process does, and a failure can leave a process that does not
-// even stop at a test's deadline.
+// even stop at a test's deadline. That process is killed when the run that
+// started it ends, even by a panic at the test binary's deadline.
 func InAProcessOfItsOwn(t *testing.T) bool {
 	if os.Getenv(heldCallsVariable) != "" {
 		return true
 	}
 	command := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 	command.Env = append(os.Environ(), heldCallsVariable+"=1")
+	// The signal comes when the thread that started the process ends, so that
+	// thread stays with this goroutine until the process has.
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	output, err := RunBoundedWithInput(t.Context(), command, nil, 1<<20, time.Minute)
 	if err != nil || !output.Status.Success() || !strings.Contains(string(output.Stdout), "--- PASS") {
 		t.Fatalf("%v\n%s%s", err, output.Stdout, output.Stderr)
@@ -52,6 +59,12 @@ func HoldCalls(t *testing.T, calls ...uint32) (next <-chan HeldCall, letGo func(
 	}
 	filter = append(filter, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
 	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
+	// Until a process that this one starts runs its program, it keeps the
+	// thread that starts it, and that thread's processor. A call that it makes
+	// meanwhile, such as an execve or the chdir of exec.Cmd.Dir, then holds
+	// a processor until the goroutine below answers it, which needs another.
+	// Each start the test holds at once needs one more.
+	runtime.GOMAXPROCS(max(2, runtime.GOMAXPROCS(0)))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
