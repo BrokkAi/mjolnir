@@ -245,6 +245,19 @@ describe('App shell', () => {
     });
   });
 
+  it('gives the Usage screen the shell\'s one main landmark', async () => {
+    const report = { since_ms: 0, until_ms: 0, hours: [], profiles: [], sessions: [], cost_usd_ticks: { Ok: 0 } };
+    mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([])),
+      '/api/v1/usage/report': () => jsonResponse(report),
+    });
+    location.hash = '#usage';
+    render(<App />);
+    // The screen's own heading; the phone header above it repeats the name.
+    await waitFor(() => within(screen.getByRole('main')).getByRole('heading', { level: 1, name: 'Usage Dashboard' }));
+    expect(screen.getAllByRole('main')).toHaveLength(1);
+  });
+
   it('tells the person an upgrade is in progress', async () => {
     mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([])) });
     render(<App />);
