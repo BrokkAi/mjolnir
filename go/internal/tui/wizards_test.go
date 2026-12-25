@@ -9254,9 +9254,55 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
 		t.Fatalf("lone-target draw %#v", lone)
 	}
+	// The draw holds for the machine its target named. Repointing b-ssh at
+	// another machine while the draft still shows a-local drops the draw in
+	// flight and its reply.
+	repoint := func(host string) {
+		t.Helper()
+		config := *d.config.Get()
+		config.Targets = maps.Clone(config.Targets)
+		target := bareSshTarget().(core.TargetTemplateSshBare)
+		target.SSH.Host = host
+		config.Targets["b-ssh"] = target
+		d.SetConfig(config)
+	}
+	w = resumeWizard(d)
+	repoint("other.example.com")
+	if w.SelectionPending() {
+		t.Fatal("a draw for a repointed target is still pending")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.step != WizardStepProfile || w.destinationProfile() != "" {
+		t.Fatalf("a draw for the old machine applied: step %v choice %+v", w.step, w.picker.profile)
+	}
+	lone, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("lone-target redraw %#v", lone)
+	}
 	move, ok = d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil).(DashboardActionMoveSession)
 	if !ok || *move.TargetTemplateID != "b-ssh" || *move.ProfileID != "codex-2" {
 		t.Fatalf("lone-target preparation %#v", move)
+	}
+	// A drawn account does not survive its target naming another machine,
+	// whether the draft shows that target then or another row.
+	repoint("third.example.com")
+	if w.step != WizardStepTarget {
+		t.Fatalf("step after redefinition %v", w.step)
+	}
+	redraw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *redraw.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("redraw after redefinition %#v", redraw)
+	}
+	if _, ok := d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw did not prepare the Move")
+	}
+	pressBack(t, d)
+	d.selectWizardTarget(w, "a-local")
+	repoint("fourth.example.com")
+	d.selectWizardTarget(w, "b-ssh")
+	redraw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *redraw.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("redraw after a redefinition seen from another row %#v", redraw)
 	}
 }
 

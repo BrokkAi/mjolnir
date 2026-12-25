@@ -189,7 +189,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		// Only a draft that still asks the same question takes the answer.
 		current := d.moveDraw(wizard)
 		if generation != d.SessionPreflightGeneration() || current == nil || !providerSelectionRequestsEqual(&stamp.Request, current) ||
-			!picker.providerOffered(d, stamp.Request.Provider) {
+			stamp.TargetMachine != d.targetMachine(*stamp.Request.TargetTemplateID) || !picker.providerOffered(d, stamp.Request.Provider) {
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -201,7 +201,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			d.notices.Set(l10n.F("Could not select profile: %s", err))
 			return DashboardActionNone{}
 		}
-		picker.setProfileChoice(ProfileChoice{ID: profileID, ExpectedProvider: stamp.Request.Provider, Target: *stamp.Request.TargetTemplateID})
+		picker.setProfileChoice(ProfileChoice{
+			ID: profileID, ExpectedProvider: stamp.Request.Provider,
+			Target: *stamp.Request.TargetTemplateID, TargetMachine: stamp.TargetMachine,
+		})
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks

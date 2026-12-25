@@ -134,7 +134,11 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 	}
 	picker := &wizard.picker
 	provider := picker.effectiveFocusedProvider(d)
-	if provider == nil && picker.profile.ExpectedProvider != nil && picker.profile.Target != targetID {
+	// A target that is gone draws nothing: the target checks send the draft
+	// back to choose another.
+	machine := d.targetMachine(targetID)
+	if provider == nil && picker.profile.ExpectedProvider != nil &&
+		(picker.profile.Target != targetID || (machine != "" && picker.profile.TargetMachine != machine)) {
 		provider = picker.profile.ExpectedProvider
 	}
 	if provider == nil {
@@ -150,14 +154,26 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 // (applyProviderProfileSelection).
 func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.ProviderProfileSelectionRequest) DashboardAction {
 	d.mode = ModeResume{wizard}
-	if pending := wizard.picker.profileSelectionRequest; pending != nil && providerSelectionRequestsEqual(&pending.Request, &request) {
+	machine := d.targetMachine(*request.TargetTemplateID)
+	if pending := wizard.picker.profileSelectionRequest; pending != nil && providerSelectionRequestsEqual(&pending.Request, &request) && pending.TargetMachine == machine {
 		return DashboardActionNone{}
 	}
 	d.invalidateSessionPreflight()
 	generation := d.SessionPreflightGeneration()
-	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
+	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, TargetMachine: machine}
 	d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
 	return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+}
+
+// targetMachine is the machine target id names now (core.TargetMachineKey),
+// empty when it is not configured. A Move's draw holds only while its target
+// names the machine it was drawn for.
+func (d *DashboardState) targetMachine(id string) string {
+	target, configured := d.config.Get().Targets[id]
+	if !configured {
+		return ""
+	}
+	return core.TargetMachineKey(target)
 }
 
 // ensureMoveAccount is shared by preparation, preparation replies and

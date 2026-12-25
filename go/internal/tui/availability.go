@@ -306,6 +306,7 @@ func (d *DashboardState) reconcileResumeWizard() {
 		return
 	}
 	if mode.moving {
+		mode.dropStaleDraw(d)
 		mode.picker.observeMoveAccount(d)
 		if mode.picker.focusedProvider != nil {
 			profileGone = mode.picker.profile.Invalid || !mode.picker.providerOffered(d, mode.picker.focusedProvider)
@@ -649,9 +650,6 @@ func (d *DashboardState) returnToRedefinedTarget(before wizardChoices) {
 		if _, fixed := d.fixedMoveTargetID(mode.sessionID); mode.moving && fixed {
 			step = WizardStepProfile
 		}
-		// An account drawn for the old machine is drawn again for the new.
-		mode.picker.profile.Target = ""
-		mode.picker.profileSelectionRequest = nil
 		mode.choiceReplaced = true
 	}
 	d.prepareWizardTarget(wizard)

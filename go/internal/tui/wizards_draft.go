@@ -1097,12 +1097,20 @@ func (w *ResumeWizard) ReconcileProfilePicker(dashboard *DashboardState) {
 	if !w.moving || (w.step != WizardStepProfile && w.step != WizardStepTarget) {
 		return
 	}
-	picker := &w.picker
-	if picker.profileSelectionRequest != nil && picker.profileSelectionRequest.Generation != dashboard.SessionPreflightGeneration() {
-		picker.profileSelectionRequest = nil
-	}
+	w.dropStaleDraw(dashboard)
 	if w.step == WizardStepProfile {
-		picker.reconcile(dashboard)
+		w.picker.reconcile(dashboard)
+	}
+}
+
+// dropStaleDraw drops a Move's draw in flight once the configuration moved
+// on, or once its target names another machine, whichever row the draft
+// shows, so the wizard stops waiting for a reply it will refuse.
+func (w *ResumeWizard) dropStaleDraw(dashboard *DashboardState) {
+	pending := w.picker.profileSelectionRequest
+	if pending != nil && (pending.Generation != dashboard.SessionPreflightGeneration() ||
+		(pending.TargetMachine != "" && pending.TargetMachine != dashboard.targetMachine(*pending.Request.TargetTemplateID))) {
+		w.picker.profileSelectionRequest = nil
 	}
 }
 
