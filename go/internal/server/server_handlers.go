@@ -1312,7 +1312,7 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	switch failure := result.Err.(type) {
 	case PreflightFailureTerminal:
-		return nil, newActionHTTPError(failure.Err)
+		return nil, failure.Err
 	case PreflightFailureInvalidMount:
 		return nil, apiErrorBadRequestf("attached directory validation failed; check that each host directory exists and is accessible on the selected target's host")
 	case PreflightFailureValidation:

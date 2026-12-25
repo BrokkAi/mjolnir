@@ -7,10 +7,13 @@ package daemon
 
 import (
 	"fmt"
+	"io"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -81,6 +84,74 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 	}
 	if failure := newPreflightFailure(wrapped, false, true); failure != (server.PreflightFailureValidation{}) {
 		t.Fatalf("browser received private project details: %#v", failure)
+	}
+}
+
+// failedProjectProbe is an SSH host that answers every command with one
+// result.
+type failedProjectProbe struct {
+	core.CommandExecutorDefaults
+	output core.CommandOutput
+}
+
+func (p failedProjectProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return p.output, nil
+}
+func (p failedProjectProbe) ExecuteWithoutDeadline(c *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteCleanup(c *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteCleanupWithTimeout(c *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteWithStdinWithoutDeadline(c *core.CommandSpec, r io.Reader) (core.CommandOutput, error) {
+	return p.ExecuteWithStdin(c, r)
+}
+func (failedProjectProbe) CancellationRequestedWithoutDeadline() bool { return false }
+func (failedProjectProbe) PauseDeadline() *core.DeadlinePause         { return core.DeadlinePauseNone() }
+
+// A browser is told the project needs fixing only when the host said so: an
+// SSH transport failure or a host without Git means the check could not run.
+func TestABrowserPreflightThatCannotReachTheHostIsNotBlamedOnTheProject(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["build"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build.example"}}
+	directory := "/project"
+	for _, tc := range []struct {
+		status     int
+		stderr     string
+		validation bool
+	}{
+		{255, "ssh: connect to host build.example port 22: Connection refused", false},
+		{127, "sh: git: not found", false},
+		{44, "__mj_missing_dir__", true},
+	} {
+		probe := failedProjectProbe{output: core.CommandOutput{Status: tc.status, Stderr: []byte(tc.stderr)}}
+		_, err := runNewPreflightWithExecutor(config, "", "build", &directory, probe)
+		if err == nil {
+			t.Fatalf("status %d: expected failure", tc.status)
+		}
+		failure := newPreflightFailure(err, false, true)
+		_, controllerFailure := failure.(server.PreflightFailureController)
+		if tc.validation && failure != (server.PreflightFailureValidation{}) || !tc.validation && !controllerFailure {
+			t.Errorf("status %d: unexpected failure %T for %v", tc.status, failure, err)
+		}
+	}
+}
+
+// A missing attached directory is still the person's to fix.
+func TestABrowserPreflightNamesAMissingAttachedDirectory(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	mounts := []core.AdditionalMount{{Source: filepath.Join(t.TempDir(), "missing")}}
+	err := validateNewMounts(&config, "podman", mounts, nil)
+	if err == nil {
+		t.Fatal("expected missing mount to fail")
+	}
+	wrapped := &errorContext{message: (&invalidNewMount{}).Error(), cause: err, value: &invalidNewMount{}}
+	if failure := newPreflightFailure(wrapped, false, false); failure != (server.PreflightFailureInvalidMount{}) {
+		t.Fatalf("unexpected failure %T for %v", failure, err)
 	}
 }
 
