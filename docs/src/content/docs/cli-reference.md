@@ -374,7 +374,7 @@ mj transcript --session <id> [--after-seq <seq>] [--limit <count>]
 mj diff --session <id> [--base <revision>] [--json] [<path>...]
 mj export --session <id> [--kind patch|branch|bundle] [--branch <name>]
            [--out <path>] [--json]
-mj fetch --session <id> --path <path> [--stdout | --ls] [--json]
+mj fetch --session <id> --path <path> [--encoded] [--stdout | --ls] [--json]
 mj sessions [--session <id>] [--all] [--workspace <name>] [--target <id>] [--host <name>] [--json]
 mj suspend --session <id> [--discard-untracked] [--abort-operation]
            [--history-only] [--fix-blockers] [--without-checkpoint] [--dry-run] [--yes] [--json]
@@ -809,8 +809,17 @@ with `/` after a directory and `-> target` after a symlink. Symlinks are listed,
 not followed. With `--json` it prints the resolved `path` and an `entries`
 array; each entry has `name`, `kind` (`file`, `directory`, `symlink`, or
 `other`), `size`, `modified` (RFC 3339, or null when the target records none),
-and `target` for a symlink. `mj transcript`
-pages by `--after-seq`; use the response's `next_after_seq` for the next page.
+and `target` for a symlink.
+
+On Linux a file name can hold bytes that are not valid UTF-8. The listing then
+shows `�` in the name and, after it, the options that fetch the entry, such as
+`(--encoded --path /tmp/caf%E9)`; with `--json` the entry has that path as
+`encoded_path`. `--encoded` says that `--path` is percent-encoded. In the local
+copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
+for a name that itself starts with `mj-fetch-`.
+
+`mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
+the next page.
 The selected roles are filtered before the page limit. The cursor advances
 across entries outside that selection, so a page with no matching items can
 still make progress. `latest_seq` is the newest sequence in the full transcript.
