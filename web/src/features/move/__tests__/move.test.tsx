@@ -193,6 +193,18 @@ describe('move session', () => {
     expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
   });
 
+  it('keeps the spaces of the session location and shows every character', () => {
+    const exact = (text: string) => text;
+    const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+    const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+    useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { ...SESSION, display_location: name })], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
+    mockFetch({});
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByText(`p1 · t1 · ${shown}`, { normalizer: exact })).toHaveClass('whitespace-pre-wrap');
+  });
+
   it('preserves pinned models, applies checkbox dependencies and omits a reverted edit', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: {
       mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,
@@ -469,6 +481,29 @@ describe('move session', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
       await waitFor(() => expect(moves).toHaveLength(1));
       expect(moves[0].request.preparation).toMatchObject({ fingerprint: 'fingerprint-2', selection: selections[1] });
+    });
+
+    it('draws names with their spaces and quotes names a browser would hide or reorder', async () => {
+      const exact = (text: string) => text;
+      daemon(() => ({
+        untracked: [file('notes  draft.txt')],
+        nested_repositories: [{ checkout: { ...checkout, checkout_path: ' wt' }, path: 'abc\u202Efdp.exe' }],
+        untracked_stashes: [{ checkout: { ...checkout, checkout_path: 'wt\n2' }, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
+        operations: [{ checkout: { ...checkout, checkout_path: 'work  tree' }, kind: 'Merge' }],
+        blockers: [{
+          kind: 'unsupported_path',
+          paths: [' lead', 'a, b', 'two  spaces', ...Array.from({ length: 21 }, (_, index) => `more-${index}`)],
+          remedy: 'rename\nit',
+        }],
+      }), { skip_keep_sizes: [['cache  big\t.bin', 2048]] });
+      await openPrepared();
+      for (const shown of [
+        'notes  draft.txt', '" wt/abc\\u202efdp.exe" (nested repository)', '"wt\\n2": stash 01234567 (WIP\\x1b[2J)',
+        '" lead"', 'a, b', 'two  spaces', 'more-20', 'Fix: rename\\nit', '"cache  big\\t.bin"',
+        'In-flight Merge in work  tree: main.',
+      ]) {
+        expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
+      }
     });
 
     it('keeps every earlier answer when another one, or a changed file list, prepares again', async () => {
@@ -1280,12 +1315,14 @@ describe('move session', () => {
   });
 
   // Hard-won: #2375: the saved directories went into a Move to a bare target, which the daemon refuses.
-  it.each([false, true])('sends no container settings to a bare target and names what the session loses (after a failed Move: %s)', async failed => {
+  it.each([false, true])('sends no container settings to a bare target and shows what the daemon says the session loses (after a failed Move: %s)', async failed => {
     const prepareBodies: MoveSelection[] = [];
+    const loss = "This Move drops this session's saved size and attached directories /host/x, which don't apply on a bare target.";
     mockFetch({
       '/api/v1/moves/prepare': (_url, init) => {
-        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
-        return jsonResponse(preparation([]));
+        const selection = JSON.parse(String(init?.body)) as MoveSelection;
+        prepareBodies.push(selection);
+        return jsonResponse({ ...preparation([]), selection, dropped_settings: selection.target_template_id === 'bare' ? loss : undefined });
       },
     });
     const accepted: MoveSelection = { ...baseSelection(), target_template_id: 'bare', additional_mounts: [], resource_allocation: null, clear_resource_allocation: true };
@@ -1310,13 +1347,10 @@ describe('move session', () => {
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     const target = screen.getByLabelText('Target');
     const prepare = screen.getByRole('button', { name: 'Prepare move' });
-    const loss = 'A bare target cannot attach directories. The session loses its saved directories: /host/x.';
     if (failed) {
       expect(target).toHaveValue('bare');
-      expect(screen.getByText(loss)).toBeInTheDocument();
       fireEvent.change(target, { target: { value: 't2' } });
     }
-    expect(screen.queryByText(loss)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/x');
 
     // The warning names what is saved, not what was typed for a container.
@@ -1325,11 +1359,13 @@ describe('move session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
     expect(prepare).toBeDisabled();
     fireEvent.change(target, { target: { value: 'bare' } });
-    expect(screen.getByText(loss)).toBeInTheDocument();
     expect(screen.queryByLabelText('Mount source 1')).not.toBeInTheDocument();
+    // What the session loses is the daemon's to say, once it has prepared the Move.
+    expect(screen.queryByText(loss)).not.toBeInTheDocument();
     expect(prepare).toBeEnabled();
     fireEvent.click(prepare);
-    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(await screen.findByText(loss)).toBeInTheDocument();
+    expect(prepareBodies).toHaveLength(1);
     expect(prepareBodies[0]).toMatchObject({
       target_template_id: 'bare', additional_mounts: null, resource_allocation: null, clear_resource_allocation: true,
     });
@@ -1342,6 +1378,52 @@ describe('move session', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(prepareBodies).toHaveLength(2));
     expect(prepareBodies[1]).toMatchObject({ target_template_id: 't2', additional_mounts: [] });
+  });
+
+  // The view words no loss of its own, though preparation sets clear_resource_allocation for a session with no size.
+  it.each([false, true])("shows only the daemon's dropped settings for a Move to a bare target (retained destination: %s)", async retainedDestination => {
+    const said = 'The daemon says what this Move drops.';
+    const answers: (string | undefined)[] = [undefined, said];
+    const accepted: MoveSelection = {
+      ...baseSelection(), target_template_id: 'bare', additional_mounts: null, resource_allocation: null, clear_resource_allocation: true,
+    };
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), selection: accepted, dropped_settings: answers.shift() }),
+    });
+    const row = liveRow('s1', {
+      ...SESSION,
+      resource_allocation: undefined,
+      additional_mounts: [],
+      compatible_resume_targets: ['t2', 'bare'],
+      move_recovery: !retainedDestination ? undefined : {
+        operation_id: 'op', phase: 'failed', queue: 'discard',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 'bare',
+        source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: true,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: true, environment_retained: true, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false,
+        destination_locked: true, selection: accepted,
+      },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })],
+      bundles: [],
+    } }));
+    const { container } = render(<MoveView workspaceId="w1" sessionId="s1" />);
+    if (!retainedDestination) fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'bare' } });
+    const ownWords = /container sizing; the|cannot attach directories|Destination defaults|Source sizing retained/;
+    expect(container.textContent).not.toMatch(ownWords);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+    expect(screen.getByText('Resource sizing').nextElementSibling).toHaveTextContent('No container sizing recorded.');
+    expect(container.textContent).not.toMatch(ownWords);
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(answers).toHaveLength(0);
   });
 
   it('leaves the size of a session without one to the daemon until one is typed', async () => {

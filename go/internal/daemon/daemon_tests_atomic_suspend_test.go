@@ -781,6 +781,22 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		t.Fatal("the suspend succeeded")
 	}
 	message := errorChainText(suspendErr)
+	// Clients offer to suspend with interrupt by the refusal's code alone,
+	// so a refusal that interrupting clears must carry it and a blocker
+	// refusal, whatever paths it names, must not.
+	refusal, refused := core.RefusalOf(suspendErr)
+	code, _ := refusal.Code()
+	interruptClears := refused && code == core.InterruptSuspendRefusalCode
+	switch scenario {
+	case "mail", "late-mail", "spoiled", "startup", "monitor", "borrow-monitor", "error-monitor":
+		if !interruptClears {
+			t.Fatalf("suspend = %q (refusal %v, code %q), want the code %q", message, refused, code, core.InterruptSuspendRefusalCode)
+		}
+	default:
+		if interruptClears {
+			t.Fatalf("suspend = %q carries the code %q, which interrupting does not clear", message, core.InterruptSuspendRefusalCode)
+		}
+	}
 	switch scenario {
 	case "unreadable":
 		if !strings.Contains(message, ".mj/keep/") || !strings.Contains(message, "not-consented.txt") {

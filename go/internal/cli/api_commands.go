@@ -438,9 +438,9 @@ func message(ctx context.Context, args messageArgs) error {
 	case response.TurnID != nil && fromTheUser:
 		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj message` that callers read; `--json` is the structured form
 	case response.TurnID != nil:
-		fmt.Println(l10n.F("message queued for session %s as turn %d", response.SessionID, *response.TurnID))
+		printReportLine(l10n.F("message queued for session %s as turn %d", response.SessionID, *response.TurnID))
 	default:
-		fmt.Println(l10n.F("message queued for session %s", response.SessionID))
+		printReportLine(l10n.F("message queued for session %s", response.SessionID))
 	}
 	return nil
 }
@@ -466,9 +466,9 @@ func event(ctx context.Context, args eventArgs) error {
 		return err
 	}
 	if response.Inserted {
-		fmt.Println(l10n.F("queued event %s for session %s", response.Key, args.session))
+		printReportLine(l10n.F("queued event %s for session %s", response.Key, args.session))
 	} else {
-		fmt.Println(l10n.F("already queued event %s for session %s", response.Key, args.session))
+		printReportLine(l10n.F("already queued event %s for session %s", response.Key, args.session))
 	}
 	return nil
 }
@@ -1001,7 +1001,7 @@ func putFile(ctx context.Context, args putFileArgs) error {
 	if args.json {
 		return printJSON(written)
 	}
-	fmt.Println(l10n.F("wrote %d bytes to %s", written.Bytes, written.Path))
+	printReportLine(l10n.F("wrote %d bytes to %s", written.Bytes, written.Path))
 	return nil
 }
 
@@ -1252,16 +1252,16 @@ func stopTask(ctx context.Context, args stopTaskArgs) error {
 		}
 	} else {
 		for _, id := range report.AcceptedTaskIDs {
-			fmt.Println(l10n.F("stop accepted for background task %s in %s", id, report.SessionID))
+			printReportLine(l10n.F("stop accepted for background task %s in %s", id, report.SessionID))
 		}
 		for _, id := range report.SkippedTaskIDs {
-			fmt.Println(l10n.F("background task %s cannot be stopped by this worker; skipped", id))
+			printReportLine(l10n.F("background task %s cannot be stopped by this worker; skipped", id))
 		}
 		for _, id := range sortedKeys(report.Failures) {
-			fmt.Fprintln(os.Stderr, l10n.F("background task %s: %s", id, report.Failures[id]))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("background task %s: %s", id, report.Failures[id])))
 		}
 		if len(report.AcceptedTaskIDs) == 0 && len(report.Failures) == 0 {
-			fmt.Println(l10n.F("no stoppable background tasks in %s", report.SessionID))
+			printReportLine(l10n.F("no stoppable background tasks in %s", report.SessionID))
 		}
 	}
 	if len(report.Failures) > 0 {
@@ -1429,7 +1429,7 @@ func notices(ctx context.Context, args noticesArgs) error {
 		return printJSON(notices)
 	}
 	if len(notices) == 0 {
-		fmt.Println(l10n.F("No cleanup notices are currently retained for %s. Notices can arrive while destruction runs; they are kept in the current daemon's recent notice history.", args.session))
+		printReportLine(l10n.F("No cleanup notices are currently retained for %s. Notices can arrive while destruction runs; they are kept in the current daemon's recent notice history.", args.session))
 	}
 	for _, notice := range notices {
 		fmt.Println(core.SanitizeTerminalText(notice.Text))
@@ -1585,7 +1585,7 @@ func workspacesList(ctx context.Context, args workspacesListArgs) error {
 	}
 	fmt.Printf("%s  %s  %s\n", padRight(idHeader, idWidth), padRight(sessionsHeader, sessionsWidth), nameHeader)
 	for _, workspace := range list.Workspaces {
-		fmt.Printf("%s  %*d  %s\n", padRight(workspace.ID, idWidth), sessionsWidth, workspace.SessionCount, core.SanitizeTerminalText(workspace.Name))
+		fmt.Printf("%s  %*d  %s\n", padRight(core.VisibleReport(workspace.ID), idWidth), sessionsWidth, workspace.SessionCount, core.SanitizeTerminalText(workspace.Name))
 	}
 	return nil
 }
@@ -1613,7 +1613,7 @@ func workspacesCreate(ctx context.Context, args workspaceCreateArgs) error {
 	if args.json {
 		return printJSON(created)
 	}
-	fmt.Println(l10n.F("workspace %s  %s", created.Workspace.ID, core.SanitizeTerminalText(created.Workspace.Name)))
+	printReportLine(l10n.F("workspace %s  %s", created.Workspace.ID, core.SanitizeTerminalText(created.Workspace.Name)))
 	return nil
 }
 
@@ -2091,14 +2091,17 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				targets = append(targets, target.ID)
 			}
 		}
-		resolve := func(needProfile bool) (string, []string) {
+		resolve := func(needProfile bool) (string, []server.OpenLaunchChoice) {
 			_, target, choices := server.ResolveLaunchChoices(args.profile, args.target, needProfile, profiles, targets, launch.Default)
 			return target, choices
 		}
 		if _, choices := resolve(args.model == nil && !autoPrimary); choices != nil {
 			for _, choice := range choices {
-				choice = strings.Replace(choice, "a profile_id", "--profile ID", 1)
-				open = append(open, strings.Replace(choice, "a target_id", "--target ID", 1))
+				label := "--profile ID"
+				if choice.Field == "target_id" {
+					label = "--target ID"
+				}
+				open = append(open, choice.Describe(label))
 			}
 		}
 		if target, choices := resolve(false); choices == nil {
@@ -2248,16 +2251,16 @@ func writeStartNotice(output io.Writer, notice string) error {
 // The API speaks to every client, so its refusals name request fields such
 // as `profile_id`, `target_id` and `at`; someone at a shell typed
 // `--profile`, `--target` and `--at`, and that is what they need to read
-// (F-9). Refusals quote the one-word fields in backticks, so only field
-// names are replaced.
+// (F-9). Refusals quote the field names in backticks, so unquoted
+// paths and IDs are preserved.
 func nameLaunchFlags(err error) error {
 	message := err.Error()
 	named := message
 	for _, replacement := range [][2]string{
-		{"profile_id", "--profile"},
-		{"target_id", "--target"},
-		{"bundle_id", "--bundle"},
-		{"project_directory", "--project-directory"},
+		{"`profile_id`", "--profile"},
+		{"`target_id`", "--target"},
+		{"`bundle_id`", "--bundle"},
+		{"`project_directory`", "--project-directory"},
 		{"`no_later_history`", "--no-later-history"},
 		{"`at`", "--at"},
 		{"`branch`", "--branch"},
@@ -2267,18 +2270,6 @@ func nameLaunchFlags(err error) error {
 	} {
 		named = strings.ReplaceAll(named, replacement[0], replacement[1])
 	}
-	if named == message {
-		return err
-	}
-	return errors.New(named)
-}
-
-// nameSuspendFlags names the `mj suspend` flag where a refusal names the API
-// field, as nameLaunchFlags does for `mj new` (launch finding R2-3).
-func nameSuspendFlags(err error) error {
-	message := err.Error()
-	named := strings.ReplaceAll(message, "acknowledge_unpublished_work=true", "--acknowledge-unpublished-work")
-	named = strings.ReplaceAll(named, "interrupt=true", "--interrupt")
 	if named == message {
 		return err
 	}
@@ -2828,7 +2819,7 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 		return printJSON(page)
 	}
 	for _, item := range page.Items {
-		fmt.Printf("[%d] %s\n", item.Seq, item.Role)
+		fmt.Printf("[%d] %s\n", item.Seq, core.VisibleReport(item.Role))
 		// item.Text is the API's English; the body says it in the reader's
 		// language.
 		text := transcripttext.TranscriptItemTextIn(&core.TranscriptItem{StableID: item.StableID, Position: item.Position, Body: item.Body}, l10n.Current())
@@ -2885,9 +2876,9 @@ func printDiff(ctx context.Context, api *apiClient, args diffArgs) error {
 		head, base := []rune(details.Head), []rune(details.Base)
 		shortHead, shortBase := string(head[:min(12, len(head))]), string(base[:min(12, len(base))])
 		if shortHead == "" {
-			fmt.Fprintln(os.Stderr, l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase)))
 		} else {
-			fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase))
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase)))
 		}
 	}
 	return nil
@@ -2926,10 +2917,10 @@ func export(ctx context.Context, args exportArgs) error {
 		if args.json {
 			return printJSON(result.branch)
 		}
-		fmt.Println(l10n.F("pushed %s to %s", result.branch.Branch, result.branch.Remote))
+		printReportLine(l10n.F("pushed %s to %s", result.branch.Branch, result.branch.Remote))
 		// A push carries commits and nothing else, and the agent may have
 		// left work it never committed (F-13).
-		fmt.Println(l10n.F("only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)", args.session))
+		printReportLine(l10n.F("only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)", args.session))
 		return nil
 	case exportResultBytes:
 		format := "patch"
@@ -2993,6 +2984,7 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	if args.json {
 		return printJSON(saved)
 	}
+	// The documented local-path output: callers open this path as printed; --json is the structured form.
 	fmt.Println(saved.Path)
 	return nil
 }
@@ -3103,7 +3095,7 @@ func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string
 	fmt.Printf("%s  %s  %s\n", padRight(idHeader, idWidth), padRight(stateHeader, stateWidth), titleHeader)
 	for index := range list.Sessions {
 		session := &list.Sessions[index]
-		fmt.Printf("%s  %s  %s\n", padRight(session.ID, idWidth), padRight(listedState(session), stateWidth), core.SanitizeTerminalText(session.Title))
+		fmt.Printf("%s  %s  %s\n", padRight(core.VisibleReport(session.ID), idWidth), padRight(core.VisibleReport(listedState(session)), stateWidth), core.SanitizeTerminalText(session.Title))
 		host, ok := hostOfTarget(rows, session.TargetID)
 		if !ok {
 			host = "-"
@@ -3113,7 +3105,7 @@ func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string
 			fmt.Println(l10n.F("  profile %s: %s", core.SanitizeTerminalText(session.ProfileID), core.SanitizeTerminalText(*session.ProfileLoginError)))
 		}
 		if session.Attention == core.SessionAttentionFailed {
-			fmt.Println(l10n.F("  error details: run `mj sessions --session %s`", session.ID))
+			printReportLine(l10n.F("  error details: run `mj sessions --session %s`", session.ID))
 		}
 	}
 	return nil
@@ -3283,7 +3275,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, result.Summary())
+		fmt.Fprintln(os.Stderr, core.VisibleReport(result.Summary()))
 		if result.Preflight.HasBlockers() && !args.dryRun {
 			return l10n.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
 		}
@@ -3318,7 +3310,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	}
 	accepted, err := api.suspend(ctx, session, &consent)
 	if err != nil {
-		return nameSuspendFlags(err)
+		return err
 	}
 	if args.json {
 		return printJSON(jsonvalue.Object{
@@ -3331,10 +3323,10 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		})
 	}
 	if accepted.Warning != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", *accepted.Warning))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", *accepted.Warning)))
 	}
-	fmt.Println(l10n.F("suspension accepted for %s", session))
-	fmt.Println(l10n.F("`mj wait --session %s` returns once the session is suspended", session))
+	printReportLine(l10n.F("suspension accepted for %s", session))
+	printReportLine(l10n.F("`mj wait --session %s` returns once the session is suspended", session))
 	return nil
 }
 
@@ -3531,14 +3523,14 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		for _, blocker := range preflight.Blockers {
 			fmt.Fprintf(&out, "  %s\n", blocker.Title())
 			for _, path := range blocker.Paths {
-				fmt.Fprintf(&out, "    - %s\n", path)
+				fmt.Fprintf(&out, "    - %s\n", core.VisiblePath(path))
 			}
-			line(l10n.F("    fix: %s", blocker.Remedy))
+			line(l10n.F("    fix: %s", core.VisibleText(blocker.Remedy)))
 		}
 	}
 	out.WriteString(formatDryRunOperations(preflight))
 	out.WriteString(formatDryRunUntracked(preflight))
-	return out.String()
+	return core.VisibleReport(out.String())
 }
 
 // formatDryRunUntracked is what a suspend or Move dry run says about
@@ -3555,7 +3547,7 @@ func formatDryRunUntracked(preflight *core.SuspendPreflight) string {
 	}
 	out.WriteString(heading + "\n")
 	for _, path := range untracked {
-		fmt.Fprintf(&out, "  - %s\n", core.SanitizeTerminalLine(path))
+		fmt.Fprintf(&out, "  - %s\n", path)
 	}
 	return out.String()
 }
@@ -3567,7 +3559,7 @@ func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", core.SanitizeTerminalLine(operation.DisplayName()), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
 		}
 	}
 	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
@@ -3597,9 +3589,9 @@ func destroy(ctx context.Context, args destroyArgs) error {
 			{Key: "notices_url", Value: fmt.Sprintf("/api/v1/sessions/%s/notices", args.session)},
 		})
 	}
-	fmt.Println(l10n.F("destruction accepted for %s", args.session))
-	fmt.Println(l10n.F("it finishes in the background; check removal with `mj sessions --session %s`", args.session))
-	fmt.Println(l10n.F("read cleanup warnings with `mj notices --session %s`", args.session))
+	printReportLine(l10n.F("destruction accepted for %s", args.session))
+	printReportLine(l10n.F("it finishes in the background; check removal with `mj sessions --session %s`", args.session))
+	printReportLine(l10n.F("read cleanup warnings with `mj notices --session %s`", args.session))
 	return nil
 }
 
@@ -3655,8 +3647,8 @@ func resume(ctx context.Context, args resumeArgs) error {
 	if args.json {
 		return printJSON(response)
 	}
-	fmt.Println(l10n.F("resuming %s on profile %s and target %s", response.SessionID, response.ProfileID, response.TargetID))
-	fmt.Println(l10n.F("watch it with `mj wait --session %s`", response.SessionID))
+	printReportLine(l10n.F("resuming %s on profile %s and target %s", response.SessionID, response.ProfileID, response.TargetID))
+	printReportLine(l10n.F("watch it with `mj wait --session %s`", response.SessionID))
 	return nil
 }
 
@@ -3789,8 +3781,8 @@ func reportWikiContinuation(args *resumeArgs, action, wikiID, sessionID string, 
 			{Key: "wiki_id", Value: wikiID},
 		})
 	}
-	fmt.Println(summary())
-	fmt.Println(l10n.F("watch it with `mj wait --session %s`", sessionID))
+	printReportLine(summary())
+	printReportLine(l10n.F("watch it with `mj wait --session %s`", sessionID))
 	return nil
 }
 
@@ -3809,7 +3801,7 @@ func interruptTurn(ctx context.Context, args sessionArgs) error {
 	if args.json {
 		return printJSON(jsonvalue.Object{{Key: "session_id", Value: args.session}, {Key: "accepted", Value: true}})
 	}
-	fmt.Println(l10n.F("cancelling the turn on %s", args.session))
+	printReportLine(l10n.F("cancelling the turn on %s", args.session))
 	return nil
 }
 
@@ -3842,7 +3834,7 @@ func restartSession(ctx context.Context, args sessionArgs) error {
 			{Key: "restarted", Value: true},
 		})
 	}
-	fmt.Println(l10n.F("restarted agent for %s", args.session))
+	printReportLine(l10n.F("restarted agent for %s", args.session))
 	return nil
 }
 
@@ -3935,8 +3927,8 @@ func review(ctx context.Context, args reviewArgs) error {
 		if command.args.json {
 			return printJSON(started)
 		}
-		fmt.Println(l10n.F("review started on %s", command.args.session))
-		fmt.Println(l10n.F("follow it with `mj review status --session %s`", command.args.session))
+		printReportLine(l10n.F("review started on %s", command.args.session))
+		printReportLine(l10n.F("follow it with `mj review status --session %s`", command.args.session))
 		return nil
 	case reviewCommandStatus:
 		if command.args.json {
@@ -3949,7 +3941,7 @@ func review(ctx context.Context, args reviewArgs) error {
 		if command.args.json {
 			return printJSON(status)
 		}
-		fmt.Println(l10n.F("Review trigger: %s", status.Trigger))
+		printReportLine(l10n.F("Review trigger: %s", status.Trigger))
 		printLines(reviewLines(status.Review))
 		return nil
 	case reviewCommandShow:
@@ -4268,10 +4260,16 @@ func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format
 		}
 		return nil
 	}
-	if _, err := fmt.Fprintln(stdout, l10n.F("wrote %d bytes to %s", len(bytes), *out)); err != nil {
+	if _, err := fmt.Fprintln(stdout, core.VisibleReport(l10n.F("wrote %d bytes to %s", len(bytes), *out))); err != nil {
 		return l10n.Errorf("report the export: %w", err)
 	}
 	return nil
+}
+
+// printReportLine writes plain human diagnostics. JSON and data streams
+// bypass it so that callers receive the original values.
+func printReportLine(line string) {
+	fmt.Println(core.VisibleReport(line))
 }
 
 // printLines prints report lines built from daemon answers. Titles, notices
@@ -4503,7 +4501,7 @@ func renderModelsAggregate(results []profileModels, json bool) (string, error) {
 	for _, p := range unavailableOrder {
 		lines = append(lines, fmt.Sprintf("%s: %s", p, unavailable[p]))
 	}
-	return strings.Join(lines, "\n"), nil
+	return core.VisibleReport(strings.Join(lines, "\n")), nil
 }
 
 // renderModels is one profile's models and efforts, with prices when the
@@ -4578,7 +4576,7 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 		}
 		lines = append(lines, l10n.F("effort (%s): %s", model, strings.Join(efforts, ", ")))
 	}
-	return strings.Join(lines, "\n"), nil
+	return core.VisibleReport(strings.Join(lines, "\n")), nil
 }
 
 // billingName is the billing class in a person's words; the JSON output keeps
@@ -5041,7 +5039,7 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 	if reason := snapshot.ReserveSolverError; reason != nil {
 		rendered += "\n" + l10n.F("Warning: weekly cross-role reserve inactive: %s", *reason)
 	}
-	return rendered, nil
+	return core.VisibleReport(rendered), nil
 }
 
 // quotaForecastDuration writes the seconds until a forecast quota
@@ -5129,7 +5127,7 @@ func renderHosts(rows []core.HostCapacityRow, only *string, json bool, now uint6
 		}
 		return string(encoded), nil
 	}
-	return core.RenderHostCapacity(selected, now), nil
+	return core.VisibleReport(core.RenderHostCapacity(selected, now)), nil
 }
 
 // setConfig applies a session configuration setting, or lists the settings

@@ -61,10 +61,29 @@ func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnv
 	if !selects || selected.Kind == ClaudeEnvironmentAuthToken {
 		return ClaudeEnvironmentAuth{}, false
 	}
-	if own, owns := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(site.OS), site.OS); owns && own == selected {
+	if own, owns := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(site.OS), site.OS); owns && own.Switch == selected.Switch {
 		return ClaudeEnvironmentAuth{}, false
 	}
 	return selected, true
+}
+
+// TemplateSite is where a new session from template runs: its system and the
+// environment its container gives sessions. It is the only owner of that
+// pairing; a session that exists asks its own TargetRuntimeSettings instead.
+func TemplateSite(template TargetTemplate) LaunchSite {
+	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
+}
+
+// RefusalAt is why a launch at site would refuse this profile itself: it is
+// not ready there (EnsureReadyAt), or it signs in with a login file it does not
+// have and no key the site reads stands in for it (MissingNativeLoginReason).
+// Refusals that belong to the runtime, such as TargetLaunchRefusal, are not
+// part of it. Candidate selection asks it where the chosen profile will run.
+func (h HarnessProfile) RefusalAt(id string, site LaunchSite) (string, bool) {
+	if err := h.ready(id, site); err != nil {
+		return err.Error(), true
+	}
+	return h.MissingNativeLoginReason(id, site)
 }
 
 // SignInScheme is how this profile authenticates at sites

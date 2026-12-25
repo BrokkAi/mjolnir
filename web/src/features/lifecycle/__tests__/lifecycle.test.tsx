@@ -190,7 +190,7 @@ describe('Session lifecycle dialogs', () => {
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as ControllerAction);
         return actions.length === 1
-          ? jsonResponse({ error: 'session has a running monitor; pass --interrupt to stop it and suspend' }, { status: 409 })
+          ? jsonResponse({ error: 'cannot suspend: fixture monitor; retry later or pass --interrupt', code: 'suspend_needs_interrupt' }, { status: 409 })
           : new Response('', { status: 202 });
       },
     });
@@ -208,6 +208,24 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toHaveLength(2));
     expect(actions[1]).toEqual({ ...actions[0], interrupt: true });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('offers interrupting only for a refusal whose code says it helps', async () => {
+    // A blocker refusal can name a file called "pass --interrupt";
+    // interrupting does not clear blockers.
+    const error = 'Cannot suspend until these blockers are resolved:\n\n1. Untracked items (1 item)\n  - pass --interrupt\n  Fix: commit or remove it';
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, interrupting: false }),
+      '/api/v1/actions': () => jsonResponse({ error }, { status: 409 }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    await screen.findByText('/repo/scratch.txt');
+    fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('pass --interrupt');
+    expect(screen.queryByRole('button', { name: 'Interrupt & suspend' })).not.toBeInTheDocument();
   });
 
   it('shows a size refusal and clears consent when checking again', async () => {
@@ -274,6 +292,7 @@ describe('Session lifecycle dialogs', () => {
     ],
   };
   const file = (name: string) => ({ name, kind: 'file', modified: null, size: 123 });
+  const exact = (text: string) => text;
 
   it('ignores a late listing after closing and reopening a keep directory', async () => {
     let resolveFirst!: (response: Response) => void;
@@ -312,6 +331,38 @@ describe('Session lifecycle dialogs', () => {
     await screen.findByText('c');
     expect(screen.getAllByText('a')).toHaveLength(1);
     expect(offsets).toEqual(['0', '1', '3']);
+  });
+
+  it('draws names with their spaces and quotes names a browser would hide or reorder', async () => {
+    const checkout = preflight.untracked[0].checkout;
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({
+        ...keep,
+        untracked: [{ checkout, path: 'notes  draft.txt' }],
+        nested_repositories: [{ checkout, path: 'abc\u202Efdp.exe' }],
+        untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
+        keep_dirs: [{ checkout, session_id: 's1', path: '/repo/.mj/keep/s1', title: 'This session' }],
+        operations: [{ checkout: { ...checkout, checkout_path: 'work  tree' }, kind: 'Merge' }],
+        blockers: [{
+          kind: 'unsupported_path',
+          paths: [' lead', 'tab\there', 'two  spaces', ...Array.from({ length: 21 }, (_, index) => `more-${index}`)],
+          remedy: 'rename\nit',
+        }],
+      }),
+      '/api/v1/sessions/s1/files': () => jsonResponse({ total: 2, entries: [
+        file('a  b'), { name: 'x\ny', kind: 'directory', modified: null, size: 1 },
+      ] }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    await screen.findByText('a  b', { normalizer: exact });
+    for (const shown of [
+      '/repo/notes  draft.txt', '"/repo/abc\\u202efdp.exe" (nested repository)', '/repo: stash 01234567 (WIP\\x1b[2J)',
+      '" lead"', '"tab\\there"', 'two  spaces', 'more-20', 'Fix: rename\\nit', 'a  b', '"x\\ny"/',
+      'work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
+    ]) {
+      expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
+    }
   });
 
   it('opens keep directories whose names are not UTF-8', async () => {
@@ -534,6 +585,19 @@ describe('Session lifecycle dialogs', () => {
       action: 'upgrade-container',
       request: { selection: preview, acknowledge_writable_layer_loss: true },
     });
+  });
+
+  it('keeps the spaces of the location in the destroy dialog and shows every character', async () => {
+    const exact = (text: string) => text;
+    const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+    const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+    useSessionStore.setState({ sessionsById: { s1: session({ display_location: name }) } });
+    render(<SessionActionModal />);
+    openModal('destroy');
+    const location = await screen.findByText(shown, { normalizer: exact });
+    expect(location.tagName).toBe('DD');
+    expect(location).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(location).not.toHaveClass('truncate');
   });
 
   it('destroys through the dedicated route and navigates away from the session', async () => {

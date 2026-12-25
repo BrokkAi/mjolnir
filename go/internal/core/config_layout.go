@@ -143,6 +143,14 @@ const (
 	layoutClientHints    = "client-hints.json"
 )
 
+// Ec2OwnerFile and Ec2OwnerLockFile are host-local ownership metadata under
+// `<config_dir>/ec2/` that `mj migrate` skips so a migrated store establishes
+// ownership using its destination database path.
+const (
+	Ec2OwnerFile     = ".owner"
+	Ec2OwnerLockFile = ".owner.lock"
+)
+
 // layoutCheckpointArchiveSuffix names the checkpoint archive files
 // `sessions/` holds.
 const layoutCheckpointArchiveSuffix = ".hel.zip"
@@ -352,6 +360,9 @@ func ClassifyConfigEntry(relative string) Classification {
 	}
 	if names[0] == layoutInstances {
 		return Classification{Kind: ClassificationNestedStore}
+	}
+	if names[0] == layoutEC2 && len(names) > 1 && (names[1] == Ec2OwnerFile || names[1] == Ec2OwnerLockFile) {
+		return knownClassification(MigrateActionSkip)
 	}
 	return layoutLookup(configEntries, names[0])
 }

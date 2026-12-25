@@ -673,18 +673,18 @@ exit 0
 			if got := mentions(projection, "[session restarted]"); got != replacedLines {
 				t.Fatalf("%d, want %d", got, replacedLines)
 			}
-			settingsNotice := ""
+			settingsNotice, sizeWords := "", "container size"
 			switch {
 			case movedToBare && len(savedMounts) > 0:
-				settingsNotice = "This session's container size and attached directories /saved/library don't apply on a bare target and were dropped."
+				settingsNotice, sizeWords = "This session's saved size and attached directories /saved/library don't apply on a bare target and were dropped.", "saved size"
 			case movedToBare:
-				settingsNotice = "This session's container size doesn't apply on a bare target and was dropped."
+				settingsNotice, sizeWords = "This session's saved size doesn't apply on a bare target and was dropped.", "saved size"
 			case resumedOnBare && len(savedMounts) > 0:
 				settingsNotice = "This session started without its container size and attached directories /saved/library, which don't apply on a bare target. They stay saved for a later resume in a container."
 			case resumedOnBare:
 				settingsNotice = "This session started without its container size, which doesn't apply on a bare target. It stays saved for a later resume in a container."
 			}
-			if settingsNotice != "" && (mentions(projection, settingsNotice) != 1 || mentions(projection, "container size") != 1) {
+			if settingsNotice != "" && (mentions(projection, settingsNotice) != 1 || mentions(projection, sizeWords) != 1) {
 				t.Fatalf("want one line %q: %#v", settingsNotice, projection.Transcript)
 			}
 			if movedToBare {

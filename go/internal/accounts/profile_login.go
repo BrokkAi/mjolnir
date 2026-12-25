@@ -62,9 +62,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 // uses the login has one.
 func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []core.SessionSite, executor core.CommandExecutor) core.LoginStatus {
 	scheme, loginSites := profile.SignInScheme(sites)
-	everyLoginSite := func(supplied func(core.LaunchSite) bool) bool {
-		return !slices.ContainsFunc(loginSites, func(site core.LaunchSite) bool { return !supplied(site) })
-	}
+	readsLogin := slices.ContainsFunc(loginSites, func(site core.LaunchSite) bool { return UsesStoredLogin(profileID, profile, site) })
 	switch scheme := scheme.(type) {
 	case core.AuthSchemeApiKey:
 		if slices.ContainsFunc(sites, func(site core.SessionSite) bool { return profile.SuppliesAPIKey(scheme.EnvKey, site.LaunchSite) }) {
@@ -86,18 +84,36 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case everyLoginSite(func(site core.LaunchSite) bool { return len(profile.OpencodeEnvironmentLogins(site)) > 0 }):
+		case !readsLogin:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
-		if everyLoginSite(func(site core.LaunchSite) bool { return ClaudeTokenSupplied(profileID, profile, site) }) {
+		if !readsLogin {
 			return core.LoginStatusSignedIn{}
 		}
 		return nativeLoginStatus(profile, loginSites[0], executor)
 	}
 	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
+}
+
+// UsesStoredLogin is whether a session at site authenticates with the
+// profile's stored login: its scheme there is the harness's own login
+// (AuthScheme.SyncsLogin), and neither a Claude token nor an OpenCode provider
+// key in the launch environment stands in for it. The stored login is the
+// same for every such site.
+func UsesStoredLogin(profileID string, profile *core.HarnessProfile, site core.LaunchSite) bool {
+	switch profile.AuthSchemeAt(nil, site).(type) {
+	case core.AuthSchemeNativeLogin:
+		return !ClaudeTokenSupplied(profileID, profile, site)
+	case core.AuthSchemeNativeLoginStore:
+		return len(profile.OpencodeEnvironmentLogins(site)) == 0
+	case core.AuthSchemeApiKey, core.AuthSchemeInlineApiKey, core.AuthSchemeAwsCredentialChain,
+		core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+		return false
+	}
+	panic("unclassified auth scheme")
 }
 
 // nativeLoginStatus is the AuthScheme::NativeLogin arm of ProfileLoginStatus.

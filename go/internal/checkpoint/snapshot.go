@@ -8,6 +8,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -556,40 +557,50 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `untracked`, `operation_in_progress`, `dirty_submodule`, `unreadable_checkout`, `missing_managed_origin`, `origin_removed_by_teardown`, `unrepresented_git_state`, `hidden_tracked_edits`, `intent_to_add`, `untracked_submodule_registration`, `tracked_keep_files`", kind)
 }
 
+// A remedy can have several commands but needs only one shell notice.
+type remedyQuoter struct{ ansiC bool }
+
+func (q *remedyQuoter) arg(value string) string {
+	word, ansiC := core.ShellQuoteVisible(value)
+	q.ansiC = q.ansiC || ansiC
+	return word
+}
+
+func (q *remedyQuoter) finish(text string) string {
+	if !q.ansiC {
+		return text
+	}
+	return strings.TrimSuffix(text, ".") + ". Run these commands in bash, zsh, or ksh."
+}
+
 // snapshotCheckoutDirectory is ` -C <checkout>` for a nested checkout, or
 // nothing for a repository root.
-func snapshotCheckoutDirectory(checkout CheckoutKey) string {
+func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	if checkout.CheckoutPath == "" {
 		return ""
 	}
-	return " -C " + core.PosixQuote(checkout.CheckoutPath)
+	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
-// formatCheckoutKey is a checkout's `repository:path` name, without an empty
-// half.
 func formatCheckoutKey(key CheckoutKey) string {
-	switch {
-	case key.CheckoutPath == "":
-		return key.RepositoryID
-	case key.RepositoryID == "":
-		return key.CheckoutPath
-	}
-	return key.RepositoryID + ":" + key.CheckoutPath
+	return formatScopedPath(key, "")
 }
 
-// formatScopedPath is a path inside a checkout, named after it.
+// Quote the complete repository:checkout:path label once.
 func formatScopedPath(key CheckoutKey, path string) string {
-	name := formatCheckoutKey(key)
-	if name == "" {
-		return path
+	parts := []string{}
+	for _, part := range []string{key.RepositoryID, key.CheckoutPath, path} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return name + ":" + path
+	return core.VisiblePath(strings.Join(parts, ":"))
 }
 
 // worktreeGitInvocation is the git command that addresses a worktree's
 // repository: `git -C <clone>` for a clone's `.git`, `git --git-dir` for any
 // other Git directory, never `--work-tree`.
-func worktreeGitInvocation(gitDir string) string {
+func (q *remedyQuoter) worktreeGitInvocation(gitDir string) string {
 	trimmed := strings.TrimRight(gitDir, "/")
 	if index := strings.LastIndex(trimmed, "/"); index >= 0 && trimmed[index+1:] == ".git" {
 		parent := trimmed[:index]
@@ -597,10 +608,10 @@ func worktreeGitInvocation(gitDir string) string {
 			parent = "/"
 		}
 		if parent != "" {
-			return "git -C " + core.PosixQuote(parent)
+			return "git -C " + q.arg(parent)
 		}
 	}
-	return "git --git-dir " + core.PosixQuote(gitDir)
+	return "git --git-dir " + q.arg(gitDir)
 }
 
 func (r SnapshotRefusedMissingManagedOrigin) Error() string {
@@ -609,40 +620,43 @@ func (r SnapshotRefusedMissingManagedOrigin) Error() string {
 }
 
 func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
+	var q remedyQuoter
 	var text strings.Builder
 	for index, origin := range r {
 		if index != 0 {
 			text.WriteString("; ")
 		}
 		if origin.Value.ObjectProvider != nil {
-			path := core.PosixQuote(origin.Value.CanonicalPath)
+			path := q.arg(origin.Value.CanonicalPath)
 			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates",
-				origin.Value.Route, *origin.Value.ObjectProvider, path)
+				core.VisiblePath(origin.Value.Route), core.VisiblePath(*origin.Value.ObjectProvider), path)
 			continue
 		}
-		directory := snapshotCheckoutDirectory(origin.Checkout)
-		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", origin.Value.Route, formatCheckoutKey(origin.Checkout))
+		directory := q.snapshotCheckoutDirectory(origin.Checkout)
+		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", core.VisiblePath(origin.Value.Route), formatCheckoutKey(origin.Checkout))
 		setting := "remote set-url origin"
 		if origin.Value.ModuleURLKey != nil {
-			setting = "config -f .gitmodules " + core.PosixQuote(*origin.Value.ModuleURLKey)
+			setting = "config -f .gitmodules " + q.arg(*origin.Value.ModuleURLKey)
 		}
 		if origin.Value.TargetIsRemoved {
-			fmt.Fprintf(&text, "move the mirror %s outside the clone and run `git%s %s <new path>`", origin.Value.CanonicalPath, directory, setting)
+			fmt.Fprintf(&text, "move the mirror %s outside the clone and run `git%s %s <new path>`", core.VisiblePath(origin.Value.CanonicalPath), directory, setting)
 		} else {
-			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, core.PosixQuote(origin.Value.CanonicalPath))
+			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, q.arg(origin.Value.CanonicalPath))
 		}
 	}
-	return text.String()
+	return q.finish(text.String())
 }
 
 func (r SnapshotRefusedTrackedKeepFiles) Error() string {
-	return fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
-		len(r.Paths), r.KeepDir)
+	var q remedyQuoter
+	return q.finish(fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
+		len(r.Paths), q.arg(r.KeepDir)))
 }
 
 // snapshotGroupedPathsError writes one remedy per checkout for paths, in
 // the order the checkouts first appear.
 func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, directory, args string) string) string {
+	var q remedyQuoter
 	type group struct {
 		checkout CheckoutKey
 		paths    []string
@@ -666,12 +680,12 @@ func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, direct
 		quoted := make([]string, len(group.paths))
 		names := make([]string, len(group.paths))
 		for index, path := range group.paths {
-			quoted[index] = core.PosixQuote(path)
+			quoted[index] = q.arg(path)
 			names[index] = formatScopedPath(group.checkout, path)
 		}
-		items = append(items, remedy(strings.Join(names, ", "), snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
+		items = append(items, remedy(strings.Join(names, ", "), q.snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
@@ -693,9 +707,10 @@ func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 }
 
 func (r SnapshotRefusedUnrepresentedGitState) Error() string {
+	var q remedyQuoter
 	items := make([]string, 0, len(r.Directories)+len(r.Worktrees))
 	for _, item := range r.Directories {
-		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git", item.Value))
+		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git", core.VisiblePath(item.Value)))
 	}
 	type groupKey struct {
 		gitDir  string
@@ -706,10 +721,10 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	for _, item := range r.Worktrees {
 		tree := item.Value
 		if tree.Locked {
-			git := worktreeGitInvocation(tree.GitDir)
-			path := core.PosixQuote(tree.Path)
+			git := q.worktreeGitInvocation(tree.GitDir)
+			path := q.arg(tree.Path)
 			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s`",
-				tree.Path, git, path, git, path))
+				core.VisiblePath(tree.Path), git, path, git, path))
 			continue
 		}
 		key := groupKey{tree.GitDir, tree.CanMoveInside}
@@ -734,15 +749,15 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	})
 	for _, key := range keys {
 		trees := groups[key]
-		git := worktreeGitInvocation(key.gitDir)
+		git := q.worktreeGitInvocation(key.gitDir)
 		if len(trees) == 1 {
 			alternative := ""
 			if key.movable {
 				alternative = " or move it inside the clone"
 			}
-			path := core.PosixQuote(trees[0].Path)
+			path := q.arg(trees[0].Path)
 			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s",
-				trees[0].Path, git, path, alternative))
+				core.VisiblePath(trees[0].Path), git, path, alternative))
 		} else {
 			alternative := ""
 			if key.movable {
@@ -752,7 +767,7 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 				len(trees), git, alternative))
 		}
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 // snapshotPathCompare is Rust's Path ordering: component by component.
@@ -784,7 +799,7 @@ func (r SnapshotRefusedUnreadableCheckout) Error() string {
 	if len(r.Folders) > 0 {
 		quoted := make([]string, len(r.Folders))
 		for i, dir := range r.Folders {
-			quoted[i] = strconv.Quote(dir)
+			quoted[i] = core.VisiblePath(dir)
 		}
 		where = strings.Join(quoted, ", ") + " in checkout " + formatCheckoutKey(r.Checkout)
 	}
@@ -797,6 +812,9 @@ func (r SnapshotRefusedDirtySubmodule) Error() string {
 }
 
 func (r SnapshotRefusedOperationInProgress) Error() string {
+	if r.Kind == core.GitOperationKindMerge {
+		return fmt.Sprintf("merge in progress at %s; finish it or run `git merge --abort` there (for `git merge --squash`, use `git reset --merge`)", formatCheckoutKey(r.Checkout))
+	}
 	arguments := abortOperationArguments(r.Kind)
 	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there",
 		string(r.Kind), formatCheckoutKey(r.Checkout), arguments[0], arguments[1])
@@ -810,9 +828,9 @@ func (r SnapshotRefusedUntracked) Error() string {
 		case core.UntrackedItemPath:
 			fmt.Fprintf(&text, " %s", formatScopedPath(item.Checkout, item.Path))
 		case core.UntrackedItemNestedRepository:
-			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), item.Path)
+			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), core.VisiblePath(item.Path))
 		case core.UntrackedItemStash:
-			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, item.Message)
+			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, core.VisibleText(item.Message))
 		case core.UntrackedItemKeepDir:
 			fmt.Fprintf(&text, " %s .mj/keep/", formatCheckoutKey(item.Checkout))
 		}
@@ -887,6 +905,11 @@ type WorkspaceInventory struct {
 	Raw                   bool                        `json:"raw"`
 	RemoteRefsStale       bool                        `json:"remote_refs_stale"`
 	Worktrees             []NestedInventory           `json:"worktrees"`
+
+	// canAbortOperation is whether Git can abort Operation, from the marker
+	// operation matched. Not serialized: only CaptureSessionSnapshot reads it,
+	// from inventories it collected itself.
+	canAbortOperation bool
 }
 
 func (w WorkspaceInventory) MarshalJSON() ([]byte, error) {
@@ -923,6 +946,13 @@ type captureGit struct {
 	// sshCommands is each repository's configured SSH command, read once
 	// per capture rather than by a Git process before every command.
 	sshCommands *repositorySSHCommands
+}
+
+func (g captureGit) runsHere() (context.Context, bool) {
+	if local, ok := g.inner.(localGitRunner); ok {
+		return local.runsHere()
+	}
+	return nil, false
 }
 
 func newCaptureGit(inner GitCommandRunner) captureGit {
@@ -1515,8 +1545,8 @@ func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
 	return trimOutput(output, "decode the empty commit id")
 }
 
-// operation reports the Git operation in progress in checkout, if any.
-func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool, error) {
+// operation reports the Git operation in progress in checkout and whether Git can abort it.
+func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, bool, error) {
 	candidates := []struct {
 		name string
 		kind GitOperationKind
@@ -1529,6 +1559,9 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		{"sequencer", core.GitOperationKindCherryPick},
 		{"BISECT_LOG", core.GitOperationKindBisect},
 		{"BISECT_START", core.GitOperationKindBisect},
+		// A squash can hold edits without MERGE_HEAD. Only use this
+		// marker when no operation that Git can abort takes precedence.
+		{"MERGE_AUTOSTASH", core.GitOperationKindMerge},
 	}
 	names := make([]string, len(candidates))
 	for index, candidate := range candidates {
@@ -1537,18 +1570,18 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 	// One Git process locates every candidate.
 	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
-			return "", false, err
+			return nil, false, err
 		}
-		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD") {
+		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD" || candidate.name == "MERGE_AUTOSTASH") {
 			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 		}
 		if !exists {
@@ -1557,31 +1590,31 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		if candidate.name == "rebase-apply" {
 			applying, err := checkpointTryExists(gitJoin(path, "applying"))
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			if applying {
-				return core.GitOperationKindAm, true, nil
+				candidate.kind = core.GitOperationKindAm
 			}
 		}
 		if candidate.name == "sequencer" {
 			todo, err := os.ReadFile(gitJoin(path, "todo"))
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			todoText, err := gitDecodeUTF8(todo)
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			for _, line := range gitLines(todoText) {
 				if strings.HasPrefix(line, "revert ") {
-					return core.GitOperationKindRevert, true, nil
+					candidate.kind = core.GitOperationKindRevert
+					break
 				}
 			}
-			return candidate.kind, true, nil
 		}
-		return candidate.kind, true, nil
+		return &GitOperation{Checkout: key, Kind: candidate.kind}, candidate.name != "MERGE_AUTOSTASH", nil
 	}
-	return "", false, nil
+	return nil, false, nil
 }
 
 // reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
@@ -1602,14 +1635,6 @@ func reftableHolds(runner GitCommandRunner, checkout, reftable, name string) (bo
 		return false, nil
 	}
 	return false, fmt.Errorf("look up %s: %s", name, checkpointLossy(output.Stderr))
-}
-
-func operationRecord(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
-	kind, ok, err := operation(runner, checkout)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &GitOperation{Checkout: key, Kind: kind}, nil
 }
 
 func abortOperationArguments(kind GitOperationKind) [2]string {
@@ -1951,8 +1976,8 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 // tree from an index with an unmerged one. It returns the paths.
 //
 // Conflicts come from an operation in progress, or from a conflicted
-// `git stash pop`, `git cherry-pick -n` or `git merge --squash`, which leaves
-// none.
+// `git stash pop`, `git cherry-pick -n` or `git merge --squash` that set no edits
+// aside, which leave no operation in progress.
 func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
 	env := [][2]string{{"GIT_INDEX_FILE", index}}
 	chosen, err := conflictEntries(runner, checkout, env)
@@ -2738,6 +2763,21 @@ func refspecSuffix(pattern string, reference string) (string, bool) {
 	return "", pattern == reference
 }
 
+// fetchDestination is the ref a fetch refspec's destination names. Git
+// expands one without a wildcard as `get_local_ref` in `remote.c` does:
+// `heads/`, `tags/` and `remotes/` go under `refs/`, and any other name
+// outside `refs/` is a branch. Git ignores a wildcard destination outside
+// `refs/` as a "funny ref", so that one never matches a ref.
+func fetchDestination(pattern string) string {
+	if pattern == "" || strings.HasPrefix(pattern, "refs/") || strings.Contains(pattern, "*") {
+		return pattern
+	}
+	if strings.HasPrefix(pattern, "heads/") || strings.HasPrefix(pattern, "tags/") || strings.HasPrefix(pattern, "remotes/") {
+		return "refs/" + pattern
+	}
+	return "refs/heads/" + pattern
+}
+
 // mappedFetchSources are all effective source refs that could have
 // populated a destination. Origin shares the same provenance rule as other
 // remotes; one eligible mapping is not proof when another mapping can put
@@ -2752,7 +2792,7 @@ func mappedFetchSources(specs []string, destination string) []string {
 		if !ok {
 			continue
 		}
-		suffix, ok := refspecSuffix(pattern, destination)
+		suffix, ok := refspecSuffix(fetchDestination(pattern), destination)
 		if !ok {
 			continue
 		}
@@ -2783,6 +2823,9 @@ type originTracking struct {
 type TrackingRefFilter struct {
 	selected [][]string
 	others   [][]string
+	// unmapped are the remotes without a fetch refspec, selected or not.
+	selectedUnmapped []string
+	othersUnmapped   []string
 }
 
 // ReadTrackingRefFilter reads the fetch refspecs of selected and of every
@@ -2795,6 +2838,9 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			return TrackingRefFilter{}, err
 		}
 		filter.selected = append(filter.selected, specs)
+		if len(specs) == 0 {
+			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
+		}
 	}
 	for _, remote := range remotes {
 		if slices.Contains(selected, remote) {
@@ -2805,6 +2851,9 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			return TrackingRefFilter{}, err
 		}
 		filter.others = append(filter.others, specs)
+		if len(specs) == 0 {
+			filter.othersUnmapped = append(filter.othersUnmapped, remote)
+		}
 	}
 	return filter, nil
 }
@@ -2839,6 +2888,41 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 		}
 	}
 	return !contested, contested
+}
+
+// Owns tells whether destination, a ref under `refs/remotes/`, is a selected
+// remote's: a fetch refspec of a selected remote maps it from a branch, a tag,
+// the remote's HEAD or a shorthand name, none maps it from another ref such as
+// a pull request's, which a clone does not fetch, and no refspec of another
+// remote maps it. Git, too, takes a tracking ref as a remote's by its
+// refspecs, and refuses to track one that several remotes map. A remote
+// without a fetch refspec owns the refs under `refs/remotes/<name>/` by name,
+// unless another such remote's name also covers them.
+func (f TrackingRefFilter) Owns(destination string) bool {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false
+	}
+	maps := func(specs []string) bool { return len(mappedFetchSources(specs, destination)) > 0 }
+	if slices.ContainsFunc(f.others, maps) {
+		return false
+	}
+	eligible := func(source string) bool {
+		return source == "HEAD" || !strings.HasPrefix(source, "refs/") ||
+			strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
+	}
+	mapped := false
+	for _, specs := range f.selected {
+		sources := mappedFetchSources(specs, destination)
+		if slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) }) {
+			return false
+		}
+		mapped = mapped || len(sources) > 0
+	}
+	if mapped {
+		return true
+	}
+	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
+	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
@@ -3616,7 +3700,7 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
-	operation, err := operationRecord(runner, checkout, key)
+	operation, canAbort, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -3636,6 +3720,7 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		OriginMissing:      true,
 		ObservedOrigin:     nil,
 		Operation:          operation,
+		canAbortOperation:  canAbort,
 		Raw:                true,
 		HiddenTrackedEdits: hiddenEdits,
 	}, nil
@@ -3752,7 +3837,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			continue
 		}
 		for _, entry := range snapshotTreesWithPaths(inventory) {
-			if entry.tree.Operation != nil {
+			if entry.tree.canAbortOperation {
 				kind := entry.tree.Operation.Kind
 				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
 					return SessionSnapshot{}, err
@@ -4038,7 +4123,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, err := operationRecord(runner, checkout, CheckoutKey{})
+	inProgress, _, err := operation(runner, checkout, CheckoutKey{})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4053,7 +4138,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	for _, tree := range cut.Worktrees {
 		directory := tree.sourceDirectory
-		treeOperation, err := operationRecord(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -5469,7 +5554,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		observedOrigin = &recorded
 	}
-	operation, err := operationRecord(runner, checkout, key)
+	operation, canAbort, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5490,6 +5575,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             hiddenEdits,
 		Operation:                      operation,
+		canAbortOperation:              canAbort,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
 	}, nil

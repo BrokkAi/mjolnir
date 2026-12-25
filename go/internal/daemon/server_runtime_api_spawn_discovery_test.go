@@ -22,7 +22,7 @@ func spawnDiscoveryFixture(t *testing.T) (*profilecatalog.ProfileCatalog, *atomi
 	profile := config.Profiles["parent"]
 	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
 	config.Profiles["parent"] = profile
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	return catalog, calls, config, &backend

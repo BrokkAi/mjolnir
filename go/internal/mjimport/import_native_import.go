@@ -177,11 +177,11 @@ func ImportNativeSession(
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
-	rawDirectory, rawTargetID, raw := RawProjectImport(config, &targets)
 	checkouts, err := repositoryCheckouts(&bundle, &targets)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
+	rawDirectory, rawTargetID, raw := rawProjectImport(config, &checkouts, &targets)
 	recordedRoot := ImportProjectRoot(transcriptForImport, &targets)
 	var remap *importProjectRemap
 	if destination := request.DaemonProjectRoot; destination != nil && importComparePaths(*destination, recordedRoot) != 0 {
@@ -415,21 +415,34 @@ func rawImportTargetID(config *core.Config) (string, bool) {
 }
 
 // RawProjectImport is the project directory and target of a raw project
-// import, ok false when the session is imported as a bundle session.
+// import into bundle, ok false when the session is imported as a bundle
+// session.
+func RawProjectImport(config *core.Config, bundle *core.ProjectBundle, targets *SessionEditTargets) (directory string, targetID string, ok bool, err error) {
+	checkouts, err := repositoryCheckouts(bundle, targets)
+	if err != nil {
+		return "", "", false, err
+	}
+	directory, targetID, ok = rawProjectImport(config, &checkouts, targets)
+	return directory, targetID, ok, nil
+}
+
+// rawProjectImport is RawProjectImport for checkouts already decided.
 //
-// A session that only wrote to its own repository can keep working in that
-// directory, so import it as a raw project session instead of a bundle
-// session. SessionEditTargetsFor always records the cwd root, so a single
-// durable root is that root.
-func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
-	if len(targets.GitRoots) != 1 {
+// A session that only worked in one repository can keep working in its
+// checkout, so import it as a raw project session instead of a bundle
+// session. Several checkouts of that repository are still one repository:
+// the import reads one of them, the one the conversation ran in, and leaves
+// the others out (see repositoryCheckouts).
+func rawProjectImport(config *core.Config, checkouts *importCheckouts, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
+	imported := checkouts.imported(targets)
+	if len(imported) != 1 {
 		return "", "", false
 	}
 	targetID, ok = rawImportTargetID(config)
 	if !ok {
 		return "", "", false
 	}
-	return targets.GitRoots[0], targetID, true
+	return imported[0], targetID, true
 }
 
 // importCheckouts is the checkout each bundle repository is imported from,
@@ -581,11 +594,14 @@ func collectLocalRepository(
 	var history checkpoint.GitHistoryMode = checkpoint.GitHistoryModeNoBundle{}
 	var originOverride string
 	if source != nil {
-		local, err := importDeltaBase(path, source.FetchURL)
+		local, unverifiable, err := importDeltaBase(path, source.FetchURL)
 		if err != nil {
 			return checkpoint.RepositorySnapshot{}, err
 		}
 		base, err := liveImportBase(path, source.FetchURL, local, network)
+		if errors.Is(err, errImportSourceUnavailable) && unverifiable != nil {
+			return checkpoint.RepositorySnapshot{}, unverifiable
+		}
 		if errors.Is(err, errImportSourceUnavailable) {
 			base = local
 			*unverifiedSource = UnverifiedImportSource{RepositoryID: repository.ID, Source: core.DisplayURL(source.FetchURL)}
@@ -677,27 +693,25 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 }
 
 // importDeltaBase is the upstream revision an imported repository deltas
-// from: the branch's upstream or the remote's HEAD when it has them, taken
-// by name, and otherwise the nearest commit that the remote-tracking refs of the source's
-// remotes have. A repository without remote-tracking refs cannot tell us
+// from: the branch's upstream or the remote's HEAD when the source's remotes
+// own them, and otherwise the nearest commit that the remote-tracking refs of
+// the source's remotes have. When only an upstream or remote HEAD that the
+// fetch refspecs do not show to be the source's is left, it is returned
+// with unverifiable, the reason it may only serve as a hint that the live
+// source checks. A repository without remote-tracking refs cannot tell us
 // which ancestry a newly provisioned clone has, and Hel never bundles full
 // history, so it fails here.
-func importDeltaBase(path string, fetchURL string) (string, error) {
+func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
 	remotes, _, err := gitOptionalText(path, "remote")
 	if err != nil {
-		return "", err
-	}
-	upstreamRef, hasUpstream, err := gitOptionalText(path,
-		"rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{upstream}")
-	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	all := importLines(remotes)
 	var matching []string
 	for _, remote := range all {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if !ok {
 			continue
@@ -711,49 +725,94 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 				sameSource = fetched != nil && *identity == *fetched
 			}
 		}
-		if !sameSource {
-			continue
-		}
-		matching = append(matching, remote)
-		prefix := "refs/remotes/" + remote + "/"
-		revision := prefix + "HEAD"
-		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
-			revision = upstreamRef
-		}
-		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			return base, nil
+		if sameSource {
+			matching = append(matching, remote)
 		}
 	}
 	if len(matching) == 0 {
-		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+		return "", nil, fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
 	}
-	// The fallback picks among every tracking ref, so a ref names its remote
-	// by the fetch refspecs that write it, not by its path: a remote's name
-	// can hold a slash, and a refspec can write into another remote's
-	// refs/remotes/<name>/.
+	// A ref names its remote by the fetch refspecs that write it, not by its
+	// path: a remote's name can hold a slash, and a refspec can write into
+	// another remote's refs/remotes/<name>/.
 	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	base, ok, err := nearestRemoteTrackingBase(path, filter)
+	upstream, hasUpstream, err := gitOptionalRef(path, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{upstream}")
+	if err != nil {
+		return "", nil, err
+	}
+	// Each remote's upstream or HEAD, looked up by name as before #2700, is
+	// the base when the source's remotes own the ref it names. A symbolic
+	// HEAD is checked by the ref it names.
+	var hint, hintRef string
+	// tryRef is ref's commit when the source's remotes own the ref, and
+	// keeps the first other resolvable ref as the hint.
+	tryRef := func(ref string) (string, bool, error) {
+		commit, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		if err != nil || !ok {
+			return "", false, err
+		}
+		if filter.Owns(ref) {
+			return commit, true, nil
+		}
+		if hint == "" {
+			hint, hintRef = commit, ref
+		}
+		return "", false, nil
+	}
+	for _, remote := range matching {
+		prefix := "refs/remotes/" + remote + "/"
+		// The remote's HEAD is also tried when another remote owns the
+		// upstream.
+		triedUpstream := hasUpstream && strings.HasPrefix(upstream, prefix)
+		if triedUpstream {
+			commit, owned, err := tryRef(upstream)
+			if err != nil || owned {
+				return commit, nil, err
+			}
+		}
+		ref := prefix + "HEAD"
+		target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", ref)
+		if err != nil {
+			return "", nil, err
+		}
+		if symbolic {
+			ref = target
+		}
+		if triedUpstream && ref == upstream {
+			continue
+		}
+		commit, owned, err := tryRef(ref)
+		if err != nil || owned {
+			return commit, nil, err
+		}
+	}
+	base, ok, refusal, err := nearestRemoteTrackingBase(path, filter)
 	if err != nil || ok {
-		return base, err
+		return base, nil, err
+	}
+	// Imports took such a ref before. The live source still shows whether a
+	// clone has its commit, or finds a base that it has.
+	if hint != "" {
+		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which the fetch refspecs of its remotes do not show to come from that source; import it again when the source can be reached, or fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, hintRef, matching[0]), nil
+	}
+	if refusal != nil {
+		return "", nil, refusal
 	}
 	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
 	// branches (#2726), so a fetch with the same refspec would not help.
-	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+	return "", nil, fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
 }
 
-// nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
-// remote HEAD, the commit on HEAD's history that the remote-tracking refs
-// filter finds usable have and that leaves the fewest commits to bundle.
-// A branch with no commit has no history to
-// share, so it takes the newest ref. False when there is no such ref.
-func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
+// nearestRemoteTrackingBase is the commit on HEAD's history that the
+// remote-tracking refs filter finds usable have and that leaves the fewest
+// commits to bundle. A branch with no commit has no history to share, so it
+// takes the newest ref. False when there is no such ref, and then refusal
+// says why when there is a reason to give: several mappings write the refs,
+// or HEAD shares no history with them. err is a failure of Git alone.
+func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (base string, found bool, refusal error, err error) {
 	// The type and name of the ref's object, those of the object a tag
 	// points at, which are empty for any other object, and the ref's name
 	// last. A ref name holds no ASCII space but can hold any other
@@ -763,7 +822,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		"--format=%(if)%(symref)%(then)%(else)%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)%(end)",
 		"refs/remotes/")
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	var exclusions []byte
 	newest := ""
@@ -793,20 +852,20 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		exclusions = append(exclusions, "^"+commit+"\n"...)
 	}
 	if newest == "" && contested {
-		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path)
+		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path), nil
 	}
 	if newest == "" {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil || !hasHead {
-		return newest, true, err
+		return newest, true, nil, err
 	}
-	base, ok, err := nearestBoundary(path, head, exclusions)
-	if err == nil && !ok {
-		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+	base, found, err = nearestBoundary(path, head, exclusions)
+	if err == nil && !found {
+		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path), nil
 	}
-	return base, ok, err
+	return base, found, nil, err
 }
 
 func nearestBoundary(path, head string, exclusions []byte) (string, bool, error) {
@@ -910,6 +969,18 @@ func gitOptionalText(cwd string, arguments ...string) (string, bool, error) {
 		return "", false, nil
 	}
 	return text, true, nil
+}
+
+// gitOptionalRef is the ref name `git <arguments>` prints, whole: a ref name
+// can end in whitespace other than an ASCII space, but holds no control
+// character. False when Git fails or prints nothing.
+func gitOptionalRef(cwd string, arguments ...string) (string, bool, error) {
+	output, err := runGit(cwd, nil, arguments...)
+	if err != nil {
+		return "", false, err
+	}
+	name := strings.TrimRight(string(output.Stdout), "\r\n")
+	return name, output.Status.Success() && name != "", nil
 }
 
 // timestamp is now in RFC 3339 with whole seconds and a `Z` offset.

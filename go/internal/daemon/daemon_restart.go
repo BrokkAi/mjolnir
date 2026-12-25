@@ -223,8 +223,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			result.Close()
 			if err != nil {
-				slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
-				state.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainText(err))
+				state.reportRestartRecoveryFailure(sessionID, err)
 			} else {
 				switch outcome.(type) {
 				case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
@@ -236,6 +235,13 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		})
 	}
 	return owned, nil
+}
+
+// reportRestartRecoveryFailure tells the person that a Restart recovered after
+// a daemon replacement failed.
+func (r *RuntimeState) reportRestartRecoveryFailure(sessionID string, err error) {
+	slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
+	r.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainWords(err))
 }
 
 // retireCancelledUpgradeLocked starts the lifecycle that ends an upgrade whose
@@ -376,9 +382,6 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	}
 
 	if intent.Phase == store.SessionRestartPhaseFallback {
-		if err := ensureTargetUnavailableForFallback(&loaded, sessionID, &executor); err != nil {
-			return nil, err
-		}
 		slog.Info("Restart selected suspend-and-resume fallback", "session_id", sessionID)
 		if err := r.restartFallback(ctx, sessionAdmission, sessionID, intent.OperationID, &loaded, &executor, cancelled); err != nil {
 			return nil, err
@@ -473,7 +476,7 @@ func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID strin
 func (r *RuntimeState) releaseUpgradeOnHost(sessionID string, plan *targets.RetainedContainer) {
 	if err := plan.Release(sessionID, core.CancellableProcessExecutorWithTimeout(15*time.Second)); err != nil {
 		slog.Warn("could not remove what the container upgrade left on the host", "session_id", sessionID, "error", errorChainText(err))
-		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove what the upgrade left on the host: %s", errorChainText(err))
+		r.pushNoticef(sessionID, "Container upgrade cleanup could not remove what the upgrade left on the host: %s", errorChainWords(err))
 	}
 }
 
@@ -783,7 +786,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		return ok && core.IsContainerTarget(template)
 	})
 	if containerTarget {
-		return errors.New("Restart preserves the original container; use explicit Resume to recover a missing container from its checkpoint")
+		return controllerArg.RestartFallbackContainerRefusal(record, executor)
 	}
 	if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
 		return err

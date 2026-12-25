@@ -2246,6 +2246,19 @@ func errorChainText(err error) string {
 	return strings.Join(core.ErrorChain(err), ": ")
 }
 
+// errorChainWords is errorChainText for a notice each reader's language words:
+// the words of the refusal err carries, which say what the person can do, and
+// otherwise the English chain. Log errorChainText beside it, which keeps every
+// cause.
+func errorChainWords(err error) l10n.Message {
+	if refusal, ok := core.RefusalOf(err); ok {
+		if words := refusal.Words(); !words.IsZero() {
+			return words
+		}
+	}
+	return l10n.Msg("%s", errorChainText(err))
+}
+
 // initLocked sets what a lock guards before the lock is shared.
 func initLocked[T any](m *async.Mutex[T], value T) {
 	slot := m.Lock()

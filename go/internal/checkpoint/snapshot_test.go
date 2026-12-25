@@ -309,8 +309,8 @@ func expectConflict(t *testing.T, checkout string, arguments ...string) {
 	if output := snapMust(runGit(fileGit{}, checkout, arguments, nil)); output.Status == 0 {
 		t.Fatalf("git %q did not conflict", arguments)
 	}
-	if kind, found, err := operation(fileGit{}, checkout); err != nil || found {
-		t.Fatalf("operation in progress: %v, %v", kind, err)
+	if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+		t.Fatalf("operation in progress: %v, %v", op, err)
 	}
 	if snapGit(checkout, "ls-files", "--unmerged") == "" {
 		t.Fatalf("git %q left no conflict", arguments)
@@ -442,6 +442,20 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 		notice string
 	}
 	conflicts := map[string]conflict{
+		"squash without autostash": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				write("file", "side\n")
+				snapGit(checkout, "commit", "-am", "side")
+				side := snapGit(checkout, "rev-parse", "HEAD")
+				snapGit(checkout, "reset", "--hard", "HEAD~1")
+				write("file", "ours\n")
+				snapGit(checkout, "commit", "-am", "ours")
+				expectConflict(t, checkout, "merge", "--squash", side)
+			},
+			status: " M file",
+			files:  []string{"file"},
+			notice: "file",
+		},
 		"stash pop": {
 			make: func(t *testing.T, checkout string, write func(name, content string)) {
 				write("file", "stashed\n")
@@ -641,6 +655,12 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 	}{
 		"merge":           {kind: core.GitOperationKindMerge, start: stop("merge", "side"), conflict: " M file"},
 		"merge autostash": {kind: core.GitOperationKindMerge, start: stop("merge", "--autostash", "side"), conflict: " M file", before: true},
+		// #2695: a squash leaves MERGE_AUTOSTASH without MERGE_HEAD, even on success.
+		"squash autostash":               {kind: core.GitOperationKindMerge, start: stop("merge", "--squash", "--autostash", "side"), conflict: " M file", before: true},
+		"squash autostash in a reftable": {kind: core.GitOperationKindMerge, start: stop("merge", "--squash", "--autostash", "side"), conflict: " M file", before: true, format: inReftable},
+		"clean squash autostash": {kind: core.GitOperationKindMerge, before: true, start: func(checkout string) {
+			snapGit(checkout, "merge", "--squash", "--autostash", "side~1")
+		}},
 		"merge with a directory at the conflict": {kind: core.GitOperationKindMerge, conflict: " D file", start: func(checkout string) {
 			stop("merge", "side")(checkout)
 			replaceWithDirectory(checkout, "file")
@@ -698,8 +718,8 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 					snapGit(checkout, "update-ref", "refs/heads/"+own, unrelated)
 					snapGit(checkout, "update-ref", "refs/tags/"+own, unrelated)
 				}
-				if kind, found, err := operation(fileGit{}, checkout); err != nil || found {
-					t.Fatalf("operation %v %v before one started", kind, err)
+				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+					t.Fatalf("operation %v %v before one started", op, err)
 				}
 				if test.before {
 					write(checkout, "other", "set aside\n")
@@ -751,8 +771,8 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if !reflect.DeepEqual(rawState(r.checkout, []string{tree}), before) {
 					t.Fatal("capture changed the checkout")
 				}
-				if kind, found, err := operation(fileGit{}, checkout); err != nil || !found || kind != test.kind {
-					t.Fatalf("operation %v %v %v, want %v", kind, found, err, test.kind)
+				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op == nil || op.Kind != test.kind {
+					t.Fatalf("operation %v %v, want %v", op, err, test.kind)
 				}
 				uncommitted, skipped := snapshot.Metadata.HasUncommittedState, snapshot.Metadata.WorkingStateSkipped
 				if tree != "" {
@@ -785,11 +805,14 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if got := snapGit(restored, "status", "--porcelain", "--untracked-files=no", "file"); got != test.conflict {
 					t.Fatalf("restored conflict %q, want %q", got, test.conflict)
 				}
-				if kind, found, err := operation(fileGit{}, restored); err != nil || found {
-					t.Fatalf("restored operation %v %v", kind, err)
+				if op, _, err := operation(fileGit{}, restored, CheckoutKey{}); err != nil || op != nil {
+					t.Fatalf("restored operation %v %v", op, err)
 				}
 				stash := ""
 				if test.before {
+					if !strings.Contains(snapGit(restored, "stash", "list"), "autostash") || !strings.Contains(strings.Join(snapshot.Metadata.Notices, "\n"), "autostash") {
+						t.Fatalf("missing autostash or notice: %q", snapshot.Metadata.Notices)
+					}
 					stash = snapGit(restored, "show", "stash@{0}:other")
 				}
 				if test.before != (stash == "set aside") {
@@ -2246,6 +2269,39 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	}
 }
 
+// Git expands a refspec destination written without `refs/`:
+// `remotes/origin/cache/main` is `refs/remotes/origin/cache/main`. A fork's
+// commit there is not origin's, so an offline capture keeps it in the pack.
+func TestForkRefspecWithShorthandDestinationKeepsForkHistoryInPack(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	root.commit("fork-only history\n")
+	tip := snapGit(root.checkout, "rev-parse", "HEAD")
+	fork := filepath.Join(root.temp, "fork.git")
+	snapGit(root.temp, "init", "--bare", "--initial-branch=main", fork)
+	snapGit(root.checkout, "push", fork, "HEAD:refs/heads/main")
+	snapGit(root.checkout, "remote", "add", "fork", fork)
+	snapGit(root.checkout, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
+	snapGit(root.checkout, "fetch", "fork")
+	if got := snapGit(root.checkout, "rev-parse", "refs/remotes/origin/cache/main"); got != tip {
+		t.Fatalf("fetch wrote %q", got)
+	}
+	evidence := snapMust(originTrackingObjects(fileGit{}, root.checkout, snapMust(readAllRefs(fileGit{}, root.checkout))))
+	if !evidence.ambiguous || slices.Contains(evidence.objects, tip) {
+		t.Fatalf("evidence %+v takes the fork's tip as origin's", evidence)
+	}
+	away := filepath.Join(root.temp, "offline.git")
+	snapMustDo(os.Rename(root.origin, away))
+	snapshot := root.capture(CheckoutOwnershipManaged())
+	snapMustDo(os.Rename(away, root.origin))
+	snapMustDo(os.RemoveAll(fork))
+	snapMustDo(os.RemoveAll(root.checkout))
+	restored := root.restore(snapshot)
+	if snapGit(restored, "rev-parse", "HEAD") != tip {
+		t.Fatal("restored HEAD differs")
+	}
+}
+
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {
@@ -2346,7 +2402,7 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 	r.conflict()
 	r.startConflict("merge")
 	snapshot := r.capture(CheckoutOwnershipManaged())
-	if _, ok, err := operation(fileGit{}, r.checkout); err != nil || ok {
+	if op, _, err := operation(fileGit{}, r.checkout, CheckoutKey{}); err != nil || op != nil {
 		t.Fatalf("operation still in progress: %v", err)
 	}
 	expected := snapshotState(r.checkout, []string{""})
@@ -3485,7 +3541,8 @@ func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
 	if strings.Contains(remedy, "--work-tree") {
 		t.Fatal(remedy)
 	}
-	if got := worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
+	var q remedyQuoter
+	if got := q.worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
 		t.Fatal(got)
 	}
 }
@@ -3824,36 +3881,64 @@ func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
 // Hard-won: #1762: operation consent must name and abort the physical checkout.
 func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
 	t.Parallel()
-	root := newSnapRepo(t)
-	root.conflict()
-	outside := filepath.Join(root.temp, "operation")
-	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
-	if snapMust(runGit(fileGit{}, outside, []string{"merge", "side"}, nil)).Status == 0 {
-		t.Fatal("the merge succeeded")
-	}
-	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-	operation := *inventory.Worktrees[0].Inventory.Operation
-	if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
-		filepath.Join(root.temp, "no-operation"), CaptureConsent{}, nil); err == nil {
-		t.Fatal("capture without operation consent succeeded")
-	}
-	if record := snapMust(operationRecord(fileGit{}, outside, operation.Checkout)); record == nil {
-		t.Fatal("the operation was aborted without consent")
-	}
-	yes := CaptureConsent{
-		Untracked:  false,
-		Operations: true,
-	}
-	snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
-		filepath.Join(root.temp, "operation-pack"), yes, nil))
-	if record := snapMust(operationRecord(fileGit{}, outside, core.DefaultCheckoutKey())); record != nil {
-		t.Fatalf("the operation remains: %+v", record)
-	}
-	if len(snapshot.Metadata.Worktrees) != 1 {
-		t.Fatalf("worktrees %d", len(snapshot.Metadata.Worktrees))
-	}
-	if !checkpointExists(outside) {
-		t.Fatal("the external worktree was removed")
+	for _, name := range []string{"merge", "squash autostash"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			squash := name == "squash autostash"
+			root := newSnapRepo(t)
+			if squash {
+				snapMustDo(os.WriteFile(filepath.Join(root.checkout, "other"), []byte("base\n"), 0o644))
+				snapGit(root.checkout, "add", "other")
+				snapGit(root.checkout, "commit", "-m", "other")
+			}
+			root.conflict()
+			outside := filepath.Join(root.temp, "operation")
+			snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
+			args := []string{"merge", "side"}
+			if squash {
+				snapMustDo(os.WriteFile(filepath.Join(outside, "other"), []byte("set aside\n"), 0o644))
+				args = []string{"merge", "--squash", "--autostash", "side"}
+			}
+			if snapMust(runGit(fileGit{}, outside, args, nil)).Status == 0 {
+				t.Fatal("the merge succeeded")
+			}
+			before := rawState(outside, []string{""})
+			preview := snapMust(SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+				SessionID: "s", DryRun: true, Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout}},
+			}, fileGit{}))
+			if len(preview.Operations) != 1 || preview.Operations[0].Kind != core.GitOperationKindMerge || preview.DryRun.GitDeltaBytes != nil || preview.DryRun.GitDeltaUnavailableReason == nil {
+				t.Fatalf("operations %+v, dry run %+v", preview.Operations, preview.DryRun)
+			}
+			if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+				filepath.Join(root.temp, "no-operation"), CaptureConsent{}, nil); err == nil {
+				t.Fatal("capture without operation consent succeeded")
+			}
+			if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
+				t.Fatal("the operation was aborted without consent")
+			}
+			yes := CaptureConsent{
+				Untracked:  false,
+				Operations: true,
+			}
+			snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+				filepath.Join(root.temp, "operation-pack"), yes, nil))
+			if squash {
+				if !reflect.DeepEqual(rawState(outside, []string{""}), before) || snapGit(outside, "show", "MERGE_AUTOSTASH:other") != "set aside" {
+					t.Fatal("capture changed the squash checkout")
+				}
+				if got := snapGit(root.restore(snapshot), "show", "stash@{0}:other"); got != "set aside" {
+					t.Fatalf("restored stash %q", got)
+				}
+			} else if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record != nil {
+				t.Fatalf("the operation remains: %+v", record)
+			}
+			if len(snapshot.Metadata.Worktrees) != 1 {
+				t.Fatalf("worktrees %d", len(snapshot.Metadata.Worktrees))
+			}
+			if !checkpointExists(outside) {
+				t.Fatal("the external worktree was removed")
+			}
+		})
 	}
 }
 

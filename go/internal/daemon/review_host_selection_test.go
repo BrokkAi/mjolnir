@@ -34,7 +34,7 @@ func TestAReleasedReviewerReservationGivesItsQuotaPlacementBack(t *testing.T) {
 	}
 	backend, telemetry := reviewerSelectionBackend(t)
 
-	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}}, nil, "", false)
+	reviewers, err := resolveReviewers(t.Context(), server.CandidateHost{}, backend, []core.SubagentChoice{{Model: "luna"}}, nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestAReviewerThatCannotBeResolvedReleasesTheReservationsChosenBeforeIt(t *t
 	}
 	backend, telemetry := reviewerSelectionBackend(t)
 
-	_, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}, {Model: "no-such-model"}}, nil, "", false)
+	_, err := resolveReviewers(t.Context(), server.CandidateHost{}, backend, []core.SubagentChoice{{Model: "luna"}, {Model: "no-such-model"}}, nil, "", false)
 
 	if err == nil {
 		t.Fatal("a model no profile offers was resolved")
@@ -76,12 +76,12 @@ func TestReviewChoicesRetainSelectedHarness(t *testing.T) {
 	}
 	backend, _ := reviewerSelectionBackend(t)
 	choice := core.SubagentChoice{Model: "luna"}
-	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{choice}, nil, "", false)
+	reviewers, err := resolveReviewers(t.Context(), server.CandidateHost{}, backend, []core.SubagentChoice{choice}, nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reviewers[0].Reservation.Release()
-	brief, err := resolveChoice(t.Context(), backend, choice)
+	brief, err := resolveChoice(t.Context(), server.CandidateHost{}, backend, choice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,13 +103,13 @@ func TestReviewPinnedSelectionRetainsHarness(t *testing.T) {
 	backend, _ := reviewerSelectionBackend(t)
 	profile := "codex-healthy"
 	// Use the actual enabled profile offered by this fixture.
-	candidates, err := backend.SessionProfileCandidates(t.Context(), nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil || len(candidates.Offered) == 0 {
 		t.Fatalf("candidates: %v %v", candidates, err)
 	}
 	profile = candidates.Offered[0].ProfileID
 	harness := candidates.Offered[0].Harness
-	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}}, &profile, harness, true)
+	reviewers, err := resolveReviewers(t.Context(), server.CandidateHost{}, backend, []core.SubagentChoice{{Model: "luna"}}, &profile, harness, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ type pinnedLegacyBackend struct {
 	choices    core.ProfileConfig
 }
 
-func (b *pinnedLegacyBackend) ReviewerReadyCandidates(context.Context, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *pinnedLegacyBackend) ReviewerReadyCandidates(context.Context, server.CandidateHost, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	b.readyCalls++
 	return accounts.SubagentCandidates{}, errors.New("unrelated harness login check must not run")
 }
@@ -155,7 +155,7 @@ func TestConfiguredChoicesPinnedLegacyProfileSkipsUnrelatedLoginChecks(t *testin
 		},
 	}
 	settings := core.ReviewConfig{Legacy: &core.LegacyReview{Profile: &profileID}}
-	choices, autoconfigured, err := configuredChoices(t.Context(), settings, &config, backend)
+	choices, autoconfigured, err := configuredChoices(t.Context(), server.CandidateHost{}, settings, &config, backend)
 	if err != nil {
 		t.Fatalf("configuredChoices: %v", err)
 	}

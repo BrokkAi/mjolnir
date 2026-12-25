@@ -256,7 +256,7 @@ func (r *RuntimeState) finishEc2FenceGroup(ctx context.Context, group ec2FenceGr
 		old := before[member.ID]
 		// Parked children needing manual recovery must report their error.
 		// The mailbox gates delivery while an automatic resume is pending.
-		if relation != nil && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
+		if relation != nil && old.State != core.SessionStateLost && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
 			r.wakeMailboxChildParent(member.ID)
 		}
 		if summary == nil {

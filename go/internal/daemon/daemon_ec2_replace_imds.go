@@ -382,6 +382,9 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		clearRecheck()
 		ssh, runningSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
 		if eligErr != nil {
+			if err := core.ReachTestHook("ec2_imds_eligibility_error"); err != nil {
+				slog.Warn("EC2 interruption watcher test hook failed", "error", err)
+			}
 			errAttempts++
 			detail := eligErr.Error()
 			if detail != lastErr {

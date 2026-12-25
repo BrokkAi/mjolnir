@@ -334,6 +334,81 @@ func TestACheckedProfileIsJudgedByTheRuntimesAsTheyAreNow(t *testing.T) {
 	}
 }
 
+// Doctor and the daemon judge a profile by the same runtimes
+// (core.Config.OfferedTargets): a standard runtime whose engine is installed
+// but stopped does not count, and neither does a block that repeats the
+// standard one word for word, as Settings writes when it detects Docker; a
+// runtime the user changed counts while its engine is down (#2837). When no
+// runtime can take a session, the profile is judged where sessions start once
+// one can, as `mj login` judges it (#2796); that case tells the two rules
+// apart only on Windows, whose own system is not the containers'. The profile
+// passes only where Docker would run it, so its verdict says whether Docker
+// counted. Doctor's side is
+// TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes in internal/setup.
+func TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes(t *testing.T) {
+	failure := &setup.ProfilePresenceFailure{Detail: "no key", BrowserReason: "Verify the profile."}
+	profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+	path := os.Getenv("PATH")
+	_, detected := setup.LocalRuntimeTarget(setup.RuntimeKindDocker, core.DefaultSessionImage)
+	changed := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "example.test/own:1"}}
+	ready := setup.RuntimeProbe{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusReady, Detail: "Docker 28.1.1 is connected to a Linux daemon."}
+	stopped := setup.RuntimeProbe{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusFixable, Detail: "Cannot connect to the Docker daemon."}
+	for _, tc := range []struct {
+		name         string
+		entry        core.TargetTemplate
+		probe        setup.RuntimeProbe
+		notInstalled bool
+		// alone leaves Docker the only runtime, with no other to judge by.
+		alone   bool
+		counted bool
+	}{
+		{name: "standard, engine ready", probe: ready, counted: true},
+		{name: "standard, engine stopped", probe: stopped},
+		{name: "standard, engine not installed", probe: stopped, notInstalled: true},
+		{name: "detected by Settings, engine ready", entry: detected, probe: ready, counted: true},
+		{name: "detected by Settings, engine stopped", entry: detected, probe: stopped},
+		{name: "detected by Settings, engine not installed", entry: detected, probe: stopped, notInstalled: true},
+		{name: "changed by the user, engine ready", entry: changed, probe: ready, counted: true},
+		{name: "changed by the user, engine stopped", entry: changed, probe: stopped, counted: true},
+		{name: "changed by the user, engine not installed", entry: changed, probe: stopped, notInstalled: true, counted: true},
+		{name: "standard, engine stopped, no other runtime", probe: stopped, alone: true, counted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"agent": profile}
+			config.Targets = map[string]core.TargetTemplate{}
+			if !tc.alone {
+				config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}}
+			}
+			if tc.entry != nil {
+				config.Targets["docker"] = tc.entry
+			}
+			config = config.WithLocalTargets()
+			// Docker and winbox are the only runtimes left on.
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "apple-container": {}}
+			report := setup.AvailabilityReport{
+				Profiles: map[string]setup.ProfileCheck{"agent": {Profile: profile, Sites: []setup.SiteCheck{
+					{Site: core.ProfileOnlySite(core.SshHostOsPosix)},
+					{Site: core.ProfileOnlySite(core.SshHostOsWindows), Failure: failure},
+				}}},
+				Targets: config.Targets,
+				Local:   []setup.RuntimeProbe{tc.probe},
+			}
+			now := time.Now()
+			engines := installedEngines{checkedAt: &now, path: &path, checkedReport: &report, missing: map[string]bool{
+				"podman": true, "docker": tc.notInstalled, "container": true,
+			}}
+			want := wiretypes.AvailabilityVerdictMissing
+			if tc.counted {
+				want = wiretypes.AvailabilityVerdictAvailable
+			}
+			if verdict := project(&report, &config, &engines).Profiles["agent"]; verdict.Kind != want {
+				t.Fatalf("the profile is %+v, want kind %v", verdict, want)
+			}
+		})
+	}
+}
+
 // A machine is only useful through its runtimes, which the availability
 // check adds. Whichever surface adds one (Settings in a terminal or in a
 // browser, `mj`, an edit of the file), the configuration the daemon installs

@@ -676,7 +676,7 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 		t.Fatalf("options for a plain directory = %+v", options)
 	}
 	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "a managed clone is not yet supported on Windows targets (#1791)"))
+	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "a managed clone is not yet supported on Windows targets (#1791)"))
 	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
 		t.Fatal("the plain directory became a repository")
 	}
@@ -716,6 +716,20 @@ func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
 	}
 	if got := store.TestGit(managed.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != first {
 		t.Fatalf("HEAD = %q, want %q", got, first)
+	}
+	// The start outlives a rewrite of every branch and Git's pruning, so the
+	// session's changes can still be compared with it (#2712).
+	clone := managed.WorktreeRoot
+	store.TestGit(clone, []string{"commit", "-q", "--amend", "--allow-empty", "-m", "rewritten"})
+	for line := range strings.Lines(store.TestGit(clone, []string{"for-each-ref", "--format=%(refname)", "refs/heads"})) {
+		if name := strings.TrimSpace(line); name != "refs/heads/"+managed.Branch {
+			store.TestGit(clone, []string{"update-ref", "-d", name})
+		}
+	}
+	store.TestGit(clone, []string{"reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"})
+	store.TestGit(clone, []string{"gc", "-q", "--prune=now"})
+	if got := store.TestGit(clone, []string{"rev-parse", "--verify", first + "^{commit}"}); got != first {
+		t.Fatalf("pruned start resolves to %q, want %q", got, first)
 	}
 	requireNoError(t, worktreeTestsCleanup(controller, record.ID, executor))
 
@@ -1029,7 +1043,7 @@ func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
 	id := record.ID
 	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
 	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "`branch` and `base` need a managed clone"))
+	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "`branch` and `base` need a managed clone"))
 }
 
 func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {

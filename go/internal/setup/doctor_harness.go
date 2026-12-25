@@ -53,7 +53,8 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 		// Advice to sign in asks what `mj login` asks: every runtime the saved
 		// configuration would give a session, not only those offered here.
 		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
-		checks = append(checks, harnessProfileChecks(id, &profile, offered, loginSites, executor)...)
+		sites := cfg.ProfileSites(profile.Kind, *offered)
+		checks = append(checks, harnessProfileChecks(id, &profile, sites, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
@@ -62,25 +63,30 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 	return checks
 }
 
-// harnessProfileChecks checks one profile at each launch site its sessions can
-// have among the targets cfg offers: a system and a target environment. One
+// harnessProfileChecks checks one profile at each of sites, the launch sites
+// its sessions can have: a system and a target environment. One
 // that passes at any of them is ready. Otherwise a site it fails at comes
 // before one whose credentials nothing here can check. The targets whose launch
-// would refuse the profile, or whose environment changes how it authenticates,
-// are then named in warnings of their own.
-func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
-	sites := cfg.SessionSites(profile.Kind)
-	checkAt := func(site core.SessionSite) DoctorCheck {
-		return harnessProfileCheck(id, profile, site, loginSites, executor)
-	}
-	main, mainSite := checkAt(sites[0]), sites[0]
-	for _, site := range sites[1:] {
-		if main.Status == CheckStatusReady {
-			break
+// would refuse the profile, whose environment changes how it authenticates, or
+// whose credentials are missing or unchecked, are then named in
+// warnings of their own.
+func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
+	// Each site is checked once at most, so a probe the search ran is not
+	// run again below.
+	awsProbes := make(map[core.SshHostOs]error)
+	checked := make([]*DoctorCheck, len(sites))
+	checkAt := func(index int) DoctorCheck {
+		if checked[index] == nil {
+			check := harnessProfileCheck(id, profile, sites[index], loginSites, executor, awsProbes)
+			checked[index] = &check
 		}
-		check := checkAt(site)
+		return *checked[index]
+	}
+	main, mainIndex := checkAt(0), 0
+	for index := 1; index < len(sites) && main.Status != CheckStatusReady; index++ {
+		check := checkAt(index)
 		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
-			main, mainSite = check, site
+			main, mainIndex = check, index
 		}
 	}
 	main.Detail = profileSummary(profile) + " " + main.Detail
@@ -91,10 +97,17 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 	// A failure comes first (#2656), but it must not hide a target whose own
 	// environment lets its sessions start some other way.
 	failed := main.Status == CheckStatusFixable
-	for _, site := range sites {
+	// The stored login is the same at every site that uses it
+	// (accounts.UsesStoredLogin), so the check at one of them answers for
+	// all: the main site's when it uses it, else the first one below (#2743).
+	loginAt := -1
+	if accounts.UsesStoredLogin(id, profile, sites[mainIndex].LaunchSite) {
+		loginAt = mainIndex
+	}
+	for index, site := range sites {
 		// The main check covers its own site, refused or not. Every other site
 		// has a target.
-		if site.Same(mainSite.LaunchSite) {
+		if index == mainIndex {
 			continue
 		}
 		names := strings.Join(site.TargetIDs, ", ")
@@ -121,9 +134,59 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			l10n.F("Harness profile %s on target %s", id, names),
 			profile, site); ok {
 			checks = append(checks, check)
+			continue
+		}
+		// A ready or target-overridden main site may hide another site that
+		// needs AWS or selects a different unchecked cloud provider (#2825).
+		if !failed {
+			scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
+			_, chain := scheme.(core.AuthSchemeAwsCredentialChain)
+			cloud, isCloud := scheme.(core.AuthSchemeCloudProvider)
+			if chain || (isCloud && !mainCoversProfileCloudProvider(profile, sites[mainIndex], main.Status, cloud.Provider)) {
+				check := checkAt(index)
+				if check.Status != CheckStatusReady {
+					check.ID = checkID
+					check.Title = l10n.F("Harness profile %s on target %s", id, names)
+					check.Status = CheckStatusWarning
+					checks = append(checks, check)
+				}
+				continue
+			}
+		}
+		if failed || !accounts.UsesStoredLogin(id, profile, site.LaunchSite) {
+			continue
+		}
+		if loginAt < 0 {
+			loginAt = index
+		}
+		if login := checkAt(loginAt); login.Status != CheckStatusReady {
+			remediation := ""
+			if login.Remediation != nil {
+				remediation = *login.Remediation
+			}
+			checks = append(checks, doctorCheckWarning(
+				checkID,
+				l10n.F("Harness profile %s on target %s", id, names),
+				l10n.F("Sessions on %s need the profile's stored login, although other targets can start without it: %s", names, login.Detail),
+				remediation,
+			))
 		}
 	}
 	return checks
+}
+
+// mainCoversProfileCloudProvider reports whether the main warning already
+// named provider as the profile's own unchecked cloud provider (rather than
+// being ready or warning only about the main target's own environment).
+func mainCoversProfileCloudProvider(profile *core.HarnessProfile, mainSite core.SessionSite, mainStatus CheckStatus, provider string) bool {
+	if mainStatus != CheckStatusWarning {
+		return false
+	}
+	if _, targetOverride := targetEnvironmentCheck("", "", profile, mainSite); targetOverride {
+		return false
+	}
+	cloud, ok := profile.AuthSchemeAt(nil, mainSite.LaunchSite).(core.AuthSchemeCloudProvider)
+	return ok && cloud.Provider == provider
 }
 
 // targetEnvironmentCheck says what a target's own environment changes about
@@ -403,7 +466,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 // can authenticate.
 // loginSites are the sites `mj login` judges a sign-in by (Config.SessionSites
 // of the saved configuration).
-func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor) DoctorCheck {
+func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
 	checkID := fmt.Sprintf("harness.%s", id)
 	if !profile.Enabled {
@@ -451,7 +514,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 	}
 	scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
 	if _, chain := scheme.(core.AuthSchemeAwsCredentialChain); chain {
-		return awsHarnessAuthenticationCheck(id, profile, site.LaunchSite, executor)
+		return awsHarnessAuthenticationCheck(id, profile, site.LaunchSite, executor, awsProbes)
 	}
 	if cloud, ok := scheme.(core.AuthSchemeCloudProvider); ok {
 		return doctorCheckWarning(
@@ -500,13 +563,19 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 // requiring a native Claude or Codex login. A Bedrock API key anywhere in the
 // site's environment settles it; the probe runs on this machine and reads only
 // the profile's, never the target's.
-func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor) DoctorCheck {
+func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
 	checkID := fmt.Sprintf("harness.%s", id)
 	title := l10n.F("Harness profile %s", id)
 	if profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site) {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
-	if err := targets.ProbeAWSIdentity(profile, site.OS, executor); err != nil {
+	// Only the system changes how the probe reads this profile's environment.
+	err, probed := awsProbes[site.OS]
+	if !probed {
+		err = targets.ProbeAWSIdentity(profile, site.OS, executor)
+		awsProbes[site.OS] = err
+	}
+	if err != nil {
 		if errors.Is(err, targets.ErrAWSProfileMFA) {
 			return awsProfileMFACheck(checkID, title)
 		}

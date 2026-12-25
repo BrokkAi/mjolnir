@@ -1113,34 +1113,14 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			if err := controller.settlePendingCheckpointBoot(ctx, sessionID, executor, &o.backend, o.root, &reconnect); err != nil {
 				return nil, err
 			}
-			// A draining handoff refuses the swap. Step aside instead of
-			// failing the accepted suspend: either the handoff closes the
-			// gate, which interrupts this lifecycle for shutdown and the
-			// next daemon resumes it from its durable intent, or the drain
-			// lapses and the swap is admitted.
-			for restart.SwapAdmission == nil {
-				work, err := core.UpgradeActivityUnlessDraining(startWorkerLabel)
-				switch {
-				case err == nil:
-					restart.SwapAdmission = work
-				case core.UpgradeIsDraining():
-					if err := executor.BeginResumableWork(); err != nil {
-						return nil, err
-					}
-					if err := executor.EndResumableWork(startWorkerLabel); err != nil {
-						return nil, err
-					}
-				default:
-					return nil, err
-				}
-			}
-			restarted, restartErr := controller.restartWorkerWithInstalledBinary(ctx, sessionID, executor, restart)
-			// The restart releases admission only once the launch succeeds.
-			// Release it here too (idempotent) so a failed launch never
-			// waits for a draining handoff that is waiting for this hold.
-			if err := executor.BeginResumableWork(); err != nil {
+			swap, err := takeSuspendWorkerSwap(executor, startWorkerLabel)
+			if err != nil {
 				return nil, err
 			}
+			restart.SwapAdmission = swap
+			restarted, restartErr := controller.restartWorkerWithInstalledBinary(ctx, sessionID, executor, restart)
+			// The restart released the swap on every exit, and nothing
+			// under it refilled the lifecycle slot.
 			if err := executor.EndResumableWork("record managed clone suspend worker readiness"); err != nil {
 				return nil, err
 			}

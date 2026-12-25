@@ -823,6 +823,7 @@ func (f *formCore) BeginFrame() {
 	f.viewportPaged = false
 	for i := range f.controls {
 		control := &f.controls[i]
+		control.keepsPageKeys = false
 		control.cursorMap = nil
 		control.multilineCursorMap = nil
 		control.editorArea = uv.Rectangle{}
@@ -1081,7 +1082,7 @@ func (f *formCore) SetListActivation(id any, activation ListActivation) {
 }
 
 // SetListKeepsPageKeys gives Page Up and Page Down to a declared list while it
-// has the focus, for a list drawn beside a scrolling body.
+// has the focus this frame, for a list drawn beside a scrolling body.
 //
 //go:noinline
 func (f *formCore) SetListKeepsPageKeys(id any) {

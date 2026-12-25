@@ -611,3 +611,12 @@ it('keeps Suspended status text when a suspended session has a pending decision'
   expect(statusTone(row)).toBe('waiting');
   expect(sessionActivityLabel(row, 0)).toBe('Suspended');
 });
+
+it('keeps the spaces of a session card location and shows every character', async () => {
+  const { SessionCard } = await import('../SessionCard');
+  const exact = (text: string) => text;
+  const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+  const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+  render(<SessionCard session={liveRow('s1', { display_location: name })} />);
+  expect(screen.getByText(shown, { normalizer: exact })).toHaveClass('whitespace-pre-wrap');
+});

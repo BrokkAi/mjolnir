@@ -23,27 +23,28 @@ func sealSuspendSpawns() {}
 func suspendNoChildren() (bool, error) { return true, nil }
 
 // signalVerified signals the process expected describes while it is still
-// the same process and stillOwned holds for it. macOS has no pidfd, so
-// ownership and birth are rechecked immediately before kill.
-func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) error {
+// the same process and stillOwned holds for it, and reports whether it did.
+// macOS has no pidfd, so ownership and birth are rechecked immediately
+// before kill.
+func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) (bool, error) {
 	entry, found, err := processTableLookup(expected.pid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found || !entry.isLiveInstanceOf(expected) || !stillOwned(&entry) {
-		return nil
+		return false, nil
 	}
 	again, found, err := processTableLookup(expected.pid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found || !again.isLiveInstanceOf(expected) {
-		return nil
+		return false, nil
 	}
 	if err := syscall.Kill(int(expected.pid), signalNumber); err != nil {
-		return disappeared(err)
+		return false, disappeared(err)
 	}
-	return nil
+	return true, nil
 }
 
 func checkoutHolders(checkout string) ([]string, error) {

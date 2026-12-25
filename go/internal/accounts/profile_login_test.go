@@ -76,8 +76,6 @@ func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 // cloud provider, and Sign in stays available while sessions on one runtime
 // need a login, whatever another runtime could read (#2532, #2647).
 func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
-	// No harness CLI answers for a login the test did not supply.
-	t.Setenv("PATH", t.TempDir())
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	// The spelling the other system alone would read as a token.
 	otherSystemOnly := map[string]string{"Copilot_GitHub_Token": "token"}
@@ -96,16 +94,30 @@ func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
 		{name: "API key", kind: core.HarnessKindClaude, environment: map[string]string{"ANTHROPIC_API_KEY": "key"}, signedIn: true},
 		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}, needsNone: true},
 		{name: "login beside Foundry", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, login: true, needsNone: true},
+		{name: "login beside Claude Platform on AWS", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, login: true, needsNone: true},
+		{name: "no login beside Claude Platform on Google Cloud", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "true"}, needsNone: true},
+		{name: "login beside Mantle", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, login: true, needsNone: true},
+		{name: "login beside a gateway switch alone", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1"}, login: true, signedIn: true},
 		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
 		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := profileLoginProfile(tc.kind, t.TempDir())
 			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			// No harness CLI answers for a login the test did not supply. On
+			// macOS the login is in the Keychain, not in the file; status 44
+			// is an item that is not there.
+			programs, keychain := t.TempDir(), "exit 44"
+			t.Setenv("PATH", programs)
 			if tc.login {
-				if err := os.WriteFile(profile.AuthenticationMarker(), []byte(`{"claudeAiOauth":{"accessToken":"leftover"}}`), 0o600); err != nil {
+				const login = `{"claudeAiOauth":{"accessToken":"leftover"}}`
+				keychain = "echo '" + login + "'"
+				if err := os.WriteFile(profile.AuthenticationMarker(), []byte(login), 0o600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := os.WriteFile(filepath.Join(programs, "security"), []byte("#!/bin/sh\n"+keychain+"\n"), 0o700); err != nil {
+				t.Fatal(err)
 			}
 			config := core.DefaultConfig()
 			config.Profiles = map[string]core.HarnessProfile{"edited": profile}

@@ -979,9 +979,9 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 	// selection to supply for that flow.
 	if !target.RequiresProjectDirectory && action.BundleID == "" {
 		if action.ProjectDirectory != nil {
-			return apiErrorBadRequestf("container targets require bundle_id, not project_directory")
+			return apiErrorBadRequestf("container targets require `bundle_id`, not `project_directory`")
 		}
-		return apiErrorBadRequestf("bundle_id is required for container targets")
+		return apiErrorBadRequestf("`bundle_id` is required for container targets")
 	}
 	if !target.RequiresProjectDirectory || action.BundleID != "" {
 		if err := validatePublicIDField("bundle_id", action.BundleID); err != nil {
@@ -995,7 +995,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		return apiErrorBadRequestf("managed worktree creation requires a bare Git project")
 	}
 	if target.RequiresProjectDirectory != (action.ProjectDirectory != nil) {
-		return apiErrorBadRequestf("project_directory is required exactly for bare targets")
+		return apiErrorBadRequestf("`project_directory` is required exactly for bare targets")
 	}
 	if directory := action.ProjectDirectory; directory != nil {
 		return core.ValidateAbsoluteInput(*directory)
@@ -1086,7 +1086,7 @@ func validatePublicIDField(field, id string) error {
 	// The validator's own sentence quotes the id; this one states the rule
 	// without echoing caller input back to a browser.
 	if err := core.ValidateID(field, id); err != nil {
-		return apiErrorBadRequestf("invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", field)
+		return apiErrorBadRequestf("invalid `%s`; use 1-64 ASCII letters, digits, '.', '-' or '_'", field)
 	}
 	return nil
 }

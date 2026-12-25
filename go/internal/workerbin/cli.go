@@ -89,11 +89,12 @@ func (e *clapError) exitCode() int {
 // output and everything else to standard error, and returns the status
 // (clap's Error::exit, without the exit).
 func (e *clapError) print() int {
-	var out io.Writer = os.Stderr
 	if e.exitCode() == 0 {
-		out = os.Stdout
+		_, _ = io.WriteString(os.Stdout, e.text)
+	} else {
+		// A usage error repeats the arguments as typed.
+		_, _ = io.WriteString(os.Stderr, core.VisibleReport(e.text))
 	}
-	_, _ = io.WriteString(out, e.text)
 	return e.exitCode()
 }
 

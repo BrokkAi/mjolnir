@@ -55,6 +55,7 @@ import {
 import { dictationSupported, useDictation, type DictationPhase } from './dictation';
 import { describeError } from './format';
 import { t, tf } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 import { SteeringNotice } from './SteeringNotice';
 import { turnControlView } from './turnControls';
 
@@ -767,7 +768,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
                 ) : (
                   <Paperclip className="size-3.5 shrink-0 text-muted" aria-hidden />
                 )}
-                <span className="max-w-40 truncate text-fg">{item.name}</span>
+                <span className="max-w-40 overflow-hidden text-ellipsis whitespace-pre text-fg">{visiblePath(item.name)}</span>
                 {item.uploading && <LoaderCircle className="size-3 animate-spin text-muted" aria-label={t('Uploading')} />}
                 {item.error && (
                   <span className="text-danger" title={item.error}>
@@ -776,7 +777,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
                 )}
                 <button
                   type="button"
-                  aria-label={tf('Remove %s', item.name)}
+                  aria-label={tf('Remove %s', visiblePath(item.name))}
                   onClick={() => removeAttachment(item.id)}
                   className="grid size-5 shrink-0 place-items-center rounded-full text-muted hover:bg-surface hover:text-fg"
                 >

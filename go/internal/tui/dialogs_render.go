@@ -769,6 +769,9 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		case result.failure != nil:
 			text = result.targetID + ": " + *result.failure
 			color = chat.ThemePalette().Warning
+		case len(result.warnings) > 0:
+			text += "\n" + strings.Join(result.warnings, "\n")
+			color = chat.ThemePalette().Warning
 		}
 		statusLines = dialogsMessageLines(text, chat.Style{}.Foreground(color))
 	}
@@ -1827,12 +1830,12 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 			limit = min(limit, 5)
 		}
 		for _, path := range blocker.Paths[:limit] {
-			lines = append(lines, chat.RawLine("  - "+path))
+			lines = append(lines, chat.RawLine("  - "+core.VisiblePath(path)))
 		}
 		if more := len(blocker.Paths) - limit; more > 0 {
 			lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
 		}
-		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
+		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", core.VisibleText(blocker.Remedy))))
 	}
 	return lines
 }
@@ -1976,6 +1979,12 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	innerWidth := popupInnerWidth(72, area)
 	title, lines := dashboard.confirmationBody(confirmation, dialog.sessionName, innerWidth)
+	suspend, _ := confirmation.(ConfirmationSuspendSession)
+	if suspend.keep != nil {
+		if failure := suspend.keep.current().failure; failure != "" {
+			lines = append(dialogsMessageLines(l10n.F("Could not list the keep directory: %s", failure), dialogsWarningStyle()), lines...)
+		}
+	}
 	buttons := confirmationButtons(confirmation)
 	lines = append(lines, chat.RawLine(""), confirmationKeyLine(buttons), chat.RawLine(""))
 	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
@@ -1990,7 +1999,6 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if stacked {
 		controlsHeight = len(buttons)
 	}
-	suspend, _ := confirmation.(ConfirmationSuspendSession)
 	keepHeight := 0
 	if suspend.keep != nil {
 		nominal, keepHeight = 0, suspend.keep.height(innerWidth)
@@ -2011,6 +2019,13 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if suspend.keep.hidden {
 			// Scroll one text, so that no warning is out of reach.
 			paragraph = dialogsParagraph(suspend.keep.text(lines)).WithWrap(chat.Wrap{Trim: false})
+			// Keep Retry reachable below the scrolling warning even when
+			// the path and browsing hints do not fit.
+			if suspend.keep.current().failure != "" && body.Dy() >= 2 {
+				body.Max.Y--
+				browser = uv.Rect(body.Min.X, body.Max.Y, body.Dx(), 1)
+				suspend.keep.hidden = false
+			}
 		} else {
 			body, browser = suspend.keep.split(body)
 		}

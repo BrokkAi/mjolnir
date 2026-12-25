@@ -70,31 +70,45 @@ func (b *keepBrowser) up() {
 	}
 }
 
+// The wire name can lose invalid UTF-8 bytes. A malformed encoded path
+// still has a display name, but cannot be opened.
+func (l *keepLevel) entryPath(entry wiretypes.ListedEntry) (path, name string, err error) {
+	os := core.SshHostOsPosix
+	if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
+		os = core.SshHostOsWindows
+	}
+	if entry.EncodedPath == "" {
+		return core.JoinForSSH(os, l.path, entry.Name), entry.Name, nil
+	}
+	path, err = core.DecodePath(entry.EncodedPath)
+	if err != nil {
+		return "", entry.Name, err
+	}
+	name = entry.Name
+	if parts := core.ComponentsForSSH(os, path); len(parts) > 0 {
+		name = parts[len(parts)-1]
+	}
+	return path, name, nil
+}
+
 func (b *keepBrowser) open() DashboardAction {
 	l := b.current()
 	var child keepLevel
 	switch {
 	case len(b.levels) == 1:
 		root := b.roots[l.selected]
-		child = keepLevel{path: root.Path, title: root.Title}
+		child = keepLevel{path: root.Path, title: core.SanitizeTerminalLine(root.Title)}
 	case l.selected < len(l.entries):
 		entry := l.entries[l.selected]
 		if entry.Kind != wiretypes.ListedKindDirectory {
 			return DashboardActionNone{}
 		}
-		os := core.SshHostOsPosix
-		if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
-			os = core.SshHostOsWindows
+		path, name, err := l.entryPath(entry)
+		if err != nil {
+			l.failure = err.Error()
+			return DashboardActionNone{}
 		}
-		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + entry.Name}
-		if entry.EncodedPath != "" {
-			exact, err := core.DecodePath(entry.EncodedPath)
-			if err != nil {
-				l.failure = err.Error()
-				return DashboardActionNone{}
-			}
-			child.path = exact
-		}
+		child = keepLevel{path: path, title: l.title + "/" + core.VisiblePath(name)}
 	case b.pending == nil && (l.failure != "" || l.offset < l.total):
 		return b.load()
 	default:
@@ -127,7 +141,11 @@ func (d *DashboardState) ApplyKeepListing(request *DashboardActionListKeep, page
 		c, ok := dialog.confirmation.(ConfirmationSuspendSession)
 		return ok && c.keep != nil && c.keep.pending == request && c.SessionID == request.SessionID
 	}, func() {
-		d.mode.(ModeConfirm).confirmation.(ConfirmationSuspendSession).keep.apply(page, err)
+		dialog := d.mode.(ModeConfirm)
+		dialog.confirmation.(ConfirmationSuspendSession).keep.apply(page, err)
+		if err != nil {
+			dialog.form.RevealTop()
+		}
 	})
 }
 
@@ -194,13 +212,14 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 		}
 		const gap, dateWidth, sizeWidth = 2, 10, 12
 		nameWidth := max(width-gap-dateWidth-sizeWidth, 1)
-		name := truncateToCells(core.SanitizeTerminalLine(entry.Name), nameWidth-len(suffix), TruncateSummary) + suffix
+		_, base, _ := l.entryPath(entry)
+		name := truncateToCells(core.VisiblePath(base), nameWidth-len(suffix), TruncateSummary) + suffix
 		return chat.RawLine(tableCell(name, nameWidth, false, TruncatePlain) +
 			"  " + tableCell(date, dateWidth, false, TruncatePlain) + tableCell(size, sizeWidth, true, TruncatePlain))
 	case b.pending != nil:
 		return chat.StyledLine(l10n.T("Loading…"), chat.Muted())
 	case l.failure != "":
-		return chat.StyledLine(truncateToCells(l10n.T("Retry")+" · "+core.SanitizeTerminalLine(l.failure), width, TruncateSummary), dialogsWarningStyle())
+		return chat.StyledLine(l10n.T("Retry"), dialogsWarningStyle())
 	case l.offset < l.total:
 		more := l.total - l.offset
 		return chat.RawLine(l10n.Count(more, "... and %d more", "... and %d more", more))
@@ -244,7 +263,11 @@ func keepWarning() chat.Paragraph {
 // path, the key hint and the list.
 func (b *keepBrowser) height(width int) int {
 	warning := keepWarning()
-	return warning.LineCount(max(width, 1)) + 2 + keepVisibleRows
+	rows := keepVisibleRows
+	if b.current().failure != "" {
+		rows = min(rows, b.rows())
+	}
+	return warning.LineCount(max(width, 1)) + 2 + rows
 }
 
 // fits reports whether area holds the warning, the path, the key hint and one
@@ -265,6 +288,10 @@ func (b *keepBrowser) split(area uv.Rectangle) (confirmation, browser uv.Rectang
 
 // render draws the warning and the list in the browser's part of the dialog.
 func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) {
+	if area.Dy() == 1 {
+		b.renderList(frame, area, form)
+		return
+	}
 	warning := keepWarning()
 	h := warning.LineCount(max(area.Dx(), 1))
 	list := area
@@ -273,11 +300,18 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	l := b.current()
 	path := b.heading()
 	if len(b.levels) > 1 {
-		path = core.SanitizeTerminalLine(l.title) + "/"
+		path = l.title + "/"
 	}
 	frame.RenderWidget(chat.RawLine(truncateToCells(path, area.Dx(), TruncateSummary)), uv.Rect(area.Min.X, list.Min.Y-2, area.Dx(), 1))
 	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
+	b.renderList(frame, list, form)
+}
+
+func (b *keepBrowser) renderList(frame *chat.Frame, list uv.Rectangle, form *chat.Dialog[DialogControl]) {
+	l := b.current()
 	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
 	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
-	form.SetListKeepsPageKeys(DialogControlKeep)
+	if l.failure == "" {
+		form.SetListKeepsPageKeys(DialogControlKeep)
+	}
 }

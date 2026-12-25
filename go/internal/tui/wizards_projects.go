@@ -433,8 +433,7 @@ func (d *DashboardState) activateProjectControl(wizard *NewWizard, id WizardCont
 func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces) {
 	picker := wizard.projectPicker
 	popup := wizardModal(frame, surfaces, area)
-	inner := chat.DialogShellPaddedInner(popup)
-	layout := chat.DialogShellLayout(inner, 1)
+	layout := wizardLayout(popup, wizardStepRows)
 	ready := !wizard.creatingProject()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Choose a project"), chat.Title(true), ready)
 	var descriptionText string
@@ -448,7 +447,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	default:
 		descriptionText = l10n.T("Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.")
 	}
-	description := chat.WrapLines([]chat.Line{chat.StyledLine(descriptionText, chat.Muted())}, inner.Dx())
+	description := chat.WrapLines([]chat.Line{chat.StyledLine(descriptionText, chat.Muted())}, layout.Body.Dx())
 	inputRow := len(description) + 3
 	listRow := inputRow
 	switch picker.tab {
@@ -481,7 +480,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		}
 		messageLines = []chat.Line{chat.RawLine(empty)}
 	}
-	message := chat.WrapLines(messageLines, inner.Dx())
+	message := chat.WrapLines(messageLines, layout.Body.Dx())
 	listHeight := 0
 	switch {
 	case len(message) > 0:
@@ -505,7 +504,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	case picker.truncated:
 		statusLines = []chat.Line{chat.StyledLine(l10n.T("Showing the first matches. Search or browse further to narrow the list."), chat.Muted())}
 	}
-	status := chat.WrapLines(statusLines, inner.Dx())
+	status := chat.WrapLines(statusLines, layout.Body.Dx())
 	statusRow := listRow + listHeight + boolRows(listHeight > 0)
 	offersExisting := picker.tab == ProjectTabNew && wizard.offersExisting()
 	if errorText != nil || offersExisting {

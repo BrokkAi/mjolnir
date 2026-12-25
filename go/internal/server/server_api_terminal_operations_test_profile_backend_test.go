@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -179,7 +180,7 @@ func (b *profileBackend) MachineCheckpointArchiveSizes(ctx context.Context, requ
 	panic("not implemented")
 }
 
-func (b *profileBackend) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) error {
+func (b *profileBackend) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) ([]l10n.Message, error) {
 	panic("not implemented")
 }
 

@@ -23,6 +23,7 @@ import (
 // apiParentRecord is `parent_record`: a running Mjolnir-delegating session of
 // the `podman` target.
 func apiParentRecord(id string, profile string) core.SessionRecord {
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
 	return core.SessionRecord{
 
 		Subagents:   &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir},
@@ -34,6 +35,7 @@ func apiParentRecord(id string, profile string) core.SessionRecord {
 		BundleID:    "hel",
 
 		TargetTemplateID: "podman",
+		TargetRuntime:    &runtime,
 		State:            core.SessionStateRunning,
 		CreatedAt:        "2026-08-09T12:00:00Z",
 		UpdatedAt:        "2026-08-09T12:01:00Z",

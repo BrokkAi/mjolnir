@@ -6,13 +6,19 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -89,10 +95,11 @@ func TestRestartRecoveryDiscardsIntentsSupersededBySuspendOrDestroy(t *testing.T
 	}
 }
 
-// statusExecutor answers every command with one exit status.
+// statusExecutor answers every command with one exit status and stdout.
 type statusExecutor struct {
 	core.CommandExecutorDefaults
 	status int
+	stdout []byte
 }
 
 func (statusExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
@@ -118,7 +125,7 @@ func (e statusExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ t
 }
 
 func (e statusExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	return core.CommandOutput{Status: e.status, Stdout: []byte{}, Stderr: []byte{}}, nil
+	return core.CommandOutput{Status: e.status, Stdout: append([]byte{}, e.stdout...), Stderr: []byte{}}, nil
 }
 
 func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.T) {
@@ -267,6 +274,137 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 			notices, err := store.LoadSessionNotices(tc.id)
 			if err != nil || len(notices) != 0 {
 				t.Fatalf("the refusal left notices %+v, error %v", notices, err)
+			}
+		})
+	}
+}
+
+// Older daemons persisted the Fallback phase for restart recovery at startup.
+func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryCopy(t *testing.T) {
+	isolateTestStore(t)
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	id := "session-1"
+	containerID, err := core.ResourceName(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryCopy := &core.CheckpointMetadata{ArchivePath: "session.tar"}
+	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
+	for _, tc := range []struct {
+		name       string
+		status     int
+		stdout     []byte
+		checkpoint *core.CheckpointMetadata
+		want       string
+	}{
+		{"missing with copy", 1, nil, recoveryCopy, "Resume the session"},
+		{"missing without copy", 1, nil, nil, "Start a new session"},
+		{"unreachable", 125, nil, recoveryCopy, "check the session's container"},
+		{"still there", 0, stopped, recoveryCopy, "still exists"},
+		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projection := state.controllerProjection()
+			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session.TargetTemplateID = "podman"
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			session.Checkpoint = tc.checkpoint
+			projection.State.Sessions.Insert(id, session)
+			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status, stdout: tc.stdout}, new(atomic.Bool))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("fallback error = %v, want %q", err, tc.want)
+			}
+			message := err.Error()
+			if tc.status == 125 || tc.status == 0 {
+				if _, refused := core.RefusalOf(err); refused || strings.Contains(message, "Resume") {
+					t.Fatalf("a container that may still exist was refused as gone: %v", err)
+				}
+				return
+			}
+			if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
+				t.Fatalf("wrong advice without a recovery copy: %v", err)
+			}
+			interrupted := tc.status == core.ContainerExistsRemovalInterrupted
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") == interrupted {
+				t.Fatalf("interrupted removal %v reported as %v", interrupted, err)
+			}
+			refusal, ok := core.RefusalOf(err)
+			if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() {
+				t.Fatalf("want a final precondition refusal, got %v", err)
+			}
+			if words := refusal.Words(); words.In(l10n.For("fr")) == words.English() {
+				t.Fatalf("missing French translation for %v", err)
+			}
+		})
+	}
+}
+
+// A Restart recovered after a daemon replacement that the fallback refuses
+// tells each reader why in their language: the refusal inside the notice too,
+// not only the sentence around it. An error that is not a refusal keeps its
+// whole English chain, and the log keeps the chain either way.
+func TestRestartRecoveryNoticeWordsTheRefusalInEachReadersLanguage(t *testing.T) {
+	isolateTestStore(t)
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	id := "session-1"
+	containerID, err := core.ResourceName(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"removal interrupted", core.ContainerExistsRemovalInterrupted},
+		{"engine unreachable", 125},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			projection := state.controllerProjection()
+			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session.TargetTemplateID = "podman"
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			session.Checkpoint = &core.CheckpointMetadata{ArchivePath: "session.tar"}
+			projection.State.Sessions.Insert(id, session)
+			refused := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status}, new(atomic.Bool))
+			// What the recovery's waiter reads back from the lifecycle result.
+			failure := lifecycleFailureOf(fmt.Errorf("restart session %s: %w", id, refused))
+			waited := lifecycleResultError(&failure)
+			chain := errorChainText(waited)
+
+			state.reportRestartRecoveryFailure(id, waited)
+			notices := state.notices.Lock()
+			notice := (*notices)[len(*notices)-1].notice
+			state.notices.Unlock()
+
+			if !strings.Contains(logs.String(), chain) {
+				t.Fatalf("log = %q, want the whole chain %q", logs.String(), chain)
+			}
+			refusal, isRefusal := core.RefusalOf(waited)
+			if !isRefusal {
+				if want := "Restart could not recover automatically: " + chain; notice.Text != want {
+					t.Fatalf("notice = %q, want %q", notice.Text, want)
+				}
+				return
+			}
+			for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
+				l := l10n.For(language)
+				want := l.F("Restart could not recover automatically: %s", refusal.Words().In(l))
+				if got := notice.In(l).Text; got != want {
+					t.Fatalf("%s notice = %q, want %q", language, got, want)
+				}
+				if strings.Contains(want, refusal.Message()) {
+					t.Fatalf("%s has no translation of the refusal %q", language, refusal.Message())
+				}
 			}
 		})
 	}

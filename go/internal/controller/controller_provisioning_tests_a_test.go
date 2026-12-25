@@ -1095,7 +1095,8 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 		{"the target", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
 		{"the profile", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
 		{"a provider the target selects", core.HarnessKindClaude, nil, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
-		{"a provider the target selects over the profile's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
+		{"a provider the target selects over the profile's", core.HarnessKindClaude, vertex, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "The target's environment selects Microsoft Foundry. Refresh the Microsoft Foundry credentials where the session runs"},
+		{"a provider the profile selects over the target's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "Refresh the Microsoft Foundry credentials used by the profile"},
 		{"the provider both select", core.HarnessKindClaude, vertex, vertex, "Refresh the Google Vertex AI credentials used by the profile"},
 		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
 		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"},
@@ -1104,6 +1105,12 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 		{"an AWS profile in both", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "work"}, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
 		{"a target whose environment cannot be read", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target", unresolved: ""}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode > Environment variables, or in the target's environment in Settings > Runtimes"},
 		{"Bedrock the profile selects", core.HarnessKindClaude, bedrock, nil, "Refresh the AWS credentials used by the profile"},
+		// Claude Code 2.1.354 sends ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN,
+		// both when both are set, and CLAUDE_CODE_OAUTH_TOKEN only when neither
+		// is (#2864).
+		{"a Claude key beside an OAuth token", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "s3cret-profile"}, map[string]string{"ANTHROPIC_API_KEY": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_API_KEY, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
+		{"a Claude key and auth token", core.HarnessKindClaude, map[string]string{"ANTHROPIC_API_KEY": "s3cret-profile", "CLAUDE_CODE_OAUTH_TOKEN": "s3cret-profile"}, map[string]string{"ANTHROPIC_AUTH_TOKEN": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_API_KEY, refresh it in Settings > Agent Profiles > mcode > Environment variables. If the launch uses ANTHROPIC_AUTH_TOKEN, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
+		{"a Claude gateway beside a key", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "s3cret-profile"}, map[string]string{"ANTHROPIC_AUTH_TOKEN": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_AUTH_TOKEN, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
@@ -1170,6 +1177,8 @@ func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
 	}{
 		{map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, core.SshHostOsPosix, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, core.SshHostOsPosix, "Refresh the Microsoft Foundry credentials used by the profile"},
+		{map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_USE_VERTEX": "1"}, core.SshHostOsPosix, "Refresh the Amazon Bedrock (Mantle) credentials used by the profile"},
+		{map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, core.SshHostOsPosix, "Refresh the Claude Platform on AWS credentials used by the profile"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsWindows, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsPosix, signIn},
 	} {

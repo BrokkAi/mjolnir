@@ -1636,6 +1636,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    " Clean up the replacement with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
     " Configuration repair ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2470,6 +2475,7 @@
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
+        "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
@@ -2518,6 +2524,7 @@
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -2643,6 +2650,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "%s Check %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -2748,6 +2760,11 @@
         "internal/cli/main.go"
       ]
     },
+    "%s Restart the user Docker service after changing delegation.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -2809,6 +2826,7 @@
         "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/setup/doctor.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -4055,6 +4073,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    ". Clean up the replacement with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_fencing.go"
+      ]
+    },
     "... and %d more": {
       "in": [
         "internal/tui/suspend_keep.go"
@@ -5194,9 +5217,19 @@
         "internal/daemon/daemon_ec2_replace_claim_eip.go"
       ]
     },
+    "Automatic replacement of %s stopped because AWS did not report a Spot termination.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
+      ]
+    },
     "Automatic replacement of %s stopped in %s with profile %s: %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: AWS authentication failed (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
     "Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).": {
@@ -5660,6 +5693,16 @@
     "Cannot resume: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
@@ -6360,6 +6403,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -6905,7 +6953,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.": {
+    "Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -7004,6 +7052,11 @@
     "Could not list suspended sessions: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Could not list the keep directory: %s": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "Could not load form: %s": {
@@ -7951,11 +8004,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination uses fixed/default resources; inherited sizing will be removed.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -8484,6 +8532,11 @@
         "internal/daemon/daemon_ec2_fence.go"
       ]
     },
+    "EC2 host record %s conflicts with recorded termination metadata: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -8505,6 +8558,11 @@
       ]
     },
     "EC2 record has mismatched operation ID": {
+      "in": [
+        "internal/controller/ec2_record.go"
+      ]
+    },
+    "EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.": {
       "in": [
         "internal/controller/ec2_record.go"
       ]
@@ -8654,6 +8712,11 @@
     "Empty keeps the target's value.": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Enable cgroup v2, then configure delegation. %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Enable orchestrators (requires Mjolnir delegation)": {
@@ -9325,11 +9388,6 @@
         "internal/tui/setup_report.go"
       ]
     },
-    "Fixed/default destination resources will replace the source sizing.": {
-      "in": [
-        "internal/tui/wizards_render.go"
-      ]
-    },
     "Fixing safe blockers…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -9879,6 +9937,11 @@
         "internal/store/web_push.go"
       ]
     },
+    "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Hidden tracked edits": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -10192,6 +10255,11 @@
     "Importing session · progress %d/%s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
@@ -11566,6 +11634,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
@@ -12581,6 +12654,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -12749,9 +12827,19 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "On %s, run: %s. mbx also removes this output once it reaches its target.max_age.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "On %s: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "On %s: %s See %s.": {
@@ -14249,6 +14337,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Push: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -14769,6 +14862,16 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Remove": {
       "in": [
         "internal/tui/review_settings.go",
@@ -15016,6 +15119,11 @@
     "Replaced an earlier fence to %s.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Replacement cleanup failed (%s). Check the replacement and run mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
     "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": {
@@ -15742,6 +15850,11 @@
     "Role changes on timeline": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Rootless Podman": {
@@ -16523,6 +16636,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Session %s is missing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "Session %s is reachable again.": {
       "in": [
         "internal/tui/notify.go"
@@ -16768,6 +16886,11 @@
       ]
     },
     "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -17410,6 +17533,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Spot interruption notice received for %s; flushing session mirrors and checking replacement eligibility.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Spot interruption notice received for %s; flushing session mirrors before termination.": {
       "in": [
         "internal/daemon/daemon_ec2_replace_imds.go"
@@ -17713,6 +17841,16 @@
         "internal/core/state.go"
       ]
     },
+    "Stopped preparing a replacement for %s because AWS did not confirm the Spot interruption.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
+      ]
+    },
+    "Stopped preparing a replacement for %s because its configuration changed.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
+      ]
+    },
     "Stopped sub-agent": {
       "in": [
         "internal/tui/stopped_subagents.go"
@@ -17998,11 +18136,6 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
-      "in": [
-        "internal/sessiontypes/lib.go"
-      ]
-    },
     "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -18188,6 +18321,11 @@
         "internal/controller/controller_create_project.go"
       ]
     },
+    "Target %s configuration changed during launch admission": {
+      "in": [
+        "internal/daemon/daemon_capacity.go"
+      ]
+    },
     "Target %s environment": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18281,7 +18419,7 @@
     },
     "Targets and quotas refreshed.": {
       "in": [
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_surface.go"
       ]
     },
     "Targets pane": {
@@ -18546,7 +18684,7 @@
         "internal/controller/controller_move_session.go"
       ]
     },
-    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+    "The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -18694,6 +18832,11 @@
       ]
     },
     "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -19064,9 +19207,14 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+    "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {
@@ -19486,6 +19634,21 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Move drops this session's attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size, which doesn't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"
@@ -19811,12 +19974,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+    "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size doesn't apply on a bare target and was dropped.": {
+    "This session's saved size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -19876,9 +20039,9 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
-    "This target cannot attach directories. The session loses these: %s": {
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {
@@ -21334,14 +21497,55 @@
         "internal/cli/daemon_container.go"
       ]
     },
-    "`at` requires bundle_id: it checks out the bundle's primary repository": {
+    "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": {
       "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
+      "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`base` must not be empty; name a branch, tag or commit, or omit `base`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` %s is not a valid Git branch name": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "`branch` cannot be HEAD; name the branch to create, or omit `branch`": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`bundle_id` is required for container targets": {
+      "in": [
+        "internal/server/server_validation.go"
       ]
     },
     "`cpus` %s is not a positive whole number": {
@@ -21367,6 +21571,21 @@
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "`loginctl` exited with status %d: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` returned an unrecognized Linger value %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` was not found; this host may not use systemd": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "`memory` %s must be positive": {
@@ -21404,6 +21623,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "`mj wait --session %s` returns once the session is suspended": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21417,7 +21641,19 @@
     },
     "`no_later_history` requires `at`: it limits the history of that checkout": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`project_directory` is required exactly for bare targets": {
+      "in": [
+        "internal/controller/controller.go",
+        "internal/server/server_validation.go"
       ]
     },
     "`ssh %s true` failed: %s": {
@@ -21786,6 +22022,7 @@
     },
     "attached directories are unsupported for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -21987,11 +22224,6 @@
     "bundle %s: %s": {
       "in": [
         "internal/core/config_targets.go"
-      ]
-    },
-    "bundle_id is required for container targets": {
-      "in": [
-        "internal/server/server_validation.go"
       ]
     },
     "cached read %d": {
@@ -22388,7 +22620,7 @@
         "internal/core/config_targets.go"
       ]
     },
-    "container targets require bundle_id, not project_directory": {
+    "container targets require `bundle_id`, not `project_directory`": {
       "in": [
         "internal/server/server_validation.go"
       ]
@@ -23271,7 +23503,7 @@
         "internal/core/config.go"
       ]
     },
-    "harness conflicts with profile_id": {
+    "harness conflicts with `profile_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -23549,11 +23781,6 @@
         "internal/core/config_loading.go"
       ]
     },
-    "invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
     "invalid Codex profile name %s; use ASCII letters, digits, '-' or '_'": {
       "in": [
         "internal/core/codex_provider.go"
@@ -23582,6 +23809,16 @@
     "invalid Web Push subscription": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "invalid `%s`; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
+      "in": [
+        "internal/server/server_validation.go"
+      ]
+    },
+    "invalid `project_directory`: %v": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "invalid active_only": {
@@ -23654,11 +23891,6 @@
         "internal/daemon/daemon_priority_actions.go",
         "internal/daemon/daemon_terminal_operations.go",
         "internal/server/server_validation.go"
-      ]
-    },
-    "invalid project_directory: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "invalid since": {
@@ -24088,6 +24320,7 @@
     },
     "managed worktree creation requires a bare Git project": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go",
         "internal/server/server_validation.go"
       ]
@@ -24392,14 +24625,14 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "name a `profile_id` or model; this instance has no saved default to fall back on": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "name a profile_id or model; this instance has no saved default to fall back on": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "name a task id or use --all": {
@@ -25438,11 +25671,6 @@
         "internal/server/server_handlers.go"
       ]
     },
-    "project_directory is required exactly for bare targets": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
     "prompt failed (ACP auth_required): %s": {
       "in": [
         "internal/worker/acp_drive.go"
@@ -25871,11 +26099,6 @@
     "remove daemon launch lock: %w": {
       "in": [
         "internal/cli/daemon.go"
-      ]
-    },
-    "remove local EC2 keys %s: %w": {
-      "in": [
-        "internal/controller/ec2_destroy.go"
       ]
     },
     "remove profile \"%s\"": {
@@ -26894,12 +27117,12 @@
         "internal/server/server_api_github.go"
       ]
     },
-    "supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote": {
+    "supply `bundle_id` or a `project_directory` on the controller host containing a Git checkout with a network remote": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
     },
-    "supply bundle_id, project_directory, or both": {
+    "supply `bundle_id`, `project_directory`, or both": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -27510,6 +27733,11 @@
         "internal/core/config_keys.go"
       ]
     },
+    "the probe could not run: the preflight output did not include it": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -27585,12 +27813,12 @@
         "internal/daemon/daemon_delegation.go"
       ]
     },
-    "the saved default names an unknown profile \"%s\"; name a profile_id": {
+    "the saved default names an unknown profile \"%s\"; name a `profile_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the saved default names an unknown target \"%s\"; name a target_id": {
+    "the saved default names an unknown target \"%s\"; name a `target_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -27608,6 +27836,11 @@
     "the session has no cancellable operation": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "the session name cannot be empty; give it a name, or leave it unset": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "the session was removed": {
@@ -28163,6 +28396,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown bundle %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "unknown elicitation": {
       "in": [
         "internal/server/server_validation.go"
@@ -28518,6 +28756,7 @@
     "warning: %s": {
       "in": [
         "internal/cli/api_commands.go",
+        "internal/cli/ec2_create.go",
         "internal/cli/main.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/transcript/transcript.go"
@@ -28551,6 +28790,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "withdrawing a prompt for session %s": {

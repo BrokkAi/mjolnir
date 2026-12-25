@@ -142,6 +142,17 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			(cooperative && treeContains(entry))
 	}
 
+	// The drain waits for each process it killed by that process's pid and
+	// start, never by finding it again by its marker: once the kernel has
+	// released a killed process's memory its environment cannot be read,
+	// yet the process can still hold files open until it finishes exiting
+	// (#2662).
+	var killed []processEntry
+	isKilled := func(entry *processEntry) bool {
+		return slices.ContainsFunc(killed, func(earlier processEntry) bool {
+			return earlier.pid == entry.pid && earlier.start == entry.start
+		})
+	}
 	var waitingFor []uint32
 	for {
 		noChildren := true
@@ -158,11 +169,23 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		var survivors []uint32
 		for i := range table {
 			entry := &table[i]
-			if slices.Contains(excluded, entry.pid) || entry.zombie || !owns(entry) {
+			if slices.Contains(excluded, entry.pid) || entry.zombie {
 				continue
 			}
-			if err := signalVerified(entry, syscall.SIGKILL, owns); err != nil {
+			if isKilled(entry) {
+				// Killed on an earlier pass and still exiting.
+				survivors = append(survivors, entry.pid)
+				continue
+			}
+			if !owns(entry) {
+				continue
+			}
+			signalled, err := signalVerified(entry, syscall.SIGKILL, owns)
+			if err != nil {
 				return fmt.Errorf("terminate session process %d: %w", entry.pid, err)
+			}
+			if signalled {
+				killed = append(killed, *entry)
 			}
 			survivors = append(survivors, entry.pid)
 		}
@@ -211,7 +234,7 @@ func suspendWorkerWake(root string, identity core.WorkerIdentity) (func(), error
 	}
 
 	return func() {
-		if err := signalVerified(&worker, syscall.SIGUSR1, func(*processEntry) bool { return true }); err != nil {
+		if _, err := signalVerified(&worker, syscall.SIGUSR1, func(*processEntry) bool { return true }); err != nil {
 			slog.Warn("could not wake worker for its durable suspend request", "error", err)
 		}
 	}, nil

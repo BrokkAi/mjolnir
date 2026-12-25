@@ -14,17 +14,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// InterruptRefusalHint is the shared hint token for suspend refusals that
-// explicit interrupt consent bypasses: the flag the refusal names. The daemon
-// words a refusal in the language of the client that asked, and a flag stays
-// as it is in every language, which the words around it do not (see
-// TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage).
-const InterruptRefusalHint = "--interrupt"
+// InterruptSuspendRefusalCode is the refusal code of a suspend refusal that
+// explicit interrupt consent clears: busy work a stop would lose. Clients
+// that offer to suspend with interrupt read this code, never the words.
+const InterruptSuspendRefusalCode = "suspend_needs_interrupt"
 
-// IsInterruptSuspendRefusal reports whether a suspend refusal is one that
-// explicit interrupt consent bypasses.
-func IsInterruptSuspendRefusal(err string) bool {
-	return strings.Contains(err, InterruptRefusalHint)
+// InterruptSuspendRefusalf is a suspend refusal that explicit interrupt
+// consent clears; format and args are what l10n.F takes.
+func InterruptSuspendRefusalf(format l10n.Text, args ...any) Refusal {
+	return RefusalPreconditionf(format, args...).WithCode(InterruptSuspendRefusalCode)
 }
 
 type CheckoutKey struct {
@@ -153,7 +151,7 @@ func (k CheckoutKey) DisplayLabel(label string) string {
 	if k.CheckoutPath == "" {
 		return label
 	}
-	return k.CheckoutPath + ": " + label
+	return VisiblePath(k.CheckoutPath) + ": " + label
 }
 
 // DiscardConsent applies to the whole session, even if its contents change.
@@ -515,9 +513,9 @@ func formatBlockers(blockers []SuspendBlocker) string {
 			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
 		}
 		for _, path := range blocker.Paths {
-			fmt.Fprintf(&text, "  - %s\n", path)
+			fmt.Fprintf(&text, "  - %s\n", VisiblePath(path))
 		}
-		fmt.Fprintf(&text, "  Fix: %s\n", blocker.Remedy)
+		fmt.Fprintf(&text, "  Fix: %s\n", VisibleText(blocker.Remedy))
 	}
 	return text.String()
 }
@@ -531,9 +529,9 @@ func FormatBlockerCleanupPrompt(blockers []SuspendBlocker) string {
 		blocker := &blockers[index]
 		fmt.Fprintf(&text, "\n%s\n", blocker.Title())
 		for _, path := range blocker.Paths {
-			fmt.Fprintf(&text, "- %s\n", path)
+			fmt.Fprintf(&text, "- %s\n", VisiblePath(path))
 		}
-		fmt.Fprintf(&text, "Fix: %s\n", blocker.Remedy)
+		fmt.Fprintf(&text, "Fix: %s\n", VisibleText(blocker.Remedy))
 	}
 	return text.String()
 }
@@ -788,7 +786,7 @@ func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
 	}
 	names := make([]string, 0, len(p.Operations))
 	for _, operation := range p.Operations {
-		names = append(names, SanitizeTerminalLine(operation.DisplayName()))
+		names = append(names, operation.DisplayName())
 	}
 	return l10n.F("In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.", strings.Join(names, ", ")), true
 }
@@ -844,13 +842,13 @@ func suspendShortCommit(commit string) string {
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
 	paths := make([]string, 0, p.UntrackedCount())
 	for _, entry := range p.Untracked {
-		paths = append(paths, entry.Checkout.DisplayPath(entry.Path))
+		paths = append(paths, VisiblePath(entry.Checkout.DisplayPath(entry.Path)))
 	}
 	for _, entry := range p.NestedRepositories {
-		paths = append(paths, entry.Checkout.DisplayPath(entry.Path)+" (nested repository)")
+		paths = append(paths, VisiblePath(entry.Checkout.DisplayPath(entry.Path))+" (nested repository)")
 	}
 	for _, entry := range p.UntrackedStashes {
-		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), entry.Message)))
+		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), VisibleText(entry.Message))))
 	}
 	return paths
 }

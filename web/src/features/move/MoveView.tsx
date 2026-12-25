@@ -20,7 +20,8 @@ import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSe
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
 import { ContainerUpgradeReview, upgradeContainerAction } from '../lifecycle/ContainerUpgradeReview';
-import { UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
+import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
+import { visiblePath } from '../../visibleText';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -538,8 +539,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         <>
           <article className="flex flex-col gap-1 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
-            <p className="text-xs text-muted">
-              {detail.profile_id} · {detail.target_id} · {detail.display_location || detail.lifecycle}
+            <p className="whitespace-pre-wrap break-words text-xs text-muted">
+              {detail.profile_id} · {detail.target_id} · {detail.display_location ? visiblePath(detail.display_location) : detail.lifecycle}
             </p>
             <p className="text-xs text-muted">
               {allocationSummary(detail.resource_allocation)}
@@ -610,7 +611,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </label>
               </div>
 
-              {destinationKind === 'container' ? (
+              {destinationKind === 'container' && (
                 <div className="flex flex-col gap-2 border-t border-line pt-3">
                   <label className="flex items-center gap-2 text-sm text-fg">
                     <input
@@ -681,13 +682,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     </>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-muted">
-                  {t("This target does not use container sizing; the session's allocation is cleared.")}
-                </p>
               )}
 
-              {!bareDestination ? (
+              {!bareDestination && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
                   <div className="mt-2">
@@ -700,13 +697,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     />
                   </div>
                 </details>
-              ) : !!detail.additional_mounts?.length && (
-                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  {tf(
-                    'A bare target cannot attach directories. The session loses its saved directories: %s.',
-                    detail.additional_mounts.map(mount => mount.source).join(', '),
-                  )}
-                </p>
               )}
             </>}
 
@@ -780,14 +770,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   {routeLabel(suspend?.dry_run?.transfer_route ?? preparation.route_preview)}
                 </dd>
                 <dt className="text-muted">{t('Resource sizing')}</dt>
-                <dd className="text-fg">
-                  {preparation.selection.resource_allocation
-                    ? allocationSummary(preparation.selection.resource_allocation)
-                    : preparation.selection.clear_resource_allocation
-                      ? t('Destination defaults')
-                      : t('Source sizing retained')}
-                </dd>
+                <dd className="text-fg">{allocationSummary(preparation.selection.resource_allocation)}</dd>
               </dl>
+
+              {/* The daemon owns what a bare destination drops from the saved session (moveDroppedSettings). */}
+              {preparation.dropped_settings && (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  {preparation.dropped_settings}
+                </p>
+              )}
 
               {preparation.in_place && (
                 <p className="rounded-lg border border-line bg-raised p-3 text-sm text-fg">
@@ -883,17 +874,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       )}
                     </p>
                   )}
-                  {leftBehind && <p className="text-sm text-warn">{leftBehind}</p>}
+                  {leftBehind && <p className="whitespace-pre-wrap break-words text-sm text-warn">{leftBehind}</p>}
                   {!suspend.raw && suspend.operations.map((operation, index) => (
-                    <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
+                    <p key={`${operation.kind}:${index}`} className="whitespace-pre-wrap break-words text-sm text-warn">
                       {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
                   ))}
-                  {suspend.blockers.map(blocker => (
-                    <p key={`${blocker.kind}:${blocker.paths.join(',')}`} className="text-sm text-danger">
-                      {blocker.kind}: {blocker.paths.join(', ')} — {blocker.remedy}
-                    </p>
-                  ))}
+                  {suspend.blockers.length > 0 && <BlockerList blockers={suspend.blockers} />}
                   {suspend.existing_checkpoint && (
                     <p className="text-xs text-muted">
                       {checkpointSummary(suspend.existing_checkpoint)}
@@ -929,7 +916,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           {suspend.keep_dirs.length > 0 && (
                             <div className="text-xs text-warn">
                               <p>{tf('Keep directory contents to discard (%s):', keepSizeLabel(suspend.keep_dir_bytes ?? 0, suspend.keep_dir_bytes_incomplete))}</p>
-                              <ul className="ml-4 list-disc break-all">
+                              <ul className="ml-4 list-disc whitespace-pre-wrap break-all">
                                 {suspend.keep_dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
                               </ul>
                             </div>
@@ -972,7 +959,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         checked={skipKeepPaths.includes(path)}
                         onChange={event => toggleSkip(path, event.target.checked)}
                       />
-                      {t('Skip')} <span className="font-mono text-xs">{path}</span>
+                      {t('Skip')} <span className="whitespace-pre-wrap break-all font-mono text-xs">{visiblePath(path)}</span>
                       <span className="text-xs text-muted">({keepSizeLabel(bytes, suspend?.incomplete_skip_keep_paths?.includes(path))})</span>
                     </label>
                   ))}

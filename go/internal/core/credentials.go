@@ -84,29 +84,21 @@ const (
 // its native login.
 type ClaudeEnvironmentAuth struct {
 	Kind ClaudeEnvironmentAuthKind
-	// Token is the environment variable holding the token, for
-	// ClaudeEnvironmentAuthToken.
-	Token string
+	// Tokens are the environment variables whose tokens Claude Code sends,
+	// in ClaudeTokenVariables order, for ClaudeEnvironmentAuthToken.
+	Tokens []string
+	// Switch is the cloud provider switch that selected the provider, for
+	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider,
+	// and CLAUDE_CODE_USE_GATEWAY for a ClaudeEnvironmentAuthToken in gateway
+	// mode.
+	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
 	Provider string
 }
 
-// ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
-// Claude Code interprets the trimmed value case-insensitively.
-func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
-	value, ok := LookupEnvironment(environment, name)
-	if !ok {
-		return false
-	}
-	switch ASCIILowercase(strings.TrimSpace(value)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
-// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
+// ClaudeEnvironmentAuthFrom is ClaudeEnvironmentAuthFromForTarget for a
+// harness on this machine.
 func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
 	target := SshHostOsPosix
 	if runtime.GOOS == "windows" {
@@ -115,57 +107,127 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 	return ClaudeEnvironmentAuthFromForTarget(environment, target)
 }
 
-// ClaudeCloudProviderVariables are Claude Code's cloud provider switches, as
-// Claude Code 2.1.354 reads them: any one turned on makes it use that
-// provider instead of its own login. ClaudeEnvironmentAuthFromForTarget
-// recognizes Amazon Bedrock, Vertex AI and Foundry among them.
-var ClaudeCloudProviderVariables = []string{
-	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-	"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+// claudeCloudProviders are Claude Code's cloud provider switches, in the
+// order Claude Code 2.1.354 prefers them when several are on: any one
+// turned on makes it use that provider instead of its own login or a token.
+// Measured with `claude auth status --json` and `claude -p`, one and two
+// switches at a time (#2705).
+var claudeCloudProviders = []ClaudeEnvironmentAuth{
+	{Kind: ClaudeEnvironmentAuthBedrock, Switch: "CLAUDE_CODE_USE_BEDROCK"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_FOUNDRY", Provider: "Microsoft Foundry"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", Provider: "Claude Platform on AWS"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", Provider: "Claude Platform on Google Cloud"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_MANTLE", Provider: "Amazon Bedrock (Mantle)"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_VERTEX", Provider: "Google Vertex AI"},
 }
 
-// ClaudeTokenVariables are the variables ClaudeEnvironmentAuthFromForTarget
-// reads a token from in place of Claude Code's login, in the order it
-// prefers them.
-var ClaudeTokenVariables = []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+// ClaudeCloudProviderVariables are the names of claudeCloudProviders'
+// switches.
+var ClaudeCloudProviderVariables = func() []string {
+	names := make([]string, 0, len(claudeCloudProviders))
+	for _, provider := range claudeCloudProviders {
+		names = append(names, provider.Switch)
+	}
+	return names
+}()
+
+// ClaudeTokenVariables are the variables Claude Code 2.1.354 reads a token
+// from in place of its own login, in the order it prefers them.
+// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN go ahead of
+// CLAUDE_CODE_OAUTH_TOKEN, but neither goes ahead of the other: when both
+// are set, Claude Code sends both, the key as `x-api-key` and the token as
+// `Authorization: Bearer`. Measured with `claude -p` against a local
+// listener, two and three variables at a time (#2864).
+var ClaudeTokenVariables = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", ClaudeOauthTokenEnv}
+
+// ClaudeTokenVariablesSetForTarget are the ClaudeTokenVariables that
+// environment sets to a non-blank value on target, in that order.
+func ClaudeTokenVariablesSetForTarget(environment map[string]string, target SshHostOs) []string {
+	var names []string
+	for _, name := range ClaudeTokenVariables {
+		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // ClaudeEnvironmentLoginVariables are every variable through which Claude
 // Code 2.1.354 authenticates without its own login: ClaudeTokenVariables,
 // the file descriptors it reads an API key or an OAuth token from, and
-// ClaudeCloudProviderVariables.
+// ClaudeCloudProviderVariables. Gateway mode needs ANTHROPIC_AUTH_TOKEN, so
+// taking these out turns it off as well.
 var ClaudeEnvironmentLoginVariables = slices.Concat(
 	ClaudeTokenVariables,
 	[]string{"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"},
 	ClaudeCloudProviderVariables,
 )
 
+// GrokLoginEnvironment are the variables through which Grok Build 1.0.112
+// uses a login other than the one saved in its home, hides that login, or
+// asks for billing somewhere else. Asking `grok agent stdio` for billing
+// with a saved login and one variable at a time showed them: GROK_AUTH holds
+// a login record, GROK_AUTH_PATH names another login file, GROK_LOCAL_AUTH
+// hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
+// request. XAI_API_KEY is not among them: Grok Build reports billing for a
+// grok.com login only.
+var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
+
+// AntigravityLoginEnvironment are the variables through which agy 1.6.1
+// answers `/usage` for something other than the login saved in its home.
+// Asking `agy -p /usage` for quota with a saved login, a local server and one
+// variable at a time showed them: AGY_ADC_AUTH replaces the saved login with
+// Google's application default credentials, AGY_LLM_GATEWAY_URL switches agy
+// to an LLM gateway that reports no allowances, and CLOUD_CODE_URL sends the
+// quota request to another Code Assist server. Gemini and Google API keys,
+// credential file paths and project names changed nothing.
+var AntigravityLoginEnvironment = []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "CLOUD_CODE_URL"}
+
+// ClaudeEnvironmentAuthFromForTarget is how Claude Code on target
+// authenticates given environment, when not with its own login: gateway
+// mode, else the first cloud provider switch that is on, else the tokens
+// that are set: ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, or
+// CLAUDE_CODE_OAUTH_TOKEN when neither is (ClaudeTokenVariables).
+//
+// Gateway mode is CLAUDE_CODE_USE_GATEWAY on beside a non-blank
+// ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN. Claude Code 2.1.354 then
+// sends every request to the gateway with ANTHROPIC_AUTH_TOKEN, whatever
+// cloud provider switch or other token is set; without the URL or the
+// token, the switch changes nothing. Measured with `claude auth status
+// --json` and `claude -p` (#2856).
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
-	enabled := func(name string) bool {
-		value, ok := LookupEnvironmentForTarget(environment, name, target)
-		if !ok {
-			return false
+	tokens := ClaudeTokenVariablesSetForTarget(environment, target)
+	url, _ := LookupEnvironmentForTarget(environment, "ANTHROPIC_BASE_URL", target)
+	if claudeSwitchOn(environment, "CLAUDE_CODE_USE_GATEWAY", target) && strings.TrimSpace(url) != "" && slices.Contains(tokens, "ANTHROPIC_AUTH_TOKEN") {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}, Switch: "CLAUDE_CODE_USE_GATEWAY"}, true
+	}
+	for _, provider := range claudeCloudProviders {
+		if claudeSwitchOn(environment, provider.Switch, target) {
+			return provider, true
 		}
-		switch ASCIILowercase(strings.TrimSpace(value)) {
-		case "1", "true", "yes", "on":
-			return true
-		}
+	}
+	if len(tokens) == 0 {
+		return ClaudeEnvironmentAuth{}, false
+	}
+	// CLAUDE_CODE_OAUTH_TOKEN comes last and is sent only alone.
+	if len(tokens) > 1 {
+		tokens = slices.DeleteFunc(tokens, func(name string) bool { return name == ClaudeOauthTokenEnv })
+	}
+	return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: tokens}, true
+}
+
+// claudeSwitchOn is whether Claude Code reads the switch name as on: its
+// trimmed value, case-insensitively, is 1, true, yes or on.
+func claudeSwitchOn(environment map[string]string, name string, target SshHostOs) bool {
+	value, ok := LookupEnvironmentForTarget(environment, name, target)
+	if !ok {
 		return false
 	}
-	if enabled("CLAUDE_CODE_USE_BEDROCK") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
+	switch ASCIILowercase(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
 	}
-	if enabled("CLAUDE_CODE_USE_VERTEX") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Google Vertex AI"}, true
-	}
-	if enabled("CLAUDE_CODE_USE_FOUNDRY") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Microsoft Foundry"}, true
-	}
-	for _, name := range ClaudeTokenVariables {
-		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
-			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
-		}
-	}
-	return ClaudeEnvironmentAuth{}, false
+	return false
 }
 
 // ClaudeOauthLoginPath is the staged OAuth login for a launch using native

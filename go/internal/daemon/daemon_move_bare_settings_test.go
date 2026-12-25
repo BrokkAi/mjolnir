@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,10 +71,19 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	executor := moveSessionRecordingExecutor()
 	bare := "local-bare"
-	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, SkipKeepPaths: []string{}}, executor, nil)
+	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, ClearResourceAllocation: true, SkipKeepPaths: []string{}}, executor, nil)
 	moveSessionMust(t, err)
+	wire, err := json.Marshal(preparation)
+	moveSessionMust(t, err)
+	const droppedNotice = "This session's saved size and attached directories /saved/library don't apply on a bare target and were dropped."
+	var consent core.MovePreparation
+	moveSessionMust(t, json.Unmarshal(wire, &consent))
+	const previewNotice = "This Move drops this session's saved size and attached directories /saved/library, which don't apply on a bare target."
+	if consent.DroppedSettings != previewNotice {
+		t.Fatalf("Move preparation dropped settings = %q", consent.DroppedSettings)
+	}
 	admission := store.SessionAdmission(record.ID)
-	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{Preparation: preparation, AcknowledgeInterruption: true}, nil, executor, &channels.Control, func() {
+	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{Preparation: consent, AcknowledgeInterruption: true}, nil, executor, &channels.Control, func() {
 		switch flow {
 		case "destination ready", "target removed", "target now a container":
 			executor.Shutdown.Store(true)
@@ -150,7 +160,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	moveSessionMust(t, err)
 	line := store.SessionNotice{
 		CommandID: operation.OperationID + "-settings-notice", SessionID: record.ID,
-		Text: "This session's container size and attached directories /saved/library don't apply on a bare target and were dropped.",
+		Text: droppedNotice,
 	}
 	// Queue admission fails without a worker, so every recovery stops after
 	// the destination has taken over. The line is queued once.

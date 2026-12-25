@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -32,26 +33,27 @@ func suspendNoChildren() (bool, error) {
 }
 
 // signalVerified signals the process expected describes while it is still
-// the same process and stillOwned holds for it.
-func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) error {
+// the same process and stillOwned holds for it, and reports whether it did.
+func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) (bool, error) {
 	// First pin the kernel process identity. The subsequent stat and
 	// ownership reads can reject a recycled PID, and signalling never uses
 	// the number.
 	descriptor, err := unix.PidfdOpen(int(expected.pid), 0)
 	if err != nil {
-		return disappeared(err)
+		return false, disappeared(err)
 	}
 	defer unix.Close(descriptor) //nolint:errcheck // pidfd: closing it cannot lose data
 	entry, found, err := processTableLookup(expected.pid)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if found && entry.isLiveInstanceOf(expected) && stillOwned(&entry) {
-		if err := unix.PidfdSendSignal(descriptor, signalNumber, nil, 0); err != nil {
-			return disappeared(err)
-		}
+	if !found || !entry.isLiveInstanceOf(expected) || !stillOwned(&entry) {
+		return false, nil
 	}
-	return nil
+	if err := unix.PidfdSendSignal(descriptor, signalNumber, nil, 0); err != nil {
+		return false, disappeared(err)
+	}
+	return true, nil
 }
 
 func checkoutHolders(checkout string) ([]string, error) {
@@ -66,9 +68,27 @@ func checkoutHolders(checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	inside := func(path string) bool {
-		target, err := os.Readlink(path)
-		return err == nil && suspensionPathStartsWith(target, checkout)
+	// holds is whether directory shows a working directory, root or open
+	// file inside the checkout, and whether a link could not be read or the
+	// open files listed none (a leader that exits drops its file table, and
+	// its listing then reads empty without an error).
+	holds := func(directory string) (held, incomplete bool) {
+		inside := func(path string) bool {
+			target, err := os.Readlink(path)
+			incomplete = incomplete || err != nil
+			return err == nil && suspensionPathStartsWith(target, checkout)
+		}
+		if inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root")) {
+			return true, false
+		}
+		entries, err := os.ReadDir(filepath.Join(directory, "fd"))
+		if err != nil || len(entries) == 0 {
+			return false, true
+		}
+		held = slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return inside(filepath.Join(directory, "fd", entry.Name()))
+		})
+		return held, incomplete
 	}
 	var holders []string
 	for i := range table {
@@ -76,17 +96,16 @@ func checkoutHolders(checkout string) ([]string, error) {
 		if process.zombie {
 			continue
 		}
-		directory := fmt.Sprintf("/proc/%d", process.pid)
-		holdsFiles := inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root"))
-		if !holdsFiles {
-			if entries, err := os.ReadDir(filepath.Join(directory, "fd")); err == nil {
-				for _, entry := range entries {
-					if inside(filepath.Join(directory, "fd", entry.Name())) {
-						holdsFiles = true
-						break
-					}
-				}
+		holdsFiles, incomplete := holds(fmt.Sprintf("/proc/%d", process.pid))
+		if !holdsFiles && incomplete {
+			threads, err := threadDirectories(process.pid)
+			if err != nil {
+				return nil, err
 			}
+			holdsFiles = slices.ContainsFunc(threads, func(thread string) bool {
+				held, _ := holds(thread)
+				return held
+			})
 		}
 		if !holdsFiles {
 			continue
@@ -99,7 +118,7 @@ func checkoutHolders(checkout string) ([]string, error) {
 			// The short command name, never the arguments: an unrelated
 			// process's command line can carry credentials, and this text
 			// reaches the user's refusal.
-			name, _ := os.ReadFile(filepath.Join(directory, "comm"))
+			name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", process.pid))
 			holders = append(holders, fmt.Sprintf("%d %s", process.pid, strings.TrimSpace(strings.ToValidUTF8(string(name), "�"))))
 		}
 	}
