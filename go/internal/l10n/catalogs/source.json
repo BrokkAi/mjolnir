@@ -2462,6 +2462,7 @@
     },
     "%s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
@@ -3770,6 +3771,7 @@
     },
     "%s; %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/config_secrets.go",
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
@@ -22179,6 +22181,16 @@
         "internal/targets/targets_container_upgrade.go"
       ]
     },
+    "cannot read Move resource ownership: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "cannot resolve this daemon's ownership identity: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot restart session worker: another worker restart is already in progress; wait for it to finish and retry": {
       "in": [
         "internal/controller/controller_worker_restart.go"
@@ -24727,6 +24739,16 @@
         "internal/setup/doctor.go"
       ]
     },
+    "no managed orphan %s was found on target %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "no managed orphan %s with the resource %q was found on target %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "no match": {
       "in": [
         "internal/chat/chat_history.go"
@@ -27027,6 +27049,12 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "target %[1]s: %[2]s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ],
+      "other": "targets %[1]s: %[2]s"
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27097,6 +27125,21 @@
         "internal/core/config_targets.go"
       ]
     },
+    "target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: %s; workers found there without a usable recorded workspace (%d) cannot be recovered until it is corrected": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: a Nitro sandbox runs on an SSH machine, not on this machine": {
       "in": [
         "internal/core/config_machines.go"
@@ -27111,6 +27154,16 @@
     "target %s: an EC2 machine runs a bare harness only": {
       "in": [
         "internal/core/config_machines.go"
+      ]
+    },
+    "target %s: container %q is labelled for session %s but does not have one of that session's names, so it was ignored": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "target %s: worker %s records the unsafe workspace %q, which was ignored": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
@@ -27735,6 +27788,11 @@
     "the turn ended as %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the worker": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
