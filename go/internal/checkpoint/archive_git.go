@@ -4128,14 +4128,11 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 		}
 	}
 	for _, link := range scan.gitlinks {
-		metadata, err := gitWorktreeEntry(checkout, gitJoin(link, ".git"))
-		if errors.Is(err, fs.ErrPermission) {
-			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: scanWarning(scan.Stderr)}
-		}
+		checkedOut, err := submoduleCheckedOut(checkout, link)
 		if err != nil {
 			return false, err
 		}
-		if metadata == nil {
+		if !checkedOut {
 			continue
 		}
 		if dirty, err := statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action); dirty || err != nil {
