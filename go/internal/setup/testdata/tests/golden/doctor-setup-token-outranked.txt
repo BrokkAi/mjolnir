@@ -1,5 +1,10 @@
 ## no stored token
 ## an unreadable stored token
+warning Claude setup token for profile claude: The setup token stored at <stored token> cannot be used: Claude setup token must be non-empty and contain no whitespace. Sessions of this profile start without it.
+  remediation: Run `mj login --profile claude --setup-token` to store a new token. If no session of this profile should use one, remove <stored token> instead.
+## a directory where the stored token belongs
+warning Claude setup token for profile claude: The setup token stored at <stored token> cannot be used: Claude setup token <stored token> is not a regular file. Sessions of this profile start without it.
+  remediation: Run `mj login --profile claude --setup-token` to store a new token. If no session of this profile should use one, remove <stored token> instead.
 ## nothing goes ahead
 ## a disabled profile
 ## one target has a key

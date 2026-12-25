@@ -15922,6 +15922,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, remove %s instead.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -19396,6 +19401,11 @@
     "The settings themselves cannot be removed.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "The shared Jev proxy rate limit was reached. Turn, question, handback, or GitHub relevance checks may fall back. Add your Fastino key in Settings → Jev to use your own quota.": {
