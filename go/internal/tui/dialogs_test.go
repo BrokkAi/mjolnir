@@ -1128,7 +1128,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "target test running", 120, 34, lines)
 	action = clickDialogLabel(targets, lines, "Rename")
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
-	targets.ApplyTargetTest("podman", nil)
+	targets.ApplyTargetTest(targets.targetTestRun, nil)
 	lines = drawn(targets, 120, 34)
 	appendDialogRender(&output, "target test result", 120, 34, lines)
 
@@ -3115,5 +3115,38 @@ func TestSuspendKeepFailureAllowsRetryAndSuspend(t *testing.T) {
 	// The list still has the focus; the button's letter works from there.
 	if a, ok := d.HandleKey(key('d')).(DashboardActionSuspend); !ok || a.SessionID != "session-1" {
 		t.Fatalf("listing failure prevented suspend: %#v", a)
+	}
+}
+
+func TestLateTargetTestResultAfterRetry(t *testing.T) {
+	for _, how := range []string{"cancel", "reopen"} {
+		t.Run(how, func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			d.beginTargetActions()
+			start := func() DashboardActionTestTarget {
+				return clickDialogLabel(d, drawn(d, 120, 34), "Test").(DashboardActionTestTarget)
+			}
+			first := start()
+			var cancel DashboardAction
+			if how == "cancel" {
+				cancel = d.cancelTargetTest()
+			} else {
+				cancel = d.HandleKey(key(tea.KeyEscape))
+				d.beginTargetActions()
+			}
+			if cancel != (DashboardActionCancelTargetTest{Run: first.Run}) {
+				t.Fatalf("cancel action = %#v", cancel)
+			}
+			second := start()
+			d.ApplyTargetTest(first.Run, errors.New("machine request cancelled"))
+			if !d.targetTestRunning() || d.mode.(ModeTargetActions).result != nil {
+				t.Fatal("cancelled test displaced the retry")
+			}
+			d.ApplyTargetTest(second.Run, nil)
+			result := d.mode.(ModeTargetActions).result
+			if d.targetTestRunning() || result == nil || result.targetID != "podman" || result.failure != nil {
+				t.Fatalf("retry result = %#v", result)
+			}
+		})
 	}
 }
