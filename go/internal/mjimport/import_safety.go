@@ -21,8 +21,7 @@ func ImportSafetyIssuesFor(targets *SessionEditTargets) (ImportSafetyIssues, err
 	dirtyGitRoots := [][2]string{}
 	hasUntrackedFiles := false
 	for _, root := range targets.GitRoots {
-		command := exec.Command("git", "status", "--porcelain=v1", "--untracked-files=normal")
-		command.Dir = root
+		command := exec.Command("git", "-C", root, "status", "--porcelain=v1", "--untracked-files=normal")
 		output, err := core.RunWithInput(command, nil)
 		if err != nil {
 			return ImportSafetyIssues{}, fmt.Errorf("inspect Git status in %s: %w", root, err)

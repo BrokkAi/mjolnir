@@ -5,6 +5,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -42,7 +43,10 @@ func targetsKillChild(child *targetChild, preserveChildren bool) {
 type targetTree struct{}
 
 func startTargetProcess(process *exec.Cmd, _ bool) (targetTree, error) {
-	return targetTree{}, SpawnChild(process)
+	// A helper process enters the working directory, such as an account's
+	// home, so one on a file system that does not answer cannot stop this
+	// process (#2617).
+	return targetTree{}, SpawnChildInDirectory(context.Background(), process)
 }
 
 // outputPipe is the pipe a target child writes its output to.

@@ -798,8 +798,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 
 // runGit runs `git <arguments>` in cwd with input on its standard input.
 func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, error) {
-	command := exec.Command("git", arguments...)
-	command.Dir = cwd
+	command := exec.Command("git", append([]string{"-C", cwd}, arguments...)...)
 	output, err := core.RunWithInput(command, input)
 	if err != nil {
 		return output, fmt.Errorf("start git in %s: %w", cwd, err)
