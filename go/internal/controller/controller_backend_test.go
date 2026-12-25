@@ -876,7 +876,7 @@ func TestTheWizardSaysDockerIsNotInstalledInTheLaunchOptionsWords(t *testing.T) 
 	config := core.DefaultConfig()
 	config.Targets = map[string]core.TargetTemplate{"docker": template}
 	controller := Controller{Config: config, State: core.NewStateState()}
-	err := controller.CheckTargetReadiness("docker", noDockerExecutor())
+	_, err := controller.TestTarget("docker", noDockerExecutor())
 	if err == nil {
 		t.Fatal("the wizard refuses a host without Docker")
 	}
@@ -1054,5 +1054,21 @@ func TestBackendTargetForwardsGPUAndShmSettings(t *testing.T) {
 	}
 	if runtime.ShmSize == nil || *runtime.ShmSize != "16g" {
 		t.Fatalf("shm size = %v", runtime.ShmSize)
+	}
+}
+
+func TestTargetReturnsDockerPreflightWarning(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"docker": core.TargetTemplateLocalDocker{}}
+	controller := ConfigOnlyController(config)
+	executor := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"28","OSType":"linux","CgroupDriver":"none","MemoryLimit":false}`)}, nil
+	}}
+	warnings, err := controller.TestTarget("docker", executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Detail, "Rootless Docker cannot enforce session memory limits") || warnings[0].Remediation == "" {
+		t.Fatalf("missing Docker memory warning in successful test result: %v", warnings)
 	}
 }

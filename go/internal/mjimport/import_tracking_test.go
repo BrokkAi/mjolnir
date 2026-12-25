@@ -142,7 +142,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// Git allows a slash in a remote's name, which puts the refs of
 		// `origin/fork` inside origin's `refs/remotes/origin/`.
 		{name: "closer ref on a remote named inside origin", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			commit(t, app, "local")
@@ -151,7 +151,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// default refspec writes the same refs, so no ref shows the source.
 		{name: "refs that another remote's refspec also writes", refusal: "the fetch refspecs of its remotes write to the same refs", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "remote", "rename", "origin", "fork/origin")
-			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
 			commit(t, app, "local")
@@ -166,7 +166,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// origin's branch fork/topic is origin's even though a remote is
 		// named origin/fork, because that remote fetches elsewhere.
 		{name: "origin's branch named like another remote", base: "origin/fork/topic", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			importTestGit(t, app, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/fork/*")
 			commit(t, app, "topic1")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/topic", "HEAD")
@@ -392,4 +392,13 @@ func TestLiveImportBaseInShallowCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	importTestEqual(t, base, tip)
+}
+
+// addNestedRemote configures a remote of the fork whose name is inside another
+// remote's, or holds one. Newer Git refuses to add it, but still reads one that
+// an older Git added.
+func addNestedRemote(t *testing.T, app, name string) {
+	t.Helper()
+	importTestGit(t, app, "config", "remote."+name+".url", "https://github.com/fork/app.git")
+	importTestGit(t, app, "config", "remote."+name+".fetch", "+refs/heads/*:refs/remotes/"+name+"/*")
 }

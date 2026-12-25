@@ -87,26 +87,16 @@ type ClaudeEnvironmentAuth struct {
 	// Token is the environment variable holding the token, for
 	// ClaudeEnvironmentAuthToken.
 	Token string
+	// Switch is the cloud provider switch that selected the provider, for
+	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider.
+	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
 	Provider string
 }
 
-// ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
-// Claude Code interprets the trimmed value case-insensitively.
-func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
-	value, ok := LookupEnvironment(environment, name)
-	if !ok {
-		return false
-	}
-	switch ASCIILowercase(strings.TrimSpace(value)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
-// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
+// ClaudeEnvironmentAuthFrom is ClaudeEnvironmentAuthFromForTarget for a
+// harness on this machine.
 func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
 	target := SshHostOsPosix
 	if runtime.GOOS == "windows" {
@@ -115,14 +105,34 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 	return ClaudeEnvironmentAuthFromForTarget(environment, target)
 }
 
-// ClaudeCloudProviderVariables are Claude Code's cloud provider switches, as
-// Claude Code 2.1.354 reads them: any one turned on makes it use that
-// provider instead of its own login. ClaudeEnvironmentAuthFromForTarget
-// recognizes Amazon Bedrock, Vertex AI and Foundry among them.
-var ClaudeCloudProviderVariables = []string{
-	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-	"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+// claudeCloudProviders are Claude Code's cloud provider switches, in the
+// order Claude Code 2.1.354 prefers them when several are on: any one
+// turned on makes it use that provider instead of its own login or a token.
+// Measured with `claude auth status --json` and `claude -p`, one and two
+// switches at a time (#2705).
+//
+// CLAUDE_CODE_USE_GATEWAY is not one of them: alone, or with
+// ANTHROPIC_BASE_URL, Claude Code still uses its own login. It routes
+// through the gateway only with ANTHROPIC_AUTH_TOKEN as well, which
+// ClaudeTokenVariables already reads as a token in place of the login.
+var claudeCloudProviders = []ClaudeEnvironmentAuth{
+	{Kind: ClaudeEnvironmentAuthBedrock, Switch: "CLAUDE_CODE_USE_BEDROCK"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_FOUNDRY", Provider: "Microsoft Foundry"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", Provider: "Claude Platform on AWS"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", Provider: "Claude Platform on Google Cloud"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_MANTLE", Provider: "Amazon Bedrock (Mantle)"},
+	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_VERTEX", Provider: "Google Vertex AI"},
 }
+
+// ClaudeCloudProviderVariables are the names of claudeCloudProviders'
+// switches.
+var ClaudeCloudProviderVariables = func() []string {
+	names := make([]string, 0, len(claudeCloudProviders))
+	for _, provider := range claudeCloudProviders {
+		names = append(names, provider.Switch)
+	}
+	return names
+}()
 
 // ClaudeTokenVariables are the variables ClaudeEnvironmentAuthFromForTarget
 // reads a token from in place of Claude Code's login, in the order it
@@ -139,26 +149,30 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 	ClaudeCloudProviderVariables,
 )
 
+// GrokLoginEnvironment are the variables through which Grok Build 1.0.112
+// uses a login other than the one saved in its home, hides that login, or
+// asks for billing somewhere else. Asking `grok agent stdio` for billing
+// with a saved login and one variable at a time showed them: GROK_AUTH holds
+// a login record, GROK_AUTH_PATH names another login file, GROK_LOCAL_AUTH
+// hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
+// request. XAI_API_KEY is not among them: Grok Build reports billing for a
+// grok.com login only.
+var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
+
+// ClaudeEnvironmentAuthFromForTarget is how Claude Code on target
+// authenticates given environment, when not with its own login: the first
+// cloud provider switch that is on, else the first token that is set.
+// Claude Code reads a switch's trimmed value case-insensitively.
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
-	enabled := func(name string) bool {
-		value, ok := LookupEnvironmentForTarget(environment, name, target)
+	for _, provider := range claudeCloudProviders {
+		value, ok := LookupEnvironmentForTarget(environment, provider.Switch, target)
 		if !ok {
-			return false
+			continue
 		}
 		switch ASCIILowercase(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":
-			return true
+			return provider, true
 		}
-		return false
-	}
-	if enabled("CLAUDE_CODE_USE_BEDROCK") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
-	}
-	if enabled("CLAUDE_CODE_USE_VERTEX") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Google Vertex AI"}, true
-	}
-	if enabled("CLAUDE_CODE_USE_FOUNDRY") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Microsoft Foundry"}, true
 	}
 	for _, name := range ClaudeTokenVariables {
 		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {

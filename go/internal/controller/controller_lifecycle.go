@@ -130,13 +130,19 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
-func checkpointWorkerUpgradeError(errorArg error, checkpointing bool) error {
-	if checkpointing {
-		return core.RefusalPreconditionf(
-			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
-		).Wrap(&checkpointWorkerUpgradeContext{source: errorArg})
+func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool) error {
+	if !checkpointing {
+		return errorArg
 	}
-	return errorArg
+	cause := &checkpointWorkerUpgradeContext{source: errorArg}
+	if move {
+		return core.RefusalPreconditionf(
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.",
+		).Wrap(cause)
+	}
+	return core.RefusalPreconditionf(
+		"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+	).Wrap(cause)
 }
 
 // hasLifecycleFailureReason is Rust's
@@ -282,7 +288,7 @@ func deferBusySuspend(err error) error {
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend, move bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -470,7 +476,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
-							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend)
+							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move)
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
@@ -516,7 +522,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
-						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
+						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move)
 					}
 					if checkedStop {
 						if *heldRelay == nil {
@@ -785,7 +791,8 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 // borrow, correctly, so they are not sent through an extra restart.
 //
 // While a Git operation is in progress, a worker before 131 leaves the
-// uncommitted changes to tracked files out of the capture (#2505). The stop
+// uncommitted changes to tracked files out of the capture (#2505). Before 133, it
+// also misses edits set aside by a squash merge (#2695). The stop
 // always ends a live worker and starts a checkpoint-only one from the current
 // build, so only one that an earlier daemon started can be that old here.
 func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositories *[]core.SyncRepository, historyOnly, operationInProgress bool) uint32 {
@@ -793,7 +800,7 @@ func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositorie
 		return core.RelayManagedWorktreeSyncProtocol
 	}
 	if operationInProgress {
-		return core.RelayOperationEditsProtocol
+		return core.RelayMergeAutostashProtocol
 	}
 	if !c.State.Subagents.ContainsKey(sessionID) {
 		return core.RelayManagedWorktreeSyncProtocol
@@ -818,6 +825,7 @@ func suspendResumableWork(executor core.CommandExecutor, label string, work func
 }
 
 func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
+	move := operation == "move"
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
@@ -833,6 +841,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		consent.Interrupt,
 		settlement,
 		true,
+		move,
 		idleMove,
 		relaySealed,
 	)
@@ -961,7 +970,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			true,
 		)(ctx)
 		if err != nil {
-			err = checkpointWorkerUpgradeError(err, true)
+			err = checkpointWorkerUpgradeError(err, true, move)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -969,7 +978,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
-			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,

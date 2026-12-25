@@ -430,6 +430,7 @@ func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
 func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
 	installHostTools(t, map[string]string{"podman": fakeHostPodman})
 	upgrade := ContainerUpgradeTestPlan(testSession)
+	upgrade.ImagePinReserved = true
 	upgrade.SourceID = "id-" + upgrade.BackupName
 	// replaced is an upgrade whose backup name another container took.
 	replaced := upgrade

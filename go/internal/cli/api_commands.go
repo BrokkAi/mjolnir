@@ -2091,14 +2091,17 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				targets = append(targets, target.ID)
 			}
 		}
-		resolve := func(needProfile bool) (string, []string) {
+		resolve := func(needProfile bool) (string, []server.OpenLaunchChoice) {
 			_, target, choices := server.ResolveLaunchChoices(args.profile, args.target, needProfile, profiles, targets, launch.Default)
 			return target, choices
 		}
 		if _, choices := resolve(args.model == nil && !autoPrimary); choices != nil {
 			for _, choice := range choices {
-				choice = strings.Replace(choice, "a profile_id", "--profile ID", 1)
-				open = append(open, strings.Replace(choice, "a target_id", "--target ID", 1))
+				label := "--profile ID"
+				if choice.Field == "target_id" {
+					label = "--target ID"
+				}
+				open = append(open, choice.Describe(label))
 			}
 		}
 		if target, choices := resolve(false); choices == nil {
@@ -2248,16 +2251,16 @@ func writeStartNotice(output io.Writer, notice string) error {
 // The API speaks to every client, so its refusals name request fields such
 // as `profile_id`, `target_id` and `at`; someone at a shell typed
 // `--profile`, `--target` and `--at`, and that is what they need to read
-// (F-9). Refusals quote the one-word fields in backticks, so only field
-// names are replaced.
+// (F-9). Refusals quote the field names in backticks, so unquoted
+// paths and IDs are preserved.
 func nameLaunchFlags(err error) error {
 	message := err.Error()
 	named := message
 	for _, replacement := range [][2]string{
-		{"profile_id", "--profile"},
-		{"target_id", "--target"},
-		{"bundle_id", "--bundle"},
-		{"project_directory", "--project-directory"},
+		{"`profile_id`", "--profile"},
+		{"`target_id`", "--target"},
+		{"`bundle_id`", "--bundle"},
+		{"`project_directory`", "--project-directory"},
 		{"`no_later_history`", "--no-later-history"},
 		{"`at`", "--at"},
 		{"`branch`", "--branch"},
@@ -2267,18 +2270,6 @@ func nameLaunchFlags(err error) error {
 	} {
 		named = strings.ReplaceAll(named, replacement[0], replacement[1])
 	}
-	if named == message {
-		return err
-	}
-	return errors.New(named)
-}
-
-// nameSuspendFlags names the `mj suspend` flag where a refusal names the API
-// field, as nameLaunchFlags does for `mj new` (launch finding R2-3).
-func nameSuspendFlags(err error) error {
-	message := err.Error()
-	named := strings.ReplaceAll(message, "acknowledge_unpublished_work=true", "--acknowledge-unpublished-work")
-	named = strings.ReplaceAll(named, "interrupt=true", "--interrupt")
 	if named == message {
 		return err
 	}
@@ -3318,7 +3309,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	}
 	accepted, err := api.suspend(ctx, session, &consent)
 	if err != nil {
-		return nameSuspendFlags(err)
+		return err
 	}
 	if args.json {
 		return printJSON(jsonvalue.Object{
@@ -3531,9 +3522,9 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		for _, blocker := range preflight.Blockers {
 			fmt.Fprintf(&out, "  %s\n", blocker.Title())
 			for _, path := range blocker.Paths {
-				fmt.Fprintf(&out, "    - %s\n", path)
+				fmt.Fprintf(&out, "    - %s\n", core.VisiblePath(path))
 			}
-			line(l10n.F("    fix: %s", blocker.Remedy))
+			line(l10n.F("    fix: %s", core.VisibleText(blocker.Remedy)))
 		}
 	}
 	out.WriteString(formatDryRunOperations(preflight))
@@ -3555,7 +3546,7 @@ func formatDryRunUntracked(preflight *core.SuspendPreflight) string {
 	}
 	out.WriteString(heading + "\n")
 	for _, path := range untracked {
-		fmt.Fprintf(&out, "  - %s\n", core.SanitizeTerminalLine(path))
+		fmt.Fprintf(&out, "  - %s\n", path)
 	}
 	return out.String()
 }
@@ -3567,7 +3558,7 @@ func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", core.SanitizeTerminalLine(operation.DisplayName()), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
 		}
 	}
 	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {

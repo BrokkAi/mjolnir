@@ -5,10 +5,11 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,20 +60,50 @@ func (p *parkingDaemon) ask(t *testing.T, id string, request core.RelayRequest) 
 // of the Mjolnir session, which macOS can hide from the worker. One of them
 // cleans up when it is asked to end, so it must be asked before it is killed.
 func TestAWorkerThatAgreedToAParkEndsOnlyWhenNobodyIsLeftToStopIt(t *testing.T) {
+	testParkedWorkerEnds(t, false)
+}
+
+// A stop asks the worker and its harness to end at the same time, so the worker
+// can notice the harness's end first. It has closed its journal by then, and
+// must neither fail on that nor end before it is stopped.
+//
+// Hard-won: #1187: a parked worker failed when its harness ended before it.
+func TestAWorkerThatAgreedToAParkOutlivesItsHarness(t *testing.T) {
+	testParkedWorkerEnds(t, true)
+}
+
+// testParkedWorkerEnds ends the harness before the stop when harnessEndsFirst.
+// Nobody can tell whose the processes it detached are then, so only the worker
+// is checked.
+func testParkedWorkerEnds(t *testing.T, harnessEndsFirst bool) {
+	t.Helper()
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	script, detachedPid := filepath.Join(temp, "bridge.py"), filepath.Join(temp, "detached.pid")
 	cleaner, cleaned := filepath.Join(temp, "cleaner"), filepath.Join(temp, "cleaned")
-	if err := os.WriteFile(script, []byte(`import json, os, subprocess, sys
+	if err := os.WriteFile(script, []byte(`import json, os, subprocess, sys, time
+cleaner = """import os, signal, sys
+def end(*_):
+    open("cleaned", "w").close()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+with open("cleaner", "w") as file:
+    file.write(str(os.getpid()))
+while True:
+    signal.pause()
+"""
 environment = {name: value for name, value in os.environ.items() if name != "MJ_SESSION_ID"}
 detached = subprocess.Popen(["sleep", "600"], start_new_session=True, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-subprocess.Popen(["sh", "-c", "trap 'echo 1 > cleaned; exit 0' TERM; echo $$ > cleaner; while :; do sleep 0.05; done"],
+subprocess.Popen([sys.executable, "-c", cleaner],
                  cwd=os.path.dirname(sys.argv[1]), start_new_session=True, env=environment,
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(sys.argv[1] + ".new", "w") as file:
-    file.write(str(detached.pid))
+    file.write(f"{detached.pid} {os.getpid()}")
 os.rename(sys.argv[1] + ".new", sys.argv[1])
+# A process that starts within a clock tick of the session's opening counts as
+# the agent's work, which forbids the park.
+time.sleep(0.2)
 for line in sys.stdin:
     request = json.loads(line)
     if request.get("id") is None:
@@ -153,19 +184,20 @@ for line in sys.stdin:
 	}
 	daemon := connect()
 	defer daemon.Close()
-	until("before it was reserved", func() bool {
-		reservation, _ := daemon.ask(t, "reserve", core.RelayRequestReserveIdle{CommandID: "park-command", Park: &core.IdleParkTerms{}}).(core.RelayResponsePayloadIdleReservation)
-		return reservation.Ordinal != nil
-	})
+	waitFor(t, detachedPid)
 	body, err := os.ReadFile(detachedPid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	detached, err := strconv.Atoi(string(body))
-	if err != nil {
+	var detached, harness int
+	if _, err := fmt.Sscan(string(body), &detached, &harness); err != nil {
 		t.Fatal(err)
 	}
 	cleanup(t, []int{detached}, []string{cleaner})
+	until("before it was reserved", func() bool {
+		reservation, _ := daemon.ask(t, "reserve", core.RelayRequestReserveIdle{CommandID: "park-command", Park: &core.IdleParkTerms{}}).(core.RelayResponsePayloadIdleReservation)
+		return reservation.Ordinal != nil
+	})
 	waitFor(t, cleaner)
 	var cut *core.RelayCursor
 	until("before the reservation was ready", func() bool {
@@ -183,9 +215,14 @@ for line in sys.stdin:
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if harnessEndsFirst {
+		if err := syscall.Kill(harness, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
 	time.Sleep(300 * time.Millisecond)
 	alive("while the daemon could still stop it")
-	if gone(t, detached) {
+	if !harnessEndsFirst && gone(t, detached) {
 		t.Fatal("the detached process ended before the worker did")
 	}
 	installWorker()
@@ -200,6 +237,10 @@ for line in sys.stdin:
 	if result.err != nil || result.output.Status != 0 {
 		log, _ := os.ReadFile(filepath.Join(root, "worker.log"))
 		t.Fatalf("exit %v %s; log: %s", result.err, result.output.Stderr, log)
+	}
+	if harnessEndsFirst {
+		acquireAndRelease(t, root)
+		return
 	}
 	// A killed process can take a moment to leave the process table.
 	for deadline := time.Now().Add(ioTimeout); !gone(t, detached); time.Sleep(20 * time.Millisecond) {

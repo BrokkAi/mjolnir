@@ -863,6 +863,23 @@ describe('Composer', () => {
       expect(uploads(fetchMock.calls)[0].url).toBe('/api/v1/sessions/s1/attachments?mode=file');
     });
 
+    it('keeps the spaces of attachment names and shows every character', async () => {
+      const exact = (text: string) => text;
+      installRoutes({ '/api/v1/sessions/s1/attachments': () => jsonResponse({ file: {} }) });
+      render(<Composer session={session()} />);
+      const target = screen.getByLabelText('Message').parentElement as HTMLElement;
+      const names = ['notes  draft.txt', ' lead ', 'tab\there', 'line\nbreak', 'esc\x1b[2J', 'abc\u202Efdp.exe'];
+      const files = names.map(name => new File(['x'], name, { type: 'text/plain' }));
+      fireEvent.drop(target, { dataTransfer: { types: ['Files'], files } });
+      for (const shown of ['notes  draft.txt', '" lead "', '"tab\\there"', '"line\\nbreak"', '"esc\\x1b[2J"', '"abc\\u202efdp.exe"']) {
+        const label = await screen.findByText(shown, { normalizer: exact });
+        expect(label).toHaveClass('whitespace-pre', 'text-ellipsis');
+        expect(label).not.toHaveClass('truncate');
+        const remove = label.closest('li')!.querySelector('button')!;
+        expect(remove).toHaveAttribute('aria-label', `Remove ${shown}`);
+      }
+    });
+
     it('leaves a plain-text paste to the browser', async () => {
       const fetchMock = uploadRoutes();
       render(<Composer session={session({ prompt_images_supported: true })} />);

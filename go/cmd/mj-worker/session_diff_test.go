@@ -144,6 +144,22 @@ func TestSessionExportsOfAFolderOutsideGitAreRefusedButABrokenCheckoutFails(t *t
 		}
 	}
 
+	empty, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(empty, ".git")
+	if err := os.Mkdir(entry, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range exports(empty) {
+		output := run(args...)
+		diagnostic := string(output.Stderr)
+		if output.Status == 0 || output.Status == checkpoint.ExportRefusedExitCode || !strings.Contains(diagnostic, entry) || strings.Contains(string(output.Stdout)+diagnostic, "not in a Git repository") {
+			t.Errorf("%s with empty .git: status %d, stdout %q, stderr %q", name, output.Status, output.Stdout, diagnostic)
+		}
+	}
+
 	broken := t.TempDir()
 	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(broken, "gone")+"\n"), 0o644); err != nil {
 		t.Fatal(err)

@@ -324,7 +324,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 		if choice := config.BriefWriter.Choice(); choice != nil {
 			chosenStage := stages.enter(sessionID, "choosing the brief writer")
 			defer chosenStage.release()
-			writer, err := environment.ResolveChoice(ctx, *choice)
+			writer, err := environment.ResolveChoice(ctx, sessionID, *choice)
 			if err == nil {
 				profile := writer.Profile
 				checked, joined := core.SpawnBlocking(func() error { return environment.Check(sessionID, profile) }).Join(ctx)

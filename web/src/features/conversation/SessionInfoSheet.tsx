@@ -4,6 +4,7 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { OverlaySheet } from './OverlaySheet';
 import { formatBytes, formatNumber } from './format';
 import { activeLocale, t, tc, tf } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 /**
  * Read-only facts about the session: where it runs, what it consumes, and
@@ -83,23 +84,28 @@ export function SessionInfoBody({ session }: Pick<SessionInfoSheetProps, 'sessio
         <Row label={t('Profile')}>
           {profile ? `${profile.id} (${profile.harness_kind})` : session.profile_id}
         </Row>
-        <Row label={t('Bundle')}>{bundle ? bundle.primary_repository : session.bundle_id}</Row>
+        <Row label={t('Bundle')}>
+          {bundle ? <span className="whitespace-pre-wrap">{visiblePath(bundle.primary_repository)}</span> : session.bundle_id}
+        </Row>
         <Row label={t('Workspace')}>{workspace?.name || session.workspace_id || '—'}</Row>
-        <Row label={t('Location')}>{session.display_location || '—'}</Row>
+        <Row label={t('Location')}>
+          {/* Names keep their spaces and show every character (#2854). */}
+          {session.display_location ? <span className="whitespace-pre-wrap">{visiblePath(session.display_location)}</span> : '—'}
+        </Row>
         <Row label={t('Allocation')}>{allocation}</Row>
         {full?.branch && (
           <Row label={t('Branch')}>
-            <span className="font-mono text-[12px]">{full.branch}</span>
+            <span className="whitespace-pre-wrap font-mono text-[12px]">{visiblePath(full.branch)}</span>
           </Row>
         )}
         {full?.at && (
           <Row label={t('At')}>
-            <span className="font-mono text-[12px]">{full.at}</span>
+            <span className="whitespace-pre-wrap font-mono text-[12px]">{visiblePath(full.at)}</span>
           </Row>
         )}
         {full?.base && (
           <Row label={t('Base')}>
-            <span className="font-mono text-[12px]">{full.base}</span>
+            <span className="whitespace-pre-wrap font-mono text-[12px]">{visiblePath(full.base)}</span>
             {full.no_later_history && <span className="ml-1 text-muted">{t('(no later history)')}</span>}
           </Row>
         )}
@@ -119,9 +125,9 @@ export function SessionInfoBody({ session }: Pick<SessionInfoSheetProps, 'sessio
                 key={`${mount.source}:${mount.destination}:${index}`}
                 className="flex min-w-0 items-center gap-2 rounded-md border border-line bg-surface px-2 py-1 font-mono text-[11.5px]"
               >
-                <span className="min-w-0 flex-1 truncate">{mount.source}</span>
+                <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre">{visiblePath(mount.source)}</span>
                 <span className="shrink-0 text-muted">→</span>
-                <span className="min-w-0 flex-1 truncate">{mount.destination}</span>
+                <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre">{visiblePath(mount.destination)}</span>
                 <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-muted">
                   {mount.access ?? (mount.read_only ? 'ro' : 'cow')} {/* l10n-ignore: mount access values, as written in the configuration */}
                 </span>

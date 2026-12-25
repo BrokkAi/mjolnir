@@ -275,11 +275,13 @@ func (q *quiesceQueue) closeReceiver() {
 }
 
 // quiesceAttempt is Rust's QuiesceAttempt: drain more runtime events first,
-// or answer. accepted is the suspend request a quiescence left durable.
+// or answer. accepted is the suspend request a quiescence left durable; parked
+// is whether the worker agreed to a park, which leaves none.
 type quiesceAttempt struct {
 	drainMore bool
 	answer    core.RelayResponseBody
 	accepted  *core.SuspendRequest
+	parked    bool
 }
 
 // preparationQuiesce is Rust's PreparationQuiesce: wait for in-flight
@@ -417,7 +419,7 @@ func tryAcceptQuiesceInner(relay *DurableRelay, gate *runtimeEventGate, mutation
 			gate.notifyLocked()
 		}
 	}, requestQuiescenceOnHost)
-	return quiesceAttempt{answer: answer, accepted: accepted}
+	return quiesceAttempt{answer: answer, accepted: accepted, parked: accepted == nil && relay.isQuiesced()}
 }
 
 func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool), stop func(string, core.RelayRequestRequestQuiesce, func(bool)) (*core.SuspendRequest, error)) (core.RelayResponseBody, *core.SuspendRequest) {
@@ -2441,62 +2443,79 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		defer stopExternalSuspendWait()
 		var acpResult error
 		var acpJoinErr error
-		select {
-		case suspended := <-externalSuspends:
-			running.acpShutdown()
-			stopFailedCoordinator(running.eventAbort, running.eventTask)
-			_, _ = running.acpTask.Join(context.Background())
-			if suspended.err != nil {
-				suspendErr = suspended.err
-				return nil
-			}
-			suspendRequest = &suspended.request
-			return nil
-		case report := <-fatal:
-			relay.quiesceShutdown.close()
-			stopFailedCoordinator(running.eventAbort, running.eventTask)
-			return stopPeerAndReturn(running.acpTask, running.acpShutdown, report, "relay durable state became unwritable")
-		case <-clientTask.Done():
-			result, joinErr := clientTask.Join(context.Background())
-			if joinErr != nil {
-				return fmt.Errorf("worker proxy accept task stopped: %w", joinErr)
-			}
-			if result == nil {
-				result = errors.New("worker proxy accept task stopped")
-			}
-			stopFailedCoordinator(running.eventAbort, running.eventTask)
-			return stopPeerAndReturn(running.acpTask, running.acpShutdown, result, "accept worker proxy")
-		case <-running.eventTask.Done():
-			result, joinErr := running.eventTask.Join(context.Background())
-			switch {
-			case joinErr != nil:
-				return stopPeerAndReturn(running.acpTask, running.acpShutdown, joinErr, "relay coordinator task stopped")
-			case result.err != nil:
-				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result.err, "relay coordinator failed")
-			case result.accepted != nil:
-				suspendRequest = result.accepted
+		// A worker that agreed to a park ends only when it is stopped. Its
+		// coordinator has ended by then, and the stop also ends the harness,
+		// which the worker can notice first: neither is a failure.
+		parked := func() bool {
+			return RelayReadValue(relay, func(guard *DurableRelay) bool { return guard.isQuiesced() })
+		}
+		coordinatorDone, acpDone := running.eventTask.Done(), running.acpTask.Done()
+		for {
+			select {
+			case suspended := <-externalSuspends:
 				running.acpShutdown()
+				stopFailedCoordinator(running.eventAbort, running.eventTask)
+				_, _ = running.acpTask.Join(context.Background())
+				if suspended.err != nil {
+					suspendErr = suspended.err
+					return nil
+				}
+				suspendRequest = &suspended.request
+				return nil
+			case report := <-fatal:
+				relay.quiesceShutdown.close()
+				stopFailedCoordinator(running.eventAbort, running.eventTask)
+				return stopPeerAndReturn(running.acpTask, running.acpShutdown, report, "relay durable state became unwritable")
+			case <-clientTask.Done():
+				result, joinErr := clientTask.Join(context.Background())
+				if joinErr != nil {
+					return fmt.Errorf("worker proxy accept task stopped: %w", joinErr)
+				}
+				if result == nil {
+					result = errors.New("worker proxy accept task stopped")
+				}
+				stopFailedCoordinator(running.eventAbort, running.eventTask)
+				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result, "accept worker proxy")
+			case <-coordinatorDone:
+				result, joinErr := running.eventTask.Join(context.Background())
+				switch {
+				case joinErr != nil:
+					return stopPeerAndReturn(running.acpTask, running.acpShutdown, joinErr, "relay coordinator task stopped")
+				case result.err != nil:
+					return stopPeerAndReturn(running.acpTask, running.acpShutdown, result.err, "relay coordinator failed")
+				case result.accepted != nil:
+					suspendRequest = result.accepted
+					running.acpShutdown()
+					_, _ = running.acpTask.Join(context.Background())
+					return nil
+				case parked():
+					coordinatorDone, acpDone = nil, nil
+					continue
+				}
+				running.acpShutdown()
+				acpResult, acpJoinErr = running.acpTask.Join(context.Background())
+			case <-acpDone:
+				acpResult, acpJoinErr = running.acpTask.Join(context.Background())
+				accepted, err := awaitCoordinatorAfterACP(relay, running.eventAbort, running.eventTask, running.acpExited, stopping)
+				if err != nil {
+					return err
+				}
+				if accepted != nil {
+					suspendRequest = accepted
+					return nil
+				}
+				if parked() {
+					coordinatorDone, acpDone = nil, nil
+					continue
+				}
+			case <-stopping:
+				suspendRequest = relay.quiesceShutdown.closeAndWait(context.Background())
+				running.acpShutdown()
+				stopFailedCoordinator(running.eventAbort, running.eventTask)
 				_, _ = running.acpTask.Join(context.Background())
 				return nil
 			}
-			running.acpShutdown()
-			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
-		case <-running.acpTask.Done():
-			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
-			accepted, err := awaitCoordinatorAfterACP(relay, running.eventAbort, running.eventTask, running.acpExited, stopping)
-			if err != nil {
-				return err
-			}
-			if accepted != nil {
-				suspendRequest = accepted
-				return nil
-			}
-		case <-stopping:
-			suspendRequest = relay.quiesceShutdown.closeAndWait(context.Background())
-			running.acpShutdown()
-			stopFailedCoordinator(running.eventAbort, running.eventTask)
-			_, _ = running.acpTask.Join(context.Background())
-			return nil
+			break
 		}
 		if acpJoinErr == nil {
 			return acpResult

@@ -142,15 +142,6 @@ func mirrorMissingRepositoriesNoticeOf(missing []string) (l10n.Message, bool) {
 	return l10n.Msg("The mirror did not restore these repositories: %s.", strings.Join(missing, ", ")), true
 }
 
-func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) error {
-	_, mirror := source.(restoreSourceMirror)
-	_, borrowed := checkout.(core.CheckoutBorrowed)
-	if mirror && borrowed {
-		return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
-	}
-	return nil
-}
-
 // droppedSettings is what a session has saved for a container and a bare
 // destination cannot use.
 type droppedSettings struct {
@@ -178,11 +169,26 @@ func (d droppedSettings) moveNotice() (l10n.Message, bool) {
 	sources := strings.Join(d.mounts, ", ")
 	switch {
 	case d.size && len(d.mounts) > 0:
-		return l10n.Msg("This session's container size and attached directories %s don't apply on a bare target and were dropped.", sources), true
+		return l10n.Msg("This session's saved size and attached directories %s don't apply on a bare target and were dropped.", sources), true
 	case d.size:
-		return l10n.Msg("This session's container size doesn't apply on a bare target and was dropped."), true
+		return l10n.Msg("This session's saved size doesn't apply on a bare target and was dropped."), true
 	case len(d.mounts) > 0:
 		return l10n.Msg("This session's attached directories %s don't apply on a bare target and were dropped.", sources), true
+	}
+	return l10n.Message{}, false
+}
+
+// movePreviewNotice says what a Move to a bare target will remove, for the
+// person deciding whether to run it.
+func (d droppedSettings) movePreviewNotice() (l10n.Message, bool) {
+	sources := strings.Join(d.mounts, ", ")
+	switch {
+	case d.size && len(d.mounts) > 0:
+		return l10n.Msg("This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.", sources), true
+	case d.size:
+		return l10n.Msg("This Move drops this session's saved size, which doesn't apply on a bare target."), true
+	case len(d.mounts) > 0:
+		return l10n.Msg("This Move drops this session's attached directories %s, which don't apply on a bare target.", sources), true
 	}
 	return l10n.Message{}, false
 }
@@ -796,27 +802,49 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	return nil
 }
 
-func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID string) error {
-	if _, mirror := source.(restoreSourceMirror); mirror {
-		if owner, ok := c.State.EnvironmentOwnerID(sessionID); ok && owner != sessionID {
-			return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
-		}
+// borrowedRecoveryRefusal is why a sub-agent that works in another session's
+// environment is never restored from a recovery copy.
+func borrowedRecoveryRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.").Final()
+}
+
+// ensureRecoveryCopyOwned refuses to restore sessionID from source when the
+// session works in another session's environment. Its harness starts in the
+// owner's checkout, so a restore of its own would rebuild a workspace and
+// native history the harness never opens; a closed child is never resumed
+// independently of its parent. A session without a recovery copy passes.
+func (c *Controller) ensureRecoveryCopyOwned(source restoreSource, sessionID string) error {
+	if _, none := source.(restoreSourceNone); none {
+		return nil
 	}
-	checkout, err := c.State.Checkout(sessionID)
-	if err != nil {
-		return err
+	owner, ok := c.State.EnvironmentOwnerID(sessionID)
+	if !ok {
+		return fmt.Errorf("session %s has no environment owner binding", sessionID)
 	}
-	return ensureMirrorCheckoutOwned(source, checkout)
+	if owner != sessionID {
+		return borrowedRecoveryRefusal()
+	}
+	return nil
+}
+
+// Preview and completion report what the destination removes from the
+// saved session, even if the request already cleared those settings.
+func moveDroppedSettings(bare bool, source *core.SessionRecord) droppedSettings {
+	if !bare || source == nil {
+		return droppedSettings{}
+	}
+	dropped := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts)
+	// A bare target keeps no saved size of any kind: it refuses an inherited
+	// one, so a Move that reaches it has cleared it.
+	dropped.size = source.ResourceAllocation != nil
+	return dropped
 }
 
 // moveDestinationNotice words the settings a Move of source removes when its
 // destination is bare. source is the record from before the Move removes them.
 // It is nil when the Move removes nothing.
 func moveDestinationNotice(bare bool, source *core.SessionRecord) *l10n.Message {
-	if !bare || source == nil {
-		return nil
-	}
-	if notice, ok := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts).moveNotice(); ok {
+	if notice, ok := moveDroppedSettings(bare, source).moveNotice(); ok {
 		return &notice
 	}
 	return nil

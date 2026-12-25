@@ -32,6 +32,7 @@ import (
 type recordingExports struct {
 	ExportRuntime
 	parent     core.SessionRecord
+	config     core.Config
 	registered atomic.Pointer[sessiontypes.RegisterSubagentRequest]
 }
 
@@ -48,6 +49,13 @@ func (e *recordingExports) SessionRecord(sessionID string) (core.SessionRecord, 
 		return e.parent, true
 	}
 	return core.SessionRecord{}, false
+}
+
+// CandidatePlacement is config, the configuration the runtime places
+// launches with, and the parent's record.
+func (e *recordingExports) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
+	record, found := e.SessionRecord(host.SessionID)
+	return e.config, record, found
 }
 
 func (e *recordingExports) SpawnSubagent(_ context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
@@ -142,7 +150,7 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 	}
 	_, updates := async.NewWatch(quotas)
 	refreshes := async.NewUnbounded[quotaRefreshIntent]()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaReports(async.NewMutex(quotas))
@@ -299,6 +307,7 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 	profile := config.Profiles["codex-high"]
 	profile.LoadBalancingMayConsumeCredits = true
 	config.Profiles["codex-high"] = profile
+	exports.config = config
 	backend.profileCatalogField.SyncNow(t.Context(), &config)
 	result = backend.executeSubagentToolPrepared(t.Context(), "parent-1", spawnWith(), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if !strings.Contains(result.Message, "registration recorded") {
@@ -317,7 +326,7 @@ func TestAProfileThatCannotBeDiscoveredIsLeftOutNotFatal(t *testing.T) {
 	}
 	backend, exports := selectionBackend(t, map[string][]string{"parent": {"luna"}, "deepseek": {"flash"}})
 
-	candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +356,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 
 	// Every enabled profile fails discovery.
 	backend, _ := selectionBackend(t, map[string][]string{})
-	_, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil, nil)
+	_, err := backend.ReviewerCandidatesForModel(t.Context(), server.CandidateHost{}, "luna", nil, nil)
 	if err == nil {
 		t.Fatal("no profile could be discovered, and the model was offered")
 	}
@@ -360,7 +369,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 	if strings.Contains(message, "no further enabled") {
 		t.Errorf("%s", message)
 	}
-	_, err = backend.ReviewerAutoconfigureCandidates(t.Context())
+	_, err = backend.ReviewerAutoconfigureCandidates(t.Context(), server.CandidateHost{})
 	if err == nil {
 		t.Fatal("no profile could be discovered, and reviewers were configured")
 	}
@@ -373,7 +382,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 
 	// Two profiles answer without the model; one fails discovery.
 	backend, _ = selectionBackend(t, map[string][]string{"parent": {"flash"}, "deepseek": {"flash"}})
-	candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil, nil)
+	candidates, err := backend.ReviewerCandidatesForModel(t.Context(), server.CandidateHost{}, "luna", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +393,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 		t.Fatalf("unavailable = %v", candidates.Unavailable)
 	}
 	var subagentBackend server.SubagentBackend = backend
-	_, err = server.ResolveReviewerModelProfileSelection(t.Context(), subagentBackend, "luna", nil, "reviewer")
+	_, err = server.ResolveReviewerModelProfileSelection(t.Context(), server.CandidateHost{}, subagentBackend, "luna", nil, "reviewer")
 	var failure *server.ApiFailure
 	if !errors.As(err, &failure) {
 		t.Fatalf("expected an API failure, got %v", err)
@@ -407,7 +416,7 @@ func TestAutoconfigureWithoutReviewersNamesProfilesThatFailedDiscovery(t *testin
 	settings := core.ReviewConfig{Legacy: &core.LegacyReview{}}
 	config := selectionConfig()
 
-	_, _, err := configuredChoices(t.Context(), settings, &config, subagentBackend)
+	_, _, err := configuredChoices(t.Context(), server.CandidateHost{}, settings, &config, subagentBackend)
 	if err == nil {
 		t.Fatal("autoconfigure should find no reviewers")
 	}
@@ -466,12 +475,12 @@ func TestReviewerReadyCandidatesDoNotTriggerStalledMuseRefresh(t *testing.T) {
 	}
 	stalled.Store(true)
 	before := calls.Load()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	bounded, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	result, err := backend.ReviewerReadyCandidates(bounded, "muse-model", nil)
+	result, err := backend.ReviewerReadyCandidates(bounded, server.CandidateHost{}, "muse-model", nil)
 	if err != nil {
 		t.Fatalf("ready pass must not wait on the Muse refresh: %v", err)
 	}
@@ -487,7 +496,7 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	backend, _ := selectionBackend(t, map[string][]string{})
+	backend, exports := selectionBackend(t, map[string][]string{})
 	config := selectionConfig()
 	delete(config.Profiles, "codex-high")
 	delete(config.Profiles, "deepseek")
@@ -526,6 +535,7 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 		}
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(probe)
+	exports.config = config
 	catalog.Sync(&config)
 	backend.profileCatalogField = catalog
 	select {
@@ -550,7 +560,7 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 	result := make(chan accounts.SubagentCandidates, 1)
 	errs := make(chan error, 1)
 	go func() {
-		candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "shared", nil, &choice)
+		candidates, err := backend.ReviewerCandidatesForModel(t.Context(), server.CandidateHost{}, "shared", nil, &choice)
 		result <- candidates
 		errs <- err
 	}()
@@ -578,7 +588,7 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	backend, _ := selectionBackend(t, sameModels)
+	backend, exports := selectionBackend(t, sameModels)
 	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "selected", Kind: core.HarnessKindCodex}, {ID: "unrelated", Kind: core.HarnessKindKimi}})
 	profile := config.Profiles["selected"]
 	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
@@ -606,15 +616,16 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 		}
 		return base(id)
 	})
+	exports.config = config
 	catalog.Sync(&config)
 	<-started
 	replacement := backend.WithProfileCatalog(catalog)
 	for _, discover := range []func(context.Context) (accounts.SubagentCandidates, error){
 		func(ctx context.Context) (accounts.SubagentCandidates, error) {
-			return replacement.SessionProfileCandidates(ctx, []core.HarnessKind{core.HarnessKindCodex})
+			return replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, []core.HarnessKind{core.HarnessKindCodex})
 		},
 		func(ctx context.Context) (accounts.SubagentCandidates, error) {
-			return replacement.SubagentCandidates(ctx, "selected", []core.HarnessKind{core.HarnessKindCodex})
+			return replacement.SubagentCandidates(ctx, server.CandidateHost{}, []core.HarnessKind{core.HarnessKindCodex})
 		},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -626,7 +637,7 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	_, _ = replacement.SessionProfileCandidates(ctx, nil)
+	_, _ = replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, nil)
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("unconstrained discovery did not wait for blocked profile")
 	}

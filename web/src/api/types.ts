@@ -8,6 +8,8 @@
 // relay cursors) are `unknown` or `JsonObject` on purpose: the browser echoes
 // them and never reads inside.
 
+import { visiblePath } from '../visibleText';
+
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -1459,8 +1461,9 @@ export function checkoutPath({ checkout, path }: UntrackedPath): string {
   return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
 }
 
+/** Go's `CheckoutKey.DisplayLabel`: `label` is already visible. */
 export function checkoutLabel(checkout: CheckoutKey, label: string): string {
-  return checkout.checkout_path ? `${checkout.checkout_path}: ${label}` : label;
+  return checkout.checkout_path ? `${visiblePath(checkout.checkout_path)}: ${label}` : label;
 }
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';
@@ -1649,6 +1652,8 @@ export interface MovePreparation {
   conversion?: RawConversionPreview;
   selection: MoveSelection;
   sized_by_destination_default?: boolean;
+  /** What a bare destination drops from the saved session, worded for the request's language. */
+  dropped_settings?: string;
   source_profile_id: string;
   source_target_template_id: string;
   cross_harness: boolean;

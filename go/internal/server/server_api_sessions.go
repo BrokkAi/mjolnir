@@ -255,7 +255,7 @@ func requestedContainerSize(cpus, memoryBytes *uint64) (*core.SessionResourceAll
 // host, and whether credentials were stripped from its remote URL.
 func discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
 	if err := core.ValidateAbsoluteInput(directory); err != nil {
-		return "", false, ApiFailureBadRequestf("invalid project_directory: %v", err)
+		return "", false, ApiFailureBadRequestf("invalid `project_directory`: %v", err)
 	}
 	type lookup struct {
 		source   string
@@ -276,7 +276,7 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 	}
 	if found.err != nil {
 		return "", false, ApiFailureBadRequestf(
-			"Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.",
+			"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.",
 			directory, core.RustDebugString(targetID), found.err)
 	}
 	return found.source, found.stripped, nil
@@ -298,7 +298,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if request.Harness != nil {
 		if request.ProfileID != nil {
-			return nil, ApiFailureBadRequestf("harness conflicts with profile_id")
+			return nil, ApiFailureBadRequestf("harness conflicts with `profile_id`")
 		}
 		if request.Model == nil || strings.TrimSpace(*request.Model) == "" {
 			return nil, ApiFailureBadRequestf("harness requires a model")
@@ -331,7 +331,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if request.ProfileID == nil {
 		switch {
 		case request.Model != nil:
-			selection, err := resolveSessionModelProfileSelection(ctx, backend, profileHint, *request.Model, request.Effort, request.Harness)
+			selection, err := resolveSessionModelProfileSelection(ctx, CandidateHost{TargetTemplateID: targetID}, backend, profileHint, *request.Model, request.Effort, request.Harness)
 			if err != nil {
 				return nil, err
 			}
@@ -345,7 +345,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 				return nil, ApiFailureFromError(ctx, err)
 			}
 			if subagents.PrimaryConfigured() {
-				selection, err := ResolvePrimarySessionSelection(ctx, backend, profileHint, subagents.PrimaryChoices(), request.Subagents)
+				selection, err := ResolvePrimarySessionSelection(ctx, CandidateHost{TargetTemplateID: targetID}, backend, profileHint, subagents.PrimaryChoices(), request.Subagents)
 				if err != nil {
 					return nil, err
 				}
@@ -360,7 +360,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	case profileHint != nil:
 		profileID = *profileHint
 	default:
-		return nil, ApiFailureBadRequestf("name a profile_id or model; this instance has no saved default to fall back on")
+		return nil, ApiFailureBadRequestf("name a `profile_id` or model; this instance has no saved default to fall back on")
 	}
 	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
 		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
@@ -430,13 +430,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	case !bare:
-		return nil, ApiFailureBadRequestf("supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote")
+		return nil, ApiFailureBadRequestf("supply `bundle_id` or a `project_directory` on the controller host containing a Git checkout with a network remote")
 	default:
-		return nil, ApiFailureBadRequestf("supply bundle_id, project_directory, or both")
+		return nil, ApiFailureBadRequestf("supply `bundle_id`, `project_directory`, or both")
 	}
 	// `at` checks out the bundle's primary repository, so it needs a bundle.
 	if request.At != nil && bundleID == "" {
-		return nil, ApiFailureBadRequestf("`at` requires bundle_id: it checks out the bundle's primary repository")
+		return nil, ApiFailureBadRequestf("`at` requires `bundle_id`: it checks out the bundle's primary repository")
 	}
 	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
 	if bundleID != "" {
@@ -605,8 +605,12 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	profileID, targetID, open := ResolveLaunchChoices(
 		request.ProfileID, request.TargetID, !(modelFirst || autoPrimary), profiles, targets, saved)
 	if open != nil {
+		var labels []string
+		for _, choice := range open {
+			labels = append(labels, choice.Describe("a `"+choice.Field+"`"))
+		}
 		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
-			"name %s; this instance has no saved default to fall back on", strings.Join(open, " and "))) //l10n:ignore `open` is English fragments that ResolveLaunchChoices (server_api_types.go) joins; it needs a typed form first
+			"name %s; this instance has no saved default to fall back on", strings.Join(labels, " and "))) //l10n:ignore the labels contain English candidate descriptions
 	}
 	if !modelFirst && profileID != nil {
 		var refusal error
@@ -620,7 +624,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 				return nil, "", ApiFailureFromError(ctx, refusal)
 			}
 			return nil, "", ApiFailureBadRequestf(
-				"the saved default names an unknown profile \"%s\"; name a profile_id", *profileID)
+				"the saved default names an unknown profile \"%s\"; name a `profile_id`", *profileID)
 		}
 	}
 	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
@@ -628,7 +632,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 			return nil, "", ApiFailureFromError(ctx, refusal)
 		}
 		return nil, "", ApiFailureBadRequestf(
-			"the saved default names an unknown target \"%s\"; name a target_id", targetID)
+			"the saved default names an unknown target \"%s\"; name a `target_id`", targetID)
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.

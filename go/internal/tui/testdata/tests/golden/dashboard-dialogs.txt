@@ -103,7 +103,7 @@ Enter ope                                                             ? palette
 ╭ Targets  │report-25.log                    2026-12-23     12.3 KB│  ── ▁   ▄ ╮
 │  Host /  │evidence/                        2026-12-23            │   machine │
 ╰────────  │report-27.log                    2026-12-23     12.3 KB│  ─────────╯
-╭ Profile  │ロ グ  2026-12-23-long-build-rep…  2026-12-23     12.3 KB│  ── ▁   ▄ ╮
+╭ Profile  │"ロ グ \n2026-12-23-long-build-r…  2026-12-23     12.3 KB│  ── ▁   ▄ ╮
 │ANTHROPI  │report-29.log                    2026-12-23     12.3 KB│           │
 │ + refre  │... and 134 more                                       │           │
 │OPENAI    │  Cancel     Discard and suspend                       │           │
@@ -135,7 +135,7 @@ Enter ope                                                             ? palette
 │             │report-25.log                                   2026-12-23     12.3 KB│             │
 │             │evidence/                                       2026-12-23            │  ───────────╯
 │             │report-27.log                                   2026-12-23     12.3 KB│  ───────────╮
-│             │ロ グ  2026-12-23-long-build-report.log           2026-12-23     12.3 KB│             │
+│             │"ロ グ \n2026-12-23-long-build-report.log"        2026-12-23     12.3 KB│             │
 │             │report-29.log                                   2026-12-23     12.3 KB│  o open.    │
 ╰───────────  │... and 134 more                                                      │  ───────────╯
 ╭ Targets ▾   │  Cancel     Discard and suspend                                      │  ──── ▁   ▄ ╮
@@ -313,13 +313,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   O  │Session: session-1                                                    │             │
 │             │Cannot suspend until these blockers are resolved:                     │             │
 │  Priority   │1. Hidden tracked edits (7 items)                                     │  on.        │
-│             │  - linked/file-1.txt                                                 │             │
-│hel ───────  │  - linked/file-2.txt                                                 │             │
+│             │  - "a\x1b[2Jb\r\n\t\u009b\u202e"                                     │             │
+│hel ───────  │  - notes  draft.txt                                                  │             │
 │› · ACP pre  │  - linked/file-3.txt                                                 │             │
 │  Idle  pod  │  - linked/file-4.txt                                                 │             │
 │  │ No mess  │  - linked/file-5.txt                                                 │             │
 │  │          │  and 2 more (v to view all)                                          │             │
-│             │  Fix: Clear index flags in the linked checkout before suspending.    │  ───────────╯
+│             │  Fix: Clear index flags for a\x1b[2Jb\r\n\t\u009b\u202e              │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │c Cancel  ·  f Fix safe blockers  ·  a Ask session to fix  ·  s       │             │
 │             │Suspend (history only)…                                               │  o open.    │
@@ -343,14 +343,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   O  │Session: session-1                                                    │             │
 │             │Cannot suspend until these blockers are resolved:                     │             │
 │  Priority   │1. Hidden tracked edits (7 items)                                     │  on.        │
-│             │  - linked/file-1.txt                                                 │             │
-│hel ───────  │  - linked/file-2.txt                                                 │             │
+│             │  - "a\x1b[2Jb\r\n\t\u009b\u202e"                                     │             │
+│hel ───────  │  - notes  draft.txt                                                  │             │
 │› · ACP pre  │  - linked/file-3.txt                                                 │             │
 │  Idle  pod  │  - linked/file-4.txt                                                 │             │
 │  │ No mess  │  - linked/file-5.txt                                                 │             │
 │  │          │  - linked/file-6.txt                                                 │             │
 │             │  - linked/file-7.txt                                                 │  ───────────╯
-│             │  Fix: Clear index flags in the linked checkout before suspending.    │  ───────────╮
+│             │  Fix: Clear index flags for a\x1b[2Jb\r\n\t\u009b\u202e              │  ───────────╮
 │             │                                                                      │             │
 │             │c Cancel  ·  f Fix safe blockers  ·  a Ask session to fix  ·  s       │  o open.    │
 ╰───────────  │Suspend (history only)…                                               │  ───────────╯

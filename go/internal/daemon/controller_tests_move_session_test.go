@@ -660,9 +660,9 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 	moveSessionMust(t, store.SaveSession(&record))
 	ctl.State.Sessions.Insert(record.ID, record)
 	want := map[string]string{
-		"size":        "This session's container size doesn't apply on a bare target and was dropped.",
+		"size":        "This session's saved size doesn't apply on a bare target and was dropped.",
 		"directories": "This session's attached directories /saved/library, /saved/data don't apply on a bare target and were dropped.",
-		"both":        "This session's container size and attached directories /saved/library, /saved/data don't apply on a bare target and were dropped.",
+		"both":        "This session's saved size and attached directories /saved/library, /saved/data don't apply on a bare target and were dropped.",
 	}[saved]
 
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)

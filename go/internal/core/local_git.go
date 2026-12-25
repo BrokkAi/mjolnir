@@ -12,8 +12,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -319,7 +322,9 @@ const (
 
 // ReadGitRepositoryAbsence is the one reader of the messages Git ends with
 // when it finds no repository. The command must have run with LC_ALL=C,
-// because Git translates them.
+// because Git translates them. Output alone cannot distinguish a skipped,
+// unusable .git directory from no repository. For Git run on this computer
+// use ReadLocalGitRepositoryAbsence.
 func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 	if status != 128 {
 		return GitRepositoryNotAbsent
@@ -336,6 +341,123 @@ func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 		}
 	}
 	return GitRepositoryNotAbsent
+}
+
+// UnusableGitDirectoryError names a .git entry Git skipped during discovery.
+type UnusableGitDirectoryError struct{ Path string }
+
+func (e *UnusableGitDirectoryError) Error() string {
+	return fmt.Sprintf("Git cannot use %s: it may be empty, damaged, or unreadable by this user", e.Path)
+}
+
+// ReadLocalGitRepositoryAbsence is ReadGitRepositoryAbsence for a Git
+// command that ran on this computer in directory. Git walks past a .git
+// directory it cannot use (empty, a damaged HEAD, unreadable) and then says
+// the directory is in no repository. So GitRepositoryNone holds only when the
+// nearest .git entry at or above directory, within the file system Git
+// searched, is missing or is a repository Git accepts; one it rejects is an
+// UnusableGitDirectoryError.
+//
+// The file system may stop answering after Git did, so the search runs off
+// the caller (#2356), and ending ctx ends the wait for it and for the Git
+// command that checks an entry.
+func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status int, stderr []byte) (GitRepositoryAbsence, error) {
+	if absence := ReadGitRepositoryAbsence(status, stderr); absence != GitRepositoryNone {
+		return absence, nil
+	}
+	mountPoint := gitMountPoint(stderr)
+	entry, err := FileReadOffRuntime(ctx, "look for a .git Git skipped", func() (string, error) {
+		return nearestGitEntry(directory, mountPoint)
+	})
+	if err != nil {
+		return GitRepositoryNotAbsent, err
+	}
+	if entry == "" {
+		return GitRepositoryNone, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return GitRepositoryNotAbsent, err
+	}
+	// A valid entry can lie where Git did not look, such as a directory
+	// reached through a symbolic link.
+	probe, err := sessionKeepGit(ctx, filepath.Dir(entry), []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
+	if err != nil {
+		return GitRepositoryNotAbsent, err
+	}
+	if probe.Status.Success() {
+		return GitRepositoryNone, nil
+	}
+	if ReadGitRepositoryAbsence(probe.Status.ExitCode(), probe.Stderr) == GitRepositoryGone {
+		return GitRepositoryNotAbsent, &UnusableGitDirectoryError{Path: entry}
+	}
+	return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
+}
+
+// gitMountPoint is the directory Git names when it stops at another file
+// system: the first one it did not search. It is empty when Git names none.
+func gitMountPoint(stderr []byte) string {
+	for line := range bytes.Lines(stderr) {
+		line = bytes.TrimRight(line, "\r\n")
+		if rest, ok := bytes.CutPrefix(line, []byte("fatal: not a git repository (or any parent up to mount point ")); ok {
+			if named, ok := bytes.CutSuffix(rest, []byte(")")); ok {
+				return filepath.Clean(filepath.FromSlash(string(named)))
+			}
+		}
+	}
+	return ""
+}
+
+// nearestGitEntry is the nearest .git entry at or above directory that Git
+// searched, or "" when there is none. It reads the file system only, and a
+// test replaces it to hold the search.
+var nearestGitEntry = func(directory, mountPoint string) (string, error) {
+	dir, err := Canonicalize(directory)
+	if err != nil {
+		// Callers interpret a wrapped ErrNotExist as a missing Git executable.
+		return "", fmt.Errorf("resolve %s: %v", directory, err)
+	}
+	ceilings := gitCeilingDirectories()
+	for dir != mountPoint {
+		entry := filepath.Join(dir, ".git")
+		_, err := os.Stat(entry)
+		if err == nil {
+			return entry, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err
+		}
+		parent := filepath.Dir(dir)
+		// Git checks the directory it starts in even when that is a ceiling,
+		// and stops before each parent that is one.
+		if parent == dir || slices.Contains(ceilings, parent) {
+			return "", nil
+		}
+		dir = parent
+	}
+	return "", nil
+}
+
+// gitCeilingDirectories is GIT_CEILING_DIRECTORIES as Git on this computer
+// reads it: absolute entries only, with symbolic links resolved in those
+// before the first empty entry and the rest taken as written. An entry that
+// cannot be resolved is dropped, as Git drops it.
+func gitCeilingDirectories() []string {
+	var ceilings []string
+	resolve := true
+	for _, entry := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+		switch {
+		case entry == "":
+			resolve = false
+		case !filepath.IsAbs(entry):
+		case !resolve:
+			ceilings = append(ceilings, filepath.Clean(entry))
+		default:
+			if resolved, err := Canonicalize(entry); err == nil {
+				ceilings = append(ceilings, resolved)
+			}
+		}
+	}
+	return ceilings
 }
 
 // fromUTF8Lossy is Rust's `String::from_utf8_lossy`.
@@ -996,14 +1118,22 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
+	// The refusals name the settings Git takes the URL from and how to find
+	// where each is set, and never the URL, which can name a private path or
+	// host. Only Git knows which setting or rewrite rule produced a URL, so
+	// they identify a push URL by its place in Git's own list. Their commands
+	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", fetchRemote, fetchRemote).Wrap(detail)
+		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
 	}
-	for _, pushURL := range pushURLs {
+	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
-			return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", pushRemote, pushRemote).Wrap(detail)
+			if len(pushURLs) == 1 {
+				return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.", pushRemote, pushRemote, pushRemote).Wrap(detail)
+			}
+			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil

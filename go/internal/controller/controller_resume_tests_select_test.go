@@ -421,17 +421,29 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	chosen := requireMirrorSource(t, selection)
-	owner := store.CheckpointTestSession("checkout-owner")
-	borrowed := core.CheckoutBorrowed{OwnerRecord: &owner, Checkout: core.CheckoutManagedWorkspace{}}
-	const notOwned = "this sub-agent shares its parent's checkout and can't be restored on its own"
-	if err := ensureMirrorCheckoutOwned(restoreSourceMirror{value: chosen}, borrowed); err == nil || err.Error() != notOwned {
-		t.Fatalf("error = %v", err)
-	}
 	controller := &Controller{Config: config, State: core.NewStateState()}
 	controller.State.Sessions.Insert(session.ID, session)
 	controller.State.EnvironmentOwners.Insert(session.ID, "missing-owner")
-	if err := controller.ensureMirrorSessionOwned(restoreSourceMirror{value: chosen}, session.ID); err == nil || err.Error() != notOwned {
-		t.Fatalf("error = %v", err)
+	// A sub-agent that borrows another session's environment is restored
+	// from no recovery copy, a live mirror or a legacy archive alike.
+	legacyCopy := restoreSourceLegacyArchive{value: core.CheckpointMetadata{
+		ArchivePath: "archive",
+		Sha256:      strings.Repeat("a", 64),
+		CreatedAt:   "2000-01-01T00:00:00Z",
+	}}
+	for _, source := range []restoreSource{restoreSourceMirror{value: chosen}, legacyCopy} {
+		err := controller.ensureRecoveryCopyOwned(source, session.ID)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() || err.Error() != borrowedRecoveryRefusal().Error() {
+			t.Fatalf("%T: error = %v", source, err)
+		}
+	}
+	if err := controller.ensureRecoveryCopyOwned(restoreSourceNone{}, session.ID); err != nil {
+		t.Fatalf("no recovery copy: error = %v", err)
+	}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	if err := controller.ensureRecoveryCopyOwned(legacyCopy, session.ID); err != nil {
+		t.Fatalf("owner: error = %v", err)
 	}
 	missing = selection.MissingRepositories
 	if !slices.Equal(missing, []string{"second"}) {

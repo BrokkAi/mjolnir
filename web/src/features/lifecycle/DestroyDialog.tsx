@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { destroySession } from '../../api/client';
 import type { ViewerSession } from '../../api/types';
 import { t } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
@@ -80,7 +81,7 @@ export function DestroyDialog({
           <dt className="text-muted">{t('Session')}</dt>
           <dd className="font-mono text-fg">{session.id}</dd>
           <dt className="text-muted">{t('Location')}</dt>
-          <dd className="truncate text-fg">{session.display_location}</dd>
+          <dd className="overflow-hidden text-ellipsis whitespace-pre text-fg">{session.display_location ? visiblePath(session.display_location) : ''}</dd>
         </dl>
         {error && (
           <p role="alert" className="rounded-lg bg-danger/10 p-2 text-sm text-danger">
