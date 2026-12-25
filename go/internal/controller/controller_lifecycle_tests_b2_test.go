@@ -1104,6 +1104,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		nil,
 		nil,
 		SuspendSettlementSuspend,
+		CheckpointRetryWithoutCheckpoint,
 	)
 	if suspendCtx.Err() != nil {
 		t.Fatalf("suspend must finish: %v", log.Events())

@@ -124,11 +124,15 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 			inspection.Unregistered = append(inspection.Unregistered, named)
 			continue
 		}
-		submodule := core.Join(checkout, gitlink)
 		// A submodule that was never checked out has no work to lose.
-		if !checkpointExists(core.Join(submodule, ".git")) {
+		checkedOut, err := submoduleCheckedOut(checkout, gitlink)
+		if err != nil {
+			return err
+		}
+		if !checkedOut {
 			continue
 		}
+		submodule := core.Join(checkout, gitlink)
 		// The user's configuration, or an ignore setting in .gitmodules, must
 		// not hide a file the snapshot leaves behind. Git runs another status in
 		// a nested repository, which gets only the -c settings.
@@ -144,6 +148,40 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		}
 	}
 	return nil
+}
+
+// submoduleCheckedOut reports whether the submodule at link in checkout was
+// ever checked out, which is whether Git finds link/.git. A folder that cannot
+// be searched hides the answer, and the submodule may hold work, so that is an
+// unreadable checkout rather than a submodule never checked out.
+func submoduleCheckedOut(checkout string, link string) (bool, error) {
+	gitFile := gitJoin(link, ".git")
+	metadata, err := gitWorktreeEntry(checkout, gitFile)
+	if errors.Is(err, fs.ErrPermission) {
+		cause := err
+		if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+			cause = lookup.Err
+		}
+		problem := fmt.Sprintf("%s: %v", gitFile, cause)
+		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: problem}
+	}
+	if err != nil || metadata == nil {
+		return false, err
+	}
+	if !core.ModeIsLink(metadata.Mode()) {
+		return true, nil
+	}
+	// Git follows a .git link and takes a dangling one as never checked out.
+	_, err = os.Stat(gitJoin(checkout, gitFile))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return false, nil
+	case errors.Is(err, fs.ErrPermission):
+		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{link}, Problems: err.Error()}
+	}
+	return false, err
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
@@ -203,15 +241,22 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 		return nil, err
 	}
 	for _, link := range links {
-		gitDir := gitJoin(link, ".git")
-		if err := ensureNoSymlinkAncestors(checkout, gitDir); err != nil {
+		checkedOut, err := submoduleCheckedOut(checkout, link)
+		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
+			*notices = append(*notices, problem.Error())
+			continue
+		}
+		if err == nil && checkedOut {
+			err = ensureNoSymlinkAncestors(checkout, gitJoin(link, ".git"))
+		}
+		if err != nil {
 			slog.Warn("could not list retained untracked files in submodule", "checkout", checkout, "submodule", link, "error", err)
 			continue
 		}
-		directory := gitJoin(checkout, link)
-		if !checkpointExists(gitJoin(checkout, gitDir)) {
+		if !checkedOut {
 			continue
 		}
+		directory := gitJoin(checkout, link)
 		names, err := untrackedPathsWithSubmodules(runner, directory, notices)
 		if err != nil {
 			slog.Warn("could not list retained untracked files in submodule", "submodule", directory, "error", err)
@@ -454,9 +499,23 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		link.Path = gitJoin(prefix, link.Path)
 		inspection.indexGitlinks = append(inspection.indexGitlinks, link)
 	}
+	// A submodule whose folder cannot be searched is recorded as unreadable
+	// and left out of both lists below.
+	checkedOut := map[string]bool{}
 	var uninitialized []string
 	for _, path := range paths {
-		if isRegistered(path) && !checkpointExists(gitJoin(gitJoin(checkout, path), ".git")) {
+		if !isRegistered(path) {
+			continue
+		}
+		present, err := submoduleCheckedOut(checkout, path)
+		if err != nil {
+			if !inspection.recordUnreadable(err) {
+				return err
+			}
+			continue
+		}
+		checkedOut[path] = present
+		if !present {
 			uninitialized = append(uninitialized, path)
 		}
 	}
@@ -470,8 +529,12 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			inspection.unregistered = append(inspection.unregistered, named)
 			continue
 		}
+		present, looked := checkedOut[path]
+		if !looked {
+			continue
+		}
 		directory := gitJoin(checkout, path)
-		if !checkpointExists(gitJoin(directory, ".git")) {
+		if !present {
 			// Only survival of the configured local origin is audited. Native
 			// submodule update later decides whether an uninitialized pin exists.
 			if managed {

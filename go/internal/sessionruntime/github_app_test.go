@@ -381,14 +381,14 @@ func TestInstallationLookupAndTokenCacheRefreshBelowTenMinutes(t *testing.T) {
 	provider := seededProvider(t, config, base, func() time.Time { return time.Unix(fake.now.Load(), 0) })
 	ctx := context.Background()
 
-	token, err := provider.TokenForRepositories(ctx, []GithubRepository{{"Acme", "widget"}})
+	token, err := provider.TokenForRepositories(ctx, []core.GithubRepository{{Owner: "Acme", Repository: "widget"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if token != "test-installation-token-1" {
 		t.Fatalf("token = %q", token)
 	}
-	token, err = provider.TokenForRepositories(ctx, []GithubRepository{{"acme", "widget"}})
+	token, err = provider.TokenForRepositories(ctx, []core.GithubRepository{{Owner: "acme", Repository: "widget"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestInstallationLookupAndTokenCacheRefreshBelowTenMinutes(t *testing.T) {
 	}
 
 	fake.now.Store(1_800_000_000 + 3600 - 601)
-	token, err = provider.TokenForRepositories(ctx, []GithubRepository{{"acme", "widget"}})
+	token, err = provider.TokenForRepositories(ctx, []core.GithubRepository{{Owner: "acme", Repository: "widget"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestInstallationLookupAndTokenCacheRefreshBelowTenMinutes(t *testing.T) {
 	}
 
 	fake.now.Store(1_800_000_000 + 3600 - 599)
-	token, err = provider.TokenForRepositories(ctx, []GithubRepository{{"acme", "widget"}})
+	token, err = provider.TokenForRepositories(ctx, []core.GithubRepository{{Owner: "acme", Repository: "widget"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,9 +638,9 @@ func TestBundleSelectionRejectsRepositoriesFromMultipleInstallations(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, cliError := provider.TokenForRepositories(context.Background(), []GithubRepository{
-		{"acme", "app"},
-		{"widgets", "shared"},
+	_, cliError := provider.TokenForRepositories(context.Background(), []core.GithubRepository{
+		{Owner: "acme", Repository: "app"},
+		{Owner: "widgets", Repository: "shared"},
 	})
 	if cliError == nil || !strings.Contains(cliError.Error(), "span more than one GitHub App installation") {
 		t.Fatalf("error = %v", cliError)

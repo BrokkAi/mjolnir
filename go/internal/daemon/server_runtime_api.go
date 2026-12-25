@@ -5375,14 +5375,18 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targ
 		Sessions:          publication.Records,
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
-	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) server.PreflightResume {
+	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
 		return runResumePreflight(config, state, sessionID, targetID, cancelled)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			// The caller went away; nobody reads the answer.
+			return resumePreflightResult{}, err
+		}
 		slog.Warn("phone resume preflight task failed", "error", err)
 		return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("resume preflight task failed: %v", err)}), nil
 	}
-	return server.InnerOk[server.PreflightResume, server.PreflightFailure](resume), nil
+	return resume, nil
 }
 
 // Rust: `SubagentBackend::complete_path`.
@@ -5800,9 +5804,9 @@ func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositorie
 	case owner != nil:
 		return "", errors.New("choose an owner or repositories, not both")
 	}
-	pairs := make([]sessionruntime.GithubRepository, len(repositories))
+	pairs := make([]core.GithubRepository, len(repositories))
 	for i, pair := range repositories {
-		pairs[i] = sessionruntime.GithubRepository{Owner: pair[0], Repository: pair[1]}
+		pairs[i] = core.GithubRepository{Owner: pair[0], Repository: pair[1]}
 	}
 	return provider.TokenForRepositories(ctx, pairs)
 }

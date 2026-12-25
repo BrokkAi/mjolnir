@@ -536,7 +536,7 @@ func TestCrossTargetResumeRefusesOriginlessAndOriginBackedRawOriginDeltaArchives
 			if derived.Repositories[0].Destination != "repo" {
 				t.Fatalf("destination = %q, want repo", derived.Repositories[0].Destination)
 			}
-		} else if !strings.Contains(detail, tc.expectedMessage) {
+		} else if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), tc.expectedMessage) {
 			t.Fatalf("%s: unexpected error: %s", caseName, detail)
 		}
 	}
