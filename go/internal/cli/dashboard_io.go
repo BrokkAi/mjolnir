@@ -378,7 +378,12 @@ type dashboardIoUpdateConfigRename struct {
 
 // dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
 // Refresh: it accepted the request, or it could not be reached.
-type dashboardIoUpdateQuotaRefreshRequested struct{ err error }
+type dashboardIoUpdateQuotaRefreshRequested struct {
+	// requested is the wait the request was made for, which was
+	// manualQuotaRefresh then and may not be by the time the answer arrives.
+	requested *daemonfeed.QuotaCycles
+	err       error
+}
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 
@@ -1631,8 +1636,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateQuotaRefreshRequested:
-		if update.err != nil {
-			c.manualQuotaRefreshCycles = nil
+		switch {
+		case update.err == nil:
+		case update.requested != c.manualQuotaRefresh:
+			// A later request replaced this one, or its refresh finished.
+			slog.Debug("ignored the failure of an earlier quota refresh request", "error", update.err)
+		default:
+			c.manualQuotaRefresh = nil
 			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateQuotaProbeRequested:

@@ -39,10 +39,30 @@ type RemoteDashboardWorkerPoller struct {
 	UIRequests *async.WatchCell[[]wiretypes.UiRequest]
 	// Quotas is what the daemon knows about quota. The daemon is the only
 	// prober.
-	Quotas              *async.WatchCell[wiretypes.QuotaSnapshot]
+	Quotas              *async.WatchCell[QuotaPublication]
 	ProfileCapabilities *async.WatchCell[core.ProfileCapabilitiesSnapshot]
 	Config              *async.WatchCell[RuntimeLaunchConfig]
 	Health              *async.WatchCell[RuntimeFeedHealth]
+}
+
+// QuotaPublication is the quota snapshot one daemon published.
+type QuotaPublication struct {
+	// Incarnation is the daemon that published Snapshot.
+	Incarnation string
+	Snapshot    wiretypes.QuotaSnapshot
+}
+
+// QuotaCycles is how many quota cycles one daemon has finished. Every daemon
+// counts from zero, so two counts compare only within one incarnation: a
+// replacement's first cycle can carry the number its predecessor stopped at.
+type QuotaCycles struct {
+	Incarnation string
+	Finished    uint64
+}
+
+// Cycles is the finished-cycle count of the daemon that published p.
+func (p QuotaPublication) Cycles() QuotaCycles {
+	return QuotaCycles{Incarnation: p.Incarnation, Finished: p.Snapshot.Cycles}
 }
 
 // RuntimeLaunchConfig is the configuration and launch verdicts from the

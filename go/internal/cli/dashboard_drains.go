@@ -434,7 +434,7 @@ func (c *dashboardContext) applyRuntimeReviewToChat(sessionID string) {
 }
 
 func (c *dashboardContext) drainQuotaUpdates() {
-	var latest wiretypes.QuotaSnapshot
+	var latest daemonfeed.QuotaPublication
 	arrived := false
 	for {
 		snapshot, ok := c.quota.NextReady()
@@ -446,10 +446,21 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	if !arrived {
 		return
 	}
-	cycles := latest.Cycles
-	c.quotaCycles = cycles
-	c.dashboard.SetQuotaSnapshot(latest)
-	if daemonfeed.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
+	c.quotaCycles = latest.Cycles()
+	c.dashboard.SetQuotaSnapshot(latest.Snapshot)
+	switch requested := c.manualQuotaRefresh; {
+	case requested == nil:
+	case requested.Incarnation != c.quotaCycles.Incarnation:
+		// The refresh ended with the daemon that was asked. Its replacement
+		// finishes no cycle of its own while the stored reports are fresh, so
+		// ask it too: a requested refresh always is a cycle, which then ends
+		// the notice. A refresh only reads, so asking twice does no harm.
+		c.requestQuotaRefresh()
+	case c.quotaCycles.Finished > requested.Finished:
+		// A cycle that began before the request can end first and complete the
+		// notice early. The report itself is what the row shows, so that is
+		// harmless.
+		c.manualQuotaRefresh = nil
 		c.dashboard.ReplaceNotice(c.quotaRefresh, l10n.T(quotaRefreshedNotice))
 	}
 }

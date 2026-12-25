@@ -1255,7 +1255,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	// were meant for whatever was on screen before it.
 	uiRequestCursor := wiretypes.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
 	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
-	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
+	quotas := remoteWorker.Quotas.Borrow()
+	dashboard.SetQuotaSnapshot(quotas.Snapshot)
 	runtimeLaunch := remoteWorker.Config.Borrow()
 	dashboard.SetRuntimeConfigWithKeys(runtimeLaunch.Config, runtimeLaunch.Availability, runtimeLaunch.ProfileCapabilityKeys)
 	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
@@ -1316,7 +1317,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		daemonPresence:                  daemonPresence,
 		daemonBuild:                     daemonBuild,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
-		quota:                           daemonfeed.NewFeed[wiretypes.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
+		quota:                           daemonfeed.NewFeed[daemonfeed.QuotaPublication](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
+		quotaCycles:                     quotas.Cycles(),
 		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),

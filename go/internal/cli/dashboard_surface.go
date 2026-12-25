@@ -489,12 +489,13 @@ func (c *dashboardContext) refreshControllerDerivedState() {
 // requestQuotaRefresh asks the daemon to probe quota now. The daemon is the
 // only process that asks a provider; the reports and the refreshing marks
 // come back through the runtime feed, and a refusal or a missing daemon
-// comes back as a notice. Returns nothing to wait for: the notice completes
-// when the daemon finishes a later cycle.
+// comes back as a notice. Returns nothing to wait for: drainQuotaUpdates
+// completes the notice when that daemon finishes a later cycle, and asks again
+// when another daemon takes over first.
 func (c *dashboardContext) requestQuotaRefresh() {
 	cycles := c.quotaCycles
-	c.manualQuotaRefreshCycles = &cycles
-	spawnQuotaRefreshRequest(c.dashboardIoTx)
+	c.manualQuotaRefresh = &cycles
+	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
 }
 
 // dropWarmChatFor retires the chat and attachments captured when the
