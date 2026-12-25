@@ -3597,11 +3597,23 @@ type CommandStep struct {
 	acceptedStatuses []int
 	cleanup          bool
 	bestEffort       bool
+	// copiesIntoContainer: the step is a command marked IntoContainer.
+	copiesIntoContainer bool
 }
 
 // NewCommandStep runs argv for purpose, accepting status 0.
 func NewCommandStep(purpose string, argv []string) CommandStep {
 	return CommandStep{argv: append([]string{}, argv...), purpose: purpose, acceptedStatuses: []int{0}}
+}
+
+// CommandStepOf is command as a step of a script on a container's host. When a
+// copy into the container fails, the script ends with 1, so that the status 125
+// of a script marked InContainer still says that the engine failed.
+// StepScriptError reports the copy's own status.
+func CommandStepOf(purpose string, command CommandSpec) CommandStep {
+	step := NewCommandStep(purpose, WithEngineArgv(append([]string{command.Program}, command.Args...)))
+	step.copiesIntoContainer = command.errorPaths == containerErrorPaths
+	return step
 }
 
 // AcceptedStatuses replaces the statuses that count as success.
@@ -3641,6 +3653,9 @@ func StepScript(steps []CommandStep) []string {
 		purpose := targetsJSONString(step.purpose)
 		marker := "MJ_STEP_FAILED"
 		returned := `"$mj_status"`
+		if step.copiesIntoContainer {
+			returned = "1"
+		}
 		if step.bestEffort {
 			marker = "MJ_STEP_WARNING"
 			returned = "0"

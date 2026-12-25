@@ -414,15 +414,13 @@ func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string
 // failed. Docker and Apple's `container` have no status of their own for that.
 const containerHostFailure = 125
 
-// errorPaths says whose paths a command's errors name.
+// errorPaths says whose paths a command's errors name. Zero is the host's.
 type errorPaths int
 
 const (
-	// hostErrorPaths are the host's.
-	hostErrorPaths errorPaths = iota
 	// containerExecErrorPaths are a container's, unless the command ended with
 	// containerHostFailure.
-	containerExecErrorPaths
+	containerExecErrorPaths errorPaths = iota + 1
 	// containerErrorPaths are a container's whatever the status.
 	containerErrorPaths
 )
@@ -436,16 +434,16 @@ func (p errorPaths) foreign(status int) bool {
 // InContainer records that this command, or the last program of its pipeline,
 // writes inside a container, so the paths in its errors are not the host's. A
 // script that also writes on the host ends with containerHostFailure when that
-// part failed.
+// part failed, or the whole host is held. One that also copies into the container
+// must not end with it when the copy failed (IntoContainer, CommandStepOf).
 func (c CommandSpec) InContainer() CommandSpec {
 	c.errorPaths = containerExecErrorPaths
 	return c
 }
 
-// IntoContainer records that this command copies into a container with the
-// engine's `cp` (ContainerUpload), alone or among commands in that container.
-// `podman cp` ends with 125 whatever failed, so no status makes a path the
-// host's.
+// IntoContainer records that this command is one copy into a container with the
+// engine's `cp` (ContainerUpload). `podman cp` ends with 125 whatever failed, so
+// no status makes a path the host's.
 func (c CommandSpec) IntoContainer() CommandSpec {
 	c.errorPaths = containerErrorPaths
 	return c
@@ -482,8 +480,9 @@ func (c CommandSpec) WithStderrPeer(destination string) CommandSpec {
 }
 
 // WithPeerWriterAt is WithWriterAt for the program on the host of
-// WithStderrPeer. Its status must be the command's. A peer that only reads can
-// fill no disk in its container, so it does not need this.
+// WithStderrPeer. Its status must be the command's. A peer that sends the
+// stream does not need this: its worker's errors name no path, so one that is
+// named is the engine's.
 func (c CommandSpec) WithPeerWriterAt(locator *TargetsTargetLocator) CommandSpec {
 	if _, container := locator.ContainerEngine(); container {
 		c.peerErrorPaths = containerExecErrorPaths

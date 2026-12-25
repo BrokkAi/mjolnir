@@ -898,14 +898,13 @@ func binaryUploadPlan(locator *core.TargetsTargetLocator, sessionID string, sour
 		if endpoint.SSH != nil {
 			steps := make([]core.CommandStep, 0, len(commands)+1)
 			for _, command := range commands {
-				steps = append(steps, core.NewCommandStep(command.Purpose,
-					core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
+				steps = append(steps, core.CommandStepOf(command.Purpose, command))
 			}
 			steps = append(steps, core.NewCommandStep("remove remote replacement worker staging", []string{"rm", "-f", "--", upload}))
 			commands = []core.CommandSpec{
 				core.SSHCommandOwned(core.SshTrafficClassBulk, endpoint.SSH, core.StepScript(steps)).
 					WithPurpose("stage replacement Mjolnir worker").
-					IntoContainer(),
+					InContainer(),
 			}
 		}
 	}

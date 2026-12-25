@@ -930,7 +930,7 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx in the container").
-		IntoContainer().
+		InContainer().
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -972,9 +972,10 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 // staged and destination are used only with hostMbx.
 //
 // A failed step prints the marker core.StepScriptError decodes, naming the
-// step's purpose, then the script exits with its status. A file staged in the
-// container is removed on every exit before it is published, so no path
-// leaves one behind; the host's own mbx is only ever read.
+// step's purpose, then the script exits with its status, or with 1 when the copy
+// failed (core.CommandStepOf). A file staged in the container is removed on every
+// exit before it is published, so no path leaves one behind; the host's own mbx
+// is only ever read.
 func sshContainerMbxScript(engine, containerID, workerRoot string, configRoots []string, hostMbx *HostMbx, staged, destination string) string {
 	quote := core.PosixQuote
 	jsonQuote := func(text string) string {
@@ -1005,6 +1006,7 @@ mj_step() {
     mj_code=$?
     if [ "$mj_code" -ne 0 ]; then
         mj_failed "$mj_index" "$mj_code" "$mj_label"
+        [ "$mj_index" -ne 2 ] || exit 1 # The copy.
         exit "$mj_code"
     fi
 }
@@ -1186,7 +1188,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			"mj-profile-copy",
 			upload + "/profile",
 			containerID + ":" + profileHome,
-		})
+		}).IntoContainer()
 	}
 	stagedFile := func(file, name string) string {
 		if ssh != nil {
@@ -1239,15 +1241,14 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		commands = append(commands, core.NewCommandSpec("rm", []string{"-rf", "--", upload}))
 		steps := make([]core.CommandStep, 0, len(commands))
 		for _, command := range commands {
-			steps = append(steps, core.NewCommandStep("install remote container worker",
-				core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
+			steps = append(steps, core.CommandStepOf("install remote container worker", command))
 		}
 		// The steps on the host name only paths relative to its home, which an
 		// error does not place anyway.
 		_, err = targets.ExecuteChecked(executor,
 			core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
 				WithPurpose("install remote container worker").
-				IntoContainer().
+				InContainer().
 				WithSensitiveStdin(workerFiles))
 		return err
 	}

@@ -35,6 +35,7 @@ exec sh -c "$last"
 	core.InstallScriptOnlyFake(bin, "transfer-worker", `case "$2 $FULL_SIDE" in
   "authorized-keys "*) exit 0 ;;
   "export-move-stream source") printf 'Error: append keep file k\n\nCaused by:\n    %s\n' "$FULL_DISK_ERROR" >&2 ;;
+  "export-move-stream engine") printf 'Error: %s\n' "$FULL_DISK_ERROR" >&2; exit 125 ;;
   "export-move-stream "*) exec head -c 1048576 /dev/zero ;;
   "receive-move-stream destination") printf 'Error: receive archive payload\n\nCaused by:\n    %s\n' "$FULL_DISK_ERROR" >&2 ;;
   "receive-move-stream "*) cat >/dev/null; printf 'Error: read move stream magic\n\nCaused by:\n    EOF\n' >&2 ;;
@@ -149,10 +150,11 @@ func TestMoveIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
 	}
 }
 
-// The source of a direct pull only reads, so a path in its error is its
-// engine's, whatever the status of the pipeline, which is the destination's.
+// The worker that sends a direct pull names no path in its errors, not even that
+// of the temporary file it writes, so a path is its engine's. The status of the
+// pipeline, which is the destination's, does not say otherwise.
 func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
-	worker := installFullDiskFakes(t, "source")
+	worker := installFullDiskFakes(t, "engine")
 	t.Setenv("FULL_DISK_ERROR", "open /srv/storage/exec: No space left on device")
 	targets.RecordSamples([]core.HostStorageSample{{Host: "source", Filesystems: []core.FilesystemSpace{
 		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{core.TemporaryDirectory}},
