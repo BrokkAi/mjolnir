@@ -65,6 +65,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		{name: "also unlistable tracked directory", folder: "u", extra: "d"},
 		{name: "also unreadable ignore file", folder: "u", extra: ".gitignore"},
 		{name: "unreadable ignored folder", extra: "ignored"},
+		{name: "unlistable ignored folder holding tracked files", extra: "ignored-tracked"},
 		{name: "unreadable nested uninitialized submodule", extra: "vendor"},
 		{name: "uninitialized submodule below a folder that cannot be searched", extra: "vendor-parent"},
 		{name: "tracked folder replaced by a link to an unreadable folder", extra: "linked"},
@@ -107,6 +108,20 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				snapMustDo(os.Symlink(hidden, tracked))
 				stamp := time.Unix(1, 0)
 				snapMustDo(os.Chtimes(filepath.Join(r.checkout, "file"), stamp, stamp))
+			case "ignored-tracked":
+				// The warning makes the scan look for folders Git skipped.
+				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+				dir := filepath.Join(r.checkout, "x")
+				snapMustDo(os.Mkdir(dir, 0755))
+				snapMustDo(os.WriteFile(filepath.Join(dir, "a"), []byte("tracked"), 0644))
+				snapGit(r.checkout, "add", "x/a")
+				snapGit(r.checkout, "commit", "-m", "tracked in an ignored folder")
+				snapMustDo(os.WriteFile(filepath.Join(dir, "new"), []byte("ignored"), 0644))
+				exclude := filepath.Join(r.checkout, ".git", "info", "exclude")
+				snapMustDo(os.MkdirAll(filepath.Dir(exclude), 0755))
+				snapMustDo(os.WriteFile(exclude, []byte("x/\n"), 0644))
+				t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+				snapMustDo(os.Chmod(dir, 0100))
 			case "ignored", "pattern":
 				// The warning makes the scan look for folders Git skipped.
 				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
@@ -254,12 +269,15 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 				return
 			}
-			if tc.extra == "ignored" || tc.extra == "pattern" {
+			if tc.extra == "ignored" || tc.extra == "pattern" || tc.extra == "ignored-tracked" {
 				var got []string
 				for _, item := range inv.Untracked {
 					got = append(got, item.Path)
 				}
 				want, folders := []string{"x/a"}, []string(nil)
+				if tc.extra == "ignored-tracked" {
+					want = nil
+				}
 				if tc.extra == "pattern" {
 					want, folders = []string{"x/", "x/a"}, []string{"x/"}
 				}

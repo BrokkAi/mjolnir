@@ -3780,6 +3780,12 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, ro
 			}
 		}
 	}
+	// Git does not open a folder it ignores, so a folder this user cannot
+	// read hides files only when Git does not ignore it.
+	hides := func(path string) (bool, error) {
+		ignored, err := gitIgnores(runner, checkout, env, path)
+		return !ignored, err
+	}
 	for _, dir := range folders {
 		root := gitJoin(checkout, dir)
 		if !listed {
@@ -3794,13 +3800,11 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, ro
 		}
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrPermission) && (path != root || !listed) {
-				// Git does not open a folder it ignores, so only it can say
-				// whether this one hides anything.
-				ignored, ignoreErr := gitIgnores(runner, checkout, env, path)
-				if ignoreErr != nil {
-					return ignoreErr
+				hidden, hidesErr := hides(path)
+				if hidesErr != nil {
+					return hidesErr
 				}
-				if ignored {
+				if !hidden {
 					return filepath.SkipDir
 				}
 			}
@@ -3845,7 +3849,13 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, ro
 				}
 			}
 			if errors.Is(err, fs.ErrPermission) {
-				result.folders = append(result.folders, dir+"/")
+				hidden, hidesErr := hides(gitJoin(checkout, dir))
+				if hidesErr != nil {
+					return result, hidesErr
+				}
+				if hidden {
+					result.folders = append(result.folders, dir+"/")
+				}
 			} else if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, fs.ErrNotExist) {
 				return result, err
 			}
@@ -3864,9 +3874,15 @@ func gitIgnores(runner GitCommandRunner, checkout string, env [][2]string, path 
 	if err != nil {
 		return false, err
 	}
+	if relative == "." {
+		// Git always opens the checkout itself.
+		return false, nil
+	}
 	// check-ignore refuses pathspec magic such as --literal-pathspecs. It
 	// matches each argument as a path, so a name like "[a]" stays literal.
-	command := GitCommand{Arguments: []string{"check-ignore", "-q", "--", filepath.ToSlash(relative)}, Env: env}
+	// Git's listing does not open an excluded folder even when it holds
+	// tracked files, which check-ignore reports only with --no-index.
+	command := GitCommand{Arguments: []string{"check-ignore", "-q", "--no-index", "--", filepath.ToSlash(relative)}, Env: env}
 	output, err := runner.Run(checkout, &command)
 	if err != nil {
 		return false, err
