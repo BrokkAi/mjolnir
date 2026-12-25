@@ -1720,9 +1720,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		return refusal
 	}
-	if !args.json || !args.yes {
-		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
-	}
+	// Notices go to stderr in every mode, so a --json caller learns what the
+	// Move changes while stdout stays one JSON outcome.
+	fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
 	switch {
