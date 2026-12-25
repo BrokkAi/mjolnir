@@ -326,12 +326,8 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 }
 
 // liveSyncFields are the worker-owned restore fields, read with the relay
-// ordinal in one look at the relay, after it finishes the cancel of a queued
-// restart recovery so the queue holds only work that will run.
+// ordinal in one look at the relay.
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
-	if err := r.finishQueuedRecoveryCancels(); err != nil {
-		return core.SyncWorkerFields{}, err
-	}
 	state := r.snapshot.OperationalState()
 	assessment := core.Checkpoint{
 		LastReplyItemID:      state.LastReplyItemID,
