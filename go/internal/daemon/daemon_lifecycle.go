@@ -375,7 +375,7 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, mode admissionMode, permanentClose bool, work lifecycleWork) (startedLifecycle, error) {
 	revisions := r.revisions.subscribe()
 	defer revisions.Close()
-	ticket := &lifecycleTicket{origin: start.origin, wakesParked: start.wakesParked}
+	ticket := &lifecycleTicket{origin: start.origin}
 	// The queue holds exactly the requests that wait: this one joins it only
 	// when its first decision is to wait, and leaves it under the lock of the
 	// decision that ends the wait. Dropping a cancelled request removes its
@@ -409,11 +409,8 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 					return &parkDeferred{}
 				}
 			}
-			// A person's Restart still queued joins a running wake on its next
-			// pass, so a wake for input may join that wake now (#2678).
-			sharesWake := kind == lifecycleKindUnpark && active != nil && active.kind == lifecycleKindUnpark && active.isJoinable()
 			personWaiting := slices.ContainsFunc(queue, func(pending *lifecycleTicket) bool {
-				return pending.origin == core.LifecycleOriginPerson && !(sharesWake && pending.wakesParked)
+				return pending.origin == core.LifecycleOriginPerson
 			})
 			if personWaiting && !start.queueAutomatic {
 				return fmt.Errorf("a person's lifecycle request is waiting for session %s", sessionID)
@@ -1973,9 +1970,6 @@ func (l *lifecycleAdmission) Drop() {
 // request removes its intent and wakes its successor.
 type lifecycleTicket struct {
 	origin core.LifecycleOrigin
-	// The request wakes the session instead when it is parked
-	// (lifecycleStart.wakesParked).
-	wakesParked bool
 }
 
 type lifecycleIntent struct {

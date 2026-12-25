@@ -101,16 +101,6 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	id := record.ID
 	state := testRuntimeStateLoadingTheStore(t)
 	watch, finish := heldUnpark(t, state, record)
-	// A person's Restart that waited behind another operation is still queued
-	// when the start begins, and joins it on its next pass. Input and Resume
-	// that find it queued join the start too.
-	// Hard-won: #2678: input was refused while a person's Restart was queued.
-	waiting := lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginPerson, wakesParked: true}}
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		owner.lifecycleIntents[id] = append(owner.lifecycleIntents[id], waiting.ticket)
-		return struct{}{}
-	})
-	defer waiting.Drop()
 	phone := func(ctx context.Context, action server.ControllerAction) error {
 		return applyPhoneAction(ctx, nil, phoneActionServices{sessions: &state.sessionManager, daemonRuntime: state}, action, 0, nil, nil)
 	}
@@ -135,6 +125,16 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 		"unpark": func() error { return state.UnparkSession(ctx, id) },
 	}
 	results := map[string]chan error{}
+	// A person's Restart arrives with the input and the Resume.
+	type admission struct {
+		started startedLifecycle
+		err     error
+	}
+	restarting := make(chan admission, 1)
+	go func() {
+		started, err := state.startRestartSession(ctx, id, false, nil)
+		restarting <- admission{started, err}
+	}()
 	for name, input := range inputs {
 		result := make(chan error, 1)
 		results[name] = result
@@ -150,7 +150,8 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 		t.Fatal("resume with unchanged placement did not join the start")
 	}
 
-	restarted, err := state.startRestartSession(ctx, id, false, nil)
+	restart := <-restarting
+	restarted, err := restart.started, restart.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +159,11 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	defer restarted.result.Close()
 	if !restarted.result.SameChannel(watch) {
 		t.Fatal("restart did not join the start")
+	}
+	// Hard-won: #2678: a person's Restart that had joined the start stayed
+	// queued, and input that found it there was refused instead of joining.
+	if queued := withOwner(state, func(owner *runtimeStateOwner) int { return len(owner.lifecycleIntents[id]) }); queued != 0 {
+		t.Fatalf("%d lifecycle requests are queued, though every one joined the start", queued)
 	}
 
 	stale := "stale-terminal"
