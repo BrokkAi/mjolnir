@@ -815,7 +815,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // The history limit leaves the workspace no remote branches or tags, so the
   // daemon takes only a full commit ID as Diff base then.
   const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
-  const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // A bare target hides the mounts and sends none, so their rows cannot block it.
+  const mountsIncomplete = !requiresProjectDirectory && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
   // Registration refuses Muse Code over ACP a second workspace root: a
   // multi-repository project or an attached directory. A bare target opens
   // one directory and sends no mounts. Any mount row warns, so an unfinished
@@ -1651,7 +1652,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </div>
         )}
         {/* Launch's own condition decides readiness, so this never contradicts a disabled Launch. */}
-        {(canLaunch || launching) && !dirtyRepositories.length && (
+        {canLaunch && !dirtyRepositories.length && (
           <p className="text-sm text-ok">{t('Preflight passed. This project is ready to launch.')}</p>
         )}
         {launchError && (
@@ -1670,14 +1671,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         </button>
         {!canLaunch && !launching && (
           <p className="text-center text-xs text-muted">
-            {preflight?.remote_repairs?.length
-              ? t('Repair Git tracking before launching.')
-              : dirtyRepositories.length && !dirtyAcknowledged
-                ? t('Acknowledge every repository with uncommitted changes.')
-                : atInvalid || baseInvalid
-                  ? t('Correct the Git start point above.')
-                  : museMultiRepository || museMounts
-                    ? t('Choose another account, or change the project or mounts above.')
+            {/* An account that cannot open the chosen project and mounts comes
+                first: no Git repair, acknowledgement or correction of those
+                choices makes them launch. */}
+            {museMultiRepository || museMounts
+              ? t('Choose another account, or change the project or mounts above.')
+              : preflight?.remote_repairs?.length
+                ? t('Repair Git tracking before launching.')
+                : dirtyRepositories.length && !dirtyAcknowledged
+                  ? t('Acknowledge every repository with uncommitted changes.')
+                  : atInvalid || baseInvalid
+                    ? t('Correct the Git start point above.')
                     : allocationError || mountsIncomplete || !preflightFresh
                       ? t('Finish the project and resource choices above.')
                       : ''}

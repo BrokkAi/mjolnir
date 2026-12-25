@@ -624,6 +624,8 @@ describe('new session wizard', () => {
     );
     const reason = () => screen.queryByText('Choose another account, or change the project or mounts above.');
     const ready = () => screen.queryByText('Preflight passed. This project is ready to launch.');
+    const repairReason = () => screen.queryByText('Repair Git tracking before launching.');
+    const repairPanel = () => screen.queryByText('Git tracking needs repair before this project can launch.');
     // Waits until the preflight for the current choices has answered.
     const preflightAnswered = async (matches: (request: (typeof preflights)[number]) => boolean) => {
       await waitFor(() => expect(preflights.some(matches)).toBe(true), { timeout: 3000 });
@@ -697,7 +699,9 @@ describe('new session wizard', () => {
       expect(reason()).toBeInTheDocument();
       expect(ready()).not.toBeInTheDocument();
 
-      // A bare target sends no mounts, so Muse Code opens its one directory.
+      // A bare target sends no mounts, so Muse Code opens its one directory,
+      // and an unfinished row it hides does not block it either.
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
       fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
       fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/app' } });
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
@@ -705,6 +709,8 @@ describe('new session wizard', () => {
       fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
       await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
       expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/data');
+      expect(screen.getByLabelText('Mount source 2')).toHaveValue('');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove mount 2' }));
 
       fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
       fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
@@ -723,8 +729,19 @@ describe('new session wizard', () => {
       render(<NewSessionView workspaceId="w1" />);
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
       fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
-      await waitFor(() => expect(screen.getByText('Repair Git tracking before launching.')).toBeInTheDocument(), { timeout: 3000 });
+      await waitFor(() => expect(repairPanel()).toBeInTheDocument(), { timeout: 3000 });
       expect(multiRepositoryAlert()).toBeInTheDocument();
+      // No repair makes Muse Code open this project, so the account comes first.
+      expect(reason()).toBeInTheDocument();
+      expect(repairReason()).not.toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(repairReason()).toBeInTheDocument(), { timeout: 3000 });
+      expect(repairPanel()).toBeInTheDocument();
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      expect(reason()).not.toBeInTheDocument();
       expect(launchButton()).toBeDisabled();
     });
 
