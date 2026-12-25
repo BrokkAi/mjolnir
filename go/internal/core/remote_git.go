@@ -82,7 +82,7 @@ func (c *ExactCheckout) Validate() error {
 		return errors.New("checkout repository_id is required")
 	}
 	if !IsObjectID(c.Commit) {
-		return RefusalUnusablef("`at` must be a full nonzero commit object ID; `git rev-parse <revision>` prints one")
+		return RefusalUnusablef("`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one")
 	}
 	if c.Branch != nil {
 		if validateBranchName(*c.Branch) != nil {

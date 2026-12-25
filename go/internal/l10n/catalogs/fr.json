@@ -4649,7 +4649,7 @@
     "`[daemon] mounts` entry %s does not exist on this computer": "L'entrée %s de `[daemon] mounts` n'existe pas sur cet ordinateur",
     "`[daemon] mounts` entry %s must be an absolute path": "L'entrée %s de `[daemon] mounts` doit être un chemin absolu",
     "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": "`at` extrait son commit dans un espace de travail isolé, il ne peut donc pas être combiné avec `create_managed_worktree: false`. Omettez `create_managed_worktree`.",
-    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>` prints one": "`at` doit être l'identifiant d'objet complet et non nul d'un commit ; `git rev-parse <revision>` en affiche un",
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": "`at` doit être l'identifiant d'objet complet et non nul d'un commit ; `git rev-parse <revision>^{commit}` en affiche un",
     "`at` requires `bundle_id`: it checks out the bundle's primary repository": "`at` exige `bundle_id` : il crée une copie de travail du dépôt principal du bundle",
     "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": "`base` choisit le point de départ de l'arbre de travail géré de la session, il ne peut donc pas être combiné avec `create_managed_worktree: false`. Omettez `base`, ou omettez `create_managed_worktree`.",
     "`base` must not be empty; name a branch, tag or commit, or omit `base`": "`base` ne doit pas être vide : indiquez une branche, un tag ou un commit, ou omettez `base`",

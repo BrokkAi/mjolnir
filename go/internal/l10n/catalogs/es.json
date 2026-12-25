@@ -4649,7 +4649,7 @@
     "`[daemon] mounts` entry %s does not exist on this computer": "La entrada %s de `[daemon] mounts` no existe en este equipo",
     "`[daemon] mounts` entry %s must be an absolute path": "La entrada %s de `[daemon] mounts` debe ser una ruta absoluta",
     "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": "`at` extrae su commit en un espacio de trabajo aislado, así que no se puede combinar con `create_managed_worktree: false`. Omite `create_managed_worktree`.",
-    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>` prints one": "`at` debe ser el identificador de objeto completo y no nulo de un commit; `git rev-parse <revision>` muestra uno",
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": "`at` debe ser el identificador de objeto completo y no nulo de un commit; `git rev-parse <revision>^{commit}` muestra uno",
     "`at` requires `bundle_id`: it checks out the bundle's primary repository": "`at` requiere `bundle_id`: obtiene una copia de trabajo del repositorio principal del bundle",
     "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": "`base` elige dónde empieza el árbol de trabajo gestionado de la sesión, así que no se puede combinar con `create_managed_worktree: false`. Omite `base`, u omite `create_managed_worktree`.",
     "`base` must not be empty; name a branch, tag or commit, or omit `base`": "`base` no debe estar vacío: indica una rama, una etiqueta o un commit, u omite `base`",

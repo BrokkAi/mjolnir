@@ -21426,7 +21426,7 @@
         "internal/controller/controller.go"
       ]
     },
-    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>` prints one": {
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": {
       "in": [
         "internal/core/remote_git.go"
       ]
