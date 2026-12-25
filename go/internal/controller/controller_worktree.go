@@ -251,6 +251,10 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 		}
 	}
 	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
+	var repair core.LocalRemoteRepair
+	if errors.As(err, &repair) {
+		return core.RefusalPreconditionf("Git tracking needs repair").Wrap(err)
+	}
 	return err
 }
 

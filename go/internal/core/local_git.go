@@ -775,7 +775,7 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 				"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
 			)
 		}
-		if _, err := ResolveLocalRepository(path, executor); err != nil {
+		if err := checkRepairRepository(repository, executor); err != nil {
 			var repair LocalRemoteRepair
 			if !errors.As(err, &repair) {
 				return nil, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
@@ -786,29 +786,38 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 	return repairs, nil
 }
 
+func checkRepairRepository(repository ProjectRepository, executor CommandExecutor) error {
+	_, err := ResolveLocalRepository(*repository.Local, executor)
+	var absent RepositoryUnavailableNotRepository
+	if errors.As(err, &absent) {
+		return repositoryNeedsNetworkRemotes(repository.ID).Wrap(err)
+	}
+	return err
+}
+
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to
 // this bundle, after rechecking their branch, stale setting, and destination
 // against the current checkout.
 func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRepair, executor CommandExecutor) error {
 	for _, repair := range repairs {
-		belongs := false
+		var selected *ProjectRepository
 		for _, repository := range bundle.Repositories {
 			if repository.Local != nil && comparePaths(*repository.Local, repair.Path) == 0 {
-				belongs = true
+				selected = &repository
 				break
 			}
 		}
-		if !belongs {
-			return RefusalUnusable("remote repair repository is not part of the selected bundle") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		if selected == nil {
+			return RefusalUnusablef("remote repair repository is not part of the selected bundle")
 		}
 		// A recheck that could not run is not a changed configuration.
-		_, err := ResolveLocalRepository(repair.Path, executor)
+		err := checkRepairRepository(*selected, executor)
 		var current LocalRemoteRepair
 		if err != nil && !errors.As(err, &current) {
 			return err
 		}
 		if err == nil || !current.Equal(repair) {
-			return RefusalPrecondition("repository configuration changed; check the repository again before repairing tracking") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+			return RefusalPreconditionf("repository configuration changed; check the repository again before repairing tracking")
 		}
 		if _, err := gitOutput(repair.Path, []string{
 			"config",
@@ -1016,6 +1025,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 func gitCommand(path string, args []string) CommandSpec {
 	command := NewCommandSpec("git", append([]string{"-C", path}, args...))
 	UnattendedGitEnvironment(&command)
+	command.Env["LC_ALL"] = "C"
 	return command
 }
 
@@ -1103,6 +1113,9 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if output.Status != 0 {
+		if ReadGitRepositoryAbsence(output.Status, output.Stderr) == GitRepositoryNone {
+			return CommandOutput{}, RepositoryUnavailableNotRepository{Path: path}
+		}
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
 			return CommandOutput{}, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)
@@ -1162,7 +1175,7 @@ func parseLines(output []byte, kind string) ([]string, error) {
 			continue
 		}
 		if strings.IndexFunc(line, unicode.IsSpace) >= 0 {
-			return nil, RefusalUnusable(fmt.Sprintf("%s contains an invalid whitespace-bearing entry", kind)) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+			return nil, fmt.Errorf("%s contains an invalid whitespace-bearing entry", kind)
 		}
 		lines = append(lines, line)
 	}
@@ -1188,7 +1201,7 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 		return "", err
 	}
 	if len(urls) == 0 {
-		return "", RefusalUnusable(fmt.Sprintf("Git remote %s has no configured URL", debugString(remote))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return "", fmt.Errorf("Git remote %s has no configured URL", debugString(remote))
 	}
 	return urls[0], nil
 }
@@ -1209,7 +1222,7 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 		return nil, err
 	}
 	if len(urls) == 0 {
-		return nil, RefusalUnusable(fmt.Sprintf("Git remote %s has no %s URL", debugString(remote), role)) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
 	}
 	return urls, nil
 }

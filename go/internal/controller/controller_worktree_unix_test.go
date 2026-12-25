@@ -171,6 +171,17 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 	}}
 	config := core.DefaultConfig()
 	config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}}
+	t.Run("tracking a deleted remote", func(t *testing.T) {
+		directory := CommittedRepository(t)
+		store.TestGit(directory, []string{"remote", "add", "origin", "https://github.com/acme/repo.git"})
+		branch := store.TestGit(directory, []string{"branch", "--show-current"})
+		store.TestGit(directory, []string{"config", "branch." + branch + ".remote", "missing"})
+		controller := worktreeTestsController(config, RawSessionOn("builder", directory))
+		err := controller.ValidateProjectDirectory("builder", directory, host)
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !errors.As(err, new(core.LocalRemoteRepair)) {
+			t.Errorf("expected tracking repair refusal, got %v", err)
+		}
+	})
 	t.Run("Git missing", func(t *testing.T) {
 		directory := t.TempDir()
 		controller := worktreeTestsController(config, RawSessionOn("builder", directory))

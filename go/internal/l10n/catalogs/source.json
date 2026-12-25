@@ -9614,7 +9614,8 @@
     },
     "Git tracking needs repair": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/dashboard_io.go",
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Git tracking repaired.": {
@@ -21854,6 +21855,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "bare project directory must be an absolute safe path": {
+      "in": [
+        "internal/core/targets_ssh.go"
+      ]
+    },
     "bare targets have fixed host resources": {
       "in": [
         "internal/targets/targets_resources.go"
@@ -25838,6 +25844,16 @@
         "internal/core/targets_ssh.go"
       ]
     },
+    "remote repair repository is not part of the selected bundle": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "remote repair requires an isolated target": {
+      "in": [
+        "internal/daemon/server_runtime_preflight.go"
+      ]
+    },
     "remove %s: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -25933,6 +25949,11 @@
         "internal/core/remote_git.go"
       ]
     },
+    "repository configuration changed; check the repository again before repairing tracking": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "repository source cannot be empty": {
       "in": [
         "internal/server/server_handlers.go"
@@ -25991,6 +26012,11 @@
     "resource allocation is invalid": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "resource attachments are unsupported for bare targets": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "response accepted": {
@@ -26666,6 +26692,11 @@
     "sort, offset and limit require list=true": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "source path %s does not exist or is not a directory": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "spool fetched payload: %w": {
@@ -28198,7 +28229,8 @@
     },
     "unknown target template %q": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller.go"
       ]
     },
     "unknown transcript item": {

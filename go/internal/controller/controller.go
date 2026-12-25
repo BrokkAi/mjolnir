@@ -1177,7 +1177,7 @@ func (c *Controller) ResolveInputPath(targetID string, path string, executor cor
 func (c *Controller) ValidateMountSource(targetID string, source string, executor core.CommandExecutor) (string, bool, error) {
 	target, ok := c.Config.Targets[targetID]
 	if !ok {
-		return "", false, core.RefusalUnusable(fmt.Sprintf("unknown target template %s", core.RustDebugString(targetID))) //l10n:ignore Preserve the existing host diagnostic. Browser preflight translates the mount failure separately.
+		return "", false, core.RefusalUnusablef("unknown target template %q", targetID)
 	}
 	var exists bool
 	switch target := target.(type) {
@@ -1204,10 +1204,10 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		// says so (dropNitroHostDirectories), so none has to exist.
 		return "", false, nil
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-		return "", false, core.RefusalUnusable("resource attachments are unsupported for bare targets") //l10n:ignore Preserve the existing host diagnostic. Browser preflight translates the mount failure separately.
+		return "", false, core.RefusalUnusablef("resource attachments are unsupported for bare targets")
 	}
 	if !exists {
-		return "", false, core.RefusalUnusable(fmt.Sprintf("source path %s does not exist or is not a directory", source)) //l10n:ignore Preserve the existing host diagnostic. Browser preflight translates the mount failure separately.
+		return "", false, core.RefusalUnusablef("source path %s does not exist or is not a directory", source)
 	}
 	reason, found := c.forcedReadOnlyReason(target, source, executor)
 	return reason, found, nil

@@ -87,8 +87,7 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 	}
 }
 
-// failedProjectProbe is an SSH host that answers every command with one
-// result.
+// failedProjectProbe answers every command with one result.
 type failedProjectProbe struct {
 	core.CommandExecutorDefaults
 	output core.CommandOutput
@@ -191,8 +190,7 @@ func TestABrowserPreflightRejectsInapplicableRemoteRepairs(t *testing.T) {
 	}
 }
 
-// An absent remote HEAD is different from a failed attempt to read it.
-func TestABrowserPreflightDistinguishesMissingHEADFromUnreachableRemote(t *testing.T) {
+func TestABrowserPreflightReportsMissingOrUnreachableRemoteHEADAsControllerFailure(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
 	github := "owner/repo"
@@ -200,27 +198,33 @@ func TestABrowserPreflightDistinguishesMissingHEADFromUnreachableRemote(t *testi
 		PrimaryRepo:  "hel",
 		Repositories: []core.ProjectRepository{{ID: "hel", Github: &github, Destination: "hel"}},
 	}
-	for _, tc := range []struct {
-		status int
-		stderr string
-		caller bool
-	}{
-		{0, "", true},
-		{128, "fatal: unable to access 'https://github.com/owner/repo.git/': Could not resolve host: github.com", false},
-	} {
-		probe := failedProjectProbe{output: core.CommandOutput{Status: tc.status, Stderr: []byte(tc.stderr)}}
-		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
-		if err == nil || server.IsCallerFailure(err) != tc.caller {
-			t.Fatalf("status %d: want caller failure %t, got %v", tc.status, tc.caller, err)
+	for _, output := range []core.CommandOutput{{}, {Status: 128, Stderr: []byte("fatal: Could not resolve host: github.com")}} {
+		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, failedProjectProbe{output: output})
+		if err == nil || server.IsCallerFailure(err) {
+			t.Fatalf("status %d: expected infrastructure failure, got %v", output.Status, err)
 		}
-		failure := newPreflightFailure(err, false, false)
-		_, controllerFailure := failure.(server.PreflightFailureController)
-		if tc.caller && failure != (server.PreflightFailureInvalidRepository{}) || !tc.caller && !controllerFailure {
-			t.Errorf("status %d: unexpected failure %T for %v", tc.status, failure, err)
+		if _, ok := newPreflightFailure(err, false, false).(server.PreflightFailureController); !ok {
+			t.Errorf("status %d: expected controller failure for %v", output.Status, err)
 		}
 	}
-	if _, err := core.DefaultBranch(&core.NetworkGitSource{FetchURL: "file:///tmp/not-network"}, failedProjectProbe{}); !server.IsCallerFailure(err) {
-		t.Errorf("invalid fetch URL: expected caller failure, got %v", err)
+}
+
+func TestABrowserPreflightDistinguishesAMissingCheckoutFromAGitFailure(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	path := t.TempDir()
+	config.Bundles["hel"] = core.ProjectBundle{PrimaryRepo: "hel", Repositories: []core.ProjectRepository{{ID: "hel", Local: &path, Destination: "hel"}}}
+	_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, core.ProcessExecutor{})
+	if !server.IsCallerFailure(err) || newPreflightFailure(err, false, false) != (server.PreflightFailureInvalidRepository{}) {
+		t.Fatalf("expected invalid repository, got %v", err)
+	}
+	probe := failedProjectProbe{output: core.CommandOutput{Status: 128, Stderr: []byte("fatal: failed to read config")}}
+	_, err = runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
+	if err == nil || server.IsCallerFailure(err) {
+		t.Fatalf("expected infrastructure failure, got %v", err)
+	}
+	if _, ok := newPreflightFailure(err, false, false).(server.PreflightFailureController); !ok {
+		t.Errorf("expected controller failure for %v", err)
 	}
 }
 

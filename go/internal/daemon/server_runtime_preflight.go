@@ -151,7 +151,7 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 			return client.PreflightNew{}, errors.New("unknown target")
 		}
 		if core.IsBareProjectTarget(target) || request.ProjectDirectory != nil {
-			return client.PreflightNew{}, core.RefusalUnusable("remote repair requires an isolated target") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+			return client.PreflightNew{}, core.RefusalUnusablef("remote repair requires an isolated target")
 		}
 		bundle, found := config.Bundles[request.BundleID]
 		if !found {

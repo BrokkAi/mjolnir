@@ -128,7 +128,7 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // it must make the separate DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	if repository.GitRef != nil {
-		return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
 	switch {
 	case repository.Github != nil && repository.Local == nil:
@@ -143,17 +143,21 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		// of stopping at the daemon log.
 		source, err := ResolveLocalRepository(*repository.Local, executor)
 		if err != nil {
-			refusal := RefusalPreconditionf(
-				"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
-				debugString(repository.ID),
-			)
+			refusal := repositoryNeedsNetworkRemotes(repository.ID)
 			return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
 		}
 		return source, nil
 	case repository.Github == nil && repository.Local == nil:
-		return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s has no configured Git source", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
-	return NetworkGitSource{}, RefusalUnusable(fmt.Sprintf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
+}
+
+func repositoryNeedsNetworkRemotes(id string) Refusal {
+	return RefusalPreconditionf(
+		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
+		debugString(id),
+	)
 }
 
 // githubCredentialHelper answers Git's credential request for github.com
@@ -168,7 +172,7 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // only makes the command noninteractive and parses its bounded result.
 func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
 	if err := ValidateNetworkURL(source.FetchURL); err != nil {
-		return "", RefusalUnusable(fmt.Sprintf("invalid Git fetch URL %s: %s", DisplayURL(source.FetchURL), err)).Wrap(err) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
@@ -444,12 +448,12 @@ func ExpandGithubSource(source string) (string, error) {
 	if shorthand {
 		owner, repository, ok := GithubOwnerRepo(source)
 		if !ok {
-			return "", RefusalUnusable(fmt.Sprintf("invalid GitHub owner/repository %s", debugString(source))) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+			return "", fmt.Errorf("invalid GitHub owner/repository %s", debugString(source))
 		}
 		expanded = fmt.Sprintf("https://github.com/%s/%s.git", owner, repository)
 	}
 	if err := ValidateNetworkURL(expanded); err != nil {
-		return "", RefusalUnusable(fmt.Sprintf("invalid configured GitHub source %s: %s", DisplayURL(expanded), err)).Wrap(err) //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return "", fmt.Errorf("invalid configured GitHub source %s: %w", DisplayURL(expanded), err)
 	}
 	return expanded, nil
 }
@@ -816,13 +820,13 @@ func parseDefaultBranch(output *CommandOutput) (string, error) {
 		return "", err
 	}
 	if branch == nil {
-		return "", RefusalPrecondition("remote did not advertise a symbolic HEAD branch") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return "", errors.New("remote did not advertise a symbolic HEAD branch")
 	}
 	if err := validateBranchName(*branch); err != nil {
 		return "", err
 	}
 	if commit == nil {
-		return "", RefusalPrecondition("remote did not advertise a commit for HEAD") //l10n:ignore Host diagnostic kept as written; browser preflight shows its own translated sentence.
+		return "", errors.New("remote did not advertise a commit for HEAD")
 	}
 	if !IsObjectID(*commit) {
 		return "", errors.New("remote advertised an invalid commit id for HEAD")
