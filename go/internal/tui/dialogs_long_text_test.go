@@ -504,6 +504,44 @@ var longErrorDialogs = map[string]func(t *testing.T, failure string) *DashboardS
 		return dashboard
 	},
 	"code review: efforts": codeReviewSettings,
+	"usage dashboard": func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(runningSession())
+		dashboard.beginSessionUsageReport(nil)
+		dashboard.ApplySessionUsageResult(dashboard.usageRequestGeneration, core.SessionUsageReport{}, errors.New(failure))
+		return dashboard
+	},
+	"session wizard: project list": wizardFailure(WizardStepBundle, func(wizard *NewWizard, failure *string) {
+		wizard.bundleRemovalOutcome = failure
+	}),
+	"session wizard: target list": wizardFailure(WizardStepTarget, func(wizard *NewWizard, failure *string) {
+		wizard.sizingError = failure
+	}),
+	"session wizard: project directory": wizardFailure(WizardStepProjectDirectory, func(wizard *NewWizard, failure *string) {
+		wizard.projectDirectoryError = failure
+	}),
+	"session wizard: attached directory": wizardFailure(WizardStepMounts, func(wizard *NewWizard, failure *string) {
+		wizard.mounts.error = failure
+	}),
+	"session wizard: review": wizardFailure(WizardStepReview, func(wizard *NewWizard, failure *string) {
+		wizard.remotePreflightError = failure
+	}),
+	"session wizard: choose a project": func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(stoppedSession())
+		dashboard.beginNewWizard()
+		newWizard(dashboard).openProjects(dashboard)
+		newWizard(dashboard).projectPicker.creationError = &failure
+		return dashboard
+	},
+}
+
+func wizardFailure(step WizardStep, fail func(wizard *NewWizard, failure *string)) func(*testing.T, string) *DashboardState {
+	return func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(stoppedSession())
+		dashboard.beginNewWizard()
+		newWizard(dashboard).step = step
+		fail(newWizard(dashboard), &failure)
+		return dashboard
+	}
 }
 
 // #2634: these dialogs cut off a long error, with no way to scroll to the rest.
@@ -513,11 +551,16 @@ func TestEveryLineOfALongErrorCanBeRead(t *testing.T) {
 		lines[index] = fmt.Sprintf("line-%02d", index+1)
 	}
 	for name, open := range longErrorDialogs {
+		short := [2]int{60, 12}
+		if name == "usage dashboard" {
+			// It draws nothing on a terminal that short.
+			short = [2]int{80, 24}
+		}
 		for text, failure := range map[string]string{
 			"lines":    strings.Join(lines, "\n"),
 			"sentence": strings.Join(lines, " is one part of a long reason, "),
 		} {
-			for _, size := range [][2]int{{100, 40}, {60, 12}} {
+			for _, size := range [][2]int{{100, 40}, short} {
 				wheel := func(button tea.MouseButton) func(*DashboardState) {
 					return func(d *DashboardState) {
 						over := slices.IndexFunc(drawn(d, size[0], size[1]), func(row string) bool { return strings.Contains(row, "line-") })

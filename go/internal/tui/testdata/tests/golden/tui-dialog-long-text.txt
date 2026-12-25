@@ -777,7 +777,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
   │ Source:      /opt                                    │
   │                                                      │
   │   Cancel     Back     Add directory                  │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 
@@ -793,7 +793,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
   │                                                      │
   │                                                      │
   │   Cancel     Back     Add directory                  │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 
@@ -809,7 +809,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
   │ Source:      /opt                                    │
   │                                                      │
   │   Cancel     Back     Add directory                  │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 

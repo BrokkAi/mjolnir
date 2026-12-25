@@ -66,7 +66,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 		// reason is listed under the table rather than only the selected
 		// row's.
 		if rejected {
-			help = append(help, chat.StyledLine(l10n.F("%s: %s", id, rejection), warning))
+			help = append(help, dialogsMessageLines(l10n.F("%s: %s", id, rejection), warning)...)
 		}
 		if selected {
 			if core.IsContainerTarget(target) {
@@ -106,7 +106,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 				help = append(help, chat.StyledLine(projectSizeNote(), chat.Muted()))
 			}
 			if sizingError != nil && !rejected {
-				help = append(help, chat.StyledLine(l10n.F("Sizing: %s", *sizingError), warning))
+				help = append(help, dialogsMessageLines(l10n.F("Sizing: %s", *sizingError), warning)...)
 			}
 		}
 		row := pickerChoiceTable([]PickerCell{
@@ -493,10 +493,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		if feedback != nil {
 			// Put the outcome before repository details so a long project
 			// cannot push the reason for a refused removal out of view.
-			help = append([]chat.Line{
-				chat.StyledLine(*feedback, chat.Style{}.Foreground(chat.ThemePalette().Warning)),
-				chat.RawLine(""),
-			}, help...)
+			help = append(append(dialogsMessageLines(*feedback, dialogsWarningStyle()), chat.RawLine("")), help...)
 		}
 	}
 	if wizard.step == WizardStepProfile {
@@ -590,10 +587,10 @@ func renderNewWizardProjectDirectory(
 		details = append(details, chat.StyledLine(l10n.T("Creating project…"), chat.Muted()), chat.RawLine(""))
 	}
 	if wizard.projectDirectoryError != nil {
-		details = append(details, chat.WrapLines([]chat.Line{chat.StyledLine(
+		details = append(details, chat.WrapLines(dialogsMessageLines(
 			l10n.F("Error: %s", *wizard.projectDirectoryError),
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
-		)}, width)...)
+		), width)...)
 		details = append(details, chat.RawLine(""))
 	}
 	if local && launchDirectoryChosen(dashboard, wizard) {
@@ -663,7 +660,6 @@ func renderNewWizardProjectDirectory(
 			}
 		}
 	}
-	viewport := form.Viewport(layout.Body, height, focusedRow)
 	titleText := l10n.F("New session · %s remote project", stepCounter(3, 4, targetHidden, wizard))
 	if local {
 		titleText = l10n.F("New session · %s local project", stepCounter(3, 4, targetHidden, wizard))
@@ -675,7 +671,7 @@ func renderNewWizardProjectDirectory(
 		chat.Title(true),
 		true,
 	)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), layout.Body, height, focusedRow)
 	for index, line := range intro {
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(index, 1))
 	}
@@ -1019,9 +1015,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			lines = append(lines, blank)
 			switch issue := view.preparationError.(type) {
 			case PreparationIssueFailed:
-				lines = append(lines, chat.StyledLine(l10n.F("Move preparation failed: %s", string(issue)), errorStyle))
+				lines = append(lines, dialogsMessageLines(l10n.F("Move preparation failed: %s", string(issue)), errorStyle)...)
 			case PreparationIssueRecoveryHint:
-				lines = append(lines, chat.StyledLine(string(issue), errorStyle))
+				lines = append(lines, dialogsMessageLines(string(issue), errorStyle)...)
 			case PreparationIssueBlocked:
 				lines = append(lines, chat.StyledLine(l10n.T("Blockers:"), errorStyle))
 				lines = append(lines, suspendBlockerLines(issue.preflight.Blockers, view.consent.viewingAll)...)
@@ -1062,7 +1058,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	case view.remotePreflightInFlight:
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:
-		lines = append(lines, blank, chat.StyledLine(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle))
+		lines = append(lines, blank)
+		lines = append(lines, dialogsMessageLines(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle)...)
 	case view.remoteRepositories != nil:
 		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {
@@ -1151,7 +1148,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	totalHeight := summaryHeight + listHeight + queueHeight
 	inner := chat.DialogShellPaddedInner(popup)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(view.title), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	body := chat.DialogShellLayout(inner, 1).Body
 	focusedRow, focusedHeight := -1, 1
 	if focused, ok := form.Focused(); ok {
@@ -1176,7 +1172,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if focusedRow >= 0 {
 		focusedBlock = &chat.RowRange{Start: focusedRow, End: focusedRow + focusedHeight}
 	}
-	viewport := form.Viewport(body, totalHeight, focusedBlock)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), body, totalHeight, focusedBlock)
 	for index, line := range wrapped {
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(min(index, dialogsMaxU16), 1))
 	}
@@ -1402,7 +1398,8 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		}
 	}
 	if mounts.error != nil {
-		lines = append(lines, chat.RawLine(""), chat.StyledLine(*mounts.error, chat.Style{}.Foreground(chat.ThemePalette().Error)))
+		lines = append(lines, chat.RawLine(""))
+		lines = append(lines, dialogsMessageLines(*mounts.error, chat.Style{}.Foreground(chat.ThemePalette().Error))...)
 	}
 
 	lines = append(lines, chat.RawLine(""))
@@ -1417,7 +1414,6 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	totalHeight := infoHeight + 5 + historyHeight
 	inner := chat.DialogShellPaddedInner(popup)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	body := chat.DialogShellLayout(inner, 1).Body
 	var focusedRow *chat.RowRange
 	if focused, ok := form.Focused(); ok {
@@ -1437,7 +1433,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			focusedRow = &chat.RowRange{Start: row, End: row + 1}
 		}
 	}
-	viewport := form.Viewport(body, totalHeight, focusedRow)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), body, totalHeight, focusedRow)
 	for index, line := range lines {
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(min(index, dialogsMaxU16), 1))
 	}
