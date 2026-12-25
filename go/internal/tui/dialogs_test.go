@@ -1128,7 +1128,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "target test running", 120, 34, lines)
 	action = clickDialogLabel(targets, lines, "Rename")
 	fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
-	targets.ApplyTargetTest(targets.targetTestRun, nil)
+	targets.ApplyTargetTest(targets.targetTestRun, nil, nil)
 	lines = drawn(targets, 120, 34)
 	appendDialogRender(&output, "target test result", 120, 34, lines)
 
@@ -3138,11 +3138,11 @@ func TestLateTargetTestResultAfterRetry(t *testing.T) {
 				t.Fatalf("cancel action = %#v", cancel)
 			}
 			second := start()
-			d.ApplyTargetTest(first.Run, errors.New("machine request cancelled"))
+			d.ApplyTargetTest(first.Run, nil, errors.New("machine request cancelled"))
 			if !d.targetTestRunning() || d.mode.(ModeTargetActions).result != nil {
 				t.Fatal("cancelled test displaced the retry")
 			}
-			d.ApplyTargetTest(second.Run, nil)
+			d.ApplyTargetTest(second.Run, nil, nil)
 			result := d.mode.(ModeTargetActions).result
 			if d.targetTestRunning() || result == nil || result.targetID != "podman" || result.failure != nil {
 				t.Fatalf("retry result = %#v", result)

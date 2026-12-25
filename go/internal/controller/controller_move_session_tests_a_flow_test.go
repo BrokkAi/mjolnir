@@ -248,8 +248,7 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
-	executor := &noticeRecorder{}
-	_, session, prepare := bareMoveFixture(t, dir, executor)
+	_, session, prepare := bareMoveFixture(t, dir, core.ProcessExecutor{})
 	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
 		t.Fatalf("a list with a directory: %v", err)
 	}
@@ -260,8 +259,8 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	if mounts := preparation.Selection.AdditionalMounts; mounts == nil || len(*mounts) != 0 {
 		t.Fatalf("the prepared Move keeps %v", mounts)
 	}
-	if len(executor.notices) != 1 || !strings.Contains(executor.notices[0], dir) {
-		t.Fatalf("notices %q do not name %s", executor.notices, dir)
+	if preparation.DroppedSettingsMessage == nil || !strings.Contains(preparation.DroppedSettings, dir) {
+		t.Fatalf("missing mount notice for %s in preparation: %q", dir, preparation.DroppedSettings)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 func losingPreparation(consent core.SuspendConsent, files int) core.MovePreparation {
 	preparation := movePreparation()
 	preparation.Active = false
+	preparation.Selection.ClearResourceAllocation = true
 	preparation.Selection.Consent = consent
 	preflight := &core.SuspendPreflight{
 		SessionID:          "session-1",

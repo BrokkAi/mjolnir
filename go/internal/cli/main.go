@@ -1720,7 +1720,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		return refusal
 	}
-	if !args.json {
+	if !args.json || !args.yes {
 		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 	}
 	pending := len(preparation.QueuedCommands)
@@ -2145,7 +2145,7 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.T("Active work will be interrupted and restored into a fresh environment."))
 		}
 	}
-	if preparation.Selection.ClearResourceAllocation {
+	if preparation.Selection.ClearResourceAllocation && preparation.DroppedSettings == "" {
 		fmt.Fprintln(os.Stderr, l10n.T("Destination uses fixed/default resources; inherited sizing will be removed."))
 	}
 	if queue != nil {
@@ -2258,9 +2258,7 @@ func formatMoveNotices(preparation *core.MovePreparation, subagents workingSubag
 	if warning, ok := subagents.warning(preparation); ok {
 		out.WriteString(warning + "\n")
 	}
-	if failure := preparation.SuspendPreflightFailure; failure != nil {
-		out.WriteString(failure.DisplayNotice() + "\n")
-	}
+	writeMoveWarnings(&out, preparation)
 	if found := preparation.SuspendPreflight; found != nil {
 		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
 			out.WriteString(notice + "\n")
@@ -2317,9 +2315,7 @@ func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubage
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
 		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
 	}
-	if failure := preparation.SuspendPreflightFailure; failure != nil {
-		out.WriteString(failure.DisplayNotice() + "\n")
-	}
+	writeMoveWarnings(&out, preparation)
 	if preflight != nil {
 		out.WriteString(formatDryRunUntracked(preflight))
 		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {

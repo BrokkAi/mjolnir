@@ -66,6 +66,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
+│       │ Fixed/default destination resources will replace the source sizing.              │       │
+│       │                                                                                  │       │
 │       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
 │       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
 │       │ ☐ I understand that Git operations in progress across this session will not be   │       │
@@ -76,10 +78,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │   notes-1.txt                                                                    │       │
 │       │   notes-2.txt                                                                    │       │
 │       │   notes-3.txt                                                                    │       │
-│       │   notes-4.txt                                                                    │       │
-│       │   and 6 more (v to view all)                                                     │       │
-│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
-│       │   Reviewer                                                                       │  ─────╮
+│       │   notes-4.txt                                                                    │  ─────╯
+│       │   and 6 more (v to view all)                                                     │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
 ╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
@@ -112,6 +112,8 @@ action: None
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
+│       │ Fixed/default destination resources will replace the source sizing.              │       │
+│       │                                                                                  │       │
 │       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
 │       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
 │       │ ☐ I understand that Git operations in progress across this session will not be   │       │
@@ -122,10 +124,8 @@ action: None
 │       │   notes-1.txt                                                                    │       │
 │       │   notes-2.txt                                                                    │       │
 │       │   notes-3.txt                                                                    │       │
-│       │   notes-4.txt                                                                    │       │
-│       │   and 6 more (v to view all)                                                     │       │
-│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
-│       │   Reviewer                                                                       │  ─────╮
+│       │   notes-4.txt                                                                    │  ─────╯
+│       │   and 6 more (v to view all)                                                     │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
 ╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
@@ -158,6 +158,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
+│       │ Fixed/default destination resources will replace the source sizing.              │       │
+│       │                                                                                  │       │
 │       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
 │       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
 │       │ ☒ I understand that Git operations in progress across this session will not be   │       │
@@ -168,10 +170,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │   notes-1.txt                                                                    │       │
 │       │   notes-2.txt                                                                    │       │
 │       │   notes-3.txt                                                                    │       │
-│       │   notes-4.txt                                                                    │       │
-│       │   and 6 more (v to view all)                                                     │       │
-│       │ Keep directory contents to discard (at least 1.9 KB):                            │  ─────╯
-│       │   Reviewer                                                                       │  ─────╮
+│       │   notes-4.txt                                                                    │  ─────╯
+│       │   and 6 more (v to view all)                                                     │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
 ╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
@@ -291,7 +291,9 @@ action: None
 │› · A                                                                                             │
 │  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
 │  │ N  │                                                                                  │       │
-│  │    │                                                                                  │       │
+│  │    │ ☒ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
+│       │                                                                                  │       │
 │       │ 14 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
 │       │   notes-1.txt                                                                    │       │
@@ -306,10 +308,8 @@ action: None
 │       │   does not carry, including unreadable or newly changed files, will be           │       │
 │       │   discarded.                                                                     │       │
 │       │                                                                                  │       │
-│       │ Attached directories: 0                                                          │       │
-│       │                                                                                  │       │
-│       │ Sub-agents                                                                       │  ─────╯
-│       │ ☐ Workers                                                                        │  ─────╮
+│       │ Attached directories: 0                                                          │  ─────╯
+│       │                                                                                  │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
 ╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
@@ -323,7 +323,7 @@ action: None
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
-action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: Any, abort_operations: Any, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: None, queue: Some(Discard) }
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: Any, abort_operations: Any, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: true, preparation_request_id: None, queue: Some(Discard) }
 action: None
 action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_lists_source_blockers_and_checks_again (100x44) ===
@@ -392,6 +392,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
+│       │ Fixed/default destination resources will replace the source sizing.              │       │
+│       │                                                                                  │       │
 │       │ In-progress Git operation (merge) stays in the raw checkout and does not travel  │       │
 │       │ with the session.                                                                │       │
 │       │                                                                                  │       │
@@ -402,8 +404,6 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ ☐ Orchestrators                                                                  │       │
 │       │ ☐ Oracle                                                                         │       │
 │       │ Set up workers in Settings → Sub-agents.                                         │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
 │       │                                                                                  │       │
@@ -419,4 +419,4 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
-action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: None, queue: Some(Discard) }
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: true, preparation_request_id: None, queue: Some(Discard) }

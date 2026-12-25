@@ -21,6 +21,16 @@ Discard all untracked files, nested repositories and stashes across this session
 refused: move cancelled before interruption
 
 === both, accepted ===
+dry run:
+Dropped /saved/ library on the bare target.
+would be lost (ignored files are never kept):
+  - scratch.txt
+  - evil name.txt
+  - vendor/tool (nested repository)
+  - stash 01234567 (WIP)
+in-progress operations (would not be kept):
+  - rebase (workspace)
+interactive:
 In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 4 untracked items will not be kept
@@ -31,6 +41,7 @@ Continue without the Git operations in progress across this session? [y/N] y
 Keep directory contents to discard (at least 12.0 MB):
   Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+Dropped /saved/ library on the bare target.
 submitted: discard true, abort true
 
 === both, only the operation accepted ===

@@ -98,3 +98,12 @@ func discardUntrackedQuestion(found *core.SuspendPreflight) string {
 	// The letters in brackets are the keys the answer is read from.
 	return out.String() + l10n.T("Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] ")
 }
+
+func writeMoveWarnings(out *strings.Builder, preparation *core.MovePreparation) {
+	if preparation.DroppedSettings != "" {
+		out.WriteString(core.SanitizeTerminalLine(preparation.DroppedSettings) + "\n")
+	}
+	if failure := preparation.SuspendPreflightFailure; failure != nil {
+		out.WriteString(failure.DisplayNotice() + "\n")
+	}
+}

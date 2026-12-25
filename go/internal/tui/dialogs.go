@@ -280,6 +280,7 @@ func (e *ConfigIdEditor) Clone() ConfigIdEditor {
 // targetTestResult is Rust's `(String, Result<(), String>)`: the target a
 // test ran on and its outcome.
 type targetTestResult struct {
+	warnings []string
 	targetID string
 	// failure is the error text; nil when the target was ready.
 	failure *string
@@ -1242,13 +1243,16 @@ func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEdito
 }
 
 // ApplyTargetTest ignores results from cancelled runs, even after a retry.
-func (d *DashboardState) ApplyTargetTest(run uint64, err error) {
+func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err error) {
 	mode, ok := openMode[ModeTargetActions](d.mode)
 	if !ok || mode.testing == nil || mode.testing.Run != run {
 		return
 	}
 	dialog := mode.TargetActionsDialog
 	result := &targetTestResult{targetID: dialog.testing.TargetID}
+	for _, warning := range warnings {
+		result.warnings = append(result.warnings, core.SanitizeTerminalLine(warning))
+	}
 	dialog.testing = nil
 	if err != nil {
 		failure := err.Error()

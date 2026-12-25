@@ -144,7 +144,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	if !ok || mode.testing == nil {
 		t.Fatalf("no test runs in %T", targets.mode)
 	}
-	targets.ApplyTargetTest(mode.testing.Run, errors.New(failure))
+	targets.ApplyTargetTest(mode.testing.Run, nil, errors.New(failure))
 	state("targets: a failure beside the list", targets, 60, 12)
 	targets.HandleKey(key(tea.KeyPgDown))
 	state("targets: Page Down scrolls the failure", targets, 60, 12)
@@ -981,8 +981,13 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	targets.HandleKey(key(tea.KeyEnter))
 	shows(targets, "Testing podman", palette.Accent)
 	shows(targets, "Up/Down selects target", palette.Muted)
-	targets.ApplyTargetTest(targets.targetTestRun, errors.New(failure))
+	targets.ApplyTargetTest(targets.targetTestRun, nil, errors.New(failure))
 	shows(targets, failure, palette.Warning)
+	targets.HandleKey(key(tea.KeyEnter))
+	targets.ApplyTargetTest(targets.targetTestRun, []string{"linger\x1b[31m disabled", "memory limit ignored"}, nil)
+	shows(targets, "podman: ready", palette.Warning)
+	shows(targets, "linger disabled", palette.Warning)
+	shows(targets, "memory limit ignored", palette.Warning)
 
 	container := dashboardWithContainerSession()
 	container.beginContainerEdit()

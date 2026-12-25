@@ -950,7 +950,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(view.sizeWarning, warning))
 	}
 	for _, mountsWarning := range view.mountsWarnings {
-		lines = append(lines, blank, chat.StyledLine(mountsWarning, warning))
+		lines = append(lines, blank, chat.StyledLine(core.SanitizeTerminalLine(mountsWarning), warning))
 	}
 	if moving && view.crossHarness {
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
@@ -991,12 +991,12 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			interruption = l10n.T("Active work will be interrupted; the session keeps its environment.")
 		}
 		lines = append(lines, blank, chat.StyledLine(interruption, warning))
-		if view.clearResourceAllocation {
-			lines = append(lines, blank, chat.StyledLine(
-				l10n.T("Fixed/default destination resources will replace the source sizing."),
-				warning,
-			))
-		}
+	}
+	if moving && view.clearResourceAllocation && view.preparationError == nil {
+		lines = append(lines, blank, chat.StyledLine(
+			l10n.T("Fixed/default destination resources will replace the source sizing."),
+			warning,
+		))
 	}
 	if conversion := view.conversion; conversion != nil && moving {
 		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()), blank)

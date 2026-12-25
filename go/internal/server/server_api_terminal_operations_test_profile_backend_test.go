@@ -179,7 +179,7 @@ func (b *profileBackend) MachineCheckpointArchiveSizes(ctx context.Context, requ
 	panic("not implemented")
 }
 
-func (b *profileBackend) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) error {
+func (b *profileBackend) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error) {
 	panic("not implemented")
 }
 

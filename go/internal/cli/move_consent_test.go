@@ -50,6 +50,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		name             string
 		given            core.SuspendConsent
 		detail           string
+		dropped          string
 		yes, unavailable bool
 		finds            []*core.SuspendPreflight // one for each preparation
 		answers          string
@@ -63,7 +64,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	}{
 		{name: "untracked, accepted, and another file appears", finds: []*core.SuspendPreflight{&untracked, &more}, answers: "y"},
 		{name: "untracked, declined", finds: []*core.SuspendPreflight{&untracked}, answers: "n"},
-		{name: "both, accepted", finds: []*core.SuspendPreflight{&both, &both}, answers: "yy"},
+		{name: "both, accepted", dropped: "Dropped /saved/\nlibrary on the bare target.", finds: []*core.SuspendPreflight{&both, &both}, answers: "yy"},
 		{name: "both, only the operation accepted", finds: []*core.SuspendPreflight{&both}, answers: "yn"},
 		{name: "a rebase starts after the first answer", finds: []*core.SuspendPreflight{&untracked, &both, &both}, answers: "yy"},
 		{name: "a blocker", finds: []*core.SuspendPreflight{&blocked}},
@@ -98,6 +99,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 				Selection:              core.MoveSelection{SessionID: "session-1", Consent: consent},
 				SourceTargetTemplateID: "podman",
 				SuspendPreflight:       found,
+				DroppedSettings:        tc.dropped,
 				SourceUnavailable:      tc.unavailable,
 				Conversion:             tc.converts,
 				StopsSubagents:         tc.subagents != workingSubagents{},
@@ -115,7 +117,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.detail != "" && !tc.yes && !tc.unavailable {
+		if tc.dropped != "" || tc.detail != "" && !tc.yes && !tc.unavailable {
 			golden.WriteString("dry run:\n" + formatMoveDryRun(&first, tc.subagents) + "interactive:\n")
 		}
 		ask := func(question string) (bool, error) {

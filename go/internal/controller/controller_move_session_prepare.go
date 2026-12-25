@@ -297,9 +297,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 		selection.AdditionalMounts = &mounts
 	}
-	if notice, ok := dropped.moveNotice(); ok {
-		executor.NotifyNotice(notice.English())
-	}
 	// The environment decision and the destination size are one decision,
 	// so one function makes both and the sealed selection is what it
 	// decided from.
@@ -513,7 +510,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		queue := previous.Queue
 		lockedQueue = &queue
 	}
-	return core.MovePreparation{
+	preparation := core.MovePreparation{
 		ContainerUpgrade:        containerUpgrade,
 		DestinationChecks:       core.DestinationChecksChecked,
 		RoutePreview:            routePreview,
@@ -538,7 +535,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		LockedQueue:               lockedQueue,
 		Fingerprint:               fingerprint,
 		OperationID:               operationID,
-	}, nil
+	}
+	if notice, ok := dropped.moveNotice(); ok {
+		preparation.DroppedSettings = notice.English()
+		preparation.DroppedSettingsMessage = &notice
+	}
+	return preparation, nil
 }
 
 // Publish acceptance only after the existing Move intent is committed.
