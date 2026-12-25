@@ -938,3 +938,21 @@ func TestAShortReviewPageShowsOneReviewerPerRow(t *testing.T) {
 		}
 	}
 }
+
+// The session list has the focus but no row, while the machine tabs are shown.
+func TestAShortCpuReportSwitchesTheTabsItShows(t *testing.T) {
+	dashboard, _ := twoMachineCPUReport()
+	screen := func() string { return strings.Join(drawn(dashboard, 60, 10), "\n") }
+	first := screen()
+	if !strings.Contains(first, "machine-a") || strings.Contains(first, "codex-1") {
+		t.Fatalf("the tabs without the list were expected:\n%s", first)
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if second := screen(); second == first || !strings.Contains(second, "machine-b") {
+		t.Fatalf("Right did not switch the tab:\n%s", second)
+	}
+	dashboard.HandleKey(key(tea.KeyLeft))
+	if back := screen(); back != first {
+		t.Fatalf("Left did not switch back:\n%s", back)
+	}
+}

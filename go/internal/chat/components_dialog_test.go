@@ -187,10 +187,10 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		want(name, true)
 	}
 
-	// A button, checkbox or tab strip leaves the dialog the keys that would not
-	// activate it, unless the dialog shows no control at all.
+	// The keys of a control that holds no text may be the dialog's own, so they
+	// pass unless the dialog shows no control at all.
 	for name, kind := range map[string]ControlKind{
-		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2},
+		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2}, "list": ControlKindChoiceList{Len: 2},
 	} {
 		for _, other := range []uv.Rectangle{row, noRow} {
 			dialog = NewDialog[uint8]()
@@ -198,18 +198,15 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.Register(button, kind, noRow, true)
 			dialog.Register(field, ControlKindTextField{}, other, true)
 			dialog.EndFrame(button)
-			for event, activates := range map[tea.Msg]bool{
-				key(tea.KeyEnter): true, key(' '): true, key(tea.KeyLeft): false, key('x'): false, tea.PasteMsg{Content: "x"}: false,
-			} {
-				if got, withheld := dialog.WithholdsInput(event), activates || other.Empty(); got != withheld {
-					t.Fatalf("%v at a hidden %s beside a field at %v: withheld %t, want %t", event, name, other, got, withheld)
-				}
+			want(fmt.Sprintf("a hidden %s beside a field at %v", name, other), other.Empty())
+			if dialog.WithholdsInput(key(tea.KeyTab)) || dialog.WithholdsInput(key(tea.KeyEscape)) {
+				t.Fatalf("a hidden %s beside a field at %v withholds Tab or Escape", name, other)
 			}
 		}
 	}
 
-	// Such a button in a body without rows keeps the keys too: the dialog's own
-	// use of Delete may act on what that body does not show.
+	// A body without rows withholds them too: the dialog's own use of Delete may
+	// act on what that body does not show.
 	for rows, withheld := range map[int]bool{0: true, 1: false} {
 		dialog = NewDialog[uint8]()
 		dialog.BeginFrame()
