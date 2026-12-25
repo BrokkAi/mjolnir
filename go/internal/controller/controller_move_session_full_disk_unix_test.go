@@ -64,3 +64,36 @@ exit 125
 	err := transferSameHost(host.Container(), "/var/lib/hel/archive", host.Bare(), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
 	host.CheckRecorded(t, err, targets.EngineStorageMount)
 }
+
+// `cp` translates the full disk too (#2599).
+func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_FULL_DISK_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	for name, write := range map[string]func(host *targets.FullDiskHost, archive string) error{
+		"promote": func(host *targets.FullDiskHost, archive string) error {
+			_, err := PromoteHostSnapshotCache(&HostCachePromotion{
+				SessionID: targets.FullDiskSession, Locator: host.Container(), SourceHostPath: archive,
+				KnownRemoteHome: &host.Home, SHA256: transportSHA256([]byte("archive")),
+			}, core.ProcessExecutor{})
+			return err
+		},
+		"stage": func(host *targets.FullDiskHost, archive string) error {
+			return stageVerifiedHostCacheToTarget(core.ProcessExecutor{}, host.Bare(), targets.FullDiskSession, archive, "worker/archive.hel.zip")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			archive := filepath.Join(host.Home, "archive")
+			if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Without hard links the archive is copied.
+			bin := t.TempDir()
+			core.InstallScriptOnlyFake(bin, "ln", "exit 1\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			host.CheckRecorded(t, write(host, archive), host.Home)
+		})
+	}
+}
