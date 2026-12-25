@@ -243,11 +243,20 @@ func SpawnRemoteActor(ctx context.Context, sessionID string, view client.Managed
 	actorTx, actorRx := async.NewMpsc[ActorCommand](32)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	actorCtx, cancel := context.WithCancel(ctx)
-	go RunRemoteSessionActor(actorCtx, sessionID, actorRx, requests)
+	sessionView := async.NewWatchCell(view)
+	go func() {
+		RunRemoteSessionActor(actorCtx, sessionID, actorRx, requests)
+		// The manager publishes the view until it retires the actor, even
+		// when the actor stopped taking commands earlier. Closing here, after
+		// the command queue, means whoever wakes on the closed view already
+		// finds the handle stopped.
+		<-actorCtx.Done()
+		sessionView.Close()
+	}()
 	actors[sessionID] = RemoteActorRegistration{
 		Commands: actorTx,
 		Releases: releases,
-		View:     async.NewWatchCell(view),
+		View:     sessionView,
 		Abort:    async.NewAbortHandle(cancel),
 	}
 	updates.Send(SessionManagerUpdate{SessionID: sessionID, View: view})

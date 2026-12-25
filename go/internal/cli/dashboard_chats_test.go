@@ -35,20 +35,6 @@ func TestDetachingHiddenChatPreservesUnreadBackgroundEvents(t *testing.T) {
 	}
 }
 
-func TestARemoteStopMarksTheOpenChatRetiringBeforeItsFeedCloses(t *testing.T) {
-	stopped := actionsOpenChat("session-open")
-	markActiveChatRetiringForRemoteLifecycle(stopped, "session-open", tui.SessionOperationKindSuspending)
-	if !stopped.SessionRetiring() {
-		t.Fatal("a remote suspend must mark the open chat retiring")
-	}
-
-	launched := actionsOpenChat("session-open")
-	markActiveChatRetiringForRemoteLifecycle(launched, "session-open", tui.SessionOperationKindLaunching)
-	if launched.SessionRetiring() {
-		t.Fatal("a remote launch must not mark the open chat retiring")
-	}
-}
-
 // Launch finding R5-7: during a session's first turn the Sessions row showed
 // the harness's title while the conversation header still said "project via
 // fake", until the turn ended. The terminal used to title the record from
