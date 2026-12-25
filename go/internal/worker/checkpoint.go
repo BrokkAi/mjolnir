@@ -5,13 +5,11 @@
 package worker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"unicode/utf8"
@@ -256,13 +254,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 		}
 	}
 	published := false
-	for index, publication := range publications {
-		// The record of a publication holds the nested linked worktrees found
-		// in the staged checkout. It is written before the rename and kept
-		// until staging is removed, so a retry after an interruption between
-		// the rename and the repair still repairs them, even if the staged
-		// checkout was cloned again for another missing checkout.
-		record := filepath.Join(spec.StagingRoot, fmt.Sprintf(".mj-checkout-publishing-%d", index))
+	for _, publication := range publications {
 		exists, err := pathTryExists(publication.DestinationCheckout)
 		if err != nil {
 			return err
@@ -271,67 +263,23 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			if err := os.MkdirAll(filepath.Dir(publication.DestinationCheckout), 0o777); err != nil {
 				return err
 			}
-			nested, err := checkpoint.NestedLinkedWorktrees(checkpoint.SystemGit{}, publication.StagedCheckout)
-			if err != nil {
-				return err
-			}
-			if err := core.AtomicWrite(record, encodePublishedWorktrees(nested)); err != nil {
+			if err := checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, publication.StagedCheckout); err != nil {
 				return err
 			}
 			renamed, err := renameDirectoryWithoutReplacement(publication.StagedCheckout, publication.DestinationCheckout)
 			if err != nil {
 				return err
 			}
-			if !renamed {
-				// The directory that appeared there is not ours to repair.
-				if err := os.Remove(record); err != nil {
-					return err
-				}
-			}
 			published = published || renamed
 		}
-		body, err := os.ReadFile(record)
-		switch {
-		case err == nil:
-			if err := checkpoint.RepairRenamedCheckout(checkpoint.SystemGit{}, publication.DestinationCheckout, decodePublishedWorktrees(body)); err != nil {
-				return fmt.Errorf("repair published checkout: %w", err)
-			}
-		case errors.Is(err, fs.ErrNotExist):
-			// No record: this recovery did not publish the destination, or
-			// an older worker did and may have stopped before repairing it.
-			// Repair a linked worktree, as that worker would have, and leave
-			// any other destination alone.
-			if info, err := os.Lstat(filepath.Join(publication.DestinationCheckout, ".git")); err == nil && info.Mode().IsRegular() {
-				if err := checkpoint.RepairRenamedCheckout(checkpoint.SystemGit{}, publication.DestinationCheckout, nil); err != nil {
-					return fmt.Errorf("repair published worktree: %w", err)
-				}
-			}
-		default:
-			return err
+		// On every call, so a retry after an interruption between the rename
+		// and the repair still repairs.
+		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, publication.DestinationCheckout); err != nil {
+			return fmt.Errorf("repair published checkout: %w", err)
 		}
 	}
 	fmt.Printf("{\"published\":%t}\n", published)
 	return nil
-}
-
-// encodePublishedWorktrees is a publication record: relative paths, each
-// ended by a NUL, which no path contains.
-func encodePublishedWorktrees(nested []string) []byte {
-	var body []byte
-	for _, relative := range nested {
-		body = append(append(body, relative...), 0)
-	}
-	return body
-}
-
-func decodePublishedWorktrees(body []byte) []string {
-	nested := []string{}
-	for _, relative := range bytes.Split(body, []byte{0}) {
-		if len(relative) > 0 {
-			nested = append(nested, string(relative))
-		}
-	}
-	return nested
 }
 
 // RestoreMissingFromSpecFile restores the native state and relay of a parent

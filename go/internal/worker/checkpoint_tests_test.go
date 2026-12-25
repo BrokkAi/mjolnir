@@ -342,7 +342,7 @@ func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPu
 	// staging is removed only after the worker succeeds.
 	identity := strings.Repeat("a", 64)
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkouts-restored"), []byte(identity), 0o644))
-	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkout-publishing-0"), encodePublishedWorktrees(nested), 0o644))
+	checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, staged))
 	checkpointTestsMust(t, os.Rename(staged, destination))
 	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
 		Version:             1,
@@ -413,12 +413,51 @@ func TestCheckoutRecoveryLeavesAnExistingDestinationItCannotReadAlone(t *testing
 }
 
 // A published directory without its own `.git`, such as a project
-// subdirectory, moved no repository, and the repair must not fail or query
-// a repository above it.
-func TestRepairRenamedCheckoutLeavesADirectoryWithoutItsOwnGitAlone(t *testing.T) {
+// subdirectory, moved no repository, and finishing its publication must not
+// fail or query a repository above it.
+func TestFinishCheckoutPublicationLeavesADirectoryWithoutItsOwnGitAlone(t *testing.T) {
 	plain := filepath.Join(t.TempDir(), "plain")
 	checkpointTestsMust(t, os.Mkdir(plain, 0o755))
-	checkpointTestsMust(t, checkpoint.RepairRenamedCheckout(checkpoint.SystemGit{}, plain, []string{".mj/lanes/a"}))
+	checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, plain))
+}
+
+// A Resume interrupted after recording a publication but before the rename
+// is retried after another process created the destination. The record
+// stayed with the staged checkout, so the retry must leave that destination
+// alone, even one Git cannot read, and still succeed.
+func TestCheckoutRecoveryRetryLeavesADestinationCreatedBeforeTheRenameAlone(t *testing.T) {
+	temp := t.TempDir()
+	source, _ := checkpointTestsFixture(t, temp)
+	app := filepath.Join(source.WorkspaceRoot, "app")
+	stage := filepath.Join(temp, ".mj-resume-stage")
+	checkpointTestsMust(t, os.Mkdir(stage, 0o755))
+	testSupportGit(stage, "clone", "--quiet", app, "app")
+	staged := filepath.Join(stage, "app")
+	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, ".mj/lanes/a"))
+	identity := strings.Repeat("a", 64)
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkouts-restored"), []byte(identity), 0o644))
+	checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, staged))
+	foreign := filepath.Join(temp, "checkout-current", "app")
+	checkpointTestsMust(t, os.MkdirAll(filepath.Join(foreign, ".git"), 0o755))
+	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+		Version:             1,
+		CheckpointSha256:    identity,
+		StagingRoot:         stage,
+		StagedCheckout:      staged,
+		DestinationCheckout: foreign,
+		Restore: checkpoint.CheckpointRestoreSpec{
+			ArchivePath:         filepath.Join(temp, "gone.hel.zip"),
+			WorkspaceRoot:       stage,
+			RelayRoot:           filepath.Join(temp, "relay"),
+			HarnessHome:         filepath.Join(temp, "native"),
+			RestoreRepositories: true,
+			QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+		},
+	})
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	if entries, err := os.ReadDir(filepath.Join(foreign, ".git")); err != nil || len(entries) != 0 {
+		t.Fatalf("the destination created before the rename was changed: %v %v", entries, err)
+	}
 }
 
 // A bundle Resume interrupted after publishing one clone, but before
@@ -439,7 +478,7 @@ func TestCheckoutRecoveryRetryRepairsAPublishedCloneWhoseStagedCopyWasClonedAgai
 	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, nested[1]))
 	identity := strings.Repeat("a", 64)
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkouts-restored"), []byte(identity), 0o644))
-	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkout-publishing-0"), encodePublishedWorktrees(nested), 0o644))
+	checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, staged))
 	destination := filepath.Join(temp, "checkout-current")
 	checkpointTestsMust(t, os.Mkdir(destination, 0o755))
 	checkpointTestsMust(t, os.Rename(staged, filepath.Join(destination, "app")))
