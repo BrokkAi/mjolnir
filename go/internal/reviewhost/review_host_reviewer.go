@@ -178,7 +178,14 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 // waits for the attach, which ends connected or with an error. The view's
 // connectivity and sessionruntime.StoreOutage decide each case; only a worker
 // that really cannot be reached needs a Resume.
+//
+// The wait has a bound of its own, as each step of preparation does (#1503):
+// the requester stops waiting for the reply without cancelling preparation,
+// and an attach that has not ended by then would open a review long after the
+// requester left.
 func connectedView(ctx context.Context, handle *sessionruntime.ManagedSessionHandle) (client.ManagedSessionView, error) {
+	waiting, stop := context.WithTimeout(ctx, ConnectionWait)
+	defer stop()
 	view := handle.CurrentView()
 	for {
 		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
@@ -191,10 +198,13 @@ func connectedView(ctx context.Context, handle *sessionruntime.ManagedSessionHan
 			return view, StartRefusal("this session is not connected; resume it before requesting review")
 		case client.RelayConnecting:
 		}
-		next, err := handle.Changed(ctx)
+		next, err := handle.Changed(waiting)
 		if ctx.Err() != nil {
 			// The caller words a cancellation by the stage it stopped.
 			return view, ctx.Err()
+		}
+		if waiting.Err() != nil {
+			return view, StartRefusal("Mjolnir is still connecting to the session's worker; request the review again in a moment")
 		}
 		if err != nil {
 			// The session's actor retired: the session stopped, or a new actor
@@ -395,6 +405,11 @@ func sameOptional(left, right *string) bool {
 // session, such as the automatic recovery copy the same finished turn starts,
 // before it gives up.
 const BackgroundWorkWait = 120 * time.Second
+
+// ConnectionWait is how long a review waits for the daemon's first attach to
+// the session's worker. It is the same length as BackgroundWorkWait, the
+// longest a review already waits for its session.
+const ConnectionWait = BackgroundWorkWait
 
 // HoldBackgroundWork holds the session's background work off its worker until
 // the returned hold is released, waiting until deadline for work already

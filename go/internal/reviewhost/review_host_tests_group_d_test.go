@@ -792,6 +792,31 @@ func TestPushStateChangesDoNotBlockDaemonHandoff(t *testing.T) {
 	})
 }
 
+// A review waits for the daemon's first attach to the session's worker, but
+// not past its own bound: its requester may have stopped waiting long before.
+func TestAReviewStopsWaitingForAnAttachThatDoesNotEnd(t *testing.T) {
+	groupDPaused(t, "TestAReviewStopsWaitingForAnAttachThatDoesNotEnd", func(t *testing.T) {
+		session := testSessionID("attach-never-ends")
+		manager := newFakeManager(t, session)
+		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		if err := manager.publisher.Publish(t.Context(), session, client.ManagedSessionView{}); err != nil {
+			t.Fatalf("publish the view: %v", err)
+		}
+		started := time.Now()
+		_, err := host.BeginPush(t.Context(), session, ReviewScopeWorkingDirectory{})
+		if refusal := groupDRefusal(t, err); refusal != "Mjolnir is still connecting to the session's worker; request the review again in a moment" {
+			t.Errorf("refused with %q", refusal)
+		}
+		if waited := time.Since(started); waited < ConnectionWait {
+			t.Errorf("the review waited %s for the attach, want %s", waited, ConnectionWait)
+		}
+		if requestToWorker := manager.tryNext(0); requestToWorker != nil {
+			t.Errorf("the worker was sent work before it was connected: %T", requestToWorker)
+		}
+		groupDShutdown(t, host)
+	})
+}
+
 // Hard-won: Reliability soak 2026-11-16: a review-off start sent its capture into a recovery copy's checkpoint barrier and the worker refused it.
 func TestAReviewOffRequestWaitsForBackgroundWorkBeforeReachingTheWorker(t *testing.T) {
 	groupDPaused(t, "TestAReviewOffRequestWaitsForBackgroundWorkBeforeReachingTheWorker", func(t *testing.T) {
