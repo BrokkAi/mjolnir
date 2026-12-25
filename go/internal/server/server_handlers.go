@@ -922,7 +922,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			if !subagents.PrimaryConfigured() {
 				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
-			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices(), created.Subagents)
+			selection, err := ResolvePrimarySessionSelection(ctx, CandidateHost{TargetTemplateID: created.TargetID}, backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
 				failure := ApiFailureFromError(ctx, err)
 				selectionFailure := newApiError(failure.Status, failure.Message)

@@ -57,6 +57,9 @@ func checkIsolatedProcessGroup(t *testing.T, stop bool) {
 			if err := syscall.Kill(os.Getpid(), syscall.SIGSTOP); err != nil {
 				t.Fatal(err)
 			}
+			// The kernel may stop another thread first, so this one could
+			// finish the test and exit before the stop takes effect (#2673).
+			time.Sleep(time.Hour)
 		}
 		return
 	}

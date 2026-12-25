@@ -145,7 +145,7 @@ func pendingUntilDone[T any](ctx context.Context) (T, error) {
 	return zero, ctx.Err()
 }
 
-func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.candidatesErr != nil {
 		return accounts.SubagentCandidates{}, b.candidatesErr
 	}
@@ -239,20 +239,20 @@ func (b *fakeSelectionBackend) UnrestrictedProfileConfig(ctx context.Context, pr
 	return DefaultUnrestrictedProfileConfig(ctx, b, profile)
 }
 
-func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return b.candidates, nil
 }
 
-func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.readyFirst {
 		return pendingUntilDone[accounts.SubagentCandidates](ctx)
 	}
 	return b.candidates, nil
 }
 
-func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, host CandidateHost, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	if b.staged == nil {
-		return b.ReviewerCandidates(ctx, nil)
+		return b.ReviewerCandidates(ctx, host, nil)
 	}
 	var elapsed uint64
 	for _, stage := range b.staged {
@@ -286,11 +286,11 @@ func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, m
 	return accounts.SubagentCandidates{}, errors.New("no further profile offers the model")
 }
 
-func (b *fakeSelectionBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+func (b *fakeSelectionBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host CandidateHost) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, host, b)
 }
 
-func (b *fakeSelectionBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) ReviewerReadyCandidates(ctx context.Context, host CandidateHost, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.staged != nil {
 		return accounts.SubagentCandidates{}, nil
 	}
@@ -777,7 +777,7 @@ func TestDefaultEffortSpawnReportsAllFailedModelDiscoveries(t *testing.T) {
 			},
 		},
 	}
-	_, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	_, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
 	message := selectionRefusal(t, err)
 	for _, detail := range []string{
 		"[subagents.straightforward]",
@@ -853,7 +853,7 @@ func TestReviewerUsesReadyProfileWithoutWaitingForPendingDiscovery(t *testing.T)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	selected, err := ResolveReviewerModelProfileSelection(ctx, backend, "fixed", ptr("high"), "reviewer")
+	selected, err := ResolveReviewerModelProfileSelection(ctx, CandidateHost{}, backend, "fixed", ptr("high"), "reviewer")
 	if got := requireSelected(t, selected, err).ProfileID; got != "ready" {
 		t.Fatalf("profile = %s, want ready", got)
 	}
@@ -876,7 +876,7 @@ func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
 			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: [][2]string{{"signed-out", "capability probe failed"}}}},
 		},
 	}
-	_, err := ResolveReviewerModelProfileSelection(context.Background(), backend, "fixed", nil, "reviewer")
+	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
 	message := selectionRefusal(t, err)
 	requireContains(t, message, "rate-limited until 2026-10-25 14:05:00 UTC")
 	requireContains(t, message, "Could not check: signed-out (capability probe failed)")
@@ -893,7 +893,7 @@ func TestReviewerRefusalListsAnUncheckedProfileNamedLikeAListedOne(t *testing.T)
 			stage(nil, [2]string{"terra", "login expired"}),
 		},
 	}
-	_, err := ResolveReviewerModelProfileSelection(context.Background(), backend, "fixed", nil, "reviewer")
+	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
 	message := selectionRefusal(t, err)
 	if !strings.Contains(message, "team-terra (probe failed)") || !strings.Contains(message, "terra (login expired)") {
 		t.Fatalf("%s", message)
@@ -1001,18 +1001,18 @@ func TestReviewerSelectionSharesSpawnEffortHealthAndDrawRules(t *testing.T) {
 		},
 	}
 	ctx := context.Background()
-	selected, err := ResolveReviewerModelProfileSelection(ctx, backend, "fixed", ptr("high"), "reviewer")
+	selected, err := ResolveReviewerModelProfileSelection(ctx, CandidateHost{}, backend, "fixed", ptr("high"), "reviewer")
 	selected = requireSelected(t, selected, err)
 	if !equalOptionalString(selected.Effort, ptr("high")) {
 		t.Fatalf("effort = %v, want high", selected.Effort)
 	}
-	_, err = ResolveReviewerModelProfileSelection(ctx, backend, "missing", nil, "reviewer")
+	_, err = ResolveReviewerModelProfileSelection(ctx, CandidateHost{}, backend, "missing", nil, "reviewer")
 	requireContains(t, selectionRefusal(t, err), "no enabled profile")
 	sawDifferentProfiles := false
 	for range 48 {
-		first, err := ResolveReviewerModelProfileSelection(ctx, backend, "no-effort", nil, "reviewer")
+		first, err := ResolveReviewerModelProfileSelection(ctx, CandidateHost{}, backend, "no-effort", nil, "reviewer")
 		first = requireSelected(t, first, err)
-		second, err := ResolveReviewerModelProfileSelection(ctx, backend, "no-effort", nil, "reviewer")
+		second, err := ResolveReviewerModelProfileSelection(ctx, CandidateHost{}, backend, "no-effort", nil, "reviewer")
 		second = requireSelected(t, second, err)
 		if first.Effort != nil || second.Effort != nil {
 			t.Fatalf("efforts = %v and %v, want none", first.Effort, second.Effort)
@@ -1071,21 +1071,21 @@ func TestSonnetAliasBalancesScopedQuotaAndLaunchesEachHarnessValue(t *testing.T)
 			},
 		}
 		for _, request := range []string{"sonnet", "claude-sonnet-5-5"} {
-			selected, err := ResolveOracleSelection(context.Background(), backend, "parent",
+			selected, err := ResolveOracleSelection(context.Background(), CandidateHost{}, backend, "parent",
 				[]core.SubagentChoice{{Model: request, Effort: ptr("high")}})
 			selected = requireSelected(t, selected, err)
 			if selected.ProfileID != scenario.expected || selected.Model != scenario.value || !equalOptionalString(selected.Effort, ptr("high")) {
 				t.Fatalf("%s selected (%s, %s, %v), want (%s, %s, high)", request,
 					selected.ProfileID, selected.Model, selected.Effort, scenario.expected, scenario.value)
 			}
-			reviewer, err := ResolveReviewerModelProfileSelection(context.Background(), backend, request, ptr("high"), "reviewer")
+			reviewer, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, request, ptr("high"), "reviewer")
 			reviewer = requireSelected(t, reviewer, err)
 			if reviewer.ProfileID != selected.ProfileID || reviewer.Model != selected.Model ||
 				!equalOptionalString(reviewer.Effort, selected.Effort) || reviewer.FastMode != selected.FastMode {
 				t.Fatalf("%s: reviewer %+v differs from the oracle's %+v", request, reviewer, selected)
 			}
 		}
-		selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+		selected, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
 		selected = requireSelected(t, selected, err)
 		if selected.ProfileID != scenario.expected || selected.Model != scenario.value {
 			t.Fatalf("policy selected (%s, %s), want (%s, %s)", selected.ProfileID, selected.Model, scenario.expected, scenario.value)
@@ -1118,7 +1118,7 @@ func TestPrimaryPrefersEligibleDelegationProfilesBeforeFallingBack(t *testing.T)
 			backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{
 				Offered: []accounts.SubagentCandidate{unsupported, tc.candidate},
 			}}
-			selected, err := ResolvePrimarySessionSelection(t.Context(), backend, nil, tc.choices, tc.policy)
+			selected, err := ResolvePrimarySessionSelection(t.Context(), CandidateHost{}, backend, nil, tc.choices, tc.policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1143,7 +1143,7 @@ func TestMultiChoiceCategoryExpandsAcrossConfiguredPeers(t *testing.T) {
 			},
 		},
 	}
-	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "claude-exhausted", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	selected, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "claude-exhausted", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
 	selected = requireSelected(t, selected, err)
 	if selected.ProfileID != "codex-ready" || selected.Model != "gpt-5.4-mini" {
 		t.Fatalf("selected (%s, %s), want (codex-ready, gpt-5.4-mini)", selected.ProfileID, selected.Model)
@@ -1173,7 +1173,7 @@ func TestTaskTypeSpawnUsesGlobalChoicesAndQuotaRankedEnabledProfiles(t *testing.
 		{core.SubagentTaskTypeStraightforward, "no-effort", nil},
 		{core.SubagentTaskTypeSubtle, "fixed", ptr("high")},
 	} {
-		selected, err := ResolveSubagentPolicySelection(ctx, backend, "parent", mjolnirPolicy(), entry.taskType)
+		selected, err := ResolveSubagentPolicySelection(ctx, CandidateHost{}, backend, "parent", mjolnirPolicy(), entry.taskType)
 		selected = requireSelected(t, selected, err)
 		if selected.ProfileID != "best" || selected.Model != entry.model || !equalOptionalString(selected.Effort, entry.effort) {
 			t.Fatalf("%s selected (%s, %s, %v), want (best, %s, %v)", entry.taskType,
@@ -1199,11 +1199,11 @@ func TestTaskTypeSpawnUsesGlobalChoicesAndQuotaRankedEnabledProfiles(t *testing.
 		}
 		return &fakeSelectionBackend{config: config, candidates: marked}
 	}
-	selected, err := ResolveSubagentPolicySelection(ctx, marked("best"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	selected, err := ResolveSubagentPolicySelection(ctx, CandidateHost{}, marked("best"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
 	if got := requireSelected(t, selected, err).ProfileID; got != "parent" {
 		t.Fatalf("profile = %s, want parent", got)
 	}
-	_, err = ResolveSubagentPolicySelection(ctx, marked("best", "parent"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	_, err = ResolveSubagentPolicySelection(ctx, CandidateHost{}, marked("best", "parent"), "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
 	requireContains(t, selectionRefusal(t, err),
 		"profile best is rate-limited until 2026-10-25 14:05:00 UTC (exceeded retry limit, last status: 429)")
 	unconfigured := &fakeSelectionBackend{candidates: candidates}
@@ -1219,14 +1219,14 @@ func TestTaskTypeSpawnUsesGlobalChoicesAndQuotaRankedEnabledProfiles(t *testing.
 		{core.SubagentTaskTypeStraightforward, "no-effort", nil},
 		{core.SubagentTaskTypeSubtle, "fixed", ptr("high")},
 	} {
-		selected, err := ResolveSubagentPolicySelection(ctx, backend, "parent", mixedPolicy, entry.taskType)
+		selected, err := ResolveSubagentPolicySelection(ctx, CandidateHost{}, backend, "parent", mixedPolicy, entry.taskType)
 		selected = requireSelected(t, selected, err)
 		if selected.ProfileID != "best" || selected.Model != entry.model || !equalOptionalString(selected.Effort, entry.effort) {
 			t.Fatalf("%s selected (%s, %s, %v), want (best, %s, %v)", entry.taskType,
 				selected.ProfileID, selected.Model, selected.Effort, entry.model, entry.effort)
 		}
 	}
-	_, err = ResolveSubagentPolicySelection(ctx, unconfigured, "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
+	_, err = ResolveSubagentPolicySelection(ctx, CandidateHost{}, unconfigured, "parent", mjolnirPolicy(), core.SubagentTaskTypeSubtle)
 	message := selectionRefusal(t, err)
 	requireContains(t, message, "[subagents.subtle]")
 	requireContains(t, message, "--subagent-subtle")
@@ -1240,9 +1240,9 @@ func TestTaskTypeSpawnUsesGlobalChoicesAndQuotaRankedEnabledProfiles(t *testing.
 		},
 	}
 	policy := mjolnirPolicy()
-	_, err = ResolveSubagentPolicySelection(ctx, straightforwardOnly, "parent", policy, core.SubagentTaskTypeSubtle)
+	_, err = ResolveSubagentPolicySelection(ctx, CandidateHost{}, straightforwardOnly, "parent", policy, core.SubagentTaskTypeSubtle)
 	requireContains(t, selectionRefusal(t, err), "task_type `straightforward`")
-	selected, err = ResolveSubagentPolicySelection(ctx, straightforwardOnly, "parent", policy, core.SubagentTaskTypeStraightforward)
+	selected, err = ResolveSubagentPolicySelection(ctx, CandidateHost{}, straightforwardOnly, "parent", policy, core.SubagentTaskTypeStraightforward)
 	if got := requireSelected(t, selected, err).Model; got != "no-effort" {
 		t.Fatalf("model = %s, want no-effort", got)
 	}
@@ -1263,7 +1263,7 @@ func TestUnhealthyHigherValueModelOnSharedPoolFallsBackToHealthySibling(t *testi
 		},
 		candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sharedProfile}},
 	}
-	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
+	selected, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "parent", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
 	if err != nil {
 		t.Fatalf("healthy sibling model on the same pool must still be selected: %v", err)
 	}
@@ -1293,7 +1293,7 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 		},
 	}
 
-	selected, err := ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderAnthropic{}, nil)
+	selected, err := ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderAnthropic{}, nil, "")
 	if err != nil {
 		t.Fatalf("Anthropic should pick the non-exhausted Claude profile: %v", err)
 	}
@@ -1302,7 +1302,7 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 	selected.Reservation.Release()
 
-	_, err = ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderGoogle{}, nil)
+	_, err = ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderGoogle{}, nil, "")
 	if err == nil {
 		t.Fatal("provider with no enabled profiles must fail")
 	}
@@ -1321,14 +1321,15 @@ func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
 	agy.Harness = core.HarnessKindAntigravity
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{agy}}}
 
-	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil)
+	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, "")
 	if err != nil || selected.ProfileID != "agy" {
 		t.Fatalf("selection = %+v, %v; want agy", selected, err)
 	}
 	selected.Reservation.Release()
 
 	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
-	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, windows); err == nil {
+	config.Targets["windows"] = windows
+	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, "windows"); err == nil {
 		t.Fatal("provider selection chose Antigravity for a Windows target")
 	} else if message := selectionRefusal(t, err); !strings.Contains(message, "Windows") {
 		t.Fatalf("refusal = %q, want the target refusal", message)
@@ -1427,7 +1428,7 @@ func TestTheSubagentListApiExcludesReviewerChildren(t *testing.T) {
 
 type copiedFailBackend struct{ *fakeSelectionBackend }
 
-func (b copiedFailBackend) SessionProfileCandidates(context.Context, []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b copiedFailBackend) SessionProfileCandidates(context.Context, CandidateHost, []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("discovery failed")
 }
 
@@ -1625,9 +1626,9 @@ type countingCandidatesBackend struct {
 	calls int
 }
 
-func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	b.calls++
-	return b.fakeSelectionBackend.SessionProfileCandidates(ctx, harnesses)
+	return b.fakeSelectionBackend.SessionProfileCandidates(ctx, host, harnesses)
 }
 
 func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
@@ -1718,7 +1719,7 @@ type reviewerRetryHarnessBackend struct {
 	calls []core.SubagentChoice
 }
 
-func (b *reviewerRetryHarnessBackend) ReviewerCandidatesForModel(_ context.Context, _ string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+func (b *reviewerRetryHarnessBackend) ReviewerCandidatesForModel(_ context.Context, _ CandidateHost, _ string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	if choice == nil {
 		return accounts.SubagentCandidates{}, errors.New("missing reviewer choice")
 	}
@@ -1729,7 +1730,7 @@ func (b *reviewerRetryHarnessBackend) ReviewerCandidatesForModel(_ context.Conte
 	return accounts.SubagentCandidates{Offered: b.candidates.Offered[2:]}, nil
 }
 
-func (b *reviewerRetryHarnessBackend) ReviewerReadyCandidates(context.Context, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *reviewerRetryHarnessBackend) ReviewerReadyCandidates(context.Context, CandidateHost, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, nil
 }
 
@@ -1743,7 +1744,7 @@ func TestReviewerRetryPreservesHarnessChoice(t *testing.T) {
 	second.Harness = core.HarnessKindAntigravity
 	backend := &reviewerRetryHarnessBackend{fakeSelectionBackend: &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{unrelated, first, second}}}}
 	harness, high := core.HarnessKindAntigravity, "high"
-	selected, err := ResolveReviewerChoiceProfileSelection(context.Background(), backend, core.SubagentChoice{Model: "fixed", Harness: &harness, Effort: &high}, "reviewer")
+	selected, err := ResolveReviewerChoiceProfileSelection(context.Background(), CandidateHost{}, backend, core.SubagentChoice{Model: "fixed", Harness: &harness, Effort: &high}, "reviewer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1764,13 +1765,13 @@ type recordingFilterBackend struct {
 	filter []core.HarnessKind
 }
 
-func (b *recordingFilterBackend) SessionProfileCandidates(_ context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *recordingFilterBackend) SessionProfileCandidates(_ context.Context, _ CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	b.calls++
 	b.filter = slices.Clone(harnesses)
 	return b.candidates, nil
 }
 
-func (b *recordingFilterBackend) SubagentCandidates(_ context.Context, _ string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *recordingFilterBackend) SubagentCandidates(_ context.Context, _ CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	b.calls++
 	b.filter = slices.Clone(harnesses)
 	return b.candidates, nil

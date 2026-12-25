@@ -47,8 +47,8 @@ type ReviewEnvironment interface {
 	Resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error)
 
 	// ResolveChoice resolves one model choice, such as the brief writer's,
-	// to a profile.
-	ResolveChoice(ctx context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error)
+	// to a profile that can run beside sessionID, the reviewed session.
+	ResolveChoice(ctx context.Context, sessionID string, choice core.SubagentChoice) (core.ResolvedReviewSettings, error)
 
 	RegisterChild(sessionID string, reviewer *ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error)
 

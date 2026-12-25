@@ -343,7 +343,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		if parent.Subagents != nil {
 			policy = *parent.Subagents
 		}
-		resolved, err := server.ResolveSubagentPolicySelection(ctx, backend, parent.LastProfile, &policy, action.TaskType)
+		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID}, backend, parent.LastProfile, &policy, action.TaskType)
 		if err != nil {
 			return nil, errors.New(apiFailureText(err))
 		}

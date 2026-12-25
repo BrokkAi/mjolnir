@@ -348,7 +348,7 @@ func (c *ControllerEnvironment) Resolve(ctx context.Context, handle *sessionrunt
 }
 
 // Rust: `ReviewEnvironment::resolve_choice`.
-func (c *ControllerEnvironment) ResolveChoice(ctx context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
+func (c *ControllerEnvironment) ResolveChoice(ctx context.Context, sessionID string, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
 	backend, err := c.profileBackend(ctx)
 	if err != nil {
 		return core.ResolvedReviewSettings{}, err
@@ -357,7 +357,7 @@ func (c *ControllerEnvironment) ResolveChoice(ctx context.Context, choice core.S
 	if err != nil {
 		return core.ResolvedReviewSettings{}, err
 	}
-	selected, err := resolveChoice(ctx, subagentBackend, choice)
+	selected, err := resolveChoice(ctx, server.CandidateHost{SessionID: sessionID}, subagentBackend, choice)
 	if err != nil {
 		return core.ResolvedReviewSettings{}, alternateError(err)
 	}

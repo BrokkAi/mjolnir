@@ -434,7 +434,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 		},
 	}
 
-	selection, err := ResolveSubagentPolicySelection(context.Background(), backend, "codex-1",
+	selection, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "codex-1",
 		&core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false},
 		core.SubagentTaskTypeStraightforward)
 	if err != nil {
