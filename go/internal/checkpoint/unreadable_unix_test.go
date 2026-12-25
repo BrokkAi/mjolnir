@@ -709,6 +709,16 @@ func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
 			}
 			_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
 			unreadable("live capture", err)
+			// The retained-files preview of a checkout that stays in place
+			// names the submodule it could not look up.
+			snapGit(r.checkout, "remote", "remove", "origin")
+			inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+			kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+			if !kept.InPlaceOnly || !slices.ContainsFunc(kept.Notices, func(notice string) bool {
+				return strings.Contains(notice, tc.path+"/.git: permission denied")
+			}) {
+				t.Errorf("retained preview notices %q", kept.Notices)
+			}
 		})
 	}
 }

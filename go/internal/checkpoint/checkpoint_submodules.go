@@ -165,7 +165,23 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 		problem := fmt.Sprintf("%s: %v", gitFile, cause)
 		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: problem}
 	}
-	return metadata != nil, err
+	if err != nil || metadata == nil {
+		return false, err
+	}
+	if !core.ModeIsLink(metadata.Mode()) {
+		return true, nil
+	}
+	// Git follows a .git link and takes a dangling one as never checked out.
+	_, err = os.Stat(gitJoin(checkout, gitFile))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return false, nil
+	case errors.Is(err, fs.ErrPermission):
+		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{link}, Problems: err.Error()}
+	}
+	return false, err
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
@@ -225,15 +241,13 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 		return nil, err
 	}
 	for _, link := range links {
-		gitDir := gitJoin(link, ".git")
-		if err := ensureNoSymlinkAncestors(checkout, gitDir); err != nil {
-			slog.Warn("could not list retained untracked files in submodule", "checkout", checkout, "submodule", link, "error", err)
-			continue
-		}
 		checkedOut, err := submoduleCheckedOut(checkout, link)
 		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 			*notices = append(*notices, problem.Error())
 			continue
+		}
+		if err == nil && checkedOut {
+			err = ensureNoSymlinkAncestors(checkout, gitJoin(link, ".git"))
 		}
 		if err != nil {
 			slog.Warn("could not list retained untracked files in submodule", "checkout", checkout, "submodule", link, "error", err)
