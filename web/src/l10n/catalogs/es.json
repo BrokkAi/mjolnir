@@ -322,6 +322,10 @@
       "one": "%d trabajando",
       "other": "%d trabajando"
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "one": "Se detendrá %d subagente en ejecución; la sesión sabrá cuál al reanudarse.",
+      "other": "Se detendrán %d subagentes en ejecución; la sesión sabrá cuáles al reanudarse."
+    },
     "%d%% share": "%d %% de proporción",
     "%dd": "%d d",
     "%dd %dh": "%d d %d h",
@@ -607,7 +611,6 @@
     "Connections…": "Conexiones…",
     "Container capacity": "Capacidad de contenedores",
     "Container host limits": "Límites del host de contenedores",
-    "Container image replacement": "Reemplazo de la imagen del contenedor",
     "Container replacement pending.": "Reemplazo del contenedor pendiente.",
     "Container settings": "Configuración del contenedor",
     "Container settings saved for the next creation.": "Configuración del contenedor guardada para la próxima creación.",
@@ -947,7 +950,6 @@
     "Launch failures": "Errores de inicio",
     "Leave a page": "Salir de una página",
     "Lifecycle": "Ciclo de vida",
-    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Los subagentes activos se detienen antes de que se cierre el origen. La sesión sabrá cuáles al reanudarse.",
     "Load earlier": "Cargar anteriores",
     "Load earlier messages": "Cargar mensajes anteriores",
     "Load more": "Cargar más",
@@ -1316,7 +1318,6 @@
     "Resuming": "Reanudación",
     "Resuming %s.": "Reanudando %s.",
     "Retained mounts": "Montajes conservados",
-    "Retained mounts: %s": "Montajes conservados: %s",
     "Retry": "Reintentar",
     "Retry check": "Reintentar la comprobación",
     "Retry move": "Reintentar el traslado",
@@ -1751,7 +1752,6 @@
     "connected": "conectado",
     "credential expired": "credenciales vencidas",
     "deleted": "eliminado",
-    "destination default": "predeterminado del destino",
     "detached": "HEAD separado",
     "dry in %dd %dh": "agotado en %dd %dh",
     "dry in %dh %dm": "agotado en %dh %dm",
