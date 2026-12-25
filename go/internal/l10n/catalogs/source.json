@@ -4751,6 +4751,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Amazon Bedrock": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Amazon Bedrock usage billing": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -5789,6 +5794,11 @@
     "Check that the host is reachable and `df` runs on it.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.": {
@@ -11133,7 +11143,17 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Make sure the %s credentials work where sessions on %s run.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Make sure the %s credentials work where this profile's sessions run. A Claude login is not used.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make sure the AWS credentials that the profile's and the target's environments give sessions on %s work where they run.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -12729,11 +12749,6 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
-      ]
-    },
-    "Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -17445,6 +17460,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "StartupCleanup": {
       "in": [
         "internal/core/state.go"
@@ -18715,6 +18735,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The environment of target %s selects %s, and an API key for it is available. A Claude login is not used.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The environment of target %s selects %s. A Claude login is not used, and Mjolnir neither forwards nor checks credentials for it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "The existing composer draft is kept; copy the unsent text from this notice.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -18936,6 +18966,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -19005,11 +19040,6 @@
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
       "in": [
         "internal/tui/dialogs.go"
-      ]
-    },
-    "The retained suspend target is missing. Resume the session to recover its runtime.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The reviewer for this question is no longer available": {
@@ -19541,6 +19571,11 @@
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
       "in": [
         "internal/targets/aws_sdk.go"
+      ]
+    },
+    "This profile uses the AWS credential chain, and the environment of target %s sets AWS variables, so Mjolnir forwards no AWS credentials there. Checking this machine's AWS login cannot vouch for the credentials those sessions use.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "This question was already answered or has ended.": {

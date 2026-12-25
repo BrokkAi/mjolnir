@@ -43,8 +43,13 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	// A stored key that cannot be read must not hand sessions another key.
 	assertRefused := func(profile HarnessProfile) {
 		t.Helper()
-		if profile.Environment.EnsureResolved(ThisMachineOS()) == nil || profile.SuppliesAPIKey(name, ThisMachineOS()) {
+		if profile.Environment.EnsureResolved(ThisMachineOS()) == nil || profile.SuppliesAPIKey(name, ProfileOnlySite(ThisMachineOS())) {
 			t.Fatal("another source hid an unusable key")
+		}
+		// Nor may the target's environment settle it.
+		target := LaunchSite{OS: ThisMachineOS(), Environment: map[string]string{name: "target-key"}}
+		if profile.EnsureReadyAt("vibe", target) == nil {
+			t.Fatal("the target's key settled an unusable stored key")
 		}
 	}
 	if err := os.WriteFile(stored, []byte(" \n"), 0o600); err != nil {
@@ -64,33 +69,57 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 	dsh := NewHarnessProfile(HarnessKindDsh, t.TempDir())
 	dsh.Environment = EnvironmentFromMap(map[string]string{"DeepSeek_Api_Key": "entry"})
-	if err := dsh.EnsureReadyForTarget("dsh", SshHostOsWindows); err != nil {
+	if err := dsh.EnsureReadyAt("dsh", ProfileOnlySite(SshHostOsWindows)); err != nil {
 		t.Errorf("a Windows host reads the key: %v", err)
 	}
-	if err := dsh.EnsureReadyForTarget("dsh", SshHostOsPosix); err == nil {
+	if err := dsh.EnsureReadyAt("dsh", ProfileOnlySite(SshHostOsPosix)); err == nil {
 		t.Error("a POSIX host does not read the key, but the profile is ready")
 	}
 
 	copilot := NewHarnessProfile(HarnessKindCopilot, t.TempDir())
 	copilot.Environment = EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": "entry"})
-	if _, token := copilot.AuthSchemeForTarget(nil, SshHostOsWindows).(AuthSchemeApiKey); !token {
+	if _, token := copilot.AuthSchemeAt(nil, ProfileOnlySite(SshHostOsWindows)).(AuthSchemeApiKey); !token {
 		t.Error("a Windows host signs in with the token")
 	}
-	if _, login := copilot.AuthSchemeForTarget(nil, SshHostOsPosix).(AuthSchemeNativeLogin); !login {
+	if _, login := copilot.AuthSchemeAt(nil, ProfileOnlySite(SshHostOsPosix)).(AuthSchemeNativeLogin); !login {
 		t.Error("a POSIX host uses the stored login")
 	}
 
 	// An entry without a value still selects the token, so the person is told
 	// about it instead of the session using another login.
 	copilot.Environment = EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": " "})
-	if _, token := copilot.AuthSchemeForTarget(nil, SshHostOsWindows).(AuthSchemeApiKey); !token {
+	if _, token := copilot.AuthSchemeAt(nil, ProfileOnlySite(SshHostOsWindows)).(AuthSchemeApiKey); !token {
 		t.Error("a Windows host ignores the blank token")
 	}
-	if err := copilot.EnsureReadyForTarget("copilot", SshHostOsWindows); err == nil {
+	if err := copilot.EnsureReadyAt("copilot", ProfileOnlySite(SshHostOsWindows)); err == nil {
 		t.Error("a blank token is ready on a Windows host")
 	}
-	if err := copilot.EnsureReadyForTarget("copilot", SshHostOsPosix); err != nil {
+	if err := copilot.EnsureReadyAt("copilot", ProfileOnlySite(SshHostOsPosix)); err != nil {
 		t.Errorf("a POSIX host does not read the blank token: %v", err)
+	}
+
+	// The target's environment is read as the harness reads it: by the
+	// system's name rules, under the profile's own entry. A blank token there
+	// does not choose the token over the stored login, though the profile's
+	// own blank entry does.
+	copilot.Environment = NewEnvironment()
+	for _, test := range []struct {
+		name   string
+		target map[string]string
+		token  bool
+	}{
+		{"token", map[string]string{"COPILOT_GITHUB_TOKEN": "target"}, true},
+		{"blank", map[string]string{"COPILOT_GITHUB_TOKEN": " "}, false},
+		{"another case on POSIX", map[string]string{"Copilot_GitHub_Token": "target"}, false},
+	} {
+		site := LaunchSite{OS: SshHostOsPosix, Environment: test.target}
+		if _, token := copilot.AuthSchemeAt(nil, site).(AuthSchemeApiKey); token != test.token {
+			t.Errorf("%s: token scheme = %v, want %v", test.name, token, test.token)
+		}
+	}
+	copilot.Environment = EnvironmentFromMap(map[string]string{"COPILOT_GITHUB_TOKEN": " "})
+	if err := copilot.EnsureReadyAt("copilot", LaunchSite{OS: SshHostOsPosix, Environment: map[string]string{"COPILOT_GITHUB_TOKEN": "target"}}); err == nil {
+		t.Error("the target's token replaced the profile's blank one")
 	}
 
 	// The table loads before its host is known, so what Mjolnir supplies or
@@ -180,7 +209,7 @@ func TestADshHomeWithoutAKeyIsReportedOnlyWhereNoEntrySuppliesOne(t *testing.T) 
 			return profile
 		})
 		for host, ready := range map[SshHostOs]bool{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
-			err := profile.EnsureReadyForTarget("dsh", host)
+			err := profile.EnsureReadyAt("dsh", ProfileOnlySite(host))
 			if ready && err != nil {
 				t.Errorf("%q, %v: %v", host, test.entries, err)
 			}
@@ -188,5 +217,19 @@ func TestADshHomeWithoutAKeyIsReportedOnlyWhereNoEntrySuppliesOne(t *testing.T) 
 				t.Errorf("%q, %v: the unreadable file is not the reason: %v", host, test.entries, err)
 			}
 		}
+	}
+	// The key may come from the target's environment instead, as its own
+	// system reads the name.
+	profile := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
+		profile := NewHarnessProfile(HarnessKindDsh, home)
+		profile.InheritProviderKey()
+		return profile
+	})
+	target := map[string]string{"Deepseek_Api_Key": "target"}
+	if err := profile.EnsureReadyAt("dsh", LaunchSite{OS: SshHostOsWindows, Environment: target}); err != nil {
+		t.Errorf("a Windows target's key: %v", err)
+	}
+	if err := profile.EnsureReadyAt("dsh", LaunchSite{OS: SshHostOsPosix, Environment: target}); err == nil {
+		t.Error("a POSIX target does not read that name, but the profile is ready")
 	}
 }

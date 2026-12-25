@@ -65,7 +65,9 @@ func GithubLogin(repository string, executor core.CommandExecutor) (string, erro
 // CloneGithubRepository clones repository (`owner/name`) into directory on
 // this computer, with the GitHub CLI's own login and protocol choice.
 func CloneGithubRepository(repository, directory string, executor core.CommandExecutor) error {
-	command := githubCommand([]string{"repo", "clone", repository, directory}, "clone new GitHub repository")
+	command := githubCommand([]string{"repo", "clone", repository, directory}, "clone new GitHub repository").WithWritesPath(directory)
+	// Git's errors must be in English to be read as a full disk.
+	command.Env["LC_ALL"] = "C"
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {

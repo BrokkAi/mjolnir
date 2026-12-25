@@ -584,8 +584,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				})
 		}
 	case tui.DashboardActionTestTarget:
+		// A new run replaces the handle, so stop any earlier run first.
+		if previous := c.targetTestCancel; previous != nil {
+			previous.cancelled.Store(true)
+		}
 		targetID := action.TargetID
-		reportedID := targetID
 		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.F("testing target %s", targetID), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (struct{}, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (struct{}, error) {
@@ -593,13 +596,13 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				})
 			},
 			func(_ struct{}, err error) dashboardIoUpdate {
-				return dashboardIoUpdateTargetTest{targetID: reportedID, err: err}
+				return dashboardIoUpdateTargetTest{run: action.Run, err: err}
 			})
-		c.targetTestCancel = cancelled
+		c.targetTestCancel = &targetTestHandle{run: action.Run, cancelled: cancelled}
 	case tui.DashboardActionCancelTargetTest:
-		if cancelled := c.targetTestCancel; cancelled != nil {
+		if handle := c.targetTestCancel; handle != nil && handle.run == action.Run {
 			c.targetTestCancel = nil
-			cancelled.Store(true)
+			handle.cancelled.Store(true)
 		}
 	case tui.DashboardActionRenameProfile:
 		spawnConfigRename(configRenameRequest{
@@ -727,8 +730,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:
-		progress := progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))}
-		spawnQuotaProbeRequest(progress, action.ProfileID, c.dashboardIoTx)
+		c.requestQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
 	case tui.DashboardActionChangeWorkspace:
 		c.dashboard.SetNotice(l10n.T("Moving session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
@@ -1746,4 +1748,9 @@ func spawnKeepListing(c *dashboardContext, request *tui.DashboardActionListKeep)
 		}
 		return struct{}{}
 	})
+}
+
+type targetTestHandle struct {
+	run       uint64
+	cancelled *atomic.Bool
 }

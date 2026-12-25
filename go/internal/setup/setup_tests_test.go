@@ -128,7 +128,7 @@ func TestAnAPIKeyCodexProfileIsAuthenticatedByItsConfigurationFile(t *testing.T)
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"ZAI_API_KEY": "key"})
 
-	if accounts.HarnessIsAuthenticatedWithExecutor(&profile, core.ThisMachineOS(), executor) {
+	if accounts.HarnessIsAuthenticatedWithExecutor(&profile, core.ProfileOnlySite(core.ThisMachineOS()), executor) {
 		t.Fatal("an empty home is not set up")
 	}
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model = \"glm-5.3\"\n"+
@@ -139,7 +139,7 @@ func TestAnAPIKeyCodexProfileIsAuthenticatedByItsConfigurationFile(t *testing.T)
 		"wire_api = \"responses\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if !accounts.HarnessIsAuthenticatedWithExecutor(&profile, core.ThisMachineOS(), executor) {
+	if !accounts.HarnessIsAuthenticatedWithExecutor(&profile, core.ProfileOnlySite(core.ThisMachineOS()), executor) {
 		t.Fatal("the key lives in the profile environment, so the configuration is the proof")
 	}
 	if _, err := os.Stat(filepath.Join(home, "auth.json")); !os.IsNotExist(err) {

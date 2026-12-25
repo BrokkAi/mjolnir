@@ -58,7 +58,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
 	switch scheme := profile.AuthScheme().(type) {
 	case core.AuthSchemeApiKey:
-		if profile.SuppliesAPIKey(scheme.EnvKey, core.ThisMachineOS()) {
+		if profile.SuppliesAPIKey(scheme.EnvKey, core.ProfileOnlySite(core.ThisMachineOS())) {
 			return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " API key"}
 		}
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
@@ -77,13 +77,13 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case len(profile.OpencodeEnvironmentLogins(core.ThisMachineOS())) > 0:
+		case len(profile.OpencodeEnvironmentLogins(core.ProfileOnlySite(core.ThisMachineOS()))) > 0:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
-		if ClaudeTokenSupplied(profileID, profile, core.ThisMachineOS()) {
+		if ClaudeTokenSupplied(profileID, profile, core.ProfileOnlySite(core.ThisMachineOS())) {
 			return core.LoginStatusSignedIn{}
 		}
 		return nativeLoginStatus(profile, executor)
@@ -114,7 +114,7 @@ func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecut
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	if !HarnessIsAuthenticatedWithExecutor(profile, core.ThisMachineOS(), executor) {
+	if !HarnessIsAuthenticatedWithExecutor(profile, core.ProfileOnlySite(core.ThisMachineOS()), executor) {
 		return core.LoginStatusSignedOut{}
 	}
 	// Authenticated, but a recorded access-token expiry is worth calling

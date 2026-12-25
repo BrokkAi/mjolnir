@@ -366,8 +366,8 @@ type dashboardIoUpdateMountHistory struct {
 }
 
 type dashboardIoUpdateTargetTest struct {
-	targetID string
-	err      error
+	run uint64
+	err error
 }
 
 type dashboardIoUpdateConfigRename struct {
@@ -387,10 +387,12 @@ type dashboardIoUpdateQuotaRefreshRequested struct {
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 
 // dashboardIoUpdateQuotaProbeRequested is the daemon's answer to a single
-// profile's Refresh: it accepted the probe, or it could not be reached.
+// profile's Refresh: it accepted the probe, refused it, or could not be
+// reached (daemonAnswered).
 type dashboardIoUpdateQuotaProbeRequested struct {
 	progressNotice
 	profileID string
+	request   *quotaProbeRequest
 	err       error
 }
 
@@ -1612,8 +1614,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateProjectDirectory:
 		c.dashboard.ApplyProjectDirectoryCheck(update.path, update.exists)
 	case dashboardIoUpdateTargetTest:
-		c.targetTestCancel = nil
-		c.dashboard.ApplyTargetTest(update.targetID, update.err)
+		if handle := c.targetTestCancel; handle != nil && handle.run == update.run {
+			c.targetTestCancel = nil
+		}
+		c.dashboard.ApplyTargetTest(update.run, update.err)
 	case dashboardIoUpdateConfigRename:
 		if update.err != nil {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
@@ -1658,8 +1662,25 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.advanceQuotaRefresh()
 		}
 	case dashboardIoUpdateQuotaProbeRequested:
-		if update.err != nil {
+		switch {
+		case update.request != c.quotaProbes[update.profileID]:
+			// A later request for the profile replaced this one. The answer
+			// to that one decides.
+			slog.Debug("ignored the answer to a replaced quota probe request", "profile_id", update.profileID, "error", update.err)
+		case update.err == nil:
+			delete(c.quotaProbes, update.profileID)
+		default:
+			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))
+			if daemonAnswered(update.err) {
+				delete(c.quotaProbes, update.profileID)
+				break
+			}
+			// The daemon that was asked is gone or going. The request stays
+			// for the daemon that takes over, also when it has already
+			// published.
+			update.request.unanswered = true
+			c.advanceQuotaProbes()
 		}
 	case dashboardIoUpdateWebAccess:
 		if update.generation == c.webRequestGeneration {

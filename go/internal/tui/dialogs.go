@@ -294,7 +294,7 @@ type TargetActionsDialog struct {
 	targetIDs   []string
 	targetIndex int
 	form        chat.Dialog[DialogControl]
-	testing     *string
+	testing     *DashboardActionTestTarget
 	result      *targetTestResult
 }
 
@@ -1110,10 +1110,11 @@ func (d *DashboardState) cancelTargetTest() DashboardAction {
 		return nil
 	}
 	dialog := mode.TargetActionsDialog
+	run := dialog.testing.Run
 	dialog.testing = nil
 	dialog.result = &targetTestResult{cancelled: true}
 	syncTargetActionsForm(dialog)
-	return DashboardActionCancelTargetTest{}
+	return DashboardActionCancelTargetTest{Run: run}
 }
 
 func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetActionsDialog) DashboardAction {
@@ -1133,10 +1134,9 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[DialogControl]:
-		cancelTest := dialog.testing != nil
 		d.CancelModal()
-		if cancelTest {
-			return DashboardActionCancelTargetTest{}
+		if dialog.testing != nil {
+			return DashboardActionCancelTargetTest{Run: dialog.testing.Run}
 		}
 	case chat.InteractionSelect[DialogControl]:
 		if interaction.ID != DialogControlTargetList {
@@ -1169,12 +1169,13 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 			}}
 			return DashboardActionNone{}
 		case interaction.ID == DialogControlTargetTest && dialog.testing == nil:
-			testing := targetID
+			d.targetTestRun++
+			testing := DashboardActionTestTarget{TargetID: targetID, Run: d.targetTestRun}
 			dialog.testing = &testing
 			dialog.result = nil
 			syncTargetActionsForm(&dialog)
 			d.mode = ModeTargetActions{&dialog}
-			return DashboardActionTestTarget{TargetID: targetID}
+			return testing
 		}
 		d.mode = ModeTargetActions{&dialog}
 	default:
@@ -1240,16 +1241,15 @@ func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEdito
 	return DashboardActionNone{}
 }
 
-// ApplyTargetTest takes the result of testing targetID; err is nil when the
-// target was ready.
-func (d *DashboardState) ApplyTargetTest(targetID string, err error) {
+// ApplyTargetTest ignores results from cancelled runs, even after a retry.
+func (d *DashboardState) ApplyTargetTest(run uint64, err error) {
 	mode, ok := openMode[ModeTargetActions](d.mode)
-	if !ok || mode.testing == nil || *mode.testing != targetID {
+	if !ok || mode.testing == nil || mode.testing.Run != run {
 		return
 	}
 	dialog := mode.TargetActionsDialog
+	result := &targetTestResult{targetID: dialog.testing.TargetID}
 	dialog.testing = nil
-	result := &targetTestResult{targetID: targetID}
 	if err != nil {
 		failure := err.Error()
 		result.failure = &failure

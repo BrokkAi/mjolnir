@@ -230,7 +230,14 @@ func delegationSpawn(state *RuntimeState, manager sessionruntime.SessionManagerC
 }
 
 func spawnWithQuotaSourceReader(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context, quotaSourceReader quotaSourceReader) (services, *core.JoinHandle[async.Result[struct{}]]) {
+	return spawnWithQuotaSourceRetry(state, manager, updates, cancellation, quotaSourceReader, quotaSourceRetryBase)
+}
+
+// spawnWithQuotaSourceRetry is spawnWithQuotaSourceReader with the first wait
+// before a failed source scan runs again.
+func spawnWithQuotaSourceRetry(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context, quotaSourceReader quotaSourceReader, retryBase time.Duration) (services, *core.JoinHandle[async.Result[struct{}]]) {
 	held := newPolicy(state, &manager, cancellation, quotaSourceReader)
+	held.sourceRetryBase = retryBase
 	services := held.Services
 	task := core.Spawn(func() async.Result[struct{}] {
 		return async.Result[struct{}]{Err: delegationRun(context.Background(), state, updates, held, cancellation)}

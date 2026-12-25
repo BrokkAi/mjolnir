@@ -86,7 +86,7 @@ func (SharedCatalogCache) Store(profileID string, key string, body string) {
 // to the last catalog this profile fetched with the same API key, so a
 // provider outage does not block a launch; with neither, the launch fails naming the profile and the
 // URL.
-func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, target core.SshHostOs, fetch CatalogFetch, cache CatalogCache) error {
+func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
 	provider, err := profile.CodexProvider()
 	if err != nil {
 		return err
@@ -100,7 +100,7 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		// Bedrock's bundled catalog. Do not try to fetch `/models` from them.
 		return nil
 	}
-	apiKey, ok := profile.CodexProviderAPIKey(target)
+	apiKey, ok := profile.CodexProviderAPIKey(site)
 	if !ok {
 		// Only an `env_key` provider whose variable is unset reaches this;
 		// `ensure_ready` names that variable before anything stages the

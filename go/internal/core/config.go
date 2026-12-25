@@ -2773,37 +2773,55 @@ func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemp
 	}
 }
 
-// SessionHosts is the systems of SessionTargets, this machine's first: those
-// by whose rules a question about a profile is answered before a session's
-// target is chosen. Only Windows ignores the case of a variable's name, so the
-// answers can differ. When there is no such runtime it is this machine's, so
-// that a runtime's trouble is not reported as the profile's.
-func (c Config) SessionHosts(harness HarnessKind) []SshHostOs {
-	here := ThisMachineOS()
-	hosts := []SshHostOs{}
-	for _, target := range c.SessionTargets(harness) {
-		host := target.HostOS()
-		switch {
-		case slices.Contains(hosts, host):
-		case host == here:
-			hosts = slices.Insert(hosts, 0, host)
-		default:
-			hosts = append(hosts, host)
-		}
-	}
-	if len(hosts) == 0 {
-		return []SshHostOs{here}
-	}
-	return hosts
+// SessionSite is a launch site that SessionTargets runtimes share: the same
+// system and the same environment. TargetIDs name those runtimes for
+// reporting only; nothing may decide by them.
+type SessionSite struct {
+	LaunchSite
+	TargetIDs []string
 }
 
-// EnsureProfileReady refuses a profile that is ready on none of SessionHosts,
-// with the first one's reason. A launch asks EnsureReadyForTarget about its own
-// target.
+// SessionSites is the launch sites of SessionTargets, this machine's system
+// first: those a question about a profile is answered for before a session's
+// target is chosen. Runtimes on one system with different environments are
+// different sites, because a target's variables change what a launch needs
+// and selects. When there is no such runtime it is this machine, with no
+// target environment, so that a runtime's trouble is not reported as the
+// profile's.
+func (c Config) SessionSites(harness HarnessKind) []SessionSite {
+	sites := []SessionSite{}
+	for id, target := range c.SessionTargets(harness) {
+		site := LaunchSite{OS: target.HostOS(), Environment: TargetTemplateEnvironment(target)}
+		index := slices.IndexFunc(sites, func(known SessionSite) bool { return known.Same(site) })
+		if index < 0 {
+			sites = append(sites, SessionSite{LaunchSite: site})
+			index = len(sites) - 1
+		}
+		sites[index].TargetIDs = append(sites[index].TargetIDs, id)
+	}
+	if len(sites) == 0 {
+		return []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}}
+	}
+	here := ThisMachineOS()
+	slices.SortStableFunc(sites, func(a, b SessionSite) int {
+		switch {
+		case a.OS == here && b.OS != here:
+			return -1
+		case a.OS != here && b.OS == here:
+			return 1
+		}
+		return 0
+	})
+	return sites
+}
+
+// EnsureProfileReady refuses a profile that is ready at none of SessionSites,
+// with the first one's reason. A launch asks EnsureReadyAt about its own
+// site.
 func (c Config) EnsureProfileReady(id string, profile HarnessProfile) error {
 	var refusal error
-	for _, host := range c.SessionHosts(profile.Kind) {
-		err := profile.EnsureReadyForTarget(id, host)
+	for _, site := range c.SessionSites(profile.Kind) {
+		err := profile.EnsureReadyAt(id, site.LaunchSite)
 		if err == nil {
 			return nil
 		}
@@ -2856,7 +2874,7 @@ func (c Config) NativeContinuity(sourceKind HarnessKind, sourceProfileID, destin
 
 // Validate checks what this file itself declares. Whether a profile or target
 // can start depends on harness homes, secrets and variables outside it, and is
-// asked of HarnessProfile.EnsureReadyForTarget and TargetTemplate.EnsureReady where
+// asked of HarnessProfile.EnsureReadyAt and TargetTemplate.EnsureReady where
 // they are used, so one unusable profile never stops the configuration, and
 // the daemon, from loading.
 func (c Config) Validate() error {
@@ -3100,7 +3118,7 @@ func ConfigLoadFrom(path string) (Config, error) {
 	// Environment references resolve against the secrets file beside this
 	// configuration and the process environment. One that does not resolve
 	// makes its profile or target unusable, not this file unreadable; see
-	// HarnessProfile.EnsureReadyForTarget.
+	// HarnessProfile.EnsureReadyAt.
 	data, err := json.Marshal(document)
 	if err != nil {
 		return Config{}, configSchemaError(path, sourceForLocation, err)

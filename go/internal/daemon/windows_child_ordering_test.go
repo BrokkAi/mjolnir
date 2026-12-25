@@ -706,9 +706,12 @@ waiting:
 	case <-time.After(10 * time.Second):
 		t.Fatal("handoff did not cancel wake")
 	}
-	if _, err := os.Stat(cleaned); err != nil {
-		t.Fatalf("staged candidate was not removed: %v", err)
-	}
+	// The wait for the wake gives way to the drain at once; the wake itself
+	// removes its staged candidate as its preparation ends.
+	startupTestWaitUntil(t, 10*time.Second, "staged candidate removal", func() bool {
+		_, err := os.Stat(cleaned)
+		return err == nil
+	})
 }
 
 func TestConcurrentWindowsWakesSharePreparationAndLaunch(t *testing.T) {

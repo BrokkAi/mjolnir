@@ -111,7 +111,7 @@ func TestEveryHarnessSkipsLoginFileSyncAsItsAuthSchemeOnTheSessionsHostSays(t *t
 				t.Errorf("%q %s: host system = %q", host, name, targets[0].HostOS)
 			}
 			skips[name] = targets[0].SkipsLoginFileSync
-			if want := !profile.AuthSchemeForTarget(nil, host).SyncsLogin(); skips[name] != want {
+			if want := !profile.AuthSchemeAt(nil, core.ProfileOnlySite(host)).SyncsLogin(); skips[name] != want {
 				t.Errorf("%q %s: skips login file sync = %v, want %v", host, name, skips[name], want)
 			}
 		}

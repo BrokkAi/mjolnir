@@ -689,3 +689,65 @@ func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
 	})
 	startupTestCancelAndJoin(t, state)
 }
+
+// Only a step that was claimed for delivery can have reached the worker. One
+// that fails before it is ever sent says that it will be tried again; one that
+// an earlier round or daemon claimed may have been accepted, although this
+// round failed before sending it.
+func TestOnlyASentStartupStepIsReportedAsPossiblyAccepted(t *testing.T) {
+	const unsent, mayBeAccepted = "It has not been sent yet and will be tried again.", "delivery may have been accepted"
+	for _, tc := range []struct {
+		name, phase, want, unwanted string
+	}{
+		{"never sent", "pending", unsent, mayBeAccepted},
+		{"claimed before a restart", "delivering", mayBeAccepted, unsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !startupPromptTestStore(t) {
+				return
+			}
+			manager := newTestRemoteManager(t, "session-1")
+			state := durableRuntimeStateWithManager(t, manager)
+			insertStartingSession(t, state, "")
+			// A stopped session fails the wait for it before anything is sent.
+			withOwner(state, func(owner *runtimeStateOwner) struct{} {
+				owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+					sessions.GetMut("session-1").State = core.SessionStateStopped
+					return nil
+				})
+				return struct{}{}
+			})
+			encoded, err := core.SerdeJSON(store.StartupStep(store.StartupStepPrompt{Text: "queued prompt"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivery := store.StartupDelivery{SessionID: "session-1", CommandID: "prompt", StepJSON: string(encoded)}
+			if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{delivery}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.phase != "pending" {
+				if err := store.SetStartupDeliveryPhase(delivery.CommandID, tc.phase, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+			waitForStartupPause(t, state)
+			startupTestCancelAndJoin(t, state)
+			var saved []string
+			for _, notice := range noticeTexts(state) {
+				if strings.Contains(notice, "remains saved") {
+					saved = append(saved, notice)
+				}
+			}
+			if len(saved) != 1 || !strings.Contains(saved[0], tc.want) || strings.Contains(saved[0], tc.unwanted) {
+				t.Fatalf("notices = %q, want one that says %q", saved, tc.want)
+			}
+			if got := startupStorePhase(t, delivery.CommandID); got != tc.phase {
+				t.Fatalf("phase = %q, want %q", got, tc.phase)
+			}
+			if !manager.noRequestWithin(50 * time.Millisecond) {
+				t.Fatal("the step was sent to a stopped session")
+			}
+		})
+	}
+}
