@@ -1143,16 +1143,16 @@ func (r *RetainedContainer) imagePin() string {
 // Release ends the operation even when Finish never ran. A renamed source
 // may still be the only copy, so require this operation's replacement first.
 func (r *RetainedContainer) Release(sessionID string, executor core.CommandExecutor) error {
+	// The daemon records the reservation before Prepare, and nothing reaches
+	// the host before Prepare, so an unreserved plan left nothing there.
+	if !r.ImagePinReserved {
+		return nil
+	}
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
 		return err
 	}
 	if host.Kind == core.ImageHostSshNitro {
-		// The daemon records the reservation before Prepare stages, so an
-		// unreserved plan never wrote a record on the host.
-		if !r.ImagePinReserved {
-			return nil
-		}
 		return r.nitroRelease(&host, executor)
 	}
 	replacement, err := inspect(&host, r.Name, executor)
@@ -1162,9 +1162,6 @@ func (r *RetainedContainer) Release(sessionID string, executor core.CommandExecu
 				err = r.retireBackup(&host, sessionID, "backup", executor)
 			}
 		}
-	}
-	if !r.ImagePinReserved {
-		return err
 	}
 	return errors.Join(err, r.releaseImagePin(host, executor))
 }

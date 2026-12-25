@@ -1190,4 +1190,18 @@ func TestReleaseRetiresOnlyAnInstalledReplacementsBackup(t *testing.T) {
 			}
 		}
 	}
+	// A plan that never reserved its pin never reached the host, so ending it
+	// must not wait on a host that may be unreachable.
+	for _, kind := range []core.TargetsTargetLocatorKind{core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshNitro} {
+		plan := ContainerUpgradeTestPlan(session)
+		plan.Locator.Kind = kind
+		plan.Locator.SSH = &core.SshTarget{Destination: "host", SSHArgs: []string{}}
+		engine := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			t.Errorf("%v: an unreserved release ran %q", kind, cmd.Args)
+			return core.CommandOutput{}, nil
+		}}
+		if err := plan.Release(session, engine); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
