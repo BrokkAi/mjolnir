@@ -209,3 +209,26 @@ func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
 		t.Fatalf("want all default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
 	}
 }
+
+func TestBedrockStagingIgnoresUnreadableClaudeLogin(t *testing.T) {
+	home, staged := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(home, ".claude.json"), []byte("{}"))
+	// A loop inside the entry fails even a privileged copy, while the
+	// initial Stat of the entry itself succeeds.
+	login := filepath.Join(home, ".credentials.json")
+	if err := os.Mkdir(login, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeFixtureLink(t, "loop", filepath.Join(login, "loop"))
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, ".claude.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(filepath.Join(staged, ".credentials.json")); !os.IsNotExist(err) {
+		t.Errorf("expected no staged login, got %v", err)
+	}
+}

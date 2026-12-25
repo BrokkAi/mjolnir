@@ -171,6 +171,13 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
+	const credentials = `{"claudeAiOauth":{"accessToken":"new","refreshToken":"refresh"}}`
+	executor := scriptedExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "security" {
+			return core.CommandOutput{Stdout: []byte(credentials)}, nil
+		}
+		return core.ProcessExecutor{}.Execute(command)
+	}}
 	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
 	for i, tc := range []struct {
 		name                  string
@@ -184,7 +191,7 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := strings.Repeat(fmt.Sprint(i+1), 32)
 			dir, source := t.TempDir(), t.TempDir()
-			workerLaunchWriteFile(t, filepath.Join(source, ".credentials.json"), `{"claudeAiOauth":{"accessToken":"new","refreshToken":"refresh"}}`)
+			workerLaunchWriteFile(t, filepath.Join(source, ".credentials.json"), credentials)
 			config := core.DefaultConfig().WithLocalTargets()
 			profile := core.NewHarnessProfile(core.HarnessKindClaude, source)
 			profile.Environment = core.EnvironmentFromMap(tc.profileEnv)
@@ -208,7 +215,7 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 			login := filepath.Join(home, ".credentials.json")
 			workerLaunchWriteFile(t, login, `{"claudeAiOauth":{"accessToken":"old"}}`)
 			store.WorkerTestScope(t.Context(), id, func(ctx context.Context) struct{} {
-				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{}, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, workerstaging.LaunchHistoryStored{}, nil)
+				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, executor, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, workerstaging.LaunchHistoryStored{}, nil)
 				workerLaunchMust(t, err)
 				return struct{}{}
 			})

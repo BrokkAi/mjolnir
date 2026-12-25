@@ -292,12 +292,15 @@ func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSourc
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
 	}
+	// A Claude launch that uses Bedrock, Vertex AI or Foundry never reads a
+	// Claude login, so a session gets none (#2706).
+	unusedLogin := harness == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile()
 	allowlist := profileConfigurationEntries(harness)
 	// Copy independent entries concurrently, especially large plugin trees.
 	failures := make([]error, len(allowlist))
 	var group sync.WaitGroup
 	for index, entry := range allowlist {
-		if entry.kind == layeredSkills {
+		if entry.kind == layeredSkills || unusedLogin && entry.path == harness.CredentialFileName() {
 			continue
 		}
 		group.Go(func() {
@@ -340,7 +343,7 @@ func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSourc
 	if err := stageLayeredSkills(harness, skillSources.ForProfile(source), destination); err != nil {
 		return err
 	}
-	if err := prepareStagedLogin(profile, site, destination); err != nil {
+	if err := StripStagedRefreshToken(harness, destination); err != nil {
 		return err
 	}
 	// `codex app-server` refuses `--profile`, so a Codex profile overlay
@@ -415,22 +418,15 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 	return nil
 }
 
-// prepareStagedLogin: every staged copy of a login is made here
+// StripStagedRefreshToken: every staged copy of a login is made here
 // (sessions, reviewers, sub-agents and capability probes), so this is where
 // a harness copy loses the refresh token that only the daemon may spend
 // (#1490).
-func prepareStagedLogin(profile *core.HarnessProfile, site core.LaunchSite, destination string) error {
-	harness := profile.Kind
+func StripStagedRefreshToken(harness core.HarnessKind, destination string) error {
 	if !harness.CopiesOmitRefreshToken() {
 		return nil
 	}
 	path := pathJoin(destination, harness.CredentialFileName())
-	if harness == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile() {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove unused Claude login %s: %w", path, err)
-		}
-		return nil
-	}
 	fileKind, login, err := core.ReadRegularFile(path)
 	if err != nil {
 		return fmt.Errorf("read staged login %s: %w", path, rustIOError(err))
