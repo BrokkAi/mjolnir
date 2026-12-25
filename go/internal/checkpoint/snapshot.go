@@ -812,6 +812,9 @@ func (r SnapshotRefusedDirtySubmodule) Error() string {
 }
 
 func (r SnapshotRefusedOperationInProgress) Error() string {
+	if r.Kind == core.GitOperationKindMerge {
+		return fmt.Sprintf("merge in progress at %s; finish it or run `git merge --abort` there (for `git merge --squash`, use `git reset --merge`)", formatCheckoutKey(r.Checkout))
+	}
 	arguments := abortOperationArguments(r.Kind)
 	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there",
 		string(r.Kind), formatCheckoutKey(r.Checkout), arguments[0], arguments[1])
@@ -902,6 +905,11 @@ type WorkspaceInventory struct {
 	Raw                   bool                        `json:"raw"`
 	RemoteRefsStale       bool                        `json:"remote_refs_stale"`
 	Worktrees             []NestedInventory           `json:"worktrees"`
+
+	// canAbortOperation is whether Git can abort Operation, from the marker
+	// operation matched. Not serialized: only CaptureSessionSnapshot reads it,
+	// from inventories it collected itself.
+	canAbortOperation bool
 }
 
 func (w WorkspaceInventory) MarshalJSON() ([]byte, error) {
@@ -1537,8 +1545,8 @@ func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
 	return trimOutput(output, "decode the empty commit id")
 }
 
-// operation reports the Git operation in progress in checkout, if any.
-func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool, error) {
+// operation reports the Git operation in progress in checkout and whether Git can abort it.
+func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, bool, error) {
 	candidates := []struct {
 		name string
 		kind GitOperationKind
@@ -1551,6 +1559,9 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		{"sequencer", core.GitOperationKindCherryPick},
 		{"BISECT_LOG", core.GitOperationKindBisect},
 		{"BISECT_START", core.GitOperationKindBisect},
+		// A squash can hold edits without MERGE_HEAD. Only use this
+		// marker when no operation that Git can abort takes precedence.
+		{"MERGE_AUTOSTASH", core.GitOperationKindMerge},
 	}
 	names := make([]string, len(candidates))
 	for index, candidate := range candidates {
@@ -1559,18 +1570,18 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 	// One Git process locates every candidate.
 	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
-			return "", false, err
+			return nil, false, err
 		}
-		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD") {
+		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD" || candidate.name == "MERGE_AUTOSTASH") {
 			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 		}
 		if !exists {
@@ -1579,31 +1590,31 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		if candidate.name == "rebase-apply" {
 			applying, err := checkpointTryExists(gitJoin(path, "applying"))
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			if applying {
-				return core.GitOperationKindAm, true, nil
+				candidate.kind = core.GitOperationKindAm
 			}
 		}
 		if candidate.name == "sequencer" {
 			todo, err := os.ReadFile(gitJoin(path, "todo"))
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			todoText, err := gitDecodeUTF8(todo)
 			if err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			for _, line := range gitLines(todoText) {
 				if strings.HasPrefix(line, "revert ") {
-					return core.GitOperationKindRevert, true, nil
+					candidate.kind = core.GitOperationKindRevert
+					break
 				}
 			}
-			return candidate.kind, true, nil
 		}
-		return candidate.kind, true, nil
+		return &GitOperation{Checkout: key, Kind: candidate.kind}, candidate.name != "MERGE_AUTOSTASH", nil
 	}
-	return "", false, nil
+	return nil, false, nil
 }
 
 // reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
@@ -1624,14 +1635,6 @@ func reftableHolds(runner GitCommandRunner, checkout, reftable, name string) (bo
 		return false, nil
 	}
 	return false, fmt.Errorf("look up %s: %s", name, checkpointLossy(output.Stderr))
-}
-
-func operationRecord(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
-	kind, ok, err := operation(runner, checkout)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &GitOperation{Checkout: key, Kind: kind}, nil
 }
 
 func abortOperationArguments(kind GitOperationKind) [2]string {
@@ -1973,8 +1976,8 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 // tree from an index with an unmerged one. It returns the paths.
 //
 // Conflicts come from an operation in progress, or from a conflicted
-// `git stash pop`, `git cherry-pick -n` or `git merge --squash`, which leaves
-// none.
+// `git stash pop`, `git cherry-pick -n` or `git merge --squash` that set no edits
+// aside, which leave no operation in progress.
 func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
 	env := [][2]string{{"GIT_INDEX_FILE", index}}
 	chosen, err := conflictEntries(runner, checkout, env)
@@ -3638,7 +3641,7 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
-	operation, err := operationRecord(runner, checkout, key)
+	operation, canAbort, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -3658,6 +3661,7 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		OriginMissing:      true,
 		ObservedOrigin:     nil,
 		Operation:          operation,
+		canAbortOperation:  canAbort,
 		Raw:                true,
 		HiddenTrackedEdits: hiddenEdits,
 	}, nil
@@ -3774,7 +3778,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			continue
 		}
 		for _, entry := range snapshotTreesWithPaths(inventory) {
-			if entry.tree.Operation != nil {
+			if entry.tree.canAbortOperation {
 				kind := entry.tree.Operation.Kind
 				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
 					return SessionSnapshot{}, err
@@ -4060,7 +4064,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, err := operationRecord(runner, checkout, CheckoutKey{})
+	inProgress, _, err := operation(runner, checkout, CheckoutKey{})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4075,7 +4079,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	for _, tree := range cut.Worktrees {
 		directory := tree.sourceDirectory
-		treeOperation, err := operationRecord(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -5491,7 +5495,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		observedOrigin = &recorded
 	}
-	operation, err := operationRecord(runner, checkout, key)
+	operation, canAbort, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5512,6 +5516,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             hiddenEdits,
 		Operation:                      operation,
+		canAbortOperation:              canAbort,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
 	}, nil
