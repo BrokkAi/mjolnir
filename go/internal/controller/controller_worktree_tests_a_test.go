@@ -1429,6 +1429,53 @@ func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
 	}
 }
 
+// A live conversion takes its source from the checkout's remote or from a
+// configured GitHub source, and the new workspace's remote and its accepted
+// project record that source, so its credentials are dropped as well. An SSH
+// user name is a login, not a credential, and stays.
+func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
+	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
+		t.Helper()
+		requireNoError(t, applyRawToWorkspace(session, conversion))
+		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
+				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, fetch, push, wantFetch, wantPush string
+	}{
+		{"https userinfo", "https://example-user:secret@example.test/repo.git", "ssh://pusher:secret@example.test/repo.git", "https://example.test/repo.git", "ssh://pusher@example.test/repo.git"},
+		{"ssh password", "ssh://git:secret@example.test/repo.git", "https://token@example.test/repo.git", "ssh://git@example.test/repo.git", "https://example.test/repo.git"},
+		{"ssh login", "ssh://git@example.test/repo.git", "git@example.test:repo.git", "ssh://git@example.test/repo.git", "git@example.test:repo.git"},
+	} {
+		t.Run("checkout remote "+c.name, func(t *testing.T) {
+			path, _, _ := CheckoutWithNetworkRemote(t)
+			store.TestGit(path, []string{"remote", "set-url", "origin", c.fetch})
+			store.TestGit(path, []string{"remote", "set-url", "--push", "origin", c.push})
+			session := acceptedRawSession(t, path)
+			conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+			requireNoError(t, err)
+			requireSource(t, &session, &conversion, c.wantFetch, c.wantPush)
+		})
+	}
+	t.Run("configured GitHub source", func(t *testing.T) {
+		path, _, _ := CheckoutWithNetworkRemote(t)
+		const configured = "ssh://git:secret@github.com/owner/repo.git"
+		repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+		session := core.SessionRecord{ProjectDirectory: &path, Project: &core.ProjectBundleSnapshot{
+			Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityFromRemote(configured)},
+			Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+			NetworkSources: map[string]core.NetworkGitSource{},
+		}}
+		conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+		requireNoError(t, err)
+		const want = "ssh://git@github.com/owner/repo.git"
+		requireSource(t, &session, &conversion, want, want)
+	})
+}
+
 func TestRawConversionRefusesMultipleRepositories(t *testing.T) {
 	bundle := core.ProjectBundle{PrimaryRepo: "a", Repositories: []core.ProjectRepository{{ID: "a"}, {ID: "b"}}}
 	cfg := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": bundle}}
