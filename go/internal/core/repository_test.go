@@ -98,6 +98,24 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	if resolved, err := ResolveLocalDirectory(unbornRemotes, executor); err != nil || !resolved.PlainDirectory {
 		t.Fatalf("unborn with remotes = %#v, %v", resolved, err)
 	}
+	// Git versions differ on a remote with only a push URL: `get-url` prints
+	// the remote's name or fails. Either way the directory stays usable,
+	// without a source.
+	pushOnly := t.TempDir()
+	runTestGit(t, pushOnly, "init", "-q")
+	runTestGit(t, pushOnly, "config", "remote.origin.pushurl", "https://github.com/acme/widgets.git")
+	failingGetURL := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+		if slices.Contains(command.Args, "get-url") {
+			return CommandOutput{Status: 2, Stderr: []byte("error: remote 'origin' has no URL\n")}, nil
+		}
+		return executor.Execute(command)
+	}}
+	for _, git := range []CommandExecutor{executor, failingGetURL} {
+		if resolved, err := ResolveLocalDirectory(pushOnly, git); err != nil || !resolved.PlainDirectory || resolved.NetworkSource != nil {
+			t.Fatalf("push-only remote = %#v, %v", resolved, err)
+		}
+	}
+
 	runTestGit(t, unbornRemotes, "config", "user.name", "Repository Test")
 	runTestGit(t, unbornRemotes, "config", "user.email", "repository@example.invalid")
 	runTestGit(t, unbornRemotes, "commit", "--allow-empty", "-qm", "initial")

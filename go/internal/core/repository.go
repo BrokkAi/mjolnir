@@ -766,21 +766,17 @@ func plainLocalDirectory(path string) (ResolvedDirectory, error) {
 // it can be captured or cloned, but its remote still names the repository
 // the session works on, which selects the session's GitHub App token
 // (#2815). An empty remote has no default branch to choose a remote by, so
-// the remote that identifies it is the initial one; remotes that name no
-// single repository leave the directory without a source, as before.
+// the remote that identifies it is the initial one.
 func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
 	resolved, err := plainLocalDirectory(path)
 	if err != nil {
 		return ResolvedDirectory{}, err
 	}
+	// The source only selects an optional token; the directory is already
+	// usable as plain. Remotes that name no single repository, or one Git
+	// cannot read, such as a push-only remote, leave it without a source.
 	_, _, url, err := initialIdentityRemote(path, executor)
-	if _, refused := RefusalOf(err); refused {
-		return resolved, nil
-	}
-	if err != nil {
-		return ResolvedDirectory{}, err
-	}
-	if url != nil {
+	if err == nil && url != nil {
 		// Recorded for reading only: Mjolnir never fetches or pushes a plain
 		// directory, so the source has no push URLs and keeps no
 		// credentials, not even in a query.

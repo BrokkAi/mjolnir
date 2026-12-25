@@ -19,6 +19,8 @@ func TestAPlainDirectoryClonedFromAnEmptyGithubRepositoryGetsItsAppToken(t *test
 		name string
 		// remotes are `git remote add` arguments; none for no remote.
 		remotes [][2]string
+		// pushOnly is a remote with a push URL and no fetch URL.
+		pushOnly string
 		// recorded is the source the project records, without
 		// credentials; empty for none.
 		recorded string
@@ -36,6 +38,7 @@ func TestAPlainDirectoryClonedFromAnEmptyGithubRepositoryGetsItsAppToken(t *test
 		{name: "HTTPS origin with a token query", remotes: [][2]string{{"origin", "https://github.com/acme/widgets.git?access_token=secret-token"}}, recorded: "https://github.com/acme/widgets.git", minted: "widgets"},
 		{name: "origin elsewhere", remotes: [][2]string{{"origin", "https://user:secret-token@gitlab.example.test/acme/widgets.git"}}, recorded: "https://gitlab.example.test/acme/widgets.git"},
 		{name: "filesystem origin", remotes: [][2]string{{"origin", "/srv/git/widgets.git"}}},
+		{name: "push-only origin", pushOnly: "https://github.com/acme/widgets.git"},
 		{name: "no remote"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -43,6 +46,9 @@ func TestAPlainDirectoryClonedFromAnEmptyGithubRepositoryGetsItsAppToken(t *test
 			runGitForTest(t, "init", "-q", directory)
 			for _, remote := range test.remotes {
 				runGitForTest(t, "-C", directory, "remote", "add", remote[0], remote[1])
+			}
+			if test.pushOnly != "" {
+				runGitForTest(t, "-C", directory, "config", "remote.origin.pushurl", test.pushOnly)
 			}
 			resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
 			if err != nil {
