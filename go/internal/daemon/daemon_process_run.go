@@ -1498,7 +1498,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 					cleanup, err := state.startDeferredCleanup(ctx, completed.SessionID)
 					if err != nil {
 						slog.Warn("could not continue cleanup after interrupted close", "session_id", completed.SessionID, "error", alternateText(err))
-						state.pushNoticef(completed.SessionID, "Could not continue container storage cleanup: %s", alternateText(err))
+						state.pushNoticef(completed.SessionID, "Could not continue container storage cleanup: %s", errorChainWords(err))
 					} else {
 						cleanup.Close()
 					}

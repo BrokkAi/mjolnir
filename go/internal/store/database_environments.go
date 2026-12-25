@@ -1105,8 +1105,20 @@ func environmentRecordsByID(connection Queryer, ids []string) ([]EnvironmentReco
 	return environments, nil
 }
 
-// WorkerEnvironments is all physical obligations for a worker, even after its
-// session was deleted.
+// UnreclaimedWorkerEnvironments includes active and retiring placements.
+// Reclaimed records no longer own their targets or workers.
+func UnreclaimedWorkerEnvironments(sessionID string) ([]EnvironmentRecord, error) {
+	records, err := WorkerEnvironments(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(records, func(record EnvironmentRecord) bool {
+		return record.Phase == EnvironmentPhaseReclaimed
+	}), nil
+}
+
+// WorkerEnvironments includes reclaimed history for branch cleanup and
+// credential revocation, even after the session was deleted.
 func WorkerEnvironments(sessionID string) ([]EnvironmentRecord, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {

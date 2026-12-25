@@ -5988,3 +5988,26 @@ func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
 }
+
+func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "ALTER TABLE ec2_terminated_operations DROP COLUMN replacement_fenced")
+	schemaTestExec(t, db, "INSERT INTO ec2_terminated_operations VALUES ('old','','','','spot','now'), ('manual','','','','other','now')")
+	schemaTestExec(t, db, "INSERT INTO ec2_host_replacements ("+ec2ReplacementColumns+") VALUES ('spot','rep','old','i','region','account',NULL,NULL,0,NULL,NULL,?,'now','now','[]','[]','{}','[]',NULL)", core.Ec2ReplacementPhaseCompleted)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, 228)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), 229, mirrorManifestRevision)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	for _, op := range []string{"old", "manual"} {
+		row, found, err := loadEc2TerminatedOperationWith(db, op)
+		if err != nil || !found || row.ReplacementFenced != (op == "old") {
+			t.Fatalf("%s: %+v %v", op, row, err)
+		}
+	}
+}

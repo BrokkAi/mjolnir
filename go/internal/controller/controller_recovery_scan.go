@@ -1292,7 +1292,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		return core.RecoveryDestroyOutcome{}, err
 	}
 	return store.RunBlocking(ctx, sessionID, "destroy recovered environment", executor, func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
-		environments, err := store.WorkerEnvironments(sessionID)
+		environments, err := store.UnreclaimedWorkerEnvironments(sessionID)
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
@@ -1300,7 +1300,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		// what it owned, so a live resource with the same name is not its own.
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID && environment.Phase != store.EnvironmentPhaseReclaimed &&
+			if environment.OwnerSessionID == sessionID &&
 				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)

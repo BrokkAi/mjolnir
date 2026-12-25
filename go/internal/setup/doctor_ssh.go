@@ -300,7 +300,7 @@ func sshPodmanCheck(id string, ssh *core.SshTarget, image string, executor core.
 func preflightWarningDetails(warnings []targets.ContainerPreflightWarning) string {
 	details := make([]string, 0, len(warnings))
 	for _, warning := range warnings {
-		details = append(details, warning.Detail)
+		details = append(details, warning.Detail.In(l10n.Current()))
 	}
 	return strings.Join(details, " ")
 }
@@ -308,7 +308,7 @@ func preflightWarningDetails(warnings []targets.ContainerPreflightWarning) strin
 func preflightWarningRemediations(warnings []targets.ContainerPreflightWarning) string {
 	remediations := make([]string, 0, len(warnings))
 	for _, warning := range warnings {
-		remediations = append(remediations, warning.Remediation)
+		remediations = append(remediations, warning.Remediation.In(l10n.Current()))
 	}
 	return strings.Join(remediations, " ")
 }

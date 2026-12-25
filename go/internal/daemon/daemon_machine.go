@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -94,18 +95,19 @@ func (r *RuntimeState) MachineCheckpointArchiveSizes(ctx context.Context, reques
 	})
 }
 
-// Rust: `MachinesOperations::machine_test_target`.
-func (r *RuntimeState) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error) {
+// Rust: `MachinesOperations::machine_test_target`. The warnings stay in
+// pieces; the request that asked words them.
+func (r *RuntimeState) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) ([]l10n.Message, error) {
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	deadline := 15 * time.Second
-	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (client.TargetTestResult, error) {
+	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) ([]l10n.Message, error) {
 		configOnly := controller.ConfigOnlyController(config)
 		warnings, err := configOnly.TestTarget(request.TargetID, executor)
-		var result client.TargetTestResult
+		var notices []l10n.Message
 		for _, warning := range warnings {
-			result.Warnings = append(result.Warnings, warning.Notice())
+			notices = append(notices, warning.Notice())
 		}
-		return result, err
+		return notices, err
 	})
 }
 

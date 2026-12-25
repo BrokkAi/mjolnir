@@ -939,4 +939,32 @@ func TestEc2RetireGroupOnTerminatedHost(t *testing.T) {
 			t.Fatalf("%s: outcome=%+v snapshot=%+v relation=%+v", phase, out, snapshot, rel)
 		}
 	}
+
+	// The next reap takes the only replacement row for this target.
+	row.ReplacementID, row.OldOperation = "second", "next"
+	if _, changed, err := ClaimEc2HostReplacement(row); err != nil || !changed {
+		t.Fatalf("second claim: %v %v", changed, err)
+	}
+	// Enrich the first tombstone after overwrite, and record the second
+	// termination after its fence was already released.
+	for _, op := range []string{"old", "next"} {
+		dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: op, TargetName: "spot"}))
+		if !dtMust(Ec2RetirementAllowed(op)) {
+			t.Fatalf("lost release for %s", op)
+		}
+	}
+	if ops := dtMust(ListReleasedEc2ReplacementOldOperations()); len(ops) != 0 {
+		t.Fatalf("requeued cleaned hosts: %v", ops)
+	}
+	owner.ID = "late"
+	dtOK(t, SaveSession(&owner))
+	if ops := dtMust(ListReleasedEc2ReplacementOldOperations()); !slices.Equal(ops, []string{"old"}) {
+		t.Fatalf("lost overwritten host: %v", ops)
+	}
+	group.EnvironmentID = dtMust(SessionEnvironment(owner.ID)).ID
+	group.Workers = dtMust(EnvironmentWorkers(group.EnvironmentID))
+	group.Members = []core.SessionRecord{owner}
+	if out := dtMust(RetireGroupOnTerminatedEc2Host(group)); out.Skipped || len(out.Sessions) != 1 {
+		t.Fatalf("overwritten host: %+v", out)
+	}
 }

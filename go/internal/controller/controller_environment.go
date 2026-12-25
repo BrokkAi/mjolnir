@@ -160,7 +160,7 @@ func LossAffectedWorkers(sessionID string) ([]string, error) {
 	if session == nil {
 		return slices.Sorted(maps.Keys(ids)), nil
 	}
-	environments, err := store.WorkerEnvironments(sessionID)
+	environments, err := store.UnreclaimedWorkerEnvironments(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -482,12 +482,12 @@ func executeOwnedTargetCleanup(ctx context.Context, authority *reclamation, targ
 	sessionID := worker.SessionID
 	// Session caches can outlive one workspace generation during a Move.
 	// Their owner decides from the durable inventory, not a caller's flag.
-	environments, err := store.WorkerEnvironments(authority.environment.OwnerSessionID)
+	environments, err := store.UnreclaimedWorkerEnvironments(authority.environment.OwnerSessionID)
 	if err != nil {
 		return err
 	}
 	shared := slices.ContainsFunc(environments, func(other store.EnvironmentRecord) bool {
-		return other.ID != authority.environment.ID && other.Phase != store.EnvironmentPhaseReclaimed
+		return other.ID != authority.environment.ID
 	})
 	stopped, err := authority.stoppedWorker(worker, target)
 	if err != nil {

@@ -105,15 +105,11 @@ func (s *ec2ReplacementService) retireDeadHost(ctx context.Context, identity str
 		s.mu.Unlock()
 		return false, nil
 	}
-	terminated, err := store.IsEc2OperationTerminated(op)
+	allowed, err := store.Ec2RetirementAllowed(op)
 	if err != nil {
 		return true, err
 	}
-	released, err := store.ListReleasedEc2ReplacementOldOperations()
-	if err != nil {
-		return true, err
-	}
-	if !terminated || !slices.Contains(released, op) {
+	if !allowed {
 		s.mu.Lock()
 		delete(s.pendingDeadHosts, identity)
 		s.mu.Unlock()
