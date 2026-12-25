@@ -843,7 +843,7 @@ func TestManagedWorktreeSSHCommandsPreserveHostilePathBoundaries(t *testing.T) {
 	if got := command.Args[len(command.Args)-2]; got != "builder" {
 		t.Fatalf("destination = %q, want builder", got)
 	}
-	want := `'git' '-C' '/srv/project with '\'' quote' '-c' '` + core.GitRefLockWaitConfig + `' 'worktree' 'prune'`
+	want := `'env' 'LC_ALL=C' 'git' '-C' '/srv/project with '\'' quote' '-c' '` + core.GitRefLockWaitConfig + `' 'worktree' 'prune'`
 	if got := targets.UnwrappedRemoteLine(command.Args[len(command.Args)-1]); got != want {
 		t.Fatalf("remote command = %q, want %q", got, want)
 	}
