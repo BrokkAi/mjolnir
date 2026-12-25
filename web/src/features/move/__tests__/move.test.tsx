@@ -423,6 +423,27 @@ describe('move session', () => {
     const file = (path: string) => ({ checkout, path });
     const keepDir = { checkout, path: '/repo/.mj/keep/child', title: 'Review the parser' };
 
+    it('blocks a failed discard check and retries with the current answer', async () => {
+      const change: Partial<MovePreparation> = {};
+      const { selections } = daemon(() => change.suspend_preflight_failure ? null : { untracked: [file('notes')] }, change);
+      await openPrepared();
+      change.suspend_preflight_failure = { detail: 'checkout unavailable' };
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not check what this Move would discard: checkout unavailable');
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+      expect(selections[1].consent).toEqual({ discard_untracked: 'Any' });
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+      await waitFor(() => expect(selections[2]).toEqual(selections[1]));
+    });
+
+    it.each([false, true])('reports a failed discard check without detail when source_unavailable is %s', async unavailable => {
+      daemon(() => null, { suspend_preflight_failure: {}, source_unavailable: unavailable });
+      const confirm = await openPrepared();
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not check what this Move would discard. The daemon log has the reason.');
+      if (unavailable) expect(confirm).toBeEnabled();
+      else expect(confirm).toBeDisabled();
+    });
+
     // Hard-won: #2459: the Move page never sent consent, so the Move failed after it was confirmed
     it.each<[string, Partial<Preflight>, string]>([
       ['file', { untracked: [file('notes.txt')] }, 'notes.txt'],

@@ -507,6 +507,7 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 		// Only the confirmation dialog reads the preflight. It can list every
 		// untracked file, so it is not stored.
 		preparation.SuspendPreflight = nil
+		preparation.SuspendPreflightFailure = nil
 		operation.AcceptedPreparation = &preparation
 		operation.AcknowledgeInterruption = event.AcknowledgeInterruption
 	case MoveMachineEventKindCaptureStarted:

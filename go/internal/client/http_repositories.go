@@ -154,11 +154,11 @@ func (c *HttpDaemonClient) ScanRecovery(ctx context.Context, allInstances bool) 
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) error {
-	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/recovery/destroy", DestroyRecoveryRequest{
+func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) (core.RecoveryDestroyOutcome, error) {
+	body, err := HttpPostJSON[daemonBody[core.RecoveryDestroyOutcome]](ctx, c, "/api/v1/recovery/destroy", DestroyRecoveryRequest{
 		SessionID: sessionID, TargetID: targetID, Resource: resource, Confirmation: confirmation, AllInstances: allInstances,
 	})
-	return err
+	return body.value, err
 }
 
 func (c *HttpDaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {

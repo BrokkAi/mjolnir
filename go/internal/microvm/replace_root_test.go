@@ -264,17 +264,14 @@ func microvmDisks(t *testing.T, layout MicrovmLayout) map[string]string {
 	return disks
 }
 
-// A release that could not reach the host leaves the record of an upgrade
-// nobody owns any more. The next upgrade's stage replaces it while it holds
-// no root disk, and that upgrade then runs normally; once the old root disk
-// was set aside the record keeps it, and stage refuses without touching
-// either disk.
+// A later stage can release an abandoned record unless the swap still needs
+// both disks to recover.
 func TestStageReplacesAnAbandonedRecordUnlessItKeepsTheOldRootDisk(t *testing.T) {
 	// Each case ends op1 at a point that a crash or a lost release can leave.
 	cases := []struct {
 		name string
 		end  func(t *testing.T, layout MicrovmLayout)
-		// keeps is whether the old root disk is root.previous.
+		// keeps marks a swap still in progress.
 		keeps bool
 	}{
 		{"staged", func(*testing.T, MicrovmLayout) {}, false},
@@ -285,7 +282,7 @@ func TestStageReplacesAnAbandonedRecordUnlessItKeepsTheOldRootDisk(t *testing.T)
 			if _, err := microvmReplaceRootApplyStopped(layout, "t1", "op1", microvmCopy); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, false},
 		// A release that stopped after it deleted the old disk.
 		{"applied and half released", func(t *testing.T, layout MicrovmLayout) {
 			if _, err := microvmReplaceRootApplyStopped(layout, "t1", "op1", microvmCopy); err != nil {
@@ -309,10 +306,10 @@ func TestStageReplacesAnAbandonedRecordUnlessItKeepsTheOldRootDisk(t *testing.T)
 			labels := map[string]string{"dev.mj.container-upgrade": "op2"}
 
 			_, err := microvmReplaceRootStageChecked(layout, "t1", "op2", "agent:old", labels, microvmAccept)
-			// Only an abandoned clone, which is scratch, may go.
 			kept := maps.Clone(before)
 			if !c.keeps {
 				delete(kept, microvmReplaceRootNext)
+				delete(kept, microvmReplaceRootPrevious)
 			}
 			if after := microvmDisks(t, layout); !reflect.DeepEqual(after, kept) {
 				t.Fatalf("stage changed the disks from %v to %v", before, after)
@@ -364,10 +361,7 @@ func TestStageReplacesAnAbandonedRecordUnlessItKeepsTheOldRootDisk(t *testing.T)
 	}
 }
 
-// An abandoned record that keeps the old root disk blocks the next upgrade
-// only until op1 itself is finished and released, and the old disk is kept
-// until then.
-func TestAKeptRootDiskBlocksTheNextUpgradeUntilItsOperationIsReleased(t *testing.T) {
+func TestInterruptedSwapBlocksStageUntilStartFinishesIt(t *testing.T) {
 	layout := microvmReplaceRootHost(t)
 	if _, err := microvmReplaceRootStageChecked(layout, "t1", "op1", "agent:new", microvmUpgradeLabels(), microvmAccept); err != nil {
 		t.Fatal(err)
@@ -381,17 +375,18 @@ func TestAKeptRootDiskBlocksTheNextUpgradeUntilItsOperationIsReleased(t *testing
 	if _, err := microvmReplaceRootApplyStopped(layout, "t1", "op1", microvmCopy); err != nil {
 		t.Fatal(err)
 	}
-	_, err = microvmReplaceRootStageChecked(layout, "t1", "op2", "agent:old", nil, microvmAccept)
-	if err == nil || !strings.Contains(err.Error(), "never released") {
-		t.Fatalf("stage over a kept root disk: %v", err)
-	}
-	if got := microvmReadText(t, filepath.Join(layout.VM("t1"), microvmReplaceRootPrevious)); got != "old root with session edits" {
-		t.Fatal(got)
-	}
-	if err := MicrovmReplaceRootRelease(layout, "t1", "op1"); err != nil {
-		t.Fatal(err)
-	}
+	before := microvmDisks(t, layout)
+	delete(before, microvmReplaceRootPrevious)
 	if _, err := microvmReplaceRootStageChecked(layout, "t1", "op2", "agent:old", nil, microvmAccept); err != nil {
 		t.Fatal(err)
+	}
+	if after := microvmDisks(t, layout); !reflect.DeepEqual(before, after) {
+		t.Fatal(after)
+	}
+	if err := MicrovmReplaceRootRelease(layout, "t1", "op1"); err == nil {
+		t.Fatal("op1 released op2")
+	}
+	if _, err := microvmReplaceRootApplyStopped(layout, "t1", "op1", microvmCopy); err == nil {
+		t.Fatal("op1 applied over op2")
 	}
 }

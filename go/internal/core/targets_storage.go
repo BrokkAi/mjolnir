@@ -409,10 +409,19 @@ func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string
 	return c.WithWritesPath(path)
 }
 
-// WithWritesPathOf states the path inner states, for a command that runs inner
-// on the same host, such as through ssh.
-func (c CommandSpec) WithWritesPathOf(inner *CommandSpec) CommandSpec {
-	return c.WithWritesPath(inner.writesPath)
+// Wrapping marks a command that runs inner on the same host, such as through
+// ssh or the Windows helper, as inner is marked: its purpose, the path it
+// writes, whether its output is sensitive and whether only daemon shutdown may
+// stop it. A nil inner leaves c as it is.
+func (c CommandSpec) Wrapping(inner *CommandSpec) CommandSpec {
+	if inner == nil {
+		return c
+	}
+	c.Purpose = inner.Purpose
+	c.SensitiveOutput = inner.SensitiveOutput
+	c.writesPath = inner.writesPath
+	c.shutdownOnly = c.shutdownOnly || inner.shutdownOnly
+	return c
 }
 
 // containerHostFailure is the status of a command in a container that failed on

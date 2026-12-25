@@ -969,7 +969,7 @@ const (
 
 // PreparationIssue is why a Move preparation is not ready: a failure, which
 // the review shows after "Move preparation failed:", a recovery hint, which it
-// shows alone, or the source's blockers, which it lists.
+// shows alone, or an inventory failure or blockers on the source.
 //
 //sumtype:decl
 type PreparationIssue interface {
@@ -984,6 +984,11 @@ type PreparationIssueFailed string
 // PreparationIssueRecoveryHint is what a person can do about a Move that
 // cannot be prepared.
 type PreparationIssueRecoveryHint string
+
+type PreparationIssueInventory struct{ failure *core.SuspendPreflightFailure }
+
+func (i PreparationIssueInventory) Text() string      { return i.failure.DisplayNotice() }
+func (PreparationIssueInventory) isPreparationIssue() {}
 
 // PreparationIssueBlocked is a source the daemon would refuse to capture.
 type PreparationIssueBlocked struct{ preflight *core.SuspendPreflight }
