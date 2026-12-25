@@ -1033,12 +1033,12 @@ func (e AlertEvent) In(l l10n.Localizer) AlertEvent {
 	return e
 }
 
-// AlertLine is the first line of text, trimmed and cut to 180 characters (a
-// presentation length, not a transport or admission limit): what an alert and a
-// push show of a message.
+// AlertLine is the first line of text, sanitized for drawing, trimmed and cut
+// to 180 characters (a presentation length, not a transport or admission
+// limit): what an alert, a desktop notification and a push show of a message.
 func AlertLine(text string) string {
-	line, _, _ := strings.Cut(text, "\n")
-	line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+	line, _, _ := strings.Cut(core.SanitizeTerminalText(text), "\n")
+	line = strings.TrimSpace(line)
 	if utf8.RuneCountInString(line) > 180 {
 		line = string([]rune(line)[:180])
 	}

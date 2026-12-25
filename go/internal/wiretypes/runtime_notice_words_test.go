@@ -108,7 +108,10 @@ func TestFramesWordTheirCardsPriorityAndAlertsForEachClientWithoutChangingTheSha
 	items = append(items, core.PriorityItem{ID: "no question"})
 	long := l10n.Msg("Review failed: %s", strings.Repeat("because ", 40))
 	alerts := []AlertEvent{
-		{Sequence: 1, Text: message.English(), Words: &message}, {Sequence: 2, Text: "Asked by the agent"},
+		{Sequence: 1, Text: message.English(), Words: &message},
+		// Desktop notifications and pushes show the alert line as it is, so
+		// AlertLine removes what would act on the display.
+		{Sequence: 2, Text: AlertLine("abc\u202etxt.exe \x1b[31mred\x1b[0m\u0085 bell\x07")},
 		{Sequence: 3, Text: AlertLine(long.English()), Words: &long},
 	}
 	metadata := RuntimeMetadata{NotificationCards: &cards, AlertEvents: alerts}
@@ -125,7 +128,7 @@ func TestFramesWordTheirCardsPriorityAndAlertsForEachClientWithoutChangingTheSha
 		}
 		projection, changes := snapshot.In(in).Projection, delta.In(in).Changes
 		for where, shown := range map[string][]AlertEvent{"snapshot": projection.Metadata.AlertEvents, "delta": changes.Metadata.AlertEvents} {
-			for i, want := range []string{test.want, "Asked by the agent", AlertLine(long.In(in))} {
+			for i, want := range []string{test.want, "abctxt.exe red bell", AlertLine(long.In(in))} {
 				if shown[i].Text != want {
 					t.Errorf("%s: the %s's alert reads %q, want %q", test.language, where, shown[i].Text, want)
 				}

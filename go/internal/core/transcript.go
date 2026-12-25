@@ -1937,6 +1937,10 @@ func MaterializedAgentMessageText(items []TranscriptItem, stableID string) (stri
 	return "", false
 }
 
+// MaterializedChunksText is the text of stored content chunks exactly as the
+// agent wrote it. It is data: a parent, a classifier or the store reads it,
+// so it keeps escape sequences and controls. Code that draws it applies
+// SanitizeTerminalText to the joined text.
 func MaterializedChunksText(chunks []json.RawMessage) string {
 	var text strings.Builder
 	for _, value := range chunks {
@@ -1946,7 +1950,7 @@ func MaterializedChunksText(chunks []json.RawMessage) string {
 			continue
 		}
 		if block, ok := ContentBlockText(&chunk.Content); ok {
-			text.WriteString(SanitizeTerminalText(block))
+			text.WriteString(block)
 		}
 	}
 	return text.String()

@@ -230,8 +230,9 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 	}
 }
 
-// localTurnChunkText is an assistant chunk's text as the transcript reads
-// it. Rust's content_block_text reads the one ContentBlock type; the Go
+// localTurnChunkText is an assistant chunk's text exactly as
+// core.MaterializedChunksText reads it, so a local report and the daemon's
+// report hand the parent the same text. Rust's content_block_text reads the one ContentBlock type; the Go
 // projection reads the unstable schema, which shares the wire form, so the
 // block crosses by its JSON.
 func localTurnChunkText(content *acpschema.ContentBlock) string {
@@ -243,11 +244,8 @@ func localTurnChunkText(content *acpschema.ContentBlock) string {
 	if json.Unmarshal(encoded, &block) != nil {
 		return ""
 	}
-	text, ok := core.ContentBlockText(&block)
-	if !ok {
-		return ""
-	}
-	return core.SanitizeTerminalText(text)
+	text, _ := core.ContentBlockText(&block)
+	return text
 }
 
 // steerLocalTurn: a steer moved the running turn to queuedCommandID at

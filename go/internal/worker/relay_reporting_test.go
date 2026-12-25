@@ -160,6 +160,25 @@ func TestANormalTurnReportsTheLastInterleavedAssistantSegment(t *testing.T) {
 	reportingAssertParity(t, relay, finish)
 }
 
+// A parent reads what its child wrote. The terminal rule that drops escape
+// sequences, controls and bidirectional marks belongs where text is drawn, so
+// both owners of a finish must hand the parent the child's exact text, even
+// when one escape sequence is split across two chunks.
+func TestAReportedMessageKeepsTheControlsTheChildWrote(t *testing.T) {
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	first := "renamed abc\u202etxt.exe\u2066 \x1b[3"
+	second := "1mred\x1b[0m\r\nbell\x07 \u0085next\x1b]0;title\x07"
+	reportingRecordChunk(relay, first)
+	reportingRecordChunk(relay, second)
+	finish := reportingCompletePrompt(relay, "prompt-turn")
+	if finish == nil {
+		t.Fatal("a clean turn reports locally")
+	}
+	reportingAssertMessage(t, finish.LastAssistantMessage, first+second)
+	reportingAssertParity(t, relay, finish)
+}
+
 func TestASteeredTurnReportsFromTheSteerEvent(t *testing.T) {
 	relay := reportingOpen(t)
 	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
