@@ -759,70 +759,61 @@ func TestAQuotaRefreshNoDaemonAnsweredAsksAReplacementAlreadyPublished(t *testin
 	}
 }
 
-// sentTo is answer as it comes from the daemon publishing as daemon, where
-// the request was sent.
-func (answer dashboardIoUpdateQuotaRefreshRequested) sentToDaemon(daemon string) dashboardIoUpdateQuotaRefreshRequested {
-	answer.sentTo = daemon
+// acceptedByDaemon is answer as the daemon publishing as daemon gives it
+// when it accepts the request.
+func (answer dashboardIoUpdateQuotaRefreshRequested) acceptedByDaemon(daemon string) dashboardIoUpdateQuotaRefreshRequested {
+	answer = answer.accepted()
+	answer.acceptedBy = daemon
 	return answer
 }
 
 // The feed still shows the daemon going away when a Refresh of all quota is
-// asked, and the request reaches its replacement. Whether the replacement
-// accepts it, drops the answer or lets the deadline pass, it is not asked
-// again when it publishes, before or after the answer: only a daemon that
-// takes over from it is. A request that reached no daemon is asked of the
-// replacement.
-func TestAQuotaRefreshIsAskedOfEachDaemonItReachedOnce(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_REACHED_CHILD") {
+// asked, and its replacement accepts the request. The replacement is not
+// asked again when it publishes, before or after the answer, and its first
+// cycle ends the refresh: it counts from zero. A daemon that takes over from
+// it before then is asked. A request no daemon accepted is asked of the
+// replacement: only an answer shows which daemon has a request.
+func TestAQuotaRefreshIsNotAskedAgainOfTheDaemonThatAcceptedIt(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_ACCEPTED_BY_CHILD") {
 		return
 	}
-	for _, test := range []struct {
-		name     string
-		sentTo   string
-		accepted bool
-	}{
-		{name: "lost by the replacement", sentTo: "second"},
-		{name: "accepted by the replacement", sentTo: "second", accepted: true},
-		{name: "reached no daemon"},
-	} {
+	for _, test := range []string{"accepted by the replacement", "replaced after accepting", "unanswered"} {
 		for _, published := range []string{"before the answer", "after the answer"} {
-			t.Run(test.name+"/"+published, func(t *testing.T) {
+			t.Run(test+"/"+published, func(t *testing.T) {
 				c := noticeOperations()
 				publish := quotaRefreshFeed(c)
 				publish("first", 3)
 				check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-				answer := requireQuotaRequest(t, c).sentToDaemon(test.sentTo)
-				if test.accepted {
-					answer = answer.accepted()
+				answer := requireQuotaRequest(t, c)
+				if test != "unanswered" {
+					answer = answer.acceptedByDaemon("second")
 				}
 				if published == "before the answer" {
 					publish("second", 0)
+					if c.manualQuotaRefresh != answer.request {
+						t.Fatal("a daemon was asked before the answer to the request that may reach it")
+					}
 				}
 				c.applyDashboardIoUpdate(answer)
 				publish("second", 0)
-				if test.sentTo == "" {
+				switch test {
+				case "unanswered":
 					c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
 					publish("second", 1)
-					requireNoQuotaRefreshWaiting(t, c)
-					return
-				}
-				if c.manualQuotaRefresh != answer.request {
-					t.Fatal("the daemon the request reached was asked again")
-				}
-				if test.accepted {
-					// The replacement counts its cycles from zero.
+				case "replaced after accepting":
+					if c.manualQuotaRefresh != answer.request {
+						t.Fatal("the daemon that accepted the request was asked again")
+					}
+					publish("third", 0)
+					c.applyDashboardIoUpdate(requireQuotaRequest(t, c).acceptedByDaemon("third"))
+					publish("third", 1)
+				default:
+					if c.manualQuotaRefresh != answer.request {
+						t.Fatal("the daemon that accepted the request was asked again")
+					}
 					publish("second", 1)
 					requireNotice(t, c.dashboard, quotaRefreshedNotice)
-					requireNoQuotaRefreshWaiting(t, c)
-					return
 				}
-				publish("second", 1)
-				if c.manualQuotaRefresh != answer.request {
-					t.Fatal("the daemon the request reached was asked again")
-				}
-				publish("third", 0)
-				c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
-				publish("third", 1)
 				requireNoQuotaRefreshWaiting(t, c)
 			})
 		}
@@ -1030,44 +1021,6 @@ func TestAQuotaProbeFollowsTheAnswerToItsLatestRequest(t *testing.T) {
 	waitingQuotaProbe(t, c, "codex-1")
 	c.applyDashboardIoUpdate(resent.accepted())
 	requireNoQuotaProbeWaiting(t, c, "codex-1")
-}
-
-// The feed still shows the daemon going away when one profile's Refresh is
-// asked, and the probe reaches its replacement, which does not answer. The
-// replacement is not asked again when it publishes, before or after the
-// failure; the daemon that takes over from it is. A probe that reached no
-// daemon is asked of the replacement.
-func TestAQuotaProbeIsAskedOfEachDaemonItReachedOnce(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_REACHED_CHILD") {
-		return
-	}
-	for _, sentTo := range []string{"second", ""} {
-		for _, published := range []string{"before the answer", "after the answer"} {
-			t.Run("sent to "+sentTo+"/"+published, func(t *testing.T) {
-				c := noticeOperations()
-				publish := quotaRefreshFeed(c)
-				publish("first", 1)
-				lost := pressQuotaProbe(t, c, "codex-1")
-				lost.sentTo = sentTo
-				if published == "before the answer" {
-					publish("second", 0)
-				}
-				c.applyDashboardIoUpdate(lost)
-				publish("second", 1)
-				if sentTo == "" {
-					c.applyDashboardIoUpdate(requireQuotaProbes(t, c, "codex-1")["codex-1"].accepted())
-					requireNoQuotaProbeWaiting(t, c, "codex-1")
-					return
-				}
-				if waitingQuotaProbe(t, c, "codex-1") != lost.request {
-					t.Fatal("the daemon the probe reached was asked again")
-				}
-				publish("third", 0)
-				c.applyDashboardIoUpdate(requireQuotaProbes(t, c, "codex-1")["codex-1"].accepted())
-				requireNoQuotaProbeWaiting(t, c, "codex-1")
-			})
-		}
-	}
 }
 
 // waitingQuotaProbe is profileID's probe request that no daemon has accepted

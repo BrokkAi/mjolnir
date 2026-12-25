@@ -486,31 +486,12 @@ func (c *dashboardContext) refreshControllerDerivedState() {
 	}
 }
 
-// quotaRequestDaemons are the daemons one quota request was asked of: the
-// one whose quota publication was latest when it was made, and the one it
-// was last sent to. In a handoff they differ: the feed can still show the
-// daemon going away while the request reaches its replacement. Both are
-// named as the feed names them; a daemon publishes under its instance ID,
-// which is what the request records.
-type quotaRequestDaemons struct {
-	shown string
-	// sentTo is "" when the request reached no daemon. It is known once the
-	// answer, or its deadline, has come.
-	sentTo string
-}
-
-// askedOf is whether the daemon publishing as incarnation was asked. Any
-// other has taken over since, and is asked again.
-func (d quotaRequestDaemons) askedOf(incarnation string) bool {
-	return incarnation == d.shown || d.sentTo != "" && incarnation == d.sentTo
-}
-
 // manualQuotaRequest is one request to a daemon for the person's refresh. Its
 // address identifies it.
 type manualQuotaRequest struct {
-	quotaRequestDaemons
-	// shownCycles is how many cycles the shown daemon had finished when the
-	// request was made.
+	// shown is the daemon whose quota publication was latest when the request
+	// was made, and shownCycles how many cycles it had finished.
+	shown       string
 	shownCycles uint64
 	// answered is whether the answer, or its deadline, has come. Until then
 	// the request can still reach a daemon that takes over, so none is asked
@@ -521,11 +502,18 @@ type manualQuotaRequest struct {
 	// daemon answered stays unaccepted: only a daemon that takes over can
 	// serve it (advanceQuotaRefresh).
 	accepted bool
+	// acceptedBy is the daemon that accepted the request, named as the feed
+	// names it: a daemon publishes under its instance ID. In a handoff it can
+	// be a daemon the feed has not shown yet. "" when no daemon accepted, or
+	// the one that did cannot be named.
+	acceptedBy string
 }
 
-// ended records the answer to r, or the expiry of its deadline.
-func (r *manualQuotaRequest) ended(sentTo string, accepted bool) {
-	r.sentTo, r.answered, r.accepted = sentTo, true, accepted
+// askedOf is whether the daemon publishing as incarnation was asked. Any
+// other has taken over since, and is asked again. A daemon that took the
+// request but did not answer is not known, so it is asked again too.
+func (r *manualQuotaRequest) askedOf(incarnation string) bool {
+	return incarnation == r.shown || r.acceptedBy != "" && incarnation == r.acceptedBy
 }
 
 // cyclesBefore is how many cycles the daemon publishing as incarnation had
@@ -547,10 +535,7 @@ func (r *manualQuotaRequest) cyclesBefore(incarnation string) uint64 {
 // without a notice, so it never covers a later one.
 func (c *dashboardContext) requestQuotaRefresh() {
 	shown := c.quota.Latest().Cycles()
-	c.manualQuotaRefresh = &manualQuotaRequest{
-		quotaRequestDaemons: quotaRequestDaemons{shown: shown.Incarnation},
-		shownCycles:         shown.Finished,
-	}
+	c.manualQuotaRefresh = &manualQuotaRequest{shown: shown.Incarnation, shownCycles: shown.Finished}
 	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
 }
 
@@ -565,13 +550,12 @@ func (c *dashboardContext) advanceQuotaRefresh() {
 	cycles := c.quota.Latest().Cycles()
 	switch {
 	case !request.askedOf(cycles.Incarnation):
-		// The refresh ended with the daemons that were asked, whether they
-		// answered or not. Their replacement finishes no cycle of its own
-		// while the stored reports are fresh, so ask it too: a requested
-		// refresh always is a cycle, which then ends the notice. A refresh
-		// only reads, so asking twice does no harm. Capacity needs no such
-		// request: every daemon probes all targets when it starts
-		// (runCapacityPoller).
+		// The refresh ended with the daemon that was asked, whether it
+		// answered or not. Its replacement finishes no cycle of its own while
+		// the stored reports are fresh, so ask it too: a requested refresh
+		// always is a cycle, which then ends the notice. A refresh only reads,
+		// so asking twice does no harm. Capacity needs no such request: every
+		// daemon probes all targets when it starts (runCapacityPoller).
 		c.requestQuotaRefresh()
 	case request.accepted && cycles.Finished > request.cyclesBefore(cycles.Incarnation):
 		// A cycle that began before the request can end first and complete the
@@ -585,7 +569,8 @@ func (c *dashboardContext) advanceQuotaRefresh() {
 // quotaProbeRequest is one request to a daemon to probe a single profile's
 // quota. Its address identifies it.
 type quotaProbeRequest struct {
-	quotaRequestDaemons
+	// asked is the daemon incarnation published last before the request.
+	asked string
 	// unanswered is whether the request failed without a daemon's answer.
 	// Only a daemon that takes over can serve it then (advanceQuotaProbes).
 	unanswered bool
@@ -596,7 +581,7 @@ type quotaProbeRequest struct {
 // takes down: none when a daemon that took over is asked again, so asking
 // again never covers a later notice.
 func (c *dashboardContext) requestQuotaProbe(profileID string, progress progressNotice) {
-	request := &quotaProbeRequest{quotaRequestDaemons: quotaRequestDaemons{shown: c.quota.Latest().Incarnation}}
+	request := &quotaProbeRequest{asked: c.quota.Latest().Incarnation}
 	if c.quotaProbes == nil {
 		c.quotaProbes = map[string]*quotaProbeRequest{}
 	}
@@ -616,7 +601,7 @@ func (c *dashboardContext) requestQuotaProbe(profileID string, progress progress
 func (c *dashboardContext) advanceQuotaProbes() {
 	incarnation := c.quota.Latest().Incarnation
 	for profileID, request := range c.quotaProbes {
-		if request.unanswered && !request.askedOf(incarnation) {
+		if request.unanswered && request.asked != incarnation {
 			c.requestQuotaProbe(profileID, progressNotice{})
 		}
 	}

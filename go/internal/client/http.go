@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -552,55 +550,6 @@ func httpSendOnce(client *http.Client, request *http.Request) (*http.Response, e
 	return response, nil
 }
 
-// SentTo records the daemon an HTTP request was last sent to, for a caller
-// that must know it whether or not an answer comes. Each attempt records its
-// daemon before it is sent, so a replay after a handoff refusal replaces the
-// record. An attempt whose context has ended is neither recorded nor sent
-// (net/http checks the context before it dials), so a caller that reads the
-// record after cancelling the context sees every daemon that can receive the
-// request.
-type SentTo struct{ instanceID atomic.Pointer[string] }
-
-type sentToKey struct{}
-
-// WithSentTo is ctx with requests made under it recorded in sent.
-func WithSentTo(ctx context.Context, sent *SentTo) context.Context {
-	return context.WithValue(ctx, sentToKey{}, sent)
-}
-
-// InstanceID is the instance ID of the daemon the last attempt was sent to
-// (DaemonIdentity.InstanceID), and "" when none was sent or the endpoint
-// named no daemon.
-func (s *SentTo) InstanceID() string {
-	if id := s.instanceID.Load(); id != nil {
-		return *id
-	}
-	return ""
-}
-
-// recordSentTo records endpoint's daemon for the attempt about to be sent
-// under ctx. One whose context has ended is not sent.
-func recordSentTo(ctx context.Context, endpoint *endpointState) {
-	if ctx.Err() != nil {
-		return
-	}
-	id := ""
-	if endpoint.instanceID != nil {
-		id = *endpoint.instanceID
-	}
-	storeSentTo(ctx, id)
-}
-
-// clearSentTo records that no daemon holds the request: the one it was sent
-// to refused it for its handoff, and no replacement has been asked yet.
-func clearSentTo(ctx context.Context) { storeSentTo(ctx, "") }
-
-func storeSentTo(ctx context.Context, id string) {
-	if sent, ok := ctx.Value(sentToKey{}).(*SentTo); ok {
-		sent.instanceID.Store(&id)
-	}
-}
-
 // send answers the successful response and the SSH lease of the endpoint
 // that delivered it. With reconnect, an explicit handoff refusal refreshes
 // the endpoint and sends the same request again.
@@ -614,18 +563,17 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 		return nil, nil, err
 	}
 	if !reconnect || !c.allowReconnect {
-		response, err := c.sendAttempt(ctx, &endpoint, request)
+		response, err := httpSendOnce(c.http, request)
 		return response, endpoint.sshLease, err
 	}
 	for {
-		response, err := c.sendAttempt(ctx, &endpoint, request)
+		response, err := httpSendOnce(c.http, request)
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			return response, endpoint.sshLease, err
 		}
 		// Only explicit non-admission permits replay. Keep the serialized
 		// body and query from the original attempt.
-		clearSentTo(ctx)
 		if endpoint, err = c.refreshEndpoint(ctx, &endpoint); err != nil {
 			return nil, nil, err
 		}
@@ -633,19 +581,6 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 			return nil, nil, err
 		}
 	}
-}
-
-// sendAttempt sends request to endpoint once, recording the daemon it goes
-// to (SentTo). An attempt that could not connect never reached that daemon,
-// so it clears the record.
-func (c *HttpDaemonClient) sendAttempt(ctx context.Context, endpoint *endpointState, request *http.Request) (*http.Response, error) {
-	recordSentTo(ctx, endpoint)
-	response, err := httpSendOnce(c.http, request)
-	var dial *net.OpError
-	if errors.As(err, &dial) && dial.Op == "dial" {
-		clearSentTo(ctx)
-	}
-	return response, err
 }
 
 func httpJSON[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, error) {

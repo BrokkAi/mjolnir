@@ -381,9 +381,10 @@ type dashboardIoUpdateConfigRename struct {
 // (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
-	// sentTo is the daemon the request was last sent to, "" when none.
-	sentTo string
-	err    error
+	// acceptedBy is the daemon that accepted the request, "" unless it was
+	// accepted.
+	acceptedBy string
+	err        error
 }
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
@@ -395,9 +396,7 @@ type dashboardIoUpdateQuotaProbeRequested struct {
 	progressNotice
 	profileID string
 	request   *quotaProbeRequest
-	// sentTo is the daemon the request was last sent to, "" when none.
-	sentTo string
-	err    error
+	err       error
 }
 
 // dashboardIoUpdateGitIdentityChecked is the host's global Git author
@@ -1663,10 +1662,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// the progress notice down, but the request stays: the daemon
 			// that takes over is asked again, also when it has already
 			// published.
-			c.manualQuotaRefresh.ended(update.sentTo, false)
+			c.manualQuotaRefresh.answered = true
 			c.advanceQuotaRefresh()
 		default:
-			c.manualQuotaRefresh.ended(update.sentTo, true)
+			c.manualQuotaRefresh.answered = true
+			c.manualQuotaRefresh.acceptedBy = update.acceptedBy
+			c.manualQuotaRefresh.accepted = true
 			c.advanceQuotaRefresh()
 		}
 	case dashboardIoUpdateQuotaProbeRequested:
@@ -1688,7 +1689,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// for the daemon that takes over, also when it has already
 			// published.
 			update.request.unanswered = true
-			update.request.sentTo = update.sentTo
 			c.advanceQuotaProbes()
 		}
 	case dashboardIoUpdateWebAccess:

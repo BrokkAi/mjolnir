@@ -1462,14 +1462,14 @@ func spawnConfigRename(
 // quota, to probe now. The request returns once the daemon has accepted it;
 // the reports arrive through the runtime feed. The answer names request.
 func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnRefreshRequest("asking the daemon to refresh quota", updates, (*client.DaemonClient).RefreshQuota,
-		func(sentTo string, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaRefreshRequested{request: request, sentTo: sentTo, err: err}
+	spawnRefreshRequest("asking the daemon to refresh quota", updates, (*client.HttpDaemonClient).RefreshQuota,
+		func(acceptedBy string, err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaRefreshRequested{request: request, acceptedBy: acceptedBy, err: err}
 		})
 }
 
 func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnRefreshRequest("asking the daemon to refresh capacity", updates, (*client.DaemonClient).RefreshCapacity,
+	spawnRefreshRequest("asking the daemon to refresh capacity", updates, (*client.HttpDaemonClient).RefreshCapacity,
 		func(_ string, err error) dashboardIoUpdate {
 			return dashboardIoUpdateCapacityRefreshRequested{err: err}
 		})
@@ -1481,31 +1481,42 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 // blocks without watching the context, and its expiry counts as no answer
 // (daemonAnswered). The daemon's answer is a value, not the task's failure,
 // so a daemon that could not be reached is not logged as a failed save; the
-// dashboard decides what it means (logRefreshFailure). The answer also names
-// the daemon the request was last sent to, "" when none (client.SentTo),
-// also when the deadline expired: the work's context has been cancelled by
-// then (awaitTask), so no later attempt is sent.
+// dashboard decides what it means (logRefreshFailure). An acceptance also
+// names the daemon that accepted (DaemonIdentity.InstanceID): the client is
+// this request's alone, and a replay after a handoff refusal moves it to the
+// daemon that answered. Without an acceptance no daemon is named: only an
+// answer shows which daemon has the request.
 func spawnRefreshRequest(
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
-	ask func(*client.DaemonClient, context.Context) error,
-	toUpdate func(sentTo string, err error) dashboardIoUpdate,
+	ask func(*client.HttpDaemonClient, context.Context) error,
+	toUpdate func(acceptedBy string, err error) dashboardIoUpdate,
 ) {
-	sent := &client.SentTo{}
+	type answer struct {
+		acceptedBy string
+		err        error
+	}
 	spawnBackgroundAsync(label, updates, saveAckTimeout,
-		// The first error is the daemon's answer, a value; the second fails the task.
-		func(ctx context.Context) (error, error) {
-			ctx = client.WithSentTo(ctx, sent)
-			_, err := actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(ask(daemonClient, ctx))
+		// The answer's error is the daemon's answer, a value; the second fails the task.
+		func(ctx context.Context) (answer, error) {
+			acceptedBy, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (string, error) {
+				if err := ask(api, ctx); err != nil {
+					return "", err
+				}
+				instanceID, err := api.InstanceID(ctx)
+				if err != nil || instanceID == nil {
+					// Accepted, by a daemon this client cannot name.
+					return "", nil
+				}
+				return *instanceID, nil
 			})
-			return err, nil
+			return answer{acceptedBy: acceptedBy, err: err}, nil
 		},
-		func(answer, failed error) dashboardIoUpdate {
+		func(answer answer, failed error) dashboardIoUpdate {
 			if failed != nil {
-				return toUpdate(sent.InstanceID(), failed)
+				return toUpdate("", failed)
 			}
-			return toUpdate(sent.InstanceID(), answer)
+			return toUpdate(answer.acceptedBy, answer.err)
 		},
 	)
 }
@@ -1538,11 +1549,11 @@ func logRefreshFailure(err error) {
 // The answer names request.
 func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *quotaProbeRequest, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnRefreshRequest(fmt.Sprintf("asking the daemon to refresh %s's quota", profileID), updates,
-		func(daemonClient *client.DaemonClient, ctx context.Context) error {
-			return daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true)
+		func(api *client.HttpDaemonClient, ctx context.Context) error {
+			return api.ProbeQuotaProfiles(ctx, []string{profileID}, true)
 		},
-		func(sentTo string, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, sentTo: sentTo, err: err}
+		func(_ string, err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, err: err}
 		})
 }
 
