@@ -2206,7 +2206,7 @@
     "Follow the system": "Suivre le système",
     "Follows the terminal": "Suit le terminal",
     "For more information, try '--help'.": "Pour plus d'informations, essayez '--help'.",
-    "For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at %s.": "Pour que ces sessions utilisent le token enregistré, retirez chaque variable indiquée ci-dessus de `environment` du profil et, pour une cible conteneur, de celui de la cible. Si elles doivent garder cet identifiant, supprimez le token enregistré dans %s.",
+    "For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.": "Pour que ces sessions utilisent le token enregistré, retirez chaque variable indiquée ci-dessus de `environment` du profil et, pour une cible conteneur, de celui de la cible. Le token enregistré dans %s sert à toutes les sessions de ce profil : ne le supprimez que si aucune d'elles ne doit l'utiliser.",
     "Forecast / Models": "Prévision / modèles",
     "Forecast: ": "Prévision : ",
     "Forecast: none": "Prévision : aucune",

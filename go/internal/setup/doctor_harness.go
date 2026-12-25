@@ -215,7 +215,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 		fmt.Sprintf("harness.%s.setup-token", id),
 		l10n.F("Claude setup token for profile %s", id),
 		strings.Join(details, " "),
-		l10n.F("For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at %s.", core.ClaudeOauthTokenPath(id)),
+		l10n.F("For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.", core.ClaudeOauthTokenPath(id)),
 	)}
 }
 

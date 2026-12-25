@@ -4,29 +4,29 @@
 ## a disabled profile
 ## one target has a key
 warning Claude setup token for profile claude: Sessions on keyed have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## a disabled target has a key
 ## a key and Bedrock on different targets
 warning Claude setup token for profile claude: Sessions on bedrock have CLAUDE_CODE_USE_BEDROCK set, which keeps them from using the stored setup token. Sessions on keyed have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## a gateway beside a key
 warning Claude setup token for profile claude: Sessions on gateway have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token. Sessions on gateway have ANTHROPIC_AUTH_TOKEN set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## Bedrock beside a key
 warning Claude setup token for profile claude: Sessions on plain have CLAUDE_CODE_USE_BEDROCK set, which keeps them from using the stored setup token. Sessions on plain have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## two cloud providers
 warning Claude setup token for profile claude: Sessions on clouds have CLAUDE_CODE_USE_BEDROCK set, which keeps them from using the stored setup token. Sessions on clouds have CLAUDE_CODE_USE_VERTEX set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## several tokens
 warning Claude setup token for profile claude: Sessions on keyed have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token. Sessions on keyed have ANTHROPIC_AUTH_TOKEN set, which keeps them from using the stored setup token. Sessions on keyed have CLAUDE_CODE_OAUTH_TOKEN set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## a profile key at every site
 warning Claude setup token for profile claude: Sessions on a-zoned, b-plain have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## a key only Windows reads
 warning Claude setup token for profile claude: Sessions on winbox have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
 ## a profile key and no runtime
 warning Claude setup token for profile claude: Sessions of this profile have ANTHROPIC_API_KEY set, which keeps them from using the stored setup token.
-  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. If they should keep that credential, remove the stored token at <stored token>.
+  remediation: For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at <stored token> is for every session of this profile; remove it only if none of them should use it.
