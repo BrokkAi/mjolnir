@@ -34,8 +34,8 @@ if [ "$1" = "$MJ_TEST_ENGINE_OWNER" ]; then
 fi
 case "$*" in
   'image inspect'*) exit 1 ;;
-  inspect*) echo false ;;
   'ps '*'--format={{.Names}}'*) echo "$MJ_TEST_ENGINE_LISTED" ;;
+  'ps '*'--format {{.State}}'*) echo exited ;;
   'ps '*) [ -z "$MJ_TEST_ENGINE_LISTED" ] || printf 'id\t%s\n' "$MJ_TEST_ENGINE_LISTED" ;;
 esac
 `
@@ -56,11 +56,11 @@ func TestOnlyEngineCommandsThatChangeAContainerOutliveAKilledOwner(t *testing.T)
 			return err
 		}},
 		"ps": {run: func(ctx context.Context) error {
-			_, err := listContainerIDs(ctx, "podman", "id=id")
+			_, err := listContainers(ctx, "podman", "id=id", "{{.ID}}")
 			return err
 		}},
 		"inspect": {run: func(ctx context.Context) error {
-			_, err := containerIsRunning(ctx, "podman", "id")
+			_, err := inspectContainer(ctx, "podman", "id", "{{.HostConfig.Init}}")
 			return err
 		}},
 		"run": {finishes: true, run: func(ctx context.Context) error { return ensureContainerRunning(ctx, "podman", spec) }},
