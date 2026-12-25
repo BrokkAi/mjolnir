@@ -192,7 +192,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	if AllReady(gitChecksResult) {
 		t.Fatal("an old remote Git is not ready")
 	}
-	if gitChecksResult[1].ID != "git.ssh-bare.builder" {
+	if gitChecksResult[1].ID != "git.ssh-bare:builder" {
 		t.Fatalf("%q", gitChecksResult[1].ID)
 	}
 	encoded, err := json.Marshal(gitChecksResult)
@@ -254,7 +254,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	oneHost := core.DefaultConfig()
 	for range 3 {
 		for _, check := range harnessChecks(configStatus{Value: &config}, &oneHost, aws) {
-			if check.ID == "harness.bedrock" {
+			if check.ID == "harness.profile:bedrock" {
 				checks = append(checks, check)
 			}
 		}
@@ -381,7 +381,7 @@ kind = "podman"
 	assigned := mustLoadConfig(t, configPath)
 	// Hard-won: 536fd7df7: doctor warned about foreign-platform images on a native target with no platform key.
 	for _, check := range workerBinaryChecks(configStatus{Value: &assigned}) {
-		if strings.HasPrefix(check.ID, "worker.native.assigned.") {
+		if strings.HasPrefix(check.ID, "worker.bundle:native:assigned:") {
 			checks = append(checks, check)
 		}
 	}

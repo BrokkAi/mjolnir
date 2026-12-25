@@ -1925,6 +1925,31 @@ func TruncateLineToWidth(line Line, width int) Line {
 	return LineFrom(spans...)
 }
 
+// FitNotice keeps a whole history hint only when some notice text survives.
+func FitNotice(text string, width int, hint string) string {
+	if displayWidth(text) <= width {
+		return text
+	}
+	ellipsis := ThemeGlyphs().Ellipsis
+	markerWidth := displayWidth(ellipsis)
+	if width <= markerWidth {
+		return TruncateToCells(ellipsis, max(width, 0), Truncate{})
+	}
+	// TruncateLineToWidth reserves one cell. Account for the ASCII marker's second dot.
+	clip := func(cells int) string { return truncateToWidth(text, cells-markerWidth+1) }
+	if hint != "" {
+		suffix := FooterSeparator() + hint
+		remaining := width - displayWidth(suffix)
+		if remaining > markerWidth {
+			prefix := clip(remaining)
+			if prefix != ellipsis {
+				return prefix + suffix
+			}
+		}
+	}
+	return clip(width)
+}
+
 func truncateToWidth(text string, width int) string {
 	return TruncateLineToWidth(RawLine(text), width).String()
 }

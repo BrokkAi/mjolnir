@@ -436,7 +436,7 @@ func ViewerSnapshotFromConfigRecords(
 		var incompatibleIDs, compatibleIDs []string
 		for _, targetID := range targetIDs {
 			if _, err := client.ResumeCompatibilityWithCheckout(session, checkout, config, targetID); err != nil {
-				resumeRefusals[targetID] = resumeRefusalWords(err)
+				resumeRefusals[targetID] = ResumeRefusalWords(err)
 				incompatibleIDs = append(incompatibleIDs, targetID)
 			} else {
 				compatibleIDs = append(compatibleIDs, targetID)
@@ -747,7 +747,10 @@ func (s *ViewerSession) ApiActivity() core.ApiActivityState {
 // ViewerSession is one session in the public projection. Rust:
 // deny_unknown_fields. Members that are private to the daemon are
 // `#[serde(skip)]` (`json:"-"`).
-func resumeRefusalWords(err error) l10n.Message {
+//
+// ResumeRefusalWords is the reason client.ResumeCompatibilityWithCheckout
+// gives for a target, which that function writes for the person choosing it.
+func ResumeRefusalWords(err error) l10n.Message {
 	if refusal, ok := core.RefusalOf(err); ok {
 		return refusalWords(&refusal)
 	}

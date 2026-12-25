@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -49,8 +50,6 @@ import (
 import (
 	"io"
 	"math"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -748,14 +747,6 @@ type wakeNotReady struct {
 func (w *wakeNotReady) Error() string {
 	return w.value
 }
-
-// Clap's exit code for a usage failure, which is what a worker binary too old
-// to know the export subcommands answers.
-const clapUsageExitCode int32 = 2
-
-// The status a POSIX shell, SSH, or container exec reports when the command
-// path does not exist: a worker root whose `hel` is absent.
-const controlNotFoundExitCode int32 = 127
 
 // The backend the `/api/v1` routes drive sessions through.
 type ApiBackend struct {
@@ -4810,17 +4801,15 @@ func workerCommandWithInput(ctx context.Context, layout controller.SessionExport
 }
 
 // Whether a worker command must be retried through the staged control
-// worker because the root's own `hel` cannot run it.
-//
-// An older `hel` answers clap's usage failure. A root whose `hel` is absent
-// answers 127 through a POSIX shell, SSH, or container exec; a local target
-// reports the failed lookup as a `NotFound` I/O error instead.
-func shouldStageControlWorker(locator *core.TargetsTargetLocator, result async.Result[core.CommandOutput]) bool {
-	if result.Err == nil {
-		return int32(result.Value.Status) == clapUsageExitCode || int32(result.Value.Status) == controlNotFoundExitCode
+// worker because the root's own `hel` could not run it: it is missing, or too
+// old to know the subcommand or one of its options. launchfence owns that
+// fact. A failure to check is an error, never a reason to stage.
+func shouldStageControlWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, purpose string, result async.Result[core.CommandOutput]) (bool, error) {
+	unavailable, err := launchfence.InstalledUnavailable(executor, locator, root, result.Value, result.Err)
+	if err != nil && result.Err == nil {
+		return false, fmt.Errorf("%s failed with status %d (%s), and checking for its installed worker failed: %w", purpose, result.Value.Status, strings.TrimSpace(core.LossyUTF8(result.Value.Stderr)), err)
 	}
-	return locator.Kind == core.TargetsTargetLocatorLocalBare &&
-		(errors.Is(result.Err, os.ErrNotExist) || errors.Is(result.Err, exec.ErrNotFound))
+	return unavailable, err
 }
 
 // Install a current GitHub token on a session, through its live actor when
@@ -4870,18 +4859,21 @@ func workerCommandStaging(ctx context.Context, layout controller.SessionExportLa
 			return async.Result[core.CommandOutput]{Value: output, Err: err}
 		}
 		first := run("hel")
-		// A worker installed before this subcommand existed answers clap's
-		// usage failure, and it stays until the session is next resumed. A
-		// bare root whose `hel` is absent answers a command-not-found status,
-		// or a local `NotFound` error. The current build's worker serves the
-		// call from the control name beside it: staging it replaces nothing,
-		// so no swap admission is needed.
-		if !shouldStageControlWorker(&layout.Backend, first) || executor.CancellationRequested() {
+		if executor.CancellationRequested() {
 			return first.Value, first.Err
 		}
 		root, err := core.WorkerRoot(&layout.Backend, sessionID)
 		if err != nil {
 			return core.CommandOutput{}, err
+		}
+		// A worker installed before this command line existed stays until
+		// the session is next resumed, and a root kept for an `Error`
+		// session can lose its `hel`. The current build's worker serves the
+		// call from the control name beside it: staging it replaces nothing,
+		// so no swap admission is needed.
+		stage, err := shouldStageControlWorker(executor, &layout.Backend, root, purpose, first)
+		if err != nil || !stage || executor.CancellationRequested() {
+			return first.Value, err
 		}
 		if err := stager.StageControlWorker(executor, &layout.Backend, sessionID, root); err != nil {
 			return core.CommandOutput{}, fmt.Errorf("stage the current worker in %s for the %s: %w", root, purpose, err)
@@ -4920,14 +4912,15 @@ func workerCommandSpecFor(layout *controller.SessionExportLayout, session string
 }
 
 func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
-	switch int32(output.Status) {
-	case 0:
-		return output.Stdout, nil
-	// A worker installed before these subcommands existed answers clap's
+	// A worker installed before this command line existed answers clap's
 	// usage failure. That is not a failed export: resuming the session
 	// reinstalls the worker and the same call then works.
-	case clapUsageExitCode:
+	if launchfence.RejectedCommandLine(output) {
 		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("worker on this target does not support %s; resume the session to upgrade", purpose)}
+	}
+	switch output.Status {
+	case 0:
+		return output.Stdout, nil
 	// The worker met a precondition it could not satisfy — no recorded
 	// base, no push remote, a path outside the workspace — and printed the
 	// reason. That is the caller's to fix, so it is a refusal, not a
@@ -5375,14 +5368,18 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targ
 		Sessions:          publication.Records,
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
-	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) server.PreflightResume {
+	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
 		return runResumePreflight(config, state, sessionID, targetID, cancelled)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			// The caller went away; nobody reads the answer.
+			return resumePreflightResult{}, err
+		}
 		slog.Warn("phone resume preflight task failed", "error", err)
 		return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("resume preflight task failed: %v", err)}), nil
 	}
-	return server.InnerOk[server.PreflightResume, server.PreflightFailure](resume), nil
+	return resume, nil
 }
 
 // Rust: `SubagentBackend::complete_path`.
@@ -5800,9 +5797,9 @@ func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositorie
 	case owner != nil:
 		return "", errors.New("choose an owner or repositories, not both")
 	}
-	pairs := make([]sessionruntime.GithubRepository, len(repositories))
+	pairs := make([]core.GithubRepository, len(repositories))
 	for i, pair := range repositories {
-		pairs[i] = sessionruntime.GithubRepository{Owner: pair[0], Repository: pair[1]}
+		pairs[i] = core.GithubRepository{Owner: pair[0], Repository: pair[1]}
 	}
 	return provider.TokenForRepositories(ctx, pairs)
 }

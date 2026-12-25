@@ -22,12 +22,12 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 	"weak"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -1882,22 +1882,6 @@ func TestCancelKillsLiveClientTerminals(t *testing.T) {
 	runner.stop(t)
 }
 
-// acpTestsProcessIsGone reports a process still visible but already dead — a
-// zombie waiting for its parent — as gone; the parent died with it. Rust's
-// process_is_gone; prefixed because user_shell's tests have their own.
-func acpTestsProcessIsGone(pid int) bool {
-	if !testProcessExists(pid) {
-		return true
-	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	text := string(stat)
-	rest := text[strings.LastIndex(text, ")")+1:]
-	return strings.HasPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "Z")
-}
-
 // startTerminalWithAGrandchild starts a shell that keeps a grandchild alive
 // and publishes both pids, so a test can prove a kill reached the whole
 // process group rather than only the shell Hel spawned.
@@ -1936,7 +1920,7 @@ func assertProcessesAreGone(t *testing.T, pids []int) {
 	for _, pid := range pids {
 		gone := false
 		for range 250 {
-			if acpTestsProcessIsGone(pid) {
+			if !client.ProcessIsAlive(uint32(pid)) {
 				gone = true
 				break
 			}

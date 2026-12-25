@@ -932,6 +932,21 @@ func TestSubscribeHydratesAndRegistersWithoutDemotingCreator(t *testing.T) {
 	ambiguous := &subscribeHost{state: ambiguousState, config: config, enabled: true}
 	_, err = SubscribeSession(ctx, ambiguous, session.ID, "#42")
 	assertTrue(t, err != nil && strings.Contains(err.Error(), "owner/repo#number"), "an ambiguous repository: ", err)
+	// An origin repair on resume rewrites the repository's source and network
+	// source and keeps the identity it was accepted with.
+	repairedState := state
+	repairedSession := repairedState.Sessions.GetMut(session.ID)
+	withProjectRepo(repairedSession, "acme", "repo")
+	repairedSession.Project.Identities["primary"] = core.RepositoryIdentityGithub{Owner: "acme", Repository: "old"}
+	repairedSession.Project.NetworkSources["primary"] = core.NetworkGitSource{FetchURL: "https://github.com/acme/repo.git"}
+	repaired := &subscribeHost{state: repairedState, config: config, enabled: true}
+	result := must(SubscribeSession(ctx, repaired, session.ID, "#42"))
+	assertTrue(t, result.Owner == "acme" && result.Repo == "repo", "a repaired origin subscribed ", result.Owner, "/", result.Repo)
+	// A repair off GitHub leaves no GitHub repository to default to.
+	repairedSession.Project.Bundle.Repositories[0].Github = nil
+	repairedSession.Project.NetworkSources["primary"] = core.NetworkGitSource{FetchURL: "https://gitlab.example/acme/repo.git"}
+	_, err = SubscribeSession(ctx, repaired, session.ID, "#42")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "owner/repo#number"), "a repair off GitHub kept a default repository: ", err)
 	_, err = SubscribeSession(ctx, host, session.ID, "acme/repo#42 acme/repo#43")
 	assertTrue(t, err != nil, "two references subscribed")
 	var childMetadata core.SubagentMetadata

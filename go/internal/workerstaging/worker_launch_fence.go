@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -109,32 +108,24 @@ func SettledWorkerRootLayout(executor core.CommandExecutor, locator *core.Target
 		}
 		return layout, nil
 	}
-	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(root)
-	}
+	executable := launchfence.InstalledWorker(locator, root)
 	if installedUnavailable {
 		executable = prepared
 	}
 	command := launchfence.Command(locator, executable, "finish-cutover", "--root", root).WithPurpose("finish worker cutover")
 	output, err := executor.Execute(&command)
-	unavailable := errors.Is(err, os.ErrNotExist)
-	if err != nil && !unavailable {
-		return core.WorkerRootLayout{}, err
-	}
-	if err == nil {
-		diagnostic := strings.ToLower(string(output.Stderr))
-		unavailable = (output.Status == 2 && (strings.Contains(diagnostic, "unrecognized subcommand") || strings.Contains(diagnostic, "unknown command"))) || (output.Status == 127 && strings.Contains(diagnostic, "not found"))
-	}
-	if unavailable {
-		if prepared == "" {
+	if !installedUnavailable {
+		installedUnavailable, err = launchfence.InstalledUnavailable(executor, locator, root, output, err)
+		if installedUnavailable && prepared == "" {
 			return core.WorkerRootLayout{}, &launchfence.WorkerInstallRequired{Root: root}
 		}
-		command = launchfence.Command(locator, prepared, "finish-cutover", "--root", root).WithPurpose("finish worker cutover")
-		output, err = executor.Execute(&command)
-		if err != nil {
-			return core.WorkerRootLayout{}, err
+		if installedUnavailable {
+			command = launchfence.Command(locator, prepared, "finish-cutover", "--root", root).WithPurpose("finish worker cutover")
+			output, err = executor.Execute(&command)
 		}
+	}
+	if err != nil {
+		return core.WorkerRootLayout{}, err
 	}
 	if _, err := targets.CheckOutput(&command, output); err != nil {
 		return core.WorkerRootLayout{}, err
@@ -213,10 +204,7 @@ func FenceDeadWorkerWithPrepared(ctx context.Context, owner *store.WorkerPermit,
 	if err != nil {
 		return err
 	}
-	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(root)
-	}
+	executable := launchfence.InstalledWorker(locator, root)
 	if !capable {
 		if prepared == "" {
 			return &launchfence.WorkerInstallRequired{Root: root}
@@ -244,19 +232,13 @@ func ReadResetLaunchFence(executor core.CommandExecutor, locator *core.TargetsTa
 	if _, err := SettledWorkerRootLayout(executor, locator, root, ""); err != nil {
 		return worker.LaunchRecord{}, err
 	}
-	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(root)
-	}
+	executable := launchfence.InstalledWorker(locator, root)
 	return ReadLaunchFence(executor, locator, root, executable)
 }
 
 // ResetWorkerRoot runs the reset as one operation under the target's root lock.
 func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode, profile string, previous worker.LaunchRecord) (worker.LaunchResult, error) {
-	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(root)
-	}
+	executable := launchfence.InstalledWorker(locator, root)
 	args := []string{"reset-root", "--root", root, "--mode", mode,
 		"--expected-revision", strconv.FormatUint(previous.Revision, 10), "--expected-state", string(previous.State)}
 	if profile != "" {
@@ -360,10 +342,7 @@ func ExpectedWorkerLaunchID(executor core.CommandExecutor, locator *core.Targets
 	if intent != nil {
 		return intent.OperationID, nil
 	}
-	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(root)
-	}
+	executable := launchfence.InstalledWorker(locator, root)
 	record, err := ReadLaunchFence(executor, locator, root, executable)
 	if err != nil {
 		return "", err

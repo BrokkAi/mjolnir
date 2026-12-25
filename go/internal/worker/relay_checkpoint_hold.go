@@ -190,8 +190,21 @@ func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
 // without advancing the journal. A cancelled prompt stays active, so restore
 // settles it. Checkpoint-only reopen already interrupts park questions
 // (recoverNonterminalCommands), so none is pending here.
+//
+// A configuration change leaves the queue when it starts and never becomes
+// the active prompt; it settles only when the harness answers. One that has
+// started and not settled is still outstanding at the cut, so it is captured
+// ahead of the queue: nothing queued starts before it settles
+// (configurationDispatchInProgress). This holds on a live worker too, whose
+// claim is not journaled, so Pending and InFlight look the same at the cut;
+// restore may apply the value again, as it does for one still queued at the
+// cut. Its queue time is not kept once it starts, so the capture time stands
+// in for it.
 func (r *DurableRelay) liveSyncQueue() ([]core.QueuedRelayPrompt, *core.ActiveRelayPrompt) {
 	queue, active := r.snapshot.QueuedPrompts, r.snapshot.ActivePrompt
+	if started := r.startedConfigurationChanges(); len(started) > 0 {
+		queue = append(started, queue...)
+	}
 	if !r.checkpointOnly || active == nil {
 		return queue, active
 	}
@@ -207,6 +220,21 @@ func (r *DurableRelay) liveSyncQueue() ([]core.QueuedRelayPrompt, *core.ActiveRe
 	}
 	head := core.QueuedRelayPrompt{CommandID: active.CommandID, CreatedAtMs: active.CreatedAtMs}
 	return append([]core.QueuedRelayPrompt{head}, queue...), nil
+}
+
+// startedConfigurationChanges are the queue entries for configuration changes
+// that have started and not settled, in acceptance order.
+func (r *DurableRelay) startedConfigurationChanges() []core.QueuedRelayPrompt {
+	ids := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
+		_, config := dispatch.Command.(core.RelayCommandSetConfig)
+		return config && (dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight)
+	})
+	now := core.EpochMillis()
+	started := make([]core.QueuedRelayPrompt, 0, len(ids))
+	for _, id := range ids {
+		started = append(started, core.QueuedRelayPrompt{CommandID: id, CreatedAtMs: now})
+	}
+	return started
 }
 
 // liveSyncMailbox is everything a checkpoint reads from the worker's mailbox
@@ -298,12 +326,8 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 }
 
 // liveSyncFields are the worker-owned restore fields, read with the relay
-// ordinal in one look at the relay, after it finishes the cancel of a queued
-// restart recovery so the queue holds only work that will run.
+// ordinal in one look at the relay.
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
-	if err := r.finishQueuedRecoveryCancels(); err != nil {
-		return core.SyncWorkerFields{}, err
-	}
 	state := r.snapshot.OperationalState()
 	assessment := core.Checkpoint{
 		LastReplyItemID:      state.LastReplyItemID,

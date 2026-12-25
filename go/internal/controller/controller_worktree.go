@@ -45,6 +45,19 @@ func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (stri
 	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
+// wantsManagedClone says whether a session in a committed checkout, on a
+// target that can have a managed clone, runs in one rather than in the
+// selected checkout. An explicit choice decides. Without one, `branch` or
+// `base` asks for a clone, since only a clone can start there, and so does a
+// primary checkout or a folder inside one; a linked worktree otherwise runs
+// as it is. Registration reports what this decides and launch follows it.
+func wantsManagedClone(create *bool, branch *string, base *string, primaryCheckout bool) bool {
+	if create != nil {
+		return *create
+	}
+	return branch != nil || base != nil || primaryCheckout
+}
+
 // plainDirectoryCheckoutRefusal refuses a managed worktree, branch, or base
 // for a folder with no checked-out commit, or nil when none was asked for.
 // A branch or base asks for the same worktree an explicit request does, so
@@ -263,9 +276,12 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 		}
 	}
 	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
+	return explainLocalRemoteRepair(err)
+}
+
+func explainLocalRemoteRepair(err error) error {
 	var repair core.LocalRemoteRepair
 	if errors.As(err, &repair) {
-		// A bare target offers no repair step, so the sentence says what to change.
 		return core.RefusalPreconditionf("Branch %s tracks missing remote %s. Set its tracking remote to %s.",
 			repair.Branch, repair.MissingRemote, repair.ReplacementRemote).Wrap(err)
 	}
@@ -549,9 +565,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	if !inspection.primaryCheckout &&
-		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
-		session.LaunchBase == nil {
+	if !wantsManagedClone(session.CreateManagedWorktree, session.LaunchBranch, session.LaunchBase, inspection.primaryCheckout) {
 		return preparedManagedCheckout{}, false, nil
 	}
 	if !core.PathStartsWith(inspection.sourceProjectDirectory, inspection.sourceRepository) {
@@ -1280,31 +1294,24 @@ type rawToWorkspaceConversion struct {
 	retire *core.ManagedWorktree
 }
 
-// Explain why a recorded remote checkout cannot be converted yet.
-func remoteRawRecoveryRefusal(session *core.SessionRecord, checkout core.Checkout, reason string) string {
-	var host *string
-	if target, _, found, err := lossPlacement(session); err == nil && found {
+func remoteRawRecoveryRefusal(session *core.SessionRecord) core.Refusal {
+	return core.RefusalPreconditionf("Loss of SSH host %s is unconfirmed. Restore access and resume this session there.", remoteRawHost(session)).Final()
+}
+
+func remoteRawHost(session *core.SessionRecord) string {
+	if target, machine, found, err := lossPlacement(session); err == nil && found {
 		switch locator := target.(type) {
 		case core.TargetLocatorSshBare:
-			host = &locator.Host
+			return locator.Host
 		case core.TargetLocatorSshHostBare:
-			host = &locator.Host
+			return locator.Host
 		default:
 		}
+		if machine != nil {
+			return machine.String()
+		}
 	}
-	if host == nil && session.MachineID != nil {
-		machine := session.MachineID.String()
-		host = &machine
-	}
-	hostText := ""
-	if host != nil {
-		hostText = " (" + *host + ")"
-	}
-	directory := "its checkout"
-	if path, ok := checkout.ProjectDirectory(); ok {
-		directory = path
-	}
-	return fmt.Sprintf("this session opens %s on an SSH host%s; %s", directory, hostText, reason)
+	return session.TargetTemplateID
 }
 
 // Plan a raw-to-workspace transition from an `OriginDelta` archive without
@@ -1323,13 +1330,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
 	if metadata.Origin == "" {
-		return rawToWorkspaceConversion{}, errors.New("This raw session has no Git origin remote and can only be resumed on its original target.")
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
 	}
 	if metadata.CheckoutSubdirectory != nil {
-		return rawToWorkspaceConversion{}, errors.New("only a whole checkout can move into a target")
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
 	}
 	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
-		return rawToWorkspaceConversion{}, fmt.Errorf("archived origin %s is not a network Git URL that an isolated target can clone; resume this session on its original target: %w", core.RustDebugString(metadata.Origin), err)
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL. Resume this session on its original target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
 	}
 	// Older attached sessions may have neither an accepted project snapshot
 	// nor a reachable configured directory. The archive's network origin is
@@ -1373,7 +1380,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		}
 	}
 	if project.PrimaryIsPlainDirectory() {
-		return rawToWorkspaceConversion{}, errors.New("a directory project without a committed Git checkout cannot move into a target")
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("A directory project without a committed Git checkout cannot move to an isolated target.").Final()
 	}
 	if len(project.Bundle.Repositories) != 1 {
 		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
@@ -1465,10 +1472,10 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 
 // Plan a fresh workspace from the recorded origin of a history-only mirror.
 func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	const lostCheckout = "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+	lostCheckout := core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
 	bundle := session.ProjectBundle(config)
 	if bundle == nil {
-		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if len(bundle.Repositories) != 1 {
 		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
@@ -1488,7 +1495,7 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 		return rawToWorkspaceConversion{}, err
 	}
 	if !found {
-		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if checkpoint.OriginContainsCredentials(source.FetchURL) {
 		return rawToWorkspaceConversion{}, errors.New("recorded origin contains credentials")
@@ -1655,7 +1662,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		}
 	default:
 		source, err = core.ResolveLocalRepository(checkoutPath, executor)
-		if err != nil {
+		if err = explainLocalRemoteRepair(err); err != nil {
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
@@ -1880,8 +1887,8 @@ func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath 
 		slog.Warn("gitlink has no .gitmodules entry; the move carries the commit it points to, not its files",
 			"checkout", checkoutPath, "gitlink", gitlink)
 	}
-	if dirty, ok := inspection.DirtySummary(); ok {
-		return fmt.Errorf("%s: %s, which cannot move into a target; commit or stash them first", checkoutPath, dirty)
+	if len(inspection.Dirty) > 0 {
+		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", ")).Final()
 	}
 	return nil
 }

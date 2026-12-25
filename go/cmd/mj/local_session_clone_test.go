@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -244,7 +245,7 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		time.Sleep(250 * time.Millisecond)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for processExists(resumedPID) {
+	for client.ProcessIsAlive(resumedPID) {
 		if !time.Now().Before(deadline) {
 			t.Fatalf("the worker %d outlived its session", resumedPID)
 		}

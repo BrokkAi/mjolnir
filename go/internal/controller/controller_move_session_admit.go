@@ -571,21 +571,14 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 		CreatedAt:     mirror.value.PublishedAt,
 		EventFrontier: prepared.Frontier,
 	}
-	token, hasToken, err := c.githubTokenForRepositoryPreflight(ctx, id)
-	if err != nil {
-		return err
-	}
-	var githubToken *string
-	if hasToken {
-		githubToken = &token
-	}
+	githubToken := c.lazySessionGithubToken(ctx, id)
 	if preparation == nil {
 		preparation = operation.AcceptedPreparation
 	}
 	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken *string, executor core.CommandExecutor) error {
+func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken githubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()
@@ -689,7 +682,7 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 		return err
 	}
 	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
-		preflight, err := c.PreflightResumeRepositorySourcesWithToken(id, *operation.Selection.TargetTemplateID, githubToken, executor)
+		preflight, err := c.preflightRepositorySources(id, *operation.Selection.TargetTemplateID, true, githubToken, executor)
 		if err != nil {
 			return err
 		}

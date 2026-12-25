@@ -440,7 +440,7 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 
 	// Cross-target refusal when origin is empty / non-network: exact ExecPlan message.
 	crossTargetSession := RawSessionOn("local-bare", legacyWT)
-	refusal := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&crossTargetSession, &legacyRecord, originlessArchive, &verifiedOriginless.Manifest, core.ProcessExecutor{}, nil)
+	refusal := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&crossTargetSession, &legacyRecord, originlessArchive, &verifiedOriginless.Manifest, core.ProcessExecutor{}, fixedGithubToken(nil))
 	if refusal == nil {
 		t.Fatal("the cross-target resume of an originless legacy archive was not refused")
 	}

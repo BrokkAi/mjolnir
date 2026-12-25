@@ -416,7 +416,11 @@ the selected revision.
 With `at`, `branch` creates a new local branch without an upstream. Preparation
 never pushes or modifies the source checkout. Existing branches, dirty
 workspaces, and invalid selections fail visibly. `at` cannot be combined with
-`project_directory` alone or with `create_managed_worktree: false`.
+`project_directory` alone or with `create_managed_worktree: false`. A raw
+project's `branch` and `base` choose where its managed worktree starts, so
+they cannot be combined with `create_managed_worktree: false` either. Without
+`create_managed_worktree`, either one gives the session a managed worktree,
+even when `project_directory` is a linked worktree.
 
 ### Start without later history
 

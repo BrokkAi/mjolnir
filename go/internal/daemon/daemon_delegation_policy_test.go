@@ -510,7 +510,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 
 	writeProvider("ZAI_API_KEY_TWO")
 	after := QuotaRefreshProfiles(&controllerArg)
-	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, false) {
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, nil, false) {
 		t.Fatal("a native provider edit did not republish the requests")
 	}
 
@@ -537,7 +537,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	}
 
 	firstGeneration := published.Generation
-	if replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, false) {
+	if replaceSourceRequests(&batch, profilesTx, slices.Clone(after), nil, nil, false) {
 		t.Fatal("unchanged requests were republished")
 	}
 	if got := profilesRx.Borrow().Generation; got != firstGeneration {
@@ -548,7 +548,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	controllerArg.Config.Profiles = maps.Clone(controllerArg.Config.Profiles)
 	controllerArg.Config.Profiles["added"] = core.NewHarnessProfile(core.HarnessKindClaude, addedHome)
 	grown := QuotaRefreshProfiles(&controllerArg)
-	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(grown), nil, false) {
+	if !replaceSourceRequests(&batch, profilesTx, slices.Clone(grown), nil, nil, false) {
 		t.Fatal("a new profile did not republish the requests")
 	}
 	ids := []string{}
@@ -603,7 +603,12 @@ func TestARequestedQuotaRefreshSurvivesALaterBatchPublication(t *testing.T) {
 		}
 	}
 
-	p.applySourceScan(quotaRefreshIntentForce{}, quotaSources{profiles: []accounts.QuotaRefreshRequest{probelessRequest("a")}}, nil)
+	grants := withOwner(state, func(owner *runtimeStateOwner) []accounts.QuotaRefreshRequest {
+		return scanQuotaSources(controller.Controller{Config: owner.controller().Config}, func(controller.Controller) []accounts.QuotaRefreshRequest {
+			return nil
+		}, nil).grants
+	})
+	p.applySourceScan(quotaRefreshIntentForce{}, quotaSources{profiles: []accounts.QuotaRefreshRequest{probelessRequest("a")}, grants: grants}, nil)
 	liveSessionsOn("first")
 
 	stored := storedReport("a", 60)
@@ -994,7 +999,9 @@ func quotaExtraStartScan(t *testing.T, p *policy) func() {
 	held := controller.Controller{Config: config, State: core.NewStateState()}
 	task := p.nextForcedProbe + 1000
 	p.QuotaSourceTaskStarted(task)
-	sources := quotaSources{profiles: QuotaRefreshProfiles(&held), extra: QuotaProbeRequests(&config, probed)}
+	sources := scanQuotaSources(held, func(held controller.Controller) []accounts.QuotaRefreshRequest {
+		return QuotaRefreshProfiles(&held)
+	}, probed)
 	return func() {
 		p.QuotaSourcesFinished(task, async.Result[quotaSources]{Value: sources})
 	}
@@ -1402,8 +1409,10 @@ func TestAOneOffProbeTakesTheRequestOfTheScan(t *testing.T) {
 	}
 }
 
-// A disabled Claude profile with live session copies is renewed with its
-// grant request and published with the request the poller checks.
+// A disabled Claude profile with live session copies held as a one-off probe
+// has one request, the scanned one, for its grant renewal and its
+// publication. An edit reaches both only when a scan applies, so a renewal
+// result for the edited request cannot write into the old identity's slot.
 func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	if isolateRuntimeFeedTest(t, policyTestModule) {
 		return
@@ -1417,9 +1426,22 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	quotaExtraScan(t, p)
 	quotaExtraAnswer(p, requestA)
 	requestB := setProfile(t.TempDir(), false, false)
+	requestB.Cwd = currentDirectory()
 	p.syncGrantOnlyProfiles()
-	if len(p.batch.Grants) != 1 || p.batch.Grants[0].CacheIdentity() != requestB.CacheIdentity() {
-		t.Fatal("the grant request did not follow the edit")
+	refusedGrant := func(request accounts.QuotaRefreshRequest) *string {
+		p.batch.RejectedLogins = map[string]map[string]struct{}{"x": {"refused": {}}}
+		p.Quota(QuotaUpdateClaudeGrant{
+			Request:        request,
+			Check:          accounts.ClaudeGrantCheckFailed{Cause: "refused"},
+			RejectedLogins: map[string]struct{}{"refused": {}},
+		})
+		return p.quotasTx.Borrow()["x"].LoginError
+	}
+	if refusedGrant(requestB) != nil {
+		t.Fatal("a renewal of the edited request wrote into the old identity's publication")
+	}
+	if len(p.batch.Grants) != 1 || p.batch.Grants[0].CacheIdentity() != requestA.CacheIdentity() {
+		t.Fatal("the grant request changed before a scan built it")
 	}
 	stamp := p.batch.ForcedProbes["x"]
 	quotaExtraScan(t, p)
@@ -1432,4 +1454,99 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
 		t.Fatal("published identity is not the scanned one")
 	}
+	if len(p.batch.Grants) != 1 || !sameQuotaRequest(p.batch.Grants[0], requestB) {
+		t.Fatal("the grant request does not follow the scan")
+	}
+	if refusedGrant(requestB) == nil {
+		t.Fatal("a renewal of the scanned request is not published")
+	}
+}
+
+// A Claude profile edited to a new home keeps renewing the old home until a
+// scan applies the edit, while delivery already hands out the new home's
+// login. A refusal of that login wakes the old renewal, which finds its own
+// login valid: the result says nothing about the refused login, so it must not
+// end the refusal. The renewal of the scanned request does (#2933).
+func TestAStaleGrantRenewalKeepsTheRefusalOfTheDeliveredLogin(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	p.state.credentialTargets.SendReplace([]core.CredentialSyncTarget{{ProfileID: "x", Harness: core.HarnessKindClaude}})
+	setProfile(t.TempDir(), false, false)
+	p.syncGrantOnlyProfiles()
+	quotaExtraScan(t, p)
+	if len(p.batch.Grants) != 1 {
+		t.Fatal("the live profile has no grant request")
+	}
+	requestA := p.batch.Grants[0]
+	setProfile(t.TempDir(), false, false)
+	refused := map[string]struct{}{"delivered-access-token": {}}
+	p.batch.RejectedLogins = map[string]map[string]struct{}{"x": maps.Clone(refused)}
+	due := core.EpochMillis() + 3_600_000
+	p.Quota(QuotaUpdateClaudeGrant{
+		Request:        requestA,
+		Check:          accounts.ClaudeGrantCheckWaiting{DueAtMs: &due},
+		RejectedLogins: maps.Clone(refused),
+	})
+	if _, held := p.batch.RejectedLogins["x"]; !held {
+		t.Fatal("a renewal of the old home ended the refusal of the delivered login")
+	}
+	quotaExtraScan(t, p)
+	if len(p.batch.Grants) != 1 || sameQuotaRequest(p.batch.Grants[0], requestA) {
+		t.Fatal("the scan does not list the edited request")
+	}
+	p.Quota(QuotaUpdateClaudeGrant{
+		Request:        p.batch.Grants[0],
+		Check:          accounts.ClaudeGrantCheckRenewed{DueAtMs: &due},
+		RejectedLogins: maps.Clone(refused),
+	})
+	if _, held := p.batch.RejectedLogins["x"]; held {
+		t.Fatal("a renewal of the delivered login kept its refusal")
+	}
+}
+
+// A live Claude profile disabled and edited in one configuration write keeps
+// one request in the batch until a scan applies. The grant refresher starts a
+// task per distinct request, and each task follows the first request listed
+// with its profile id, so a second request for the id restarts in a loop.
+// Enabling a disabled live profile keeps its renewal until the scan lists it.
+func TestALiveClaudeProfileHasOneRequestUntilTheScan(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	p.state.credentialTargets.SendReplace([]core.CredentialSyncTarget{{ProfileID: "x", Harness: core.HarnessKindClaude}})
+	renewed := func(why string, want accounts.QuotaRefreshRequest) {
+		t.Helper()
+		batch := p.profilesTx.Borrow()
+		var listed []accounts.QuotaRefreshRequest
+		for _, request := range slices.Concat(batch.Profiles, batch.Grants) {
+			if request.ProfileID == "x" {
+				listed = append(listed, request)
+			}
+		}
+		if len(listed) == 0 {
+			t.Fatalf("%s: the profile's grant is not renewed", why)
+		}
+		for _, request := range listed {
+			if !sameQuotaRequest(request, listed[0]) || request.CacheIdentity() != want.CacheIdentity() {
+				t.Fatalf("%s: the batch lists another request for the profile", why)
+			}
+		}
+	}
+	requestA := setProfile(t.TempDir(), true, false)
+	quotaExtraScan(t, p)
+	p.syncGrantOnlyProfiles()
+	renewed("enabled", requestA)
+	requestB := setProfile(t.TempDir(), false, false)
+	p.syncGrantOnlyProfiles()
+	renewed("disabled and edited before the scan", requestA)
+	quotaExtraScan(t, p)
+	renewed("disabled after the scan", requestB)
+	requestC := setProfile(t.TempDir(), true, false)
+	p.syncGrantOnlyProfiles()
+	renewed("enabled and edited before the scan", requestB)
+	quotaExtraScan(t, p)
+	renewed("enabled after the scan", requestC)
 }

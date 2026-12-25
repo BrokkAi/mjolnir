@@ -597,6 +597,36 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Fix AWS access") {
 		t.Fatalf("%v", err)
 	}
+	// A query AWS did not answer is the controller's failure, not a reason
+	// for the person; an answer that the instance still runs is one.
+	if _, refused := core.RefusalOf(err); refused {
+		t.Fatalf("a failed AWS query was a refusal: %v", err)
+	}
+	running := "running"
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
+		t.Fatalf("a running instance answered %v", err)
+	}
+	// A running instance does not show that a probe which failed on this side
+	// would have found the host unreachable.
+	probeFails := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("injected probe failure")
+	}}
+	_, err = ClassifyTargetLoss(controller, session.ID, probeFails)
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("a failed probe of a running instance answered %v", err)
+	}
+	// A record that cannot be decoded may still name a running instance, so
+	// it is no reason the person can act on.
+	resources := filepath.Join(operation, "resources.json")
+	recorded, err := os.ReadFile(resources)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(resources, []byte("{"), 0o666))
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "invalid EC2 record") {
+		t.Fatalf("an unreadable EC2 record answered %v", err)
+	}
+	requireNoError(t, os.WriteFile(resources, recorded, 0o666))
 	if state := durableState(); state != core.SessionStateRunning {
 		t.Fatalf("%v", state)
 	}

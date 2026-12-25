@@ -1388,7 +1388,10 @@ func (r *RuntimeState) stopSubagentsBeforeClose(parentSessionID string, commit *
 // Rust: `RuntimeState::commit_close`.
 func runtimeStateCommitClose(control *LifecycleControl) error {
 	if !(control.GrantCommit() || control.isCommitted()) {
-		return core.OperationCancelled("operation cancelled before the session began to stop")
+		if control.cancelledForShutdown() {
+			return core.OperationCancelled("daemon shutdown interrupted the session close")
+		}
+		return controller.ErrCloseCancelledBeforeCommit
 	}
 	return nil
 }

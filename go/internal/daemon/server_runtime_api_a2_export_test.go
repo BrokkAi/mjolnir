@@ -211,7 +211,7 @@ func TestAWorkerRefusalIsReadWithoutTheLogLinesBesideIt(t *testing.T) {
 
 func TestSessionDiffReportsAnOlderWorkersUsageErrorAsAnUpgradeRefusal(t *testing.T) {
 	output := core.CommandOutput{
-		Status: int(clapUsageExitCode),
+		Status: 2,
 		Stdout: nil,
 		Stderr: []byte("error: unexpected argument '--path=-literal' found"),
 	}

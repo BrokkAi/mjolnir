@@ -2482,6 +2482,7 @@
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
         "internal/worker/acp_instructions.go",
@@ -4184,6 +4185,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A directory project without a committed Git checkout cannot move to an isolated target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "A file attachment failed; remove its marker or attach it again": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -4709,6 +4715,11 @@
     "Agents: %s.": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "All local Apple container runtimes are switched off.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "All off": {
@@ -6345,6 +6356,11 @@
     "Commands:": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "Commit or stash uncommitted changes in the following submodules before moving this session: %s.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Compare against this Git commit or revision instead of the launch base": {
@@ -8524,6 +8540,21 @@
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the live checkpoint taken at %s": {
+      "in": [
+        "internal/controller/controller_environment.go"
       ]
     },
     "EC2 host %s record %s could not be read: %s": {
@@ -11137,6 +11168,16 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Loss of SSH host %s is unconfirmed. Move this session from that host.": {
+      "in": [
+        "internal/controller/controller_move_session_settle.go"
+      ]
+    },
+    "Loss of SSH host %s is unconfirmed. Restore access and resume this session there.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Lossy: text only; tool calls + reasoning dropped.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -12679,11 +12720,6 @@
       ]
     },
     "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]
@@ -16101,6 +16137,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "SSH host %s is unreachable and not confirmed gone. Restore access to it": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "SSH key file": {
       "in": [
         "internal/client/settings_schema.go"
@@ -18809,6 +18850,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The archived origin is not a network Git URL. Resume this session on its original target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -19055,6 +19101,11 @@
         "internal/client/settings_hidden.go"
       ]
     },
+    "The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -19186,7 +19237,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
+    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -19264,6 +19315,21 @@
     "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The recorded EC2 instance is not terminated. Restore access to it, or terminate it": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "The recorded SSH host %s is reachable. Resume this session there.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
+    "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
+      "in": [
+        "internal/controller/controller_environment.go"
       ]
     },
     "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
@@ -19853,6 +19919,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "This older checkpoint cannot restore a lost checkout.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.": {
       "in": [
         "internal/controller/controller_resume_session.go"
@@ -19883,6 +19954,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "This project has no network remote. Resume on the target that holds it.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This question was already answered or has ended.": {
       "in": [
         "internal/sessionruntime/worker_client_reviewer.go"
@@ -19890,7 +19966,13 @@
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
-        "internal/controller/controller_resume_session.go"
+        "internal/controller/controller_resume_session.go",
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This repository has no remote. Resume on %s with the retained checkout.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This session": {
@@ -19929,6 +20011,11 @@
         "internal/core/state.go"
       ]
     },
+    "This session has no checkpoint to restore on the selected target.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "This session has no verified recovery copy to resume.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -19941,6 +20028,7 @@
     },
     "This session is no longer available.": {
       "in": [
+        "internal/daemon/server_runtime_preflight.go",
         "internal/tui/dialogs_container.go",
         "internal/tui/palette.go",
         "internal/tui/palette_workspace.go",
@@ -20019,6 +20107,11 @@
       ]
     },
     "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -21643,6 +21736,11 @@
       ]
     },
     "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.": {
       "in": [
         "internal/controller/controller.go"
       ]

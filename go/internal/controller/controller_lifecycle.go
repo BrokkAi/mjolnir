@@ -1672,9 +1672,6 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	if moveKeep == nil && c.missingCheckout(sessionID, executor) != "" {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateError {
-		return nil, nil
-	}
 	policy, err := c.exportPolicyWithDirectory(sessionID, executor)
 	if err != nil {
 		return nil, err

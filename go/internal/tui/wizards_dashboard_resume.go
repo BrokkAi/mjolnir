@@ -40,15 +40,8 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 				d.mode = ModeResume{wizard}
 				return DashboardActionNone{}
 			}
-			picker := &wizard.picker
-			if provider := picker.effectiveFocusedProvider(d); provider != nil {
-				d.invalidateSessionPreflight()
-				generation := d.SessionPreflightGeneration()
-				request := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &wizard.sessionID}
-				picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
-				d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
-				d.mode = ModeResume{wizard}
-				return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+			if request := d.moveDraw(wizard); request != nil {
+				return d.drawMoveProfile(wizard, *request)
 			}
 		}
 		if wizard.moving && locked {
@@ -77,6 +70,9 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
+		}
+		if request := d.moveDraw(wizard); request != nil {
+			return d.drawMoveProfile(wizard, *request)
 		}
 		wizard.mounts.historySelection = 0
 		wizard.mounts.history = nil
@@ -114,6 +110,72 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	}
 }
 
+// moveDraw is the account draw this Move still needs for its destination
+// target: of the chosen provider before its draw, or of the provider of an
+// account drawn for another target. Nil once the account is chosen, for a
+// retry, which keeps the account it retries with, and on the profile step
+// while the target is still to be chosen. The profile step knows the target
+// only when it is fixed, as a sub-agent's is, or the only one the target step
+// would offer. The one question every draw, its reply and the review ask.
+func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileSelectionRequest {
+	if !wizard.moving || wizard.destinationLocked() {
+		return nil
+	}
+	targetID := wizard.TargetID(d)
+	if wizard.step == WizardStepProfile {
+		fixed, locked := d.fixedMoveTargetID(wizard.sessionID)
+		if !locked {
+			fixed, locked = d.loneTarget(wizard)
+		}
+		if !locked {
+			return nil
+		}
+		targetID = fixed
+	}
+	picker := &wizard.picker
+	provider := picker.effectiveFocusedProvider(d)
+	// On the review the account belongs to its preparation, so a reload that
+	// changed nothing it needs does not take it away there.
+	destinationStep := wizard.step == WizardStepProfile || wizard.step == WizardStepTarget
+	if provider == nil && picker.profile.ExpectedProvider != nil &&
+		(picker.profile.Target != targetID || (destinationStep && picker.profile.ConfigRevision != d.config.Revision())) {
+		provider = picker.profile.ExpectedProvider
+	}
+	if provider == nil {
+		return nil
+	}
+	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID}
+}
+
+// drawMoveProfile asks the daemon, in the background, for the account
+// request (the current moveDraw) describes, unless that draw is already in
+// flight. A different draw in flight is superseded: the new generation drops
+// its reply. Only the reply to the current draw may choose the account
+// (applyProviderProfileSelection).
+func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.ProviderProfileSelectionRequest) DashboardAction {
+	d.mode = ModeResume{wizard}
+	if wizard.drawCurrent(d, wizard.picker.profileSelectionRequest) {
+		return DashboardActionNone{}
+	}
+	d.invalidateSessionPreflight()
+	generation := d.SessionPreflightGeneration()
+	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, ConfigRevision: d.config.Revision()}
+	d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
+	return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+}
+
+// drawCurrent is the one answer to whether pending, a Move's draw in flight,
+// still answers what the draft asks: asked under the current check and
+// configuration, for the draw moveDraw names now. Its reply may choose the
+// account only then, and a draw that is not current is dropped at once.
+func (w *ResumeWizard) drawCurrent(d *DashboardState, pending *ProviderSelection) bool {
+	if pending == nil || pending.Generation != d.SessionPreflightGeneration() || pending.ConfigRevision != d.config.Revision() {
+		return false
+	}
+	current := d.moveDraw(w)
+	return current != nil && providerSelectionRequestsEqual(&pending.Request, current)
+}
+
 // ensureMoveAccount is shared by preparation, preparation replies and
 // confirmation so a changed provider cannot reuse an earlier decision.
 func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
@@ -140,7 +202,7 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 		}
 	}
 	wizard.picker.observeMoveAccount(d)
-	if wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(d) {
+	if d.moveDraw(wizard) == nil && wizard.picker.moveAccountEligible(d) {
 		return true
 	}
 	invalidateMovePreparation(wizard)

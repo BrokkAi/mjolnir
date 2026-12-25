@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -55,43 +57,66 @@ func cancellableBlocking[T any](ctx context.Context, slot *async.SemaphorePermit
 	}
 }
 
+type resumePreflightResult = server.InnerResult[server.PreflightResume, server.PreflightFailure]
+
 // What resuming this session on this target does to its repository content.
 //
 // Anything but a local-checkout conversion is `Ready` and reads nothing:
 // the compatibility gate is a pure function, so a browser may ask about
-// every destination it offers. A conversion that cannot be planned reports
-// the plan's own message, which is what tells a person to add a remote or
-// commit a submodule.
-func runResumePreflight(config core.Config, state core.StateState, sessionID string, targetID string, cancelled *atomic.Bool) server.PreflightResume {
+// every destination it offers. A target the gate refuses, or a conversion the
+// plan refuses, is `Unavailable` with the refusal's words, which tell a person
+// to choose another target, add a remote or commit a submodule. Any other
+// failure means the controller could not check, which is no reason for the
+// person to change anything.
+func runResumePreflight(config core.Config, state core.StateState, sessionID string, targetID string, cancelled *atomic.Bool) resumePreflightResult {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
-		return server.PreflightResumeUnavailable{Detail: "this session is no longer available"}
+		return resumeUnavailable(l10n.Msg("This session is no longer available."))
 	}
 	checkout, err := state.Checkout(sessionID)
 	if err != nil {
-		return server.PreflightResumeUnavailable{Detail: errorChainText(err)}
+		return resumePreflightFailure(sessionID, err)
 	}
 	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &config, targetID)
 	if err != nil {
-		return server.PreflightResumeUnavailable{Detail: err.Error()}
+		return resumeUnavailable(server.ResumeRefusalWords(err))
 	}
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
-		return server.PreflightResumeReady{}
+		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
 	executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
 	controllerArg := controller.Controller{Config: config, State: state}
 	preflight, err := controllerArg.PreflightResumeRepositorySourcesWithToken(sessionID, targetID, nil, executor)
 	if err != nil {
-		return server.PreflightResumeUnavailable{Detail: errorChainText(err)}
+		return resumePreflightFailure(sessionID, err)
 	}
 	converting, ok := preflight.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 	if !ok {
-		return server.PreflightResumeReady{}
+		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
 	preview := *converting.Preview
 	preview.FetchURL = core.DisplayNetworkURL(preview.FetchURL)
 	preview.PushURLs = core.DisplayNetworkURLs(preview.PushURLs)
-	return server.PreflightResumeConvertingRawCheckout{Preview: &preview}
+	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: &preview})
+}
+
+func resumeUnavailable(words l10n.Message) resumePreflightResult {
+	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeUnavailable{Detail: words.English(), Words: words})
+}
+
+// resumePreflightFailure is the answer for a resume check that failed: the
+// refusal's words when the person can act on it, as new-session preflight
+// decides (newPreflightFailure), and otherwise a controller failure whose
+// detail stays in the log.
+func resumePreflightFailure(sessionID string, err error) resumePreflightResult {
+	if words, ok := server.CallerFailureWords(err); ok {
+		return resumeUnavailable(words)
+	}
+	message := errorChainText(err)
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		slog.Warn("resume preflight could not check the checkout", "session_id", sessionID, "error", message)
+	}
+	return server.InnerErr[server.PreflightResume, server.PreflightFailure](server.PreflightFailureController{Message: message})
 }
 
 func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID string, projectDirectory *string, executor core.CommandExecutor) (client.PreflightNew, error) {

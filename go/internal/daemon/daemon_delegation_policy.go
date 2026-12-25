@@ -81,13 +81,18 @@ type policy struct {
 	// Profiles named for a one-off probe that the next source scan admits,
 	// each with whether the asker forced it.
 	probeAsks map[string]bool
+	// The grant requests the last applied source scan built; the batch's
+	// Grants are those whose sessions are live.
+	grantSources []accounts.QuotaRefreshRequest
 }
 
 // quotaSources is what a source scan builds from one configuration: the
-// requests of the enabled profiles and of the disabled ones named for a
-// one-off probe.
+// requests of the enabled profiles, of the disabled ones whose session
+// copies need a renewed grant, and of the disabled ones named for a one-off
+// probe.
 type quotaSources struct {
 	profiles []accounts.QuotaRefreshRequest
+	grants   []accounts.QuotaRefreshRequest
 	extra    []accounts.QuotaRefreshRequest
 }
 
@@ -678,18 +683,22 @@ func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources
 			stamped = true
 		}
 	}
+	p.grantSources = sources.grants
+	grants := p.liveGrants()
 	if _, force := intent.(quotaRefreshIntentForce); force {
-		p.batch.Profiles, p.batch.Extra = sources.profiles, sources.extra
+		p.batch.Profiles, p.batch.Grants, p.batch.Extra = sources.profiles, grants, sources.extra
 		p.refreshAll()
 	} else {
-		replaceSourceRequests(&p.batch, p.profilesTx, sources.profiles, sources.extra, stamped)
+		replaceSourceRequests(&p.batch, p.profilesTx, sources.profiles, grants, sources.extra, stamped)
 	}
 	p.reconcilePublications()
 }
 
 // reconcilePublications gives each listed profile a publication with the
-// identity of the request the poller checks: its scanned request, or
-// failing that its grant request, which only carries the login error.
+// identity of its request. One scan built every request from one
+// configuration, so a profile listed in two groups has one identity; a grant
+// request names the publication only when the poller does not check the
+// profile, and then carries just the login error.
 func (p *policy) reconcilePublications() {
 	desired := map[string]string{}
 	for _, group := range [][]accounts.QuotaRefreshRequest{p.batch.Grants, p.batch.Profiles, p.batch.Extra} {
@@ -815,6 +824,17 @@ func (p *policy) Quota(update QuotaUpdate) {
 		if !known || !maps.Equal(p.batch.RejectedLogins[request.ProfileID], update.RejectedLogins) {
 			return
 		}
+		// The batch keeps an edited profile's old request until a scan
+		// applies the edit, but delivery already reads the configured home.
+		// A check of another login says nothing about the delivered one or
+		// its refusal (#2933).
+		delivered := withOwner(p.state, func(owner *runtimeStateOwner) bool {
+			profile, found := owner.controller().Config.Profiles[request.ProfileID]
+			return found && profile.Kind == request.Harness && profile.Home == request.SourceHome
+		})
+		if !delivered {
+			return
+		}
 		notice := func() *string {
 			reports := p.reports.Lock()
 			defer p.reports.Unlock()
@@ -913,22 +933,27 @@ func (p *policy) Quota(update QuotaUpdate) {
 	}
 }
 
-// Keep the poller told which disabled Claude profiles still have live
-// session copies, read from the published credential sync targets.
-func (p *policy) syncGrantOnlyProfiles() {
-	live := map[string]struct{}{}
-	for _, target := range p.state.credentialTargets.Borrow() {
-		if target.Harness == core.HarnessKindClaude {
-			live[target.ProfileID] = struct{}{}
+// liveGrants is the scanned grant requests of the profiles with live session
+// copies, read from the credential sync's published targets (the one owner
+// of which sessions hold which profile's copy).
+func (p *policy) liveGrants() []accounts.QuotaRefreshRequest {
+	targets := p.state.credentialTargets.Borrow()
+	grants := []accounts.QuotaRefreshRequest{}
+	for _, request := range p.grantSources {
+		live := slices.ContainsFunc(targets, func(target core.CredentialSyncTarget) bool {
+			return target.ProfileID == request.ProfileID && target.Harness == request.Harness
+		})
+		if core.NeedsGrantTask(request.Harness, false, live) {
+			grants = append(grants, request)
 		}
 	}
-	if len(live) == 0 && len(p.batch.Grants) == 0 {
-		return
-	}
-	grants := withOwner(p.state, func(owner *runtimeStateOwner) []accounts.QuotaRefreshRequest {
-		return ClaudeGrantOnlyRequests(&owner.controller().Config, live)
-	})
-	if !quotaRequestsEqual(grants, p.batch.Grants) {
+	return grants
+}
+
+// Keep the poller told which disabled Claude profiles still have live
+// session copies. Only the requests change with a scan.
+func (p *policy) syncGrantOnlyProfiles() {
+	if grants := p.liveGrants(); !quotaRequestsEqual(grants, p.batch.Grants) {
 		p.batch.Grants = grants
 		p.profilesTx.SendReplace(p.batch.clone())
 		p.reconcilePublications()
@@ -1037,12 +1062,13 @@ func scheduleObservedCredentialSyncs(signals *CredentialSyncSignalTracker, crede
 
 // replaceSourceRequests publishes a scan's requests when they, or the
 // forced-probe sequences, changed.
-func replaceSourceRequests(batch *QuotaRefreshBatch, publisher *async.WatchSender[QuotaRefreshBatch], profiles []accounts.QuotaRefreshRequest, extra []accounts.QuotaRefreshRequest, stamped bool) bool {
-	if !stamped && quotaRequestsEqual(profiles, batch.Profiles) && quotaRequestsEqual(extra, batch.Extra) {
+func replaceSourceRequests(batch *QuotaRefreshBatch, publisher *async.WatchSender[QuotaRefreshBatch], profiles, grants, extra []accounts.QuotaRefreshRequest, stamped bool) bool {
+	if !stamped && quotaRequestsEqual(profiles, batch.Profiles) && quotaRequestsEqual(grants, batch.Grants) && quotaRequestsEqual(extra, batch.Extra) {
 		return false
 	}
 	batch.Generation = saturatingAddUint64(batch.Generation, 1)
 	batch.Profiles = profiles
+	batch.Grants = grants
 	batch.Extra = extra
 	publisher.SendReplace(batch.clone())
 	return true

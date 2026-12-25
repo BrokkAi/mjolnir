@@ -1199,15 +1199,13 @@ func sessionsByGithubRepo(state *core.StateState) map[ownerRepo][]core.SessionRe
 }
 
 // sessionGithubRepositories is the GitHub repositories a session's project is
-// checked out from, sorted and without duplicates (Rust's BTreeSet).
+// checked out from, as the project records them
+// (core.ProjectBundleSnapshot.GithubRepositories), lowercased, sorted and
+// without duplicates (Rust's BTreeSet).
 func sessionGithubRepositories(session *core.SessionRecord) []ownerRepo {
 	repositories := map[ownerRepo]struct{}{}
-	if session.Project != nil {
-		for _, identity := range session.Project.Identities {
-			if github, ok := identity.(core.RepositoryIdentityGithub); ok {
-				repositories[ownerRepo{Owner: asciiLowercase(github.Owner), Repo: asciiLowercase(github.Repository)}] = struct{}{}
-			}
-		}
+	for _, repository := range session.Project.GithubRepositories() {
+		repositories[ownerRepo{Owner: asciiLowercase(repository.Owner), Repo: asciiLowercase(repository.Repository)}] = struct{}{}
 	}
 	return slices.SortedFunc(maps.Keys(repositories), compareOwnerRepo)
 }
