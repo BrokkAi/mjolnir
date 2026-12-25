@@ -678,8 +678,9 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 
 // importDeltaBase is the upstream revision an imported repository deltas
 // from: the branch's upstream or the remote's HEAD when the source's remotes
-// own them, and otherwise the nearest commit that the remote-tracking refs of
-// the source's remotes have. A repository without remote-tracking refs cannot
+// fetch them from a branch or a tag, otherwise the nearest commit that such
+// remote-tracking refs have, and otherwise the upstream or the remote's HEAD
+// as imports took them before #2700. A repository without remote-tracking refs cannot
 // tell us which ancestry a newly provisioned clone has, and Hel never bundles
 // full history, so it fails here.
 func importDeltaBase(path string, fetchURL string) (string, error) {
@@ -740,37 +741,60 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 		}
 		candidates = append(candidates, target)
 	}
-	// The upstream and the remote's HEAD need not come from a branch or a
-	// tag, as the fallback's refs do, because a checkout may fetch them with
-	// a HEAD or shorthand refspec, or keep them from before it had a refspec.
-	// They must only be a selected remote's.
-	for _, ref := range candidates {
-		if !filter.Owns(ref) {
-			continue
+	// A clone has a ref's commit when a selected remote fetches the ref from
+	// a branch or a tag. The upstream and the remote's HEAD come first when
+	// they are such refs, then the nearest of all such refs.
+	revision := func(accept func(string) bool) (string, bool, error) {
+		for _, ref := range candidates {
+			if !accept(ref) {
+				continue
+			}
+			base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+			if err != nil || ok {
+				return base, ok, err
+			}
 		}
-		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			return base, nil
-		}
+		return "", false, nil
 	}
-	base, ok, err := nearestRemoteTrackingBase(path, filter)
+	base, ok, err := revision(func(ref string) bool {
+		usable, _ := filter.Classify(ref)
+		return usable
+	})
 	if err != nil || ok {
 		return base, err
+	}
+	base, ok, contested, err := nearestRemoteTrackingBase(path, filter)
+	if err != nil || ok {
+		return base, err
+	}
+	// Without such a ref, the upstream and the remote's HEAD are taken where
+	// imports took them before #2700: under a selected remote's
+	// refs/remotes/<name>/, unless another remote or a pull request's ref
+	// writes them. A checkout may fetch them with a HEAD or shorthand
+	// refspec, or keep them from before it had a refspec, and no offline
+	// check tells which of the remote's refs a shorthand names (#2726).
+	base, ok, err = revision(func(ref string) bool {
+		return filter.Owns(ref) && slices.ContainsFunc(matching, func(remote string) bool {
+			return strings.HasPrefix(ref, "refs/remotes/"+remote+"/")
+		})
+	})
+	if err != nil || ok {
+		return base, err
+	}
+	if contested {
+		return "", fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path)
 	}
 	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
 	// branches (#2726), so a fetch with the same refspec would not help.
 	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
 }
 
-// nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
-// remote HEAD, the commit on HEAD's history that the remote-tracking refs
-// filter finds usable have and that leaves the fewest commits to bundle.
-// A branch with no commit has no history to
-// share, so it takes the newest ref. False when there is no such ref.
-func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
+// nearestRemoteTrackingBase is the commit on HEAD's history that the
+// remote-tracking refs filter finds usable have and that leaves the fewest
+// commits to bundle. A branch with no commit has no history to share, so it
+// takes the newest ref. False when there is no such ref, and then contested
+// tells whether refs were left out because several mappings write them.
+func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (base string, found bool, contested bool, err error) {
 	// The type and name of the ref's object, those of the object a tag
 	// points at, which are empty for any other object, and the ref's name
 	// last. A ref name holds no ASCII space but can hold any other
@@ -780,11 +804,10 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		"--format=%(if)%(symref)%(then)%(else)%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)%(end)",
 		"refs/remotes/")
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	var exclusions []byte
 	newest := ""
-	contested := false
 	for _, line := range importLines(listed) {
 		fields := strings.SplitN(line, " ", 5)
 		if len(fields) != 5 {
@@ -809,21 +832,18 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		}
 		exclusions = append(exclusions, "^"+commit+"\n"...)
 	}
-	if newest == "" && contested {
-		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path)
-	}
 	if newest == "" {
-		return "", false, nil
+		return "", false, contested, nil
 	}
 	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil || !hasHead {
-		return newest, true, err
+		return newest, true, false, err
 	}
-	base, ok, err := nearestBoundary(path, head, exclusions)
-	if err == nil && !ok {
-		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+	base, found, err = nearestBoundary(path, head, exclusions)
+	if err == nil && !found {
+		return "", false, false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
 	}
-	return base, ok, err
+	return base, found, false, err
 }
 
 func nearestBoundary(path, head string, exclusions []byte) (string, bool, error) {

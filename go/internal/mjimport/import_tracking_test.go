@@ -182,7 +182,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// needs origin's HEAD to name the checkout's default branch without
 		// a network probe.
 		{name: "upstream from a remote named inside origin", live: "offline", github: true, base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			importTestGit(t, app, "config", "branch.topic.remote", "origin/fork")
@@ -219,7 +219,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			commit(t, app, "local")
 		}},
 		{name: "remote HEAD naming a ref of a remote named inside origin", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main")
@@ -257,8 +257,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// Neither remote has a fetch refspec, and both names cover the ref.
 		{name: "remote HEAD naming a ref of a remote named inside origin, neither with a fetch refspec", live: "offline", refusal: "fetch it first with a refspec that maps its branches", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "config", "--unset-all", "remote.origin.fetch")
-			importTestGit(t, app, "remote", "add", "--no-fetch", "origin/fork", "https://github.com/fork/app.git")
-			importTestGit(t, app, "config", "--unset-all", "remote.origin/fork.fetch")
+			importTestGit(t, app, "config", "remote.origin/fork.url", "https://github.com/fork/app.git")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main")
@@ -282,6 +281,25 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "config", "branch.topic.merge", "refs/pull/1/head")
 			commit(t, app, "local")
 		}},
+		// A shorthand can name a pull request's ref, which a clone does not
+		// fetch.
+		{name: "upstream on a pull request fetched by a shorthand refspec", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+pull/1/head:refs/remotes/reviews/1")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/reviews/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "pull/1/head")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		// Two of origin's refspecs write its HEAD, so the fallback cannot use
+		// it, and the remote's HEAD is taken as before.
+		{name: "remote HEAD fetched by itself beside the default refspec", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
 		// The upstream and the remote's HEAD are taken over a closer ref.
 		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
@@ -290,7 +308,12 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			commit(t, app, "local")
 		}},
 		{name: "upstream on a selected remote whose name holds a slash", live: "offline", base: "origin/team/main", push: "refs/remotes/origin/team/*:refs/heads/*", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "rename", "origin", "origin/team")
+			// Configured by hand: Git refuses a remote's name inside another's.
+			importTestGit(t, app, "config", "--rename-section", "remote.origin", "remote.origin/team")
+			importTestGit(t, app, "config", "remote.origin/team.fetch", "+refs/heads/*:refs/remotes/origin/team/*")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/team/main", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "config", "branch.main.remote", "origin/team")
 			commit(t, app, "feature1")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/team/feature", "HEAD")
 			importTestGit(t, app, "branch", "--set-upstream-to", "origin/team/main")
