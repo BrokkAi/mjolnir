@@ -141,11 +141,11 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		}
 		dirty := len(bytes.TrimSpace(status.Stdout)) != 0
 		if len(bytes.TrimSpace(status.Stderr)) != 0 {
-			listed, err := scanUntracked(runner, submodule, nil, nil)
+			listed, err := scanUntracked(runner, submodule, nil)
 			if err != nil {
 				return err
 			}
-			dirty = dirty || len(listed.folders) > 0
+			dirty = dirty || listed.skipped != ""
 		}
 		if dirty {
 			inspection.Dirty = append(inspection.Dirty, named)
@@ -638,18 +638,17 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	var directories []string
 	for _, path := range paths {
 		location := gitJoin(checkout, path)
-		// Git finds nothing below a file or a link, wherever it leads. A
-		// folder that cannot be searched may hide files, so it is listed.
-		metadata, err := worktreeEntry(checkout, path)
+		metadata, err := os.Lstat(location)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		// Git decides what a folder that cannot be searched hides.
 		if errors.Is(err, fs.ErrPermission) {
 			directories = append(directories, path)
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("inspect uninitialized module directory: %w", err)
-		}
-		if metadata == nil {
-			continue
 		}
 		if !metadata.IsDir() {
 			directories = append(directories, path)
@@ -697,17 +696,23 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	selected := func(path string) bool {
 		return slices.ContainsFunc(directories, func(dir string) bool { return checkpointPathStartsWith(path, dir) })
 	}
-	listed, err := scanUntracked(runner, checkout, env, directories)
+	listed, err := scanUntracked(runner, checkout, env)
 	if err != nil {
 		return err
 	}
-	files, err := listed.paths()
+	files, err := scanPaths(listed.files)
 	if err != nil {
 		return err
 	}
 	for _, path := range files {
 		if selected(path) {
 			*untracked = append(*untracked, gitJoin(prefix, path))
+		}
+	}
+	if listed.skipped != "" {
+		// The skipped folder may be below any of these directories.
+		for _, dir := range directories {
+			*untracked = append(*untracked, gitJoin(prefix, dir)+"/")
 		}
 	}
 	return nil

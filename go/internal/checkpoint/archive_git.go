@@ -2015,12 +2015,12 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	var empty B
 	var untracked []byte
 	if untrackedFiles != UntrackedFilesExclude {
-		listed, err := scanUntracked(runner, repository, nil, nil)
+		listed, err := scanUntracked(runner, repository, nil)
 		if err != nil {
 			return empty, err
 		}
-		if len(listed.folders) > 0 {
-			return empty, &unreadableCheckoutError{Checkout: repository, Folders: listed.folders, Problems: listed.warning}
+		if listed.skipped != "" {
+			return empty, &unreadableCheckoutError{Checkout: repository, Folders: []string{"./"}, Problems: listed.skipped}
 		}
 		untracked = listed.files
 	}
@@ -3628,8 +3628,8 @@ func (e *unreadableCheckoutError) Error() string {
 	return fmt.Sprintf("Git could not read %q in %s: %s", e.Folders, e.Checkout, e.Problems)
 }
 
-// Git can skip files on success. Warnings trigger filesystem checks on the
-// checkout host, because filters and configuration can write to stderr too.
+// Git can skip files on success and only warn. Filters and configuration
+// write to stderr too, so callers check what a warning means.
 func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) (GitOutput, error) {
 	scan := *command
 	scan.Arguments = append([]string{"-c", "core.fsmonitor=false"}, command.Arguments...)
@@ -3738,14 +3738,19 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 }
 
 type untrackedListing struct {
-	files   []byte
-	folders []string
-	warning string
+	files []byte
+	// skipped holds Git's warning when it could not open a folder.
+	skipped string
 }
 
+// paths names the listed files and, when Git skipped a folder, "./" for the
+// whole checkout.
 func (l untrackedListing) paths() ([]string, error) {
 	files, err := scanPaths(l.files)
-	return append(files, l.folders...), err
+	if l.skipped != "" {
+		files = append(files, "./")
+	}
+	return files, err
 }
 
 // untrackedIn names item, listed in the checkout at prefix, from the
@@ -3757,191 +3762,33 @@ func untrackedIn(prefix string, item string) string {
 	return gitJoin(prefix, item)
 }
 
-// An untracked folder can hide descendants, while a tracked directory
-// that allows search but not listing can hide additional untracked files.
-// With roots, only those folders are checked, instead of the untracked
-// folders Git lists, whose shape need not match them.
-func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, roots []string) (untrackedListing, error) {
-	list := []string{"ls-files", "--others", "--exclude-standard", "-z"}
-	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: list, Env: env}, "list untracked files")
-	result := untrackedListing{files: output.Stdout, warning: scanWarning(output.Stderr)}
-	if err != nil || result.warning == "" {
+// scanUntracked lists the untracked files. Git warns about every folder it
+// cannot open, but configuration and the environment write to stderr too.
+// Only a walk of the working tree opens folders, so the listing skipped one
+// exactly when its stderr differs from that of a run that reads no folder.
+func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string) (untrackedListing, error) {
+	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}, Env: env}, "list untracked files")
+	result := untrackedListing{files: output.Stdout}
+	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
 		return result, err
 	}
-	inScope := func(path string) bool {
-		return roots == nil || slices.ContainsFunc(roots, func(root string) bool { return checkpointPathStartsWith(path, root) })
-	}
-	// Git lists only folders it found, so only roots need a lookup.
-	listed := roots == nil
-	folders := roots
-	if listed {
-		dirs, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: append(list, "--directory"), Env: env}, "list untracked directories")
-		if err != nil {
-			return result, err
-		}
-		paths, err := scanPaths(dirs.Stdout)
-		if err != nil {
-			return result, err
-		}
-		for _, path := range paths {
-			if dir, ok := strings.CutSuffix(path, "/"); ok {
-				folders = append(folders, dir)
-			}
-		}
-	}
-	// Git does not open a folder it ignores, so the walk leaves the folders
-	// Git lists as ignored to Git, wherever they are and whatever is in them.
-	ignoredList := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"}
-	ignoredOutput, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: ignoredList, Env: env}, "list ignored directories")
+	// The same options without --others read the index alone, and ".git"
+	// matches no index entry, so nothing is printed.
+	control, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--exclude-standard", "-z", "--", ".git"}, Env: env}, "list untracked files")
 	if err != nil {
 		return result, err
 	}
-	ignoredPaths, err := scanPaths(ignoredOutput.Stdout)
-	if err != nil {
-		return result, err
+	if bytes.Equal(output.Stderr, control.Stderr) {
+		slog.Debug("Git listed untracked files with a warning that does not come from the walk", "checkout", checkout, "warning", scanWarning(output.Stderr))
+		return result, nil
 	}
-	ignored := map[string]bool{}
-	for _, path := range ignoredPaths {
-		if dir, ok := strings.CutSuffix(path, "/"); ok {
-			ignored[dir] = true
-		}
-	}
-	pruned := func(dir string) bool {
-		for ok := true; ok && dir != ""; dir, ok = checkpointParent(dir) {
-			if ignored[dir] {
-				return true
-			}
-		}
-		return false
-	}
-	if roots == nil {
-		// Git lists nothing from a checkout it cannot list.
-		denied, err := cannotList(checkout)
-		if err != nil {
-			return result, err
-		}
-		if denied {
-			result.folders = append(result.folders, "./")
-		}
-	}
-	for _, dir := range folders {
-		if pruned(dir) {
-			continue
-		}
-		root := gitJoin(checkout, dir)
-		if !listed {
-			// Git finds nothing below a file or a link, wherever it leads.
-			entry, err := worktreeEntry(checkout, dir)
-			if err != nil && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errThroughJunction) {
-				return result, err
-			}
-			if err == nil && (entry == nil || !entry.IsDir()) {
-				continue
-			}
-		}
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if path != root && entry != nil && entry.IsDir() {
-				relative, relErr := filepath.Rel(checkout, path)
-				if relErr != nil {
-					return relErr
-				}
-				if entry.Name() == ".git" || ignored[filepath.ToSlash(relative)] {
-					return filepath.SkipDir
-				}
-			}
-			return err
-		})
-		if errors.Is(err, fs.ErrPermission) {
-			result.folders = append(result.folders, dir+"/")
-		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return result, err
-		}
-	}
-	tracked, err := trackedScanPaths(runner, checkout, env)
-	if err != nil {
-		return result, err
-	}
-	seen := map[string]bool{}
-	for _, path := range tracked {
-		for dir, ok := checkpointParent(path); ok && dir != "" && !seen[dir]; dir, ok = checkpointParent(dir) {
-			seen[dir] = true
-			if !inScope(dir) {
-				continue
-			}
-			// A tracked directory can have been replaced by a link or FIFO.
-			entry, err := worktreeEntry(checkout, dir)
-			if err != nil && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errThroughJunction) {
-				return result, err
-			}
-			if entry == nil || !entry.IsDir() {
-				continue
-			}
-			denied, err := cannotList(gitJoin(checkout, dir))
-			if err != nil {
-				return result, err
-			}
-			if !denied {
-				continue
-			}
-			// Git lists an excluded folder that holds tracked files only by
-			// its files, so only check-ignore can say it ignores the folder.
-			excluded, err := gitIgnores(runner, checkout, env, dir)
-			if err != nil {
-				return result, err
-			}
-			if !excluded {
-				result.folders = append(result.folders, dir+"/")
-			}
-		}
-	}
-	if len(result.folders) == 0 {
-		slog.Debug("Git scan warning without unreadable untracked folders", "checkout", checkout, "warning", result.warning)
-	}
+	result.skipped = scanWarning(output.Stderr)
 	return result, nil
-}
-
-// cannotList reports whether this user cannot list the folder at path.
-func cannotList(path string) (bool, error) {
-	file, err := os.Open(path)
-	if err == nil {
-		_, err = file.Readdirnames(1)
-		if closeErr := file.Close(); closeErr != nil {
-			return false, closeErr
-		}
-	}
-	switch {
-	case errors.Is(err, fs.ErrPermission):
-		return true, nil
-	case err == nil || errors.Is(err, io.EOF) || errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	}
-	return false, err
-}
-
-// gitIgnores asks Git whether its exclusion rules ignore dir, a folder
-// below checkout given relative to it.
-func gitIgnores(runner GitCommandRunner, checkout string, env [][2]string, dir string) (bool, error) {
-	// check-ignore refuses --literal-pathspecs and reads a leading colon
-	// as pathspec magic even after "--", which "./" prevents. It matches
-	// the rest as a path, so a name like "[a]" stays literal. --no-index
-	// lets it report a folder that holds tracked files as ignored.
-	command := GitCommand{Arguments: []string{"check-ignore", "-q", "--no-index", "--", "./" + dir}, Env: env}
-	output, err := runner.Run(checkout, &command)
-	if err != nil {
-		return false, err
-	}
-	switch output.Status {
-	case 0:
-		return true, nil
-	case 1:
-		return false, nil
-	}
-	return false, gitFailure("check whether Git ignores "+dir, &output)
 }
 
 // untrackedPaths lists the untracked files and repositories replacing tracked files.
 func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := scanUntracked(runner, checkout, nil, nil)
+	listed, err := scanUntracked(runner, checkout, nil)
 	if err != nil {
 		return nil, err
 	}
