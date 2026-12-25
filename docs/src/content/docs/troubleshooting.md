@@ -121,20 +121,23 @@ harnesses](/profiles/).
 
 ### GitHub authentication fails inside a target
 
-Check the controller first:
+GitHub token sync covers live sessions on every target, including raw sessions
+on this machine. A session created without GitHub credentials receives no
+token. For any other session, the token comes from the first of these that is
+configured on the daemon host:
 
-```console
-gh auth status
-```
+- `[github] session_token_path`: check that the daemon can read the file and
+  that its token can reach the repository.
+- `[github.app]`: check that the [App](/github-app/) is installed on the
+  repository with the permissions the session needs.
+- Neither: the daemon uses `GH_TOKEN`, then `GITHUB_TOKEN`, from the
+  environment that started it, then its `gh` login (check it with
+  `gh auth status`). A variable outranks `gh auth login`, so correct or unset a
+  stale one in the environment that starts the daemon, then run
+  `mj daemon restart`.
 
-Mjolnir synchronizes a GitHub token into every live session, including raw
-sessions on this machine, unless the session was created without GitHub
-credentials. The token comes from `[github] session_token_path` if set,
-otherwise from `[github.app]` if configured, otherwise from the controller's
-`GH_TOKEN`, `GITHUB_TOKEN`, or `gh` login. Fix whichever source applies (the
-token file, the App's installation, or `gh auth login` on the controller), wait
-for the next synchronization, and use HTTPS Git URLs in isolated targets.
-Mjolnir does not copy SSH keys.
+A corrected token reaches running sessions at the next synchronization.
+Mjolnir does not copy SSH keys, so use HTTPS Git URLs in isolated targets.
 
 For a repository configured with `local`, isolated sessions resolve its default
 network fetch and push remotes. Check those URLs and the fetch remote's
