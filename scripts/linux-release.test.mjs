@@ -418,9 +418,14 @@ function giveAnotherGroup(dir) {
 test('whoever may write the install directory may write the lock file, whatever the umask and group of the installer', t => {
   const f = installer(t);
   const older = { FIXTURE: olderRelease(f).FIXTURE };
-  const own = statSync(join(f.bin, 'mj')).gid;
   giveAnotherGroup(f.bin);
   const shared = statSync(f.bin).gid;
+  // What the system gives a new file: the group of the user on Linux, and that of
+  // the directory on macOS.
+  const ordinary = join(f.bin, 'ordinary');
+  writeFileSync(ordinary, '');
+  const own = statSync(ordinary).gid;
+  rmSync(ordinary);
   // The last one is of a user who may not give a file that group.
   for (const [directory, mode, group, env, chgrp] of [[0o775, 0o664, shared, older], [0o755, 0o644, own, {}], [0o775, 0o664, own, older, 'exit 1']]) {
     rmSync(join(f.bin, lockName));

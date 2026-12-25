@@ -103,13 +103,17 @@ func TestReleaseUpgradeSharesOnlyALockFileItCreates(t *testing.T) {
 				executable, private := filepath.Join(root, "mj"), filepath.Join(root, "private")
 				requireNoError(t, os.WriteFile(executable, []byte("old"), 0o700))
 				requireNoError(t, os.WriteFile(private, []byte("secret"), 0o600))
-				// What the system gives a new file here, before the directory
-				// gets a group that others are in.
 				group := fileGroup(t, private)
 				giveAnotherGroup(t, root)
 				lockGroup := group
 				if lock.mode == 0o664 {
 					lockGroup = fileGroup(t, root)
+				} else if lock.mode == 0o644 {
+					// What the system gives a new file: the group of the user on
+					// Linux, and that of the directory on macOS.
+					ordinary := filepath.Join(root, "ordinary")
+					requireNoError(t, os.WriteFile(ordinary, nil, 0o600))
+					lockGroup = fileGroup(t, ordinary)
 				}
 				lockPath := filepath.Join(root, updateLockName)
 				requireNoError(t, lock.place(private, lockPath))
