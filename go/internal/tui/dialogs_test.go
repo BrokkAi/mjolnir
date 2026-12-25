@@ -3115,6 +3115,12 @@ func TestSuspendKeepFailureAllowsRetryAndSuspend(t *testing.T) {
 		t.Fatalf("retry: %#v", retry)
 	}
 	d.ApplyKeepListing(retry, wiretypes.SessionListing{}, failure)
+	lines := drawn(d, 60, 12)
+	clicked := clickDialogLabel(d, lines, "Retry").(*DashboardActionListKeep)
+	if clicked.Path != first.Path || clicked.Offset != 0 {
+		t.Fatalf("clicked retry: %#v", clicked)
+	}
+	d.ApplyKeepListing(clicked, wiretypes.SessionListing{}, failure)
 	// The list still has the focus; the button's letter works from there.
 	if a, ok := d.HandleKey(key('d')).(DashboardActionSuspend); !ok || a.SessionID != "session-1" {
 		t.Fatalf("listing failure prevented suspend: %#v", a)

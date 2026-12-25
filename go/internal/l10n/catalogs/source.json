@@ -5669,6 +5669,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -7021,6 +7026,11 @@
     "Could not list suspended sessions: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Could not list the keep directory: %s": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "Could not load form: %s": {
