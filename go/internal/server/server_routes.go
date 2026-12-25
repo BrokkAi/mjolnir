@@ -182,7 +182,22 @@ func newServerState(options ServerOptions) *serverState {
 //	/auth/login => GET create_session_from_query
 func routesRouter(options ServerOptions) http.Handler {
 	state := newServerState(options)
-	return routesRoutes(state).Serve(state)
+	return limitUnauthenticatedBody(state, routesRoutes(state).Serve(state))
+}
+
+// limitUnauthenticatedBody gives a request without a valid credential
+// unauthenticatedTimeout to send its body. Refusing the request is not enough:
+// net/http reads the rest of a short body before it sends the refusal. A
+// request with a credential can take any time to upload.
+func limitUnauthenticatedBody(state *serverState, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 && !hasCredential(state, r.Header) {
+			// This fails only on a connection that is already closed, or for a
+			// test's recorder, which has none.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(unauthenticatedTimeout))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // routesRoutes is the route table routesRouter serves, so a test can serve it

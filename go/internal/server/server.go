@@ -314,6 +314,22 @@ func RunServer(ctx context.Context, options ServerOptions) error {
 	return RunServerOnListener(ctx, options, listener)
 }
 
+const (
+	// unauthenticatedTimeout is how long a peer that has shown no valid
+	// credential has to send a request: its TLS handshake and headers, and then
+	// its body. Such a peer can be anything that reaches the port, such as
+	// another container on the daemon's network, and silent ones would use up
+	// the daemon's file descriptors (#2606). It is what net/http gives a client
+	// to send its HTTP/2 preface, and leaves a phone on a slow network time for
+	// the handshake.
+	unauthenticatedTimeout = 10 * time.Second
+	// keepAliveTimeout is how long a connection may stay open between requests.
+	// It is twice the 90 seconds after which Go's HTTP transport, and so `mj`,
+	// closes an idle connection. The client thus closes first and never sends a
+	// request on a connection that the daemon is closing.
+	keepAliveTimeout = 2 * 90 * time.Second
+)
+
 // RunServerOnListener serves a reserved socket so readiness and advertised
 // ports reflect a real listener. On shutdown it stops accepting, gives
 // in-flight requests two seconds (axum_server's graceful shutdown), then
@@ -334,8 +350,12 @@ func RunServerOnListener(ctx context.Context, options ServerOptions, listener ne
 	core.DiagnosticStdout("Mjolnir viewer code: %s", viewerCode)
 
 	server := &http.Server{
-		Handler:  app,
-		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+		Handler: app,
+		// There is no ReadTimeout or WriteTimeout: they would end uploads and
+		// event streams.
+		ReadHeaderTimeout: unauthenticatedTimeout,
+		IdleTimeout:       keepAliveTimeout,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	if tlsConfig != nil {
 		server.TLSConfig = tlsConfig.Clone()
