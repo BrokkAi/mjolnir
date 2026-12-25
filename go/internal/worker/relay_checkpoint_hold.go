@@ -183,15 +183,41 @@ func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
 	}
 }
 
+// liveSyncQueue is the queue and active turn a capture records. A prompt
+// that started but was never claimed has not reached the harness, so it is
+// captured as the head of the queue and restore sends it. Only a
+// checkpoint-only worker can prove that: a live worker can claim and send it
+// without advancing the journal. A cancelled prompt stays active, so restore
+// settles it. Checkpoint-only reopen already interrupts park questions
+// (recoverNonterminalCommands), so none is pending here.
+func (r *DurableRelay) liveSyncQueue() ([]core.QueuedRelayPrompt, *core.ActiveRelayPrompt) {
+	queue, active := r.snapshot.QueuedPrompts, r.snapshot.ActivePrompt
+	if !r.checkpointOnly || active == nil {
+		return queue, active
+	}
+	if r.snapshot.CancellingPromptID != nil && *r.snapshot.CancellingPromptID == active.CommandID {
+		return queue, active
+	}
+	dispatch, ok := r.snapshot.Dispatches[active.CommandID]
+	if !ok || dispatch.PromptMayHaveReachedAgent() {
+		return queue, active
+	}
+	if _, prompt := core.RelayCommandPromptBlocks(dispatch.Command); !prompt {
+		return queue, active
+	}
+	head := core.QueuedRelayPrompt{CommandID: active.CommandID, CreatedAtMs: active.CreatedAtMs}
+	return append([]core.QueuedRelayPrompt{head}, queue...), nil
+}
+
 // liveSyncMailbox is everything a checkpoint reads from the worker's mailbox
 // now, which at a cut is the cut.
-func (r *DurableRelay) liveSyncMailbox() (core.CheckpointMailboxRead, error) {
+func (r *DurableRelay) liveSyncMailbox(queue []core.QueuedRelayPrompt) (core.CheckpointMailboxRead, error) {
 	// The controller holds the cut's queued wakes as projection rows
 	// without payloads, so the worker supplies the prompt of each one its
 	// queue holds, from the same cut as the mailbox.
 	wakePrompts := map[string][]json.RawMessage{}
 	// Only the current queue: Dispatches also keeps settled commands.
-	for _, queued := range r.snapshot.QueuedPrompts {
+	for _, queued := range queue {
 		commandID := queued.CommandID
 		if !core.CarriesMailboxWake(commandID) {
 			continue
@@ -226,9 +252,9 @@ func (r *DurableRelay) liveSyncMailbox() (core.CheckpointMailboxRead, error) {
 // liveSyncQueuedPrompts snapshots the worker's queued commands at the same
 // relay ordinal as liveSyncMailbox so restore can start the worker cleanly
 // from S without reconciling S-era mailbox maps against a later queue at F.
-func (r *DurableRelay) liveSyncQueuedPrompts() ([]core.CanonicalQueuedPrompt, error) {
-	queued := make([]core.CanonicalQueuedPrompt, 0, len(r.snapshot.QueuedPrompts))
-	for _, entry := range r.snapshot.QueuedPrompts {
+func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]core.CanonicalQueuedPrompt, error) {
+	queued := make([]core.CanonicalQueuedPrompt, 0, len(queue))
+	for _, entry := range queue {
 		dispatch, ok := r.snapshot.Dispatches[entry.CommandID]
 		if !ok {
 			continue
@@ -272,8 +298,12 @@ func (r *DurableRelay) liveSyncQueuedPrompts() ([]core.CanonicalQueuedPrompt, er
 }
 
 // liveSyncFields are the worker-owned restore fields, read with the relay
-// ordinal in one look at the relay.
+// ordinal in one look at the relay, after it finishes the cancel of a queued
+// restart recovery so the queue holds only work that will run.
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
+	if err := r.finishQueuedRecoveryCancels(); err != nil {
+		return core.SyncWorkerFields{}, err
+	}
 	state := r.snapshot.OperationalState()
 	assessment := core.Checkpoint{
 		LastReplyItemID:      state.LastReplyItemID,
@@ -298,11 +328,12 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	if err != nil {
 		return core.SyncWorkerFields{}, err
 	}
-	mailbox, err := r.liveSyncMailbox()
+	queue, active := r.liveSyncQueue()
+	mailbox, err := r.liveSyncMailbox(queue)
 	if err != nil {
 		return core.SyncWorkerFields{}, err
 	}
-	queuedPrompts, err := r.liveSyncQueuedPrompts()
+	queuedPrompts, err := r.liveSyncQueuedPrompts(queue)
 	if err != nil {
 		return core.SyncWorkerFields{}, err
 	}
@@ -314,8 +345,8 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		Mailbox:           mailbox,
 		QueuedPrompts:     &queuedPrompts,
 	}
-	if r.snapshot.ActivePrompt != nil {
-		activeID := r.snapshot.ActivePrompt.CommandID
+	if active != nil {
+		activeID := active.CommandID
 		fields.ActivePromptID = &activeID
 		// When the active turn at capture is a mailbox wake, its mail lives in
 		// the wake dispatch rather than MailboxPromptContexts and its event keys
@@ -385,7 +416,7 @@ func (r *DurableRelay) checkpointMailboxReadText(barrierCommandID string, cut *c
 	}
 	if cached := r.checkpointMailboxText; cached == nil || cached.barrierCommandID != barrierCommandID || cached.cut != *cut {
 		r.checkpointMailboxText = nil
-		read, err := r.liveSyncMailbox()
+		read, err := r.liveSyncMailbox(r.snapshot.QueuedPrompts)
 		if err != nil {
 			return "", "", err
 		}

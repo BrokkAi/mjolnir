@@ -1030,9 +1030,19 @@ func containerMissingRefusal(hasRecoveryCopy bool) error {
 
 // RestartFallbackContainerRefusal is why a Restart fallback stops at a
 // container session: Restart never replaces a container. One inspection of the
-// container decides what the user is told.
+// container decides what the user is told. A sub-agent that works in its
+// parent's environment cannot be restored from a recovery copy, so where the
+// advice depends on one it is told what a sub-agent can do instead.
 func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord, executor core.CommandExecutor) error {
+	owner, err := store.SessionEnvironmentOwner(record.ID)
+	if err != nil {
+		return fmt.Errorf("read the session's environment owner: %w", err)
+	}
+	borrowed := !record.RestoresFromRecoveryCopy(owner)
 	if record.Target == nil {
+		if borrowed {
+			return core.BorrowedRecoveryRefusal()
+		}
 		return containerMissingRefusal(record.HasRecoveryCopy())
 	}
 	locator, err := targets.BackendLocator(record.Target, record, &c.Config)
@@ -1052,12 +1062,43 @@ func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord,
 	}
 	switch state {
 	case targets.ContainerStateMissing:
+		if borrowed {
+			return core.BorrowedRecoveryRefusal()
+		}
 		return containerMissingRefusal(record.HasRecoveryCopy())
 	case targets.ContainerStateRemovalInterrupted:
+		if borrowed {
+			return core.BorrowedRecoveryRefusal()
+		}
 		return removalInterruptedRefusal(record.HasRecoveryCopy())
 	case targets.ContainerStateStopped, targets.ContainerStateRunning:
+		if refusal := containerKeptRefusal(record, borrowed); refusal != nil {
+			return refusal
+		}
 	}
 	return errors.New("the session's container still exists; Restart kept it")
+}
+
+// containerKeptRefusal tells the user of a top-level session whose container
+// is still there how to go on. It is nil in any other state, whose plain
+// error keeps the intent for the next start. The failure that reports a
+// closing session's refusal leaves it failed (store.SaveFailedClose), and
+// Resume repairs a failed session's environment. A suspended session's
+// container only waits for cleanup, so Resume needs a recovery copy, which a
+// borrowed environment cannot restore.
+func containerKeptRefusal(record *core.SessionRecord, borrowed bool) error {
+	switch {
+	case record.State == core.SessionStateClosing || record.State == core.SessionStateError:
+		return core.RefusalPreconditionf("The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.").Final()
+	case record.State != core.SessionStateStopped:
+		return nil
+	case borrowed:
+		return core.BorrowedRecoveryRefusal()
+	case record.HasRecoveryCopy():
+		return core.RefusalPreconditionf("This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.").Final()
+	default:
+		return core.RefusalPreconditionf("This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.").Final()
+	}
 }
 
 // removalInterruptedRefusal tells the user of a top-level session how to go on

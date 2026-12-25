@@ -217,3 +217,25 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		}
 	}
 }
+
+// The rename that stores a token file replaces a FIFO at the path without
+// opening it, so the check before a sign-in lets one through (#2892) and the
+// write leaves a regular file in its place.
+func TestTokenFileWriteReplacesAFIFOThePreflightAllows(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "profiles", "claude")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "claude-oauth-token")
+	configTestMkfifo(t, path)
+
+	if err := PrepareClaudeOauthTokenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteClaudeOauthToken(path, []byte("sk-ant-oat01-example")); err != nil {
+		t.Fatal(err)
+	}
+	if token, ok, err := ReadClaudeOauthToken(path); err != nil || !ok || token != "sk-ant-oat01-example" {
+		t.Fatalf("read %q %v %v", token, ok, err)
+	}
+}

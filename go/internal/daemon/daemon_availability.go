@@ -393,7 +393,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		}
 		var finding targetFinding
 		if refusal, refused := target.LaunchRefusal(); refused {
-			finding = targetFindingReason(refusal)
+			finding = targetFindingReason(refusal.English())
 		} else if _, disabled := config.DisabledTargets[id]; disabled {
 			finding = targetFindingReason(fmt.Sprintf(
 				"runtime %s is turned off; turn it on in Settings › Runtimes or choose another",

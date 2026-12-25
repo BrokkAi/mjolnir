@@ -186,6 +186,181 @@ func TestTheSetupTokenCheckSeesOnlyTheMintedToken(t *testing.T) {
 	})
 }
 
+// `mj login --setup-token` checks that the token can be stored before it
+// starts the interactive sign-in, so a path the write would refuse does not
+// cost the user a sign-in and a thrown-away token (#2892). A file already
+// there, readable or not, is replaced.
+func TestTheSetupTokenLoginChecksTheTokenPathBeforeSignIn(t *testing.T) {
+	const minted = "sk-ant-oat01-minted"
+	blocked := []struct {
+		name  string
+		block func(t *testing.T, path string)
+		cause string
+		// at is the path the refusal names.
+		at func(path string) string
+	}{
+		{"directory", func(t *testing.T, path string) {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is a directory", filepath.Clean},
+		{"symbolic link", func(t *testing.T, path string) {
+			elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.WriteFile(elsewhere, []byte("keep\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			symlinkAt(t, elsewhere, path)
+		}, "is a symbolic link", filepath.Clean},
+		{"dangling symbolic link", func(t *testing.T, path string) {
+			symlinkAt(t, filepath.Join(t.TempDir(), "missing"), path)
+		}, "is a symbolic link", filepath.Clean},
+		{"file in place of the profile directory", func(t *testing.T, path string) {
+			if err := os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Dir(path), []byte("not a directory\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a directory", filepath.Dir},
+	}
+	for _, test := range blocked {
+		t.Run(test.name, func(t *testing.T) {
+			profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+			path := core.ClaudeOauthTokenPath("claude")
+			test.block(t, path)
+
+			err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil)
+
+			if ran, err := os.ReadFile(filepath.Join(filepath.Dir(used), "ran")); err == nil || !os.IsNotExist(err) {
+				t.Errorf("claude ran %q before the path was checked (%v)", ran, err)
+			}
+			if blocker := test.at(path); err == nil || !strings.Contains(err.Error(), blocker) || !strings.Contains(err.Error(), test.cause) {
+				t.Errorf("the login said %v, not that %s %s", err, blocker, test.cause)
+			}
+		})
+	}
+	replaceable := []struct {
+		name  string
+		place func(t *testing.T, path string)
+	}{
+		{"absent", func(*testing.T, string) {}},
+		{"file with no valid token", func(t *testing.T, path string) {
+			writeTokenFixture(t, path, "not a token\n", 0o600)
+		}},
+		{"unreadable file", func(t *testing.T, path string) {
+			writeTokenFixture(t, path, "sk-ant-oat01-old\n", 0o000)
+		}},
+	}
+	for _, test := range replaceable {
+		t.Run(test.name, func(t *testing.T) {
+			profile, _ := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+			path := core.ClaudeOauthTokenPath("claude")
+			test.place(t, path)
+
+			if err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil); err != nil {
+				t.Fatal(err)
+			}
+			if stored, ok, err := core.ReadClaudeOauthToken(path); err != nil || !ok || stored != minted {
+				t.Fatalf("stored %q, %t, %v", stored, ok, err)
+			}
+		})
+	}
+}
+
+// `mj login` for a Vibe profile checks that the Mistral key can be stored
+// before it starts vibe-acp for the browser sign-in, so a path the write
+// would refuse does not cost the user a sign-in and a lost key (#2904).
+func TestTheVibeLoginChecksTheKeyPathBeforeSignIn(t *testing.T) {
+	blocks := []struct {
+		name  string
+		block func(t *testing.T, path string)
+		cause string
+	}{
+		{"directory", func(t *testing.T, path string) {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is a directory"},
+		{"symbolic link", func(t *testing.T, path string) {
+			symlinkAt(t, filepath.Join(t.TempDir(), "missing"), path)
+		}, "is a symbolic link"},
+	}
+	for _, test := range blocks {
+		t.Run(test.name, func(t *testing.T) {
+			profile, ran := vibeLoginFixture(t)
+			path := core.VibeSignInKeyPath(profile.Home)
+			test.block(t, path)
+
+			err := loginVibe(t.Context(), "vibe", profile, LoginOptions{})
+
+			if _, statErr := os.Stat(ran); !os.IsNotExist(statErr) {
+				t.Errorf("vibe-acp started before the key path was checked (%v)", statErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), test.cause) {
+				t.Errorf("the login said %v, not that %s %s", err, path, test.cause)
+			}
+		})
+	}
+	// The fixture's vibe-acp does start when nothing blocks the path, so the
+	// cases above do not pass only because it cannot be found.
+	t.Run("nothing at the path", func(t *testing.T) {
+		profile, ran := vibeLoginFixture(t)
+		if err := loginVibe(t.Context(), "vibe", profile, LoginOptions{}); err == nil {
+			t.Fatal("a vibe-acp that exits at once signed in")
+		}
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("vibe-acp did not start: %v", err)
+		}
+	})
+}
+
+// vibeLoginFixture is a Vibe profile whose managed vibe-acp creates the
+// returned file and exits without answering.
+func vibeLoginFixture(t *testing.T) (*core.HarnessProfile, string) {
+	t.Helper()
+	root := t.TempDir()
+	xdgCache := filepath.Join(root, "cache")
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cacheRoot, core.HarnessKindVibe)
+	if err := os.MkdirAll(install, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(root, "ran")
+	acpWriteScript(install, "vibe-acp", "#!/bin/sh\n: > "+core.PosixQuote(ran)+"\n")
+	acpWriteManifest(t, install, core.HarnessKindVibe)
+	environment := acpHome(root)
+	environment["XDG_CACHE_HOME"] = xdgCache
+	profile := core.NewHarnessProfile(core.HarnessKindVibe, filepath.Join(root, "vibe-profile"))
+	profile.Environment = core.EnvironmentFromMap(environment)
+	return &profile, ran
+}
+
+func symlinkAt(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTokenFixture(t *testing.T, path, body string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setProfileVariable(profile *core.HarnessProfile, name, value string) {
 	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
 	environment[name] = value
@@ -194,7 +369,8 @@ func setProfileVariable(profile *core.HarnessProfile, name, value string) {
 
 // setupTokenFixture is a Claude profile whose managed Claude Code mints
 // minted, then answers `auth status` with report (a format for the method)
-// and writes the credential it would send to the returned file. It follows
+// and writes the credential it would send to the returned file. Each run
+// appends its subcommand to `ran` beside that file. It follows
 // the precedence Claude Code 2.1.354 showed when its requests went to a
 // local listener.
 func setupTokenFixture(t *testing.T, minted, report string) (*core.HarnessProfile, string) {
@@ -219,6 +395,7 @@ func setupTokenFixture(t *testing.T, minted, report string) (*core.HarnessProfil
 	acpWriteScript(bin, "claude-agent-acp", "#!/bin/sh\nexit 0\n")
 	used := filepath.Join(root, "used")
 	acpWriteScript(bin, "claude", fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$1" >> %s
 case "$1" in
 setup-token) printf 'Store this token:\n%%s\n' %s ;;
 auth)
@@ -232,7 +409,7 @@ auth)
 	printf '%%s\n' "$sent" > %s
 	printf '%s' "$method" ;;
 esac
-`, core.PosixQuote(minted), core.PosixQuote(used), report))
+`, core.PosixQuote(filepath.Join(root, "ran")), core.PosixQuote(minted), core.PosixQuote(used), report))
 	acpWriteManifest(t, install, core.HarnessKindClaude)
 	environment := acpHome(root)
 	environment["PATH"] = tools + ":/usr/bin:/bin"

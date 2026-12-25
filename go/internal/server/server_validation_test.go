@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -244,11 +245,17 @@ func TestNewActionValidatesAllocationKindAndReportedContainerLimits(t *testing.T
 	if err := validateAction(sized("podman", withinLimits), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if validateAction(sized("raw", withinLimits), &snapshot) == nil {
-		t.Fatal("a size on a bare target was accepted")
+	// The refusals keep their code and their words, so each caller reads
+	// them in its own language (#2879).
+	bare := validationRefusal(t, validateAction(sized("raw", withinLimits), &snapshot))
+	if code := bare.code; bare.status != http.StatusBadRequest || code == nil || *code != core.BareTargetFixedResourcesCode ||
+		bare.words.In(l10n.For("fr")) != "les cibles bare ont les ressources fixes de leur hôte" {
+		t.Fatalf("a size on a bare target answered %+v", bare)
 	}
-	if validateAction(sized("podman", core.SessionResourceAllocationAwsEc2{InstanceType: "c7i.2xlarge", Vcpus: 8, MemoryBytes: 16 * gib}), &snapshot) == nil {
-		t.Fatal("an EC2 size on a container target was accepted")
+	mismatched := validationRefusal(t, validateAction(sized("podman", core.SessionResourceAllocationAwsEc2{InstanceType: "c7i.2xlarge", Vcpus: 8, MemoryBytes: 16 * gib}), &snapshot))
+	if mismatched.status != http.StatusBadRequest ||
+		!strings.HasPrefix(mismatched.words.In(l10n.For("fr")), "cette allocation de ressources ne correspond pas") {
+		t.Fatalf("an EC2 size on a container target answered %+v", mismatched)
 	}
 	if validateAction(sized("podman", core.SessionResourceAllocationContainer{Cpus: 9, MemoryBytes: 16 * gib}), &snapshot) == nil {
 		t.Fatal("a size above the host's CPUs was accepted")

@@ -105,7 +105,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 			if err != nil {
 				return nil, err
 			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, sessionruntime.ProjectGithubRepositories(project))
+			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, project.GithubRepositories())
 			if selection != nil {
 				return nil, selection.IntoError()
 			}

@@ -5804,9 +5804,9 @@ func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositorie
 	case owner != nil:
 		return "", errors.New("choose an owner or repositories, not both")
 	}
-	pairs := make([]sessionruntime.GithubRepository, len(repositories))
+	pairs := make([]core.GithubRepository, len(repositories))
 	for i, pair := range repositories {
-		pairs[i] = sessionruntime.GithubRepository{Owner: pair[0], Repository: pair[1]}
+		pairs[i] = core.GithubRepository{Owner: pair[0], Repository: pair[1]}
 	}
 	return provider.TokenForRepositories(ctx, pairs)
 }

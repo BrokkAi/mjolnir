@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -388,8 +387,8 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if credentialProject == nil {
 			t.Fatal("the credential state has no project snapshot")
 		}
-		repositories := sessionruntime.ProjectGithubRepositories(credentialProject)
-		if want := []sessionruntime.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
+		repositories := credentialProject.GithubRepositories()
+		if want := []core.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
 			t.Fatalf("repositories = %v, want %v", repositories, want)
 		}
 		converted := *current

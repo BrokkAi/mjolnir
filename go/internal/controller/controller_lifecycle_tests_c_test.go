@@ -136,7 +136,7 @@ func TestSuspendWithoutCheckpointRunsBeforeCloseBeforeParentTeardown(t *testing.
 		&channels.Control,
 		&consent,
 		beforeClose,
-		SuspendSettlementSuspend,
+		SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint,
 	)
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
@@ -236,7 +236,7 @@ func TestSuspendWithoutCheckpointRefusalDoesNotInvokeBeforeClose(t *testing.T) {
 		&channels.Control,
 		&consent,
 		beforeClose,
-		SuspendSettlementSuspend,
+		SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint,
 	)
 	err = lifecycleCError(t, err, "the suspend without a verified checkpoint succeeded")
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))

@@ -6693,6 +6693,35 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: rows of the narrow table of revision 195 with a kind older
+	// builds do not name, which they read as any other failure; they still
+	// tell the archive refusal by its words. The backfill is the one reader
+	// of those words: it gives the refusal earlier builds wrote its kind,
+	// unless a fact already belongs to that text. sessions is a small table
+	// (one row per session), and the scan reads no blob column.
+	if version < archiveRecoveryFailureRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`INSERT INTO session_failure_facts(session_id, kind, text)
+SELECT session_id, 'archive_recovery', last_error FROM sessions s
+WHERE substr(last_error, 1, 55) = 'Archive kept this session and its recovery data because'
+  AND NOT EXISTS (SELECT 1 FROM session_failure_facts f WHERE f.session_id = s.session_id AND f.text IS s.last_error)
+ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, text = excluded.text, words = NULL;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, archiveRecoveryFailureRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
