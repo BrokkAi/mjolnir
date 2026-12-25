@@ -28,7 +28,6 @@ import (
 	"math"
 	"reflect"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -1778,46 +1777,10 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 // carriage return into a line break, and keeps line feeds, tabs and all other
 // text, including the invisible runes emoji and translations need.
 func SanitizeTerminalText(text string) string {
-	sanitized, _ := sanitizeTerminalText(text, false)
-	return sanitized
-}
-
-// SanitizeTerminalTextMapped is SanitizeTerminalText that also says where each
-// byte offset of text lands in the result: offsets has len(text)+1 entries,
-// never decreases, and maps every byte of a removed run to the place it was
-// removed from. A range [start, end) of text covers [offsets[start],
-// offsets[end]) of the result, which is empty when the range was removed.
-func SanitizeTerminalTextMapped(text string) (string, []int) {
-	return sanitizeTerminalText(text, true)
-}
-
-// VisibleTextBlank says whether text draws nothing but white space: it is
-// empty once SanitizeTerminalText removes escape sequences and controls. It
-// decides which agent message is "the last one with text", so a message that
-// only resets a colour never stands in for the reply before it.
-func VisibleTextBlank(text string) bool {
-	return strings.TrimSpace(SanitizeTerminalText(text)) == ""
-}
-
-func sanitizeTerminalText(text string, mapped bool) (string, []int) {
 	var sanitized strings.Builder
 	sanitized.Grow(len(text))
 	chars := []rune(text)
-	// starts[k] is the byte offset of chars[k]; []rune turns each invalid
-	// byte into one rune, as DecodeRuneInString measures it.
-	var starts, offsets []int
-	if mapped {
-		starts = make([]int, 0, len(chars)+1)
-		for offset := 0; offset < len(text); {
-			starts = append(starts, offset)
-			_, width := utf8.DecodeRuneInString(text[offset:])
-			offset += width
-		}
-		starts = append(starts, len(text))
-		offsets = make([]int, len(text)+1)
-	}
 	for i := 0; i < len(chars); {
-		from, at := i, sanitized.Len()
 		ch := chars[i]
 		i++
 		switch {
@@ -1839,16 +1802,16 @@ func sanitizeTerminalText(text string, mapped bool) (string, []int) {
 		case ch == '\n' || ch == '\t' || !drawControl(ch):
 			sanitized.WriteRune(ch)
 		}
-		if mapped {
-			for b := starts[from]; b < starts[i]; b++ {
-				offsets[b] = at
-			}
-		}
 	}
-	if mapped {
-		offsets[len(text)] = sanitized.Len()
-	}
-	return sanitized.String(), offsets
+	return sanitized.String()
+}
+
+// VisibleTextBlank says whether text draws nothing but white space: it is
+// empty once SanitizeTerminalText removes escape sequences and controls. It
+// decides which agent message is "the last one with text", so a message that
+// only resets a colour never stands in for the reply before it.
+func VisibleTextBlank(text string) bool {
+	return strings.TrimSpace(SanitizeTerminalText(text)) == ""
 }
 
 // SanitizeTerminalLine is SanitizeTerminalText for a single line: runs of
@@ -1983,9 +1946,10 @@ func MaterializedAgentMessageText(items []TranscriptItem, stableID string) (stri
 }
 
 // MaterializedChunksText is the text of stored content chunks exactly as the
-// agent wrote it. It is data: a parent, a classifier or the store reads it,
-// so it keeps escape sequences and controls. Code that draws it applies
-// SanitizeTerminalText to the joined text.
+// agent wrote it. It is data: a parent agent, the daemon and the classifiers
+// read it, so it keeps escape sequences and controls. Code that draws it, and
+// the history index, which is a redacted search copy of what a reader sees,
+// apply SanitizeTerminalText to the joined text.
 func MaterializedChunksText(chunks []json.RawMessage) string {
 	var text strings.Builder
 	for _, value := range chunks {

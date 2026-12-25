@@ -125,12 +125,13 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 	case core.TranscriptBodyUser:
 		m.Role = "user"
 		m.Text = transcript.UserText(core.MaterializedContentText(b.Content))
-	case core.TranscriptBodyAgent:
-		m.Text = core.MaterializedChunksText(b.Chunks)
 	case core.TranscriptBodyMessage:
 		m.Role = "tool"
 		m.Text = core.RenderMailboxEvent(b.Event)
-	case core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal, core.TranscriptBodyThought:
+	case core.TranscriptBodyAgent, core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal, core.TranscriptBodyThought:
+		// The index is a redacted search copy of what a reader sees, so it
+		// takes the drawn text: escape sequences removed before redaction
+		// and before full-text search splits the text into words.
 		m.Text = transcript.TranscriptItemText(item)
 	case core.TranscriptBodySystem:
 		m.Role = "tool"

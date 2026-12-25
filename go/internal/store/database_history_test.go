@@ -60,6 +60,57 @@ func TestHistoryRetainsOnlyRootSpawnAfterClearAndDestroy(t *testing.T) {
 	usageMust(t, err)
 }
 
+// The transcript keeps an agent's exact text, but the history index is a
+// redacted search copy of what a reader sees. It must take the drawn text:
+// redaction runs on it, so a colour code in front of a credential cannot hide
+// the credential from the redactor and leave it whole in the index once the
+// wiki strips the code, and full-text search must find the coloured word. A
+// message that draws nothing is not indexed.
+func TestHistoryIndexesTheDrawnAgentTextSoRedactionAndSearchSeeWhatAReaderSees(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	rec := TestSession("session", "project")
+	usageMust(t, SaveSessionTo(path, &rec))
+	secret := "ghp_" + strings.Repeat("A1b2", 9)
+	chunk := func(text string) json.RawMessage {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]string{"type": "text", "text": text}})
+		usageMust(t, err)
+		return encoded
+	}
+	// The escape sequence is split across the two chunks.
+	first, second := "token \x1b[3", "1m"+secret+"\x1b[0m needle\x1b]0;hiddentitle\x07"
+	p := core.MaterializedSessionEmpty(rec.ID)
+	p.AppliedEventOrdinal = 2
+	p.AppliedEventDigest = strings.Repeat("a", 64)
+	for i, chunks := range [][]json.RawMessage{{chunk(first), chunk(second)}, {chunk("\x1b[0m\u202c")}} {
+		ordinal := uint64(i + 1)
+		p.Transcript = append(p.Transcript, &core.TranscriptItem{
+			StableID: fmt.Sprintf("agent:%d", ordinal), Position: ordinal, LatestContentEventOrdinal: &ordinal,
+			Body: core.TranscriptBodyAgent{Chunks: chunks},
+		})
+	}
+	usageMust(t, SaveMaterializedSessionTo(path, &p))
+	stored, err := LoadMaterializedSessionFrom(path, rec.ID)
+	usageMust(t, err)
+	if got := core.MaterializedChunksText(stored.Transcript[0].Body.(core.TranscriptBodyAgent).Chunks); got != first+second {
+		t.Fatalf("transcript text = %q, want the agent's exact text", got)
+	}
+	db, err := open(path)
+	usageMust(t, err)
+	defer db.Close()
+	var count int
+	var text string
+	usageMust(t, db.QueryRow("SELECT count(*), max(text) FROM history_messages WHERE session_id = ?", rec.ID).Scan(&count, &text))
+	if count != 1 || text != "token [redacted:github] needle" {
+		t.Fatalf("indexed %d messages, text %q", count, text)
+	}
+	for query, want := range map[string]int{"needle": 1, "hiddentitle": 0, "31m": 0} {
+		usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH ?", query).Scan(&count))
+		if count != want {
+			t.Fatalf("search for %q found %d messages, want %d", query, count, want)
+		}
+	}
+}
+
 func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
 	rec := TestSession("session", "project")
