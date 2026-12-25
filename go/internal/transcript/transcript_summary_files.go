@@ -343,9 +343,6 @@ func fileRedirects(redirs []*syntax.Redirect, source string) shellCommandToken {
 		}
 		token.end = int(r.End().Offset())
 		parts = append(parts, op+" "+name)
-		if len(parts) == 2 {
-			break
-		}
 	}
 	token.summary = strings.Join(parts, " ")
 	return token
@@ -547,17 +544,16 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			for j := 1; j < len(v); j++ {
 				flag := v[j]
 				if name == "sed" && flag == 'i' {
-					// GNU takes an attached suffix; BSD requires a separate argument.
-					// When a bare -i is followed by a dot-prefixed non-path token and
-					// at least one more argument, consume it regardless of -e/-f order
-					// so BSD extensions are not shown as files (preferring omission over
-					// mislabeling a suffix, consistent with unknown-option handling).
-					if j+1 == len(v) && i+1 < len(args) {
-						next := args[i+1].operandText()
-						isSuffix := next == "" || (strings.HasPrefix(next, ".") && next != "." && next != ".." && !strings.ContainsAny(next, `/\`) && i+2 < len(args))
-						if isSuffix {
+					// GNU -i takes an optional attached suffix; BSD -i requires a separate
+					// argument. Attached suffixes (-i.bak) and an explicit empty suffix
+					// (-i '') are unambiguous across dialects; fail closed on bare -i
+					// followed by any non-empty argument.
+					if j+1 == len(v) {
+						if i+1 < len(args) && args[i+1].operandText() == "" {
 							i++
+							break
 						}
+						return nil
 					}
 					break
 				}

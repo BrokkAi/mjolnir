@@ -216,12 +216,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 		slog.Warn("could not enrich a stored tool call", "error", err)
 		return
 	}
-	var presentation core.ToolCallPresentation
-	if tool.Presentation != nil {
-		presentation = *tool.Presentation
-	} else {
-		presentation = ToolCallPresentation(&call)
-	}
+	presentation := MaterializedToolCallPresentation(tool.Presentation, &call)
 	output := ToolOutput(&call, tool.TerminalOutputs)
 	outcome := toolOutcomeForRawOutput(call.RawOutput, tool.TerminalOutputs)
 	isError := toolCallStatus(&call) == acp.ToolCallStatusFailed || outcome.IsError()

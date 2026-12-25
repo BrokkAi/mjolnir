@@ -77,6 +77,26 @@ func TestFileSummaryUpdatesAndRetention(t *testing.T) {
 	if core.TranscriptBodyIsLegacyCompactedTool(body) || !CompactToolCallForRetention(&body) || body.(core.TranscriptBodyTool).Presentation.Summary != "Edit path.go" {
 		t.Fatal("lost location during retention")
 	}
+
+	staleCall := newTranscriptTestCall("stale", "Read").kind(acp.ToolKindRead).status(acp.ToolCallStatusCompleted).rawInput(`{"file_path":"/src/main.go"}`).build()
+	stalePresentation := core.ToolCallPresentation{
+		Summary:        "Read",
+		Source:         core.NewPackedText("Read"),
+		SourceKind:     core.ToolSummarySourceKindTitle,
+		ToolKind:       acp.ToolKindRead,
+		SummaryVersion: ToolSummaryVersion - 1,
+	}
+	var staleBody core.TranscriptBody = core.TranscriptBodyTool{
+		Call:         core.OpaqueToolCallFromValue(transcriptTestJSON(staleCall)),
+		Presentation: &stalePresentation,
+	}
+	if !CompactToolCallForRetention(&staleBody) {
+		t.Fatal("expected stale call compaction")
+	}
+	compacted := staleBody.(core.TranscriptBodyTool).Presentation
+	if compacted == nil || compacted.Summary != "Read main.go" || compacted.SummaryVersion != ToolSummaryVersion {
+		t.Fatalf("stale compaction got %+v, want Read main.go v%d", compacted, ToolSummaryVersion)
+	}
 }
 
 func TestShellFileSummaries(t *testing.T) {
@@ -92,7 +112,8 @@ func TestShellFileSummaries(t *testing.T) {
 		{"(a && b) > out.log", "(a && b) > out.log"},
 		{"{ echo a; echo b; } > out.txt", "{ echo ; echo } > out.txt"},
 		{"> empty.txt", "> empty.txt"},
-		{"cat 0< input 1>| out 2>> err", "cat < input > out"},
+		{"cat 0< input 1>| out 2>> err", "cat < input > out 2>> err"},
+		{"sort < input.csv 2> errors.log > output.csv", "sort < input.csv 2> errors.log > output.csv"},
 		{"cmd > $OUT", "cmd"},
 		{`cat "$K/requests/foo.json" "$f" "$dst/" "$PREFIX.txt" "$DIR/$FILE"`, "cat foo.json"},
 		{`cat "$K"/requests/pending/pr-23003* 'dir/a b'`, `cat pr-23003* a\ b`},
@@ -109,11 +130,13 @@ func TestShellFileSummaries(t *testing.T) {
 		{"python3 -c 'print()'", "python3"},
 		{"python3 - <<'PY'\npass\nPY", "python3"},
 		{"bash -eu -o pipefail dir/verify.sh", "bash verify.sh"},
+		{"bash -s -- production < scripts/deploy.sh", "bash < deploy.sh"},
+		{"sh -s -- arg < scripts/deploy.sh", "sh < deploy.sh"},
 		{"bash -c 'git status'", "git status"},
 		{"grep -inE pat -A25 a", "grep a"},
 		{"rg -g '*.go' pat -t go src/file.go", "rg file.go"},
 		{"sed -i '' 's/a/b/' file", "sed file"},
-		{"sed -i 's/a/b/' file", "sed file"},
+		{"sed -i 's/a/b/' file", "sed"},
 		{"awk -F, '{print}' foo=1 file.csv", "awk file.csv"},
 		{`jq -c --arg x y '.' "$D/foo.json"`, "jq foo.json"},
 		{"cat a --unknown b", "cat"},
@@ -129,7 +152,9 @@ func TestShellFileSummaries(t *testing.T) {
 		{"grep -ePAT -m10 src/test", "grep test"},
 		{"rg --files -g '*.go' src/lib", "rg lib"},
 		{"sed -i.bak -e 's/a/b/' dir/file", "sed file"},
-		{"sed -i .bak -e 's/a/b/' dir/file", "sed file"},
+		{"sed -i .bak -e 's/a/b/' dir/file", "sed"},
+		{"sed --in-place 's/a/b/' dir/file", "sed file"},
+		{"sed --in-place=.bak 's/a/b/' dir/file", "sed file"},
 		{"jq --args . text", "jq"},
 		{"cmd 3<>in &>>log", "cmd 3<> in &>> log"},
 		{"while a; do b; done >log", "{ a ; b } > log"},
@@ -285,11 +310,12 @@ func TestFileSummaryOperandSelection(t *testing.T) {
 		{"chmod -x script.sh", "chmod script.sh"},
 		{"awk -E program file", "awk file"},
 		{"awk '1' out=/tmp/value file.txt dir/a=b.txt", "awk file.txt a=b.txt"},
-		{"sed -e 's/a/b/' -i .bak src/input.txt", "sed input.txt"},
-		{"sed -e p -i .hidden second", "sed second"},
-		{"sed -e p -i .env", "sed .env"},
-		{"sed -e p -i ./src/input.txt second", "sed input.txt second"},
-		{"sed -e p -i -- .hidden second", "sed .hidden second"},
+		{"sed -i bak -e 's/a/b/' src/input.txt", "sed"},
+		{"sed -e 's/a/b/' -i .bak src/input.txt", "sed"},
+		{"sed -e p -i .hidden second", "sed"},
+		{"sed -e p -i .env", "sed"},
+		{"sed -e p -i ./src/input.txt second", "sed"},
+		{"sed -e p -i -- .hidden second", "sed"},
 		{"node --experimental-loader lib.js script.js", "node script.js"},
 		{"node --experimental-new lib.js script.js", "node"},
 		{"node --trace-uncaught script.js", "node script.js"},
