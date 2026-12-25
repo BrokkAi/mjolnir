@@ -465,6 +465,11 @@ func TestIdleParkedClosePromotesStoppedChild(t *testing.T) {
 	if _, life, closing, found := state.ChildParkSnapshot(childID); !found || life != core.ChildLifeAutoSuspended || closing {
 		t.Fatalf("suspended snapshot: life=%v closing=%v found=%v", life, closing, found)
 	}
+	// A container upgrade wakes a parked session, but never resumes this one.
+	upgrade := core.ContainerUpgradeRequest{Selection: core.ContainerUpgradePreview{SessionID: childID, Available: true}, AcknowledgeWritableLayerLoss: true}
+	if err := state.UpgradeContainer(t.Context(), upgrade); err == nil || !strings.Contains(err.Error(), controller.RefuseRestartOfState(&child).Error()) {
+		t.Fatalf("container upgrade of a suspended child: %v", err)
+	}
 	if err := state.suspendOwnedChildren(t.Context(), parentID); err != nil {
 		t.Fatal(err)
 	}
