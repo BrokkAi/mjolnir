@@ -925,6 +925,11 @@ type captureGit struct {
 	sshCommands *repositorySSHCommands
 }
 
+func (g captureGit) runsHere() bool {
+	local, ok := g.inner.(localGitRunner)
+	return ok && local.runsHere()
+}
+
 func newCaptureGit(inner GitCommandRunner) captureGit {
 	return captureGit{inner: inner, sshCommands: &repositorySSHCommands{byRepository: map[string]*repositorySSHCommand{}}}
 }

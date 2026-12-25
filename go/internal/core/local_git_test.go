@@ -726,3 +726,118 @@ func TestGitStatusReadsTheBranchHeaderRealGitWrites(t *testing.T) {
 	runTestGit(t, path, "checkout", "-q", "--detach")
 	expect("detached", "⎇ detached HEAD", false)
 }
+
+func TestLocalGitRepositoryAbsence(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("LC_ALL", "C")
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, dir string, want GitRepositoryAbsence, bad string) {
+		t.Helper()
+		out, err := RunWithInput(exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := out.Status.ExitCode()
+		got, err := ReadLocalGitRepositoryAbsence(dir, status, out.Stderr)
+		if got != want || (bad == "") != (err == nil) {
+			t.Fatalf("%s: git %d %s: got %v, %v, want %v, damaged path %q", dir, status, out.Stderr, got, err, want, bad)
+		}
+		if bad != "" {
+			var unusable *UnusableGitDirectoryError
+			if !errors.As(err, &unusable) || unusable.Path != bad || !strings.Contains(err.Error(), bad) {
+				t.Fatalf("want error naming %s, got %v", bad, err)
+			}
+		} else if want == GitRepositoryNotAbsent && !strings.Contains(string(out.Stderr), "must be run in a work tree") {
+			t.Fatalf("expected work tree error, got %s", out.Stderr)
+		}
+	}
+	check(t, root, GitRepositoryNone, "")
+	for _, tc := range []struct {
+		name    string
+		want    GitRepositoryAbsence
+		damaged bool
+	}{
+		{"plain", GitRepositoryNone, false},
+		{"empty", GitRepositoryNotAbsent, true},
+		{"junk HEAD", GitRepositoryNotAbsent, true},
+		{"missing objects", GitRepositoryNotAbsent, true},
+		{"symlink", GitRepositoryNotAbsent, true},
+		{"ancestor", GitRepositoryNotAbsent, true},
+		{"dangling", GitRepositoryNone, false},
+		{"ceiling", GitRepositoryNone, false},
+		{"bare", GitRepositoryNotAbsent, false},
+		{"git directory", GitRepositoryNotAbsent, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(root, tc.name)
+			must(os.Mkdir(dir, 0755))
+			entry := filepath.Join(dir, ".git")
+			switch tc.name {
+			case "empty", "ancestor":
+				must(os.Mkdir(entry, 0755))
+				if tc.name == "ancestor" {
+					dir = filepath.Join(dir, "sub")
+					must(os.Mkdir(dir, 0755))
+				}
+			case "junk HEAD", "missing objects", "ceiling", "git directory":
+				runTestGit(t, dir, "init")
+				switch tc.name {
+				case "junk HEAD":
+					must(os.WriteFile(filepath.Join(entry, "HEAD"), []byte("junk\n"), 0644))
+				case "missing objects":
+					must(os.RemoveAll(filepath.Join(entry, "objects")))
+				case "ceiling":
+					t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+					dir = filepath.Join(dir, "sub")
+					must(os.Mkdir(dir, 0755))
+				case "git directory":
+					dir = entry
+				}
+			case "symlink", "dangling":
+				target := filepath.Join(dir, "target")
+				must(os.Mkdir(target, 0755))
+				must(os.Symlink(target, entry))
+				if tc.name == "dangling" {
+					must(os.Remove(target))
+				}
+			case "bare":
+				runTestGit(t, dir, "init", "--bare")
+			}
+			bad := ""
+			if tc.damaged {
+				bad = entry
+			}
+			check(t, dir, tc.want, bad)
+		})
+	}
+	// Git stops before the first directory on another file system and names
+	// it, so a damaged .git there is not one Git skipped.
+	parent := filepath.Join(root, "mount parent")
+	mounted := filepath.Join(parent, "mounted")
+	if err := os.MkdirAll(filepath.Join(parent, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mounted, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stderr := "fatal: not a git repository (or any parent up to mount point " + parent + ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
+	if got, err := ReadLocalGitRepositoryAbsence(mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
+		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
+	}
+}

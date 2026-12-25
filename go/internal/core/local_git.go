@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -319,7 +321,9 @@ const (
 
 // ReadGitRepositoryAbsence is the one reader of the messages Git ends with
 // when it finds no repository. The command must have run with LC_ALL=C,
-// because Git translates them.
+// because Git translates them. Output alone cannot distinguish a skipped,
+// unusable .git directory from no repository. For Git run on this computer
+// use ReadLocalGitRepositoryAbsence.
 func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 	if status != 128 {
 		return GitRepositoryNotAbsent
@@ -336,6 +340,72 @@ func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 		}
 	}
 	return GitRepositoryNotAbsent
+}
+
+// UnusableGitDirectoryError names a .git entry Git skipped during discovery.
+type UnusableGitDirectoryError struct{ Path string }
+
+func (e *UnusableGitDirectoryError) Error() string {
+	return fmt.Sprintf("Git cannot use %s: it may be empty, damaged, or unreadable by this user", e.Path)
+}
+
+// ReadLocalGitRepositoryAbsence is ReadGitRepositoryAbsence for a Git
+// command that ran on this computer in directory. Git walks past a .git
+// directory it cannot use (empty, a damaged HEAD, unreadable) and then says
+// the directory is in no repository. So GitRepositoryNone holds only when the
+// nearest .git entry at or above directory, within the file system Git
+// searched, is missing or is a repository Git accepts; one it rejects is an
+// UnusableGitDirectoryError.
+func ReadLocalGitRepositoryAbsence(directory string, status int, stderr []byte) (GitRepositoryAbsence, error) {
+	if absence := ReadGitRepositoryAbsence(status, stderr); absence != GitRepositoryNone {
+		return absence, nil
+	}
+	dir, err := Canonicalize(directory)
+	if err != nil {
+		// Callers interpret a wrapped ErrNotExist as a missing Git executable.
+		return GitRepositoryNotAbsent, fmt.Errorf("resolve %s: %v", directory, err)
+	}
+	// Git names the first directory on another file system, which it did
+	// not search.
+	var mountPoint string
+	for line := range bytes.Lines(stderr) {
+		line = bytes.TrimRight(line, "\r\n")
+		if rest, ok := bytes.CutPrefix(line, []byte("fatal: not a git repository (or any parent up to mount point ")); ok {
+			if named, ok := bytes.CutSuffix(rest, []byte(")")); ok {
+				mountPoint = filepath.Clean(filepath.FromSlash(string(named)))
+			}
+		}
+	}
+	for {
+		if dir == mountPoint {
+			return GitRepositoryNone, nil
+		}
+		entry := filepath.Join(dir, ".git")
+		_, err := os.Stat(entry)
+		if err == nil {
+			// A valid entry can lie above a GIT_CEILING_DIRECTORIES ceiling,
+			// where Git stopped.
+			probe, err := sessionKeepGit(context.Background(), dir, []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
+			if err != nil {
+				return GitRepositoryNotAbsent, err
+			}
+			if probe.Status.Success() {
+				return GitRepositoryNone, nil
+			}
+			if ReadGitRepositoryAbsence(probe.Status.ExitCode(), probe.Stderr) == GitRepositoryGone {
+				return GitRepositoryNotAbsent, &UnusableGitDirectoryError{Path: entry}
+			}
+			return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return GitRepositoryNotAbsent, err
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return GitRepositoryNone, nil
+		}
+		dir = parent
+	}
 }
 
 // fromUTF8Lossy is Rust's `String::from_utf8_lossy`.

@@ -669,6 +669,23 @@ type notInGitRepositoryError struct{ error }
 
 func (e notInGitRepositoryError) Unwrap() error { return e.error }
 
+// localGitRunner is a runner whose Git runs on this computer, so the
+// directory it ran in can be inspected here.
+type localGitRunner interface{ runsHere() bool }
+
+func (SystemGit) runsHere() bool { return true }
+
+// ReadGitRepositoryAbsence reads a failed Git command that runner ran in
+// directory. Only a runner whose Git runs on this computer has the directory
+// checked for a .git that Git skipped (core.ReadLocalGitRepositoryAbsence);
+// any other runner's output is read alone.
+func ReadGitRepositoryAbsence(runner GitCommandRunner, directory string, status int, stderr []byte) (core.GitRepositoryAbsence, error) {
+	if local, ok := runner.(localGitRunner); ok && local.runsHere() {
+		return core.ReadLocalGitRepositoryAbsence(directory, status, stderr)
+	}
+	return core.ReadGitRepositoryAbsence(status, stderr), nil
+}
+
 // repositoryGit runs a Git command that needs a repository in directory. It
 // fails with notInGitRepositoryError when Git says directory is in none.
 func repositoryGit(runner GitCommandRunner, directory string, arguments []string, action string) ([]byte, error) {
@@ -680,7 +697,11 @@ func repositoryGit(runner GitCommandRunner, directory string, arguments []string
 	}
 	if result.Status != 0 {
 		failure := gitFailure(action, &result)
-		if core.ReadGitRepositoryAbsence(result.Status, result.Stderr) == core.GitRepositoryNone {
+		absence, err := ReadGitRepositoryAbsence(runner, directory, result.Status, result.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		if absence == core.GitRepositoryNone {
 			return nil, notInGitRepositoryError{failure}
 		}
 		return nil, failure
