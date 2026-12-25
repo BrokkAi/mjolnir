@@ -917,8 +917,9 @@ func httpTestAssertLostAcknowledgement(t *testing.T, err error, replays *atomic.
 // A request that a daemon refuses for its handoff is sent again to the
 // daemon that takes over, which drops the connection without an answer.
 // The record names the daemon the request reached last, though no answer
-// came. A request refused for a handoff with no replacement, and one whose
-// context ended first, reached no daemon.
+// came. A request refused for a handoff with no replacement, one whose
+// connection was refused, and one whose context ended first reached no
+// daemon.
 func TestSentToNamesTheDaemonARequestReachedLast(t *testing.T) {
 	initial, replacement := httpTestListen(t), httpTestListen(t)
 	client, _ := httpTestReconnectingClient(t, initial, replacement)
@@ -968,6 +969,24 @@ func TestSentToNamesTheDaemonARequestReachedLast(t *testing.T) {
 	httpTestWaitServer(t, ctx, refusedDone)
 	if got := refused.InstanceID(); got != "" {
 		t.Fatalf("a request refused for a handoff was recorded as sent to %q", got)
+	}
+
+	// A daemon whose port refuses the connection never saw the request.
+	closed := httpTestListen(t)
+	closedAddress := closed.Addr().String()
+	closed.Close()
+	unreachable, err := NewHttpDaemonClient("http://"+closedAddress, "endpoint-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := "gone-instance"
+	unreachable.endpoint.instanceID = &gone
+	undialled := &SentTo{}
+	if err := unreachable.RefreshQuota(WithSentTo(ctx, undialled)); err == nil {
+		t.Fatal("a request to a closed port succeeded")
+	}
+	if got := undialled.InstanceID(); got != "" {
+		t.Fatalf("a request whose connection was refused was recorded as sent to %q", got)
 	}
 
 	ended, stop := context.WithCancel(ctx)

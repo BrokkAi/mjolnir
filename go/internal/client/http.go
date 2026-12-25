@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -613,13 +614,11 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 		return nil, nil, err
 	}
 	if !reconnect || !c.allowReconnect {
-		recordSentTo(ctx, &endpoint)
-		response, err := httpSendOnce(c.http, request)
+		response, err := c.sendAttempt(ctx, &endpoint, request)
 		return response, endpoint.sshLease, err
 	}
 	for {
-		recordSentTo(ctx, &endpoint)
-		response, err := httpSendOnce(c.http, request)
+		response, err := c.sendAttempt(ctx, &endpoint, request)
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			return response, endpoint.sshLease, err
@@ -634,6 +633,19 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 			return nil, nil, err
 		}
 	}
+}
+
+// sendAttempt sends request to endpoint once, recording the daemon it goes
+// to (SentTo). An attempt that could not connect never reached that daemon,
+// so it clears the record.
+func (c *HttpDaemonClient) sendAttempt(ctx context.Context, endpoint *endpointState, request *http.Request) (*http.Response, error) {
+	recordSentTo(ctx, endpoint)
+	response, err := httpSendOnce(c.http, request)
+	var dial *net.OpError
+	if errors.As(err, &dial) && dial.Op == "dial" {
+		clearSentTo(ctx)
+	}
+	return response, err
 }
 
 func httpJSON[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, error) {
