@@ -67,7 +67,8 @@ func AbsolutePath(path string) (string, error) {
 // takes getcwd(3)'s directory, so filepath.EvalSymlinks steps `..` out of the
 // directory a link resolved to rather than undoing the link's name, as
 // filepath.Abs's cleaning would, and a symbolic link in $PWD is resolved.
-// Like Rust's, an empty path names no file.
+// Like Rust's, an empty path names no file. A lookup that fails is an
+// *fs.PathError naming the path looked up, with the links before it resolved.
 func Canonicalize(path string) (string, error) {
 	if path == "" {
 		return "", &fs.PathError{Op: "canonicalize", Path: path, Err: syscall.ENOENT}

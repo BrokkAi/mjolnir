@@ -284,12 +284,14 @@ func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 
 // preflightCreateSessionAction: Create launches an isolated session only
 // from a completed prerequisite check. Retry clears the failure so
-// TakePrerequisiteCheck starts the check again.
+// TakePrerequisiteCheck starts the check again. A launch registration refuses
+// is never submitted, even when a configuration change made it so after its
+// check passed.
 func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
-	if !present {
+	if !present || len(d.museWorkspaceConflicts(wizard)) != 0 {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
@@ -448,6 +450,11 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			Directory:        directory,
 		}, true
 	}
+	// A launch registration refuses is not checked: no check or Git repair
+	// makes it launch, and the review names the conflict instead.
+	if len(d.museWorkspaceConflicts(wizard)) != 0 {
+		return nil, false
+	}
 	launch := d.createSessionActionWithoutClosing(wizard)
 	var check DashboardAction
 	if mounts, _ := d.launchMounts(wizard); len(mounts) == 0 {
@@ -480,6 +487,32 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 		return nil, mounts
 	}
 	return mounts, nil
+}
+
+// museWorkspaceConflicts names why registration refuses the draft's profile,
+// one sentence for each conflict; none when it accepts it. Muse Code over ACP
+// opens one workspace root, so registration refuses it a multi-repository
+// project or any attached directory the launch sends (controller.go). A bare
+// target opens one directory and sends none. Auto (Primary) and a provider
+// not yet drawn choose the profile at launch, so their harness is unknown.
+func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
+	config := d.config.Get()
+	target, ok := config.Targets[wizard.target]
+	if !ok || core.IsBareProjectTarget(target) {
+		return nil
+	}
+	profileID, _ := wizard.selectedProfileID(d)
+	if profile, ok := config.Profiles[profileID]; !ok || profile.Kind != core.HarnessKindMuse {
+		return nil
+	}
+	var conflicts []string
+	if bundle, ok := config.Bundles[wizard.bundle]; ok && len(bundle.Repositories) > 1 {
+		conflicts = append(conflicts, l10n.T("Muse Code supports one workspace root, so it cannot open a multi-repository project. Go back and choose another profile or a single-repository project."))
+	}
+	if mounts, _ := d.launchMounts(wizard); len(mounts) != 0 {
+		conflicts = append(conflicts, l10n.T("Muse Code supports one workspace root, so it cannot use attached directories. Remove the attached directories or go back and choose another profile."))
+	}
+	return conflicts
 }
 
 // leftOutMountsWarnings names the directories the launch leaves out, one
