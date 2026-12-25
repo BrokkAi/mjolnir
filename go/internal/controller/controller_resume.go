@@ -1047,11 +1047,6 @@ func (c *Controller) restoreIntoTarget(ctx context.Context, sessionID string, sy
 	})
 }
 
-// Nested in `restore_into_target` in Rust.
-type restoreIntoTargetRestoreCommandOutput struct {
-	Notices []string `json:"notices"`
-}
-
 // One checkpoint archive that has been read end to end and proved to be the
 // one the session record names.
 //

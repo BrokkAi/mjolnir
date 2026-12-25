@@ -470,6 +470,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}
 		active.ResetComponentGeometry()
 	}
+	dashboard.tooSmall = nil
 	dashboard.paneAreas = nil
 	dashboard.notificationsArea = nil
 	dashboard.inlineDecisions.area = uv.Rectangle{}
@@ -512,9 +513,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	if area.Dx() < narrowTerminalWidth {
 		dashboard.workspaceScrollbar.Clear()
-		renderTerminalTooSmall(frame, area, TerminalSizeRequirementWidth{Value: narrowTerminalWidth})
+		renderTerminalTooSmall(frame, area, dashboard, TerminalSizeRequirementWidth{Value: narrowTerminalWidth})
 		dashboard.endSurfaceFrame()
-		if dashboard.awayDialog() != nil {
+		if !dashboard.OnlyTooSmallShown() {
 			renderModal(frame, area, dashboard)
 		}
 		return nil
@@ -613,11 +614,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		supportX = contentArea.Min.X
 	}
 	proportionalSupportHeight := area.Dy() / 4
-	_, syncing := dashboard.sessionsSyncLabel()
+	// The sync line is temporary: it is drawn in a spare row when there is
+	// one and otherwise takes a list row, so it never raises a minimum.
+	_, syncing := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + dashboard.prioritySidebarRows(true) + combinedFlag(syncing) + 2,
+				sessionActionsHeight + dashboard.prioritySidebarRows(true) + 2,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
@@ -634,11 +637,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	// Stacked, reserve one workspace content row, then grow its viewport
 	// only after the other bands' minimums and the composer have room.
+	// The sync line takes the stacked band's first spare row, before the
+	// workspace viewport grows.
+	compactSessions := dimensions[0].dimensions.minimized
 	var sessions PaneBand
 	if narrow {
-		compact := dimensions[0].dimensions.minimized
-		full := compact + workspaceTarget
-		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
+		full := compactSessions + combinedFlag(syncing) + workspaceTarget
+		sessions = PaneBand{minimum: compactSessions + paneMinimum, full: full, cap: full}
 	}
 	upper := UpperNeeds{desiredPrompt: desiredPrompt}
 	// With full-width support panes, the sidebar is as tall as the
@@ -659,7 +664,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		heights = CombinedHeights(allocation)
 	case CombinedAllocationTooSmall:
 		dashboard.workspaceScrollbar.Clear()
-		renderTerminalTooSmall(frame, area, TerminalSizeRequirementHeight{Value: allocation.RequiredFrameHeight})
+		renderTerminalTooSmall(frame, area, dashboard, TerminalSizeRequirementHeight{Value: allocation.RequiredFrameHeight})
 		dashboard.endSurfaceFrame()
 		// A support-pane minimum must not prevent the user from using an
 		// already open dialog that fits this terminal.
@@ -693,19 +698,18 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	var workspaceHeight int
 	if narrow {
-		workspaceHeight = max(sidebarHeight-dimensions[0].dimensions.minimized, 0)
+		workspaceHeight = max(sidebarHeight-compactSessions-combinedFlag(syncing), paneMinimum)
 	} else {
 		// Sessions keeps its minimum frame plus its Priority row(s) and first
 		// list item (project heading plus clickable session row when sessions
 		// exist). The workspace pane gives up rows for that floor, but never
 		// shrinks below its own minimum, and Sessions' minimum frame always wins.
-		_, hasSyncLine := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
 		priorityFloor := dashboard.prioritySidebarHeight()
 		// The shaded padding yields before a workspace tab row.
 		if priorityFloor > 0 && !dashboard.SessionsMinimized() {
 			priorityFloor--
 		}
-		sessionsFloor := sessionsMinimumHeight(priorityFloor, hasSyncLine, len(sessionsLayout.shapes) > 0)
+		sessionsFloor := sessionsMinimumHeight(priorityFloor, syncing, len(sessionsLayout.shapes) > 0)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
 			max(sidebarHeight-paneMinimum, 0),

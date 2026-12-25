@@ -303,11 +303,16 @@ func renderPicker(
 	for _, choice := range choices {
 		rowEnabled = append(rowEnabled, !choice.disabled)
 	}
-	helpY := listArea.Max.Y + helpGap
+	helpY := listArea.Max.Y + max(helpGap, containerOptionRows)
 	helpHeight := min(len(help), max(body.Max.Y-helpY, 0))
 	helpArea := uv.Rect(body.Min.X, helpY, body.Dx(), helpHeight)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
+	var focusedHelp *chat.RowRange
+	if focused, ok := form.Focused(); !ok || focused == navigation.control {
+		// The help is about the selected row, so another row shows its start.
+		focusedHelp = &chat.RowRange{Start: 0, End: 1}
+	}
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), helpArea, len(help), focusedHelp)
 	chat.ChoiceListRenderWithRows(
 		frame,
 		listArea,
@@ -364,7 +369,7 @@ func renderPicker(
 			)
 		}
 	}
-	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(help...)), helpArea)
+	renderViewportText(frame, viewport, dialogsParagraph(help), 0, len(help))
 	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	if navigation.hasBack {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})

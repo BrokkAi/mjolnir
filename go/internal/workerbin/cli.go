@@ -955,6 +955,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &diff.repository, "repository", "")
 				optionalText(flags, &diff.base, "base", "The commit the session started from, when the controller recorded one")
 				optionalText(flags, &diff.branch, "branch", "The session branch, whose reflog names the commit it was created at")
+				optionalText(flags, &diff.sessionID, "session_id", "The session whose launch record in the checkout names the commit it started from")
 				repeated(flags, &diff.paths, "paths", "path", "Tracked checkout-relative paths to diff", false)
 				addClapArg(flags, clapTrueValue{&diff.patch}, clapArgSpec{
 					id: "patch", long: "patch", help: "Export the unified patch of all tracked changes", action: clapSetTrue,

@@ -367,8 +367,11 @@ func reviewerKeyOf(role *string) reviewerKey {
 // RunSessionActor runs one session's actor until it retires or ctx ends. The
 // actor goroutine is the sole owner of the session's relay connection, its
 // view, its sync schedule and its lease state: everything else reaches it
-// through commands.
+// through commands. The view closes when the actor ends, however it ends.
 func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *async.MpscReceiver[ActorCommand], releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+	// Last of all, after the command queue: whoever wakes on the closed view
+	// already finds the handle stopped, and a lookup no longer returns it.
+	defer viewTx.Close()
 	queue := NewActorCommandQueue(commands, target.SessionID)
 	runSessionActorInner(ctx, target, queue, releases, retirement, viewTx, updates, workerRecovery)
 }
@@ -484,9 +487,11 @@ type sessionActor struct {
 	recoveryWatchOpen bool
 	ownerChanges      *core.RecoveryBusyReceiver
 	recoveryWaiting   *core.RefusalCause
-	// repairWaiting is a worker-side Move hold or closed sub-agent admission
-	// this actor could not repair because a lifecycle or the upgrade gate
-	// owns the session.
+	// repairWaiting is set while a repair of the worker's Move-owned
+	// sub-agent admission is owed, and holds the cause that last deferred it:
+	// a lifecycle or the upgrade gate owned the session. Only a complete sync
+	// runs the repair, and it clears this when the repair is done; the wake
+	// below only brings that sync forward.
 	repairWaiting      *core.RefusalCause
 	repairOwnerChanges *core.RecoveryBusyReceiver
 	memorySlot         *core.ProjectMemorySyncSlot
@@ -597,6 +602,18 @@ func dropConnectionAfter(err error, connection **StandaloneSession) {
 func storeEndedSync(err error) bool {
 	_, unverified := RelayEventVerificationFailure(err)
 	return store.IsLocalFailure(err) && !unverified
+}
+
+// StoreOutage is the store failure that keeps a session's view from becoming
+// current, or nil. Such a view is not connected and keeps the snapshot from
+// before the failure, but nothing is wrong with the worker that anyone knows
+// of. So a reader asks this before it says that the worker is not connected, or
+// that resuming the session helps, and before it decides on the snapshot.
+func StoreOutage(viewError *wiretypes.ViewError) error {
+	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
+		return nil
+	}
+	return &store.LocalFailure{Cause: fmt.Errorf("Mjolnir cannot use its database: %s", viewError.Detail())}
 }
 
 // dropStandalone drops a connection a caller holds by reference.
@@ -896,7 +913,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 			return ready, ok
 		})
 	}
-	if a.repairWaiting != nil && a.connection != nil {
+	if a.repairWakeArmed() {
 		cause := *a.repairWaiting
 		repairDone = startBlockingWait(waits, func(ctx context.Context) (bool, bool) {
 			ready, ok := a.waitForGate(ctx, cause, core.BackgroundWorkWorkerObservation, a.repairOwnerChanges)
@@ -1010,6 +1027,13 @@ func (a *sessionActor) nextEvent() actorEvent {
 	return event
 }
 
+// repairWakeArmed is whether the loop waits for the gate to let an owed repair
+// run. During an outage of the store the tick owns every retry, on its own
+// backoff, so no wake brings the sync forward.
+func (a *sessionActor) repairWakeArmed() bool {
+	return a.repairWaiting != nil && a.connection != nil && a.storeFailures == 0
+}
+
 // stillWanted is whether an event a wait consumed earlier still applies to
 // the state the loop is in: a wait the loop no longer wants was dropped in
 // Rust before it could finish.
@@ -1020,7 +1044,7 @@ func (a *sessionActor) stillWanted(event actorEvent) bool {
 	case evOwnerChanged:
 		return a.recoveryWaiting != nil
 	case evRepairGate:
-		return a.repairWaiting != nil && a.connection != nil
+		return a.repairWakeArmed()
 	default:
 		return true
 	}
@@ -1188,28 +1212,53 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 }
 
 func (a *sessionActor) handleRepairGate(ready bool) {
-	a.repairWaiting = nil
 	if !ready {
 		// The gate is closed: no repair can run again in this actor's
 		// lifetime. Keep serving the connection rather than ending the
 		// session's actor over admission.
+		a.repairWaiting = nil
 		return
 	}
-	connection := a.connection
-	if connection == nil {
+	if a.connection == nil {
+		// The next connection repairs while it connects.
 		return
 	}
-	outcome, err := reopenSubagentAdmissionAfterMove(a.ctx, a.updates.SessionGate, &a.target, connection, nil)
-	switch {
-	case err != nil:
-		slog.Warn("could not repair sub-agent admission after the session gate reopened", "session_id", a.target.SessionID, "error", err)
+	// The repair is owed until a complete sync discharges it.
+	a.syncAfterEvent("gate_reopened")
+}
+
+// syncAfterEvent runs one complete sync for an event that is not a tick, and
+// publishes what it found. A failure of the daemon's own store is an outage
+// and keeps the connection. Any other failure drops the connection, which the
+// next tick connects again. Retirement ends the sync and the connection.
+func (a *sessionActor) syncAfterEvent(operation string) {
+	var err error
+	if a.runUntilRetired(func(ctx context.Context) { err = a.syncAndPublish(ctx) }) {
 		a.dropConnection()
-		a.schedule.after(a.reconnectDelayBase())
-	case outcome.GateBusy != nil:
-		a.repairWaiting = outcome.GateBusy
-	case outcome.WorkerMutated && a.connection != nil:
-		a.publishConnected(a.connection.Snapshot())
+		return
 	}
+	if err == nil {
+		return
+	}
+	slog.Log(a.ctx, answeredFailureLevel(err), "relay synchronization after an event failed", "session_id", a.target.SessionID, "operation", operation, "error", err)
+	if !storeEndedSync(err) {
+		a.schedule.after(a.reconnectDelayBase())
+	}
+}
+
+// syncAndPublish syncs completely and publishes what the sync found. A failure
+// that the daemon's own store did not cause leaves the connection in doubt, so
+// it is dropped.
+func (a *sessionActor) syncAndPublish(ctx context.Context) error {
+	snapshot, err := a.syncConnection(ctx)
+	if err != nil {
+		dropConnectionAfter(err, &a.connection)
+		return err
+	}
+	if snapshot != nil {
+		a.publishConnected(*snapshot)
+	}
+	return nil
 }
 
 func (a *sessionActor) handleStorage() {
@@ -1247,32 +1296,30 @@ func (a *sessionActor) handleReturned(returned ReturnedConnection) {
 	// on demand, so the drain needs no special case.
 	a.connection = returned.Connection
 	a.failures = 0
-	a.schedule.after(sessionSyncInterval)
-	// A returned lease is the point a lifecycle stops owning the worker:
-	// retry the repair such a lifecycle deferred. A repair that already ran
-	// on this connection needs no idempotent second admission RPC.
-	if a.repairWaiting != nil {
-		if a.connection == nil {
-			a.repairWaiting = nil
-		} else {
-			outcome, err := reopenSubagentAdmissionAfterMove(a.ctx, a.updates.SessionGate, &a.target, a.connection, nil)
-			switch {
-			case err != nil:
-				slog.Warn("could not repair sub-agent admission on a returned relay connection", "session_id", a.target.SessionID, "error", err)
-				a.dropConnection()
-				a.schedule.after(a.reconnectDelayBase())
-			case outcome.GateBusy != nil:
-				a.repairWaiting = outcome.GateBusy
-			default:
-				a.repairWaiting = nil
-			}
-		}
+	if a.storeFailures == 0 {
+		// During an outage the backoff of the store owns the next sync.
+		a.schedule.after(sessionSyncInterval)
 	}
-	// A lease syncs the connection it borrowed, so this actor's next sync can
-	// find nothing left to apply. Publish what the returned connection
-	// already knows or watchers keep reading pre-lease state.
-	if a.connection != nil {
+	switch {
+	case a.connection == nil:
+		// The next connection repairs while it connects, if a repair is owed.
+		a.repairWaiting = nil
+	case a.connection.OperationalState().Execution == core.RelayExecutionStateClosed:
+		// A lifecycle returns a sealed relay before it tears the worker down,
+		// and no tick follows it: publish what it knows.
 		a.publishConnected(a.connection.Snapshot())
+	case a.retirement.Borrow():
+		// The actor ends before another sync could.
+	default:
+		// The lessee synced the connection it borrowed, possibly while the
+		// store failed, so a sync that finds nothing new proves nothing about
+		// the view. Nothing is published as current until a complete sync
+		// succeeds; that sync also retries a repair that a lifecycle deferred.
+		a.connection.unpublished = true
+		a.syncAfterEvent("lease_returned")
+		if a.storeFailures == 0 && a.connection != nil {
+			a.schedule.after(a.syncDelay())
+		}
 	}
 	retiring := a.retirement.Borrow()
 	for len(a.deferredSubmits) > 0 {
@@ -1422,10 +1469,9 @@ func (a *sessionActor) handleTick() (stop bool) {
 
 // tickSync is what one tick's sync produced.
 type tickSync struct {
-	snapshot       *core.ManagedSessionSnapshot
-	observedAt     time.Time
-	deferredRepair *core.RefusalCause
-	err            error
+	snapshot   *core.ManagedSessionSnapshot
+	observedAt time.Time
+	err        error
 }
 
 func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
@@ -1440,7 +1486,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 		Recorder:   a.updates.GuardianStats,
 		History:    a.updates.History,
 	}
-	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &tick.deferredRepair)
+	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &a.repairWaiting)
 	if err != nil {
 		tick.err = err
 		return tick
@@ -1487,12 +1533,6 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
-	// A repair deferred by an owning lifecycle retries when that owner
-	// releases the session. A later sync that deferred nothing must not
-	// disarm an armed wait.
-	if tick.deferredRepair != nil {
-		a.repairWaiting = tick.deferredRepair
-	}
 	var cause string
 	var failed bool
 	if _, installed := a.updates.HarnessFailure.Get(); installed {
@@ -2053,12 +2093,8 @@ func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 		}
 		return
 	}
-	snapshot, err := a.syncConnection(a.ctx)
-	if err == nil && snapshot != nil {
-		a.publishConnected(*snapshot)
-	}
+	err := a.syncAndPublish(a.ctx)
 	if err != nil {
-		dropConnectionAfter(err, &a.connection)
 		slog.Log(a.ctx, answeredFailureLevel(err), "explicit relay synchronization failed", "session_id", id, "operation", "sync", "error", err)
 	}
 	if !command.Reply.Send(err) {
@@ -2347,7 +2383,7 @@ func (a *sessionActor) grantLease(command ActorCommandLease, connection *Standal
 	if a.nextLeaseID++; a.nextLeaseID == 0 {
 		a.nextLeaseID = 1
 	}
-	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor}
+	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor, target: a.target}
 	if !unverified {
 		view, updates, generation := a.viewTx, a.updates, connection.ConnectionGeneration()
 		lease.publish = func(snapshot core.ManagedSessionSnapshot) {
@@ -2426,6 +2462,11 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 			a.connection = connection
 			return false
 		} else {
+			if storeEndedSync(err) {
+				// The worker was not found missing: its connection stays, and
+				// a bare one would only hide that the store fails.
+				return fail(err)
+			}
 			slog.Debug("sync before unverified lease failed; opening a bare connection", "session_id", id, "error", err)
 			a.dropConnection()
 		}
@@ -3413,16 +3454,16 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 			}
 		}()
 		outcome, err := reopenSubagentAdmissionAfterMove(ctx, gate, target, fresh, observation)
-		switch {
-		case err != nil:
+		if err != nil {
 			slog.Debug("could not repair sub-agent admission on relay reconnect; the next connection will retry",
 				"session_id", target.SessionID, "error", err)
 			return nil, fmt.Errorf("repair sub-agent admission on relay reconnect: %w", err)
-		case outcome.GateBusy != nil:
-			// Keep the connection; the actor retries when the owning
-			// lifecycle releases the gate.
-			*deferredRepair = outcome.GateBusy
-		case outcome.WorkerMutated:
+		}
+		// A repair that is done clears what an earlier one left owed. A busy
+		// gate keeps the connection; the actor retries when the owning
+		// lifecycle releases it.
+		*deferredRepair = outcome.GateBusy
+		if outcome.WorkerMutated {
 			// Re-read the admission the repair just changed.
 			if _, err := fresh.syncReads(ctx, nil, false); err != nil {
 				return nil, err
@@ -3457,6 +3498,16 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		return &snapshot, nil
 	}
 	current := *connection
+	if *deferredRepair != nil {
+		// A repair is owed on this connection: the gate was held when it was
+		// connected or returned. Done clears it, and syncReads below reads
+		// whatever it changed.
+		outcome, err := reopenSubagentAdmissionAfterMove(ctx, gate, target, current, observation)
+		if err != nil {
+			return nil, fmt.Errorf("repair sub-agent admission: %w", err)
+		}
+		*deferredRepair = outcome.GateBusy
+	}
 	if actor != nil {
 		current.SetHistoryExecutor(actor.History)
 	}

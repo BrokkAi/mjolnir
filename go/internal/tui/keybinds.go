@@ -388,13 +388,23 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 }
 
 // RouteBoundKeyEvent is [DashboardState.RouteBoundKey] for a whole terminal
-// event.
+// event. While only "Terminal too small" is on screen, it keeps new input from
+// the panes and the composer; [DashboardState.CommandAllowedNow] says which
+// commands still run.
 func (d *DashboardState) RouteBoundKeyEvent(event tea.Msg) KeyRoute {
-	switch event := event.(type) {
-	case tea.KeyMsg:
-		return d.RouteBoundKey(event)
+	var route KeyRoute = KeyRouteForward{}
+	if key, ok := event.(tea.KeyMsg); ok {
+		route = d.RouteBoundKey(key)
 	}
-	return KeyRouteForward{}
+	if _, forward := route.(KeyRouteForward); forward && d.OnlyTooSmallShown() {
+		switch event.(type) {
+		// Releases and motion pass, so a gesture begun on the last full frame
+		// still ends.
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
+			return KeyRouteConsumed{}
+		}
+	}
+	return route
 }
 
 // keyLabels is every key that runs a command: the pane keys first, then the

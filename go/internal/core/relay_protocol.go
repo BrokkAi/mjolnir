@@ -1199,6 +1199,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		if request.IdleFor != "" {
 			return RelayIdleMoveProtocol
 		}
+		if request.Park {
+			return RelayParkCommitProtocol
+		}
 		if request.IdleSuspend {
 			return RelaySkipCheckoutHoldersProtocol
 		}
@@ -2416,8 +2419,14 @@ type RelayRequest interface {
 // activity check to Move. The persisted acceptance alone
 // determines whether the checkout may be shared.
 type RelayRequestRequestQuiesce struct {
-	IdleFor          MovePurpose `json:"idle_for,omitempty"`
-	IdleSuspend      bool        `json:"idle_suspend,omitempty"`
+	IdleFor     MovePurpose `json:"idle_for,omitempty"`
+	IdleSuspend bool        `json:"idle_suspend,omitempty"`
+	// Park: the session is about to be parked, so the caller stops the worker
+	// itself. The worker leaves no suspend request, needs no checkout, and
+	// also refuses over an unfinished tool request. A worker that accepted
+	// never takes work again: it ends by itself when the connection that
+	// asked ends first. Protocol RelayParkCommitProtocol.
+	Park             bool        `json:"park,omitempty"`
 	Operation        string      `json:"operation"`
 	Checkout         string      `json:"checkout"`
 	ChildSessions    []string    `json:"child_sessions"`

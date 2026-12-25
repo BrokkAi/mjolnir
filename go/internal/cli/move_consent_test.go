@@ -55,6 +55,9 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		lost    bool // the last preparation finds the source gone
 		// converts is the local checkout the Move turns into a container workspace.
 		converts *core.RawConversionPreview
+		// subagents is how many sub-agents the Move stops that have not
+		// handed back, or why that could not be read.
+		subagents workingSubagents
 	}{
 		{name: "untracked, accepted, and another file appears", finds: []*core.SuspendPreflight{&untracked, &more}, answers: "y"},
 		{name: "untracked, declined", finds: []*core.SuspendPreflight{&untracked}, answers: "n"},
@@ -67,9 +70,12 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		{name: "the source is lost after the answer", finds: []*core.SuspendPreflight{&untracked, nil}, answers: "y", lost: true},
 		{name: "--discard-untracked", given: discard, finds: []*core.SuspendPreflight{&untracked}},
 		{name: "--abort-operation", given: abort, finds: []*core.SuspendPreflight{&both, &both}, answers: "y"},
-		{name: "raw checkout", finds: []*core.SuspendPreflight{&raw}},
+		{name: "raw checkout, with two working sub-agents", finds: []*core.SuspendPreflight{&raw}, subagents: workingSubagents{count: 2}},
 		{name: "a managed checkout moves into a container", finds: []*core.SuspendPreflight{&untracked, &untracked}, answers: "y", converts: &managed},
-		{name: "a raw checkout moves into a container", finds: []*core.SuspendPreflight{&idle}, converts: &kept},
+		{
+			name: "a raw checkout moves into a container; the sub-agents' verdict cannot be read", finds: []*core.SuspendPreflight{&idle}, converts: &kept,
+			subagents: workingSubagents{unreadable: errors.New("connection refused")},
+		},
 		{name: "in place", finds: []*core.SuspendPreflight{nil}},
 	} {
 		fmt.Fprintf(&golden, "=== %s ===\n", tc.name)
@@ -88,6 +94,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 				SourceTargetTemplateID: "podman",
 				SuspendPreflight:       found,
 				Conversion:             tc.converts,
+				StopsSubagents:         tc.subagents != workingSubagents{},
 			}
 			if tc.lost && len(finds) == 0 {
 				preparation.SourceUnavailable = true
@@ -117,7 +124,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		case err != nil:
 			fmt.Fprintf(&golden, "failed: %s\n\n", err)
 		default:
-			golden.WriteString(formatMoveNotices(&settled))
+			golden.WriteString(formatMoveNotices(&settled, tc.subagents))
 			golden.WriteString(moveConversionText(&settled))
 			consent := settled.Selection.Consent
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)

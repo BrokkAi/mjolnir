@@ -30,6 +30,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -50,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
 // acpEventChannelCapacity is the ACP runtime's event channel capacity.
@@ -322,6 +324,13 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest, preparation
 		body := compactionError(core.RelayErrorCodeInvalidState, "worker is already quiescing for another operation")
 		return &body
 	}
+	if quiesce.Park {
+		if reason := relay.parkCommitBlocker(&quiesce, preparation); reason != "" {
+			var body core.RelayResponseBody = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{Refused: &reason}}
+			return &body
+		}
+		return nil
+	}
 	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](relay.Root(), core.WorkerSuspendReceipt)
 	if err != nil {
 		body := compactionError(core.RelayErrorCodeInternal, err.Error())
@@ -429,6 +438,10 @@ func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQui
 			relay.setQuiescedOperation(nil)
 		}
 		setQuiesced(closed || alreadyQuiesced)
+	}
+	if quiesce.Park {
+		fence(true)
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}}, nil
 	}
 	accepted, err := stop(root, quiesce, fence)
 	if err != nil {
@@ -2229,6 +2242,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			select {
 			case <-stopSignals:
 			case <-ctx.Done():
+			case <-relay.parkAbandoned.cancelled():
 			}
 			close(stop)
 		}()
@@ -3496,8 +3510,8 @@ type harnessPreparationReads struct {
 	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
-	// reviewGit runs the review gate's Git commands until ctx ends.
-	reviewGit func(ctx context.Context) checkpoint.GitCommandRunner
+	// git runs the Git commands of a step until ctx ends.
+	git func(ctx context.Context) checkpoint.GitCommandRunner
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3510,10 +3524,48 @@ func launchPreparationReads() harnessPreparationReads {
 		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
-		reviewGit: func(ctx context.Context) checkpoint.GitCommandRunner {
+		git: func(ctx context.Context) checkpoint.GitCommandRunner {
 			return checkpoint.SystemGit{Context: ctx}
 		},
 	}
+}
+
+// recordRawLaunchBase records the state of the user's own checkout that the
+// session starts from. Git ends with the step, so that a checkout that answers
+// after the step has failed is not recorded.
+func recordRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) error {
+	budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
+	if err != nil {
+		return err
+	}
+	cwd, sessionID := config.Cwd, config.SessionID
+	_, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+		if stepCtx.Err() != nil {
+			return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
+		}
+		git := reads.git(stepCtx)
+		_, repository, err := workerreview.RepositoryRoot(git, cwd)
+		if (err == nil && !repository) || errors.Is(err, exec.ErrNotFound) {
+			// The session works in an ordinary folder.
+			return struct{}{}, nil
+		}
+		if err == nil {
+			err = checkpoint.RecordLaunchIfAbsent(git, cwd, sessionID)
+		}
+		if err != nil && stepCtx.Err() != nil {
+			return struct{}{}, err
+		}
+		if err != nil {
+			// Capture falls back to keeping all local refs and stashes when
+			// the launch record is absent, and a diff refuses for want of a
+			// base, so a read-only Git directory must not block starting the
+			// session.
+			slog.Warn("could not record raw launch baseline; continuing without baseline",
+				"session_id", sessionID, "cwd", cwd, "error", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // prepareHarnessPrivateWith is prepareHarnessPrivate with reads supplied.
@@ -3805,24 +3857,7 @@ func prepareHarnessPrivateWith(
 	}
 
 	if recordRawLaunch && recordLaunchBaseline {
-		budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		cwd, sessionID := config.Cwd, config.SessionID
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
-			}
-			if err := checkpoint.RecordLaunchIfAbsent(checkpoint.SystemGit{}, cwd, sessionID); err != nil {
-				// Capture falls back to keeping all local refs and stashes
-				// when the launch record is absent, so a read-only Git
-				// directory must not block starting the session.
-				slog.Warn("could not record raw launch baseline; continuing without baseline",
-					"session_id", sessionID, "cwd", cwd, "error", err)
-			}
-			return struct{}{}, nil
-		}); err != nil {
+		if err := recordRawLaunchBase(ctx, root, config, status, reads); err != nil {
 			return nil, err
 		}
 	}
@@ -4650,6 +4685,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		mutationGuard = nil
 	}
 	defer releaseMutation()
+	// parkAsked is the park this connection asked the worker to agree to.
+	var parkAsked *string
 	servingResult := func() error {
 		for {
 			releaseMutation()
@@ -4773,7 +4810,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			if preparation != nil {
 				prepSnapshot = preparation.Borrow()
 			}
-			if _, quiesce := envelope.Request.(core.RelayRequestRequestQuiesce); quiesce {
+			if quiesce, ok := envelope.Request.(core.RelayRequestRequestQuiesce); ok {
+				if quiesce.Park {
+					parkAsked = &quiesce.Operation
+				}
 				ended, err := serveQuiesce(ctx, stream, relay, frames, envelope, preparation, preparationCancel, sessionID, &mutationGuard)
 				if err != nil {
 					return err
@@ -5734,6 +5774,15 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		if err != nil {
 			return fmt.Errorf("live sync cleanup task stopped: %w", err)
 		}
+	}
+	// Whoever parks the session keeps this connection until the worker is
+	// stopped, so nobody will stop it now. It agreed to take no more work, and
+	// taking that back could race a stop that is still on its way.
+	if parkAsked != nil && RelayWriteValue(relay, func(guard *DurableRelay) bool {
+		return relayOptionalStringEqual(guard.quiescedOperation(), parkAsked)
+	}) {
+		slog.Info("ending the worker: the connection that parked the session ended before it was stopped", "session_id", sessionID)
+		relay.parkAbandoned.abandon(relay.root)
 	}
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error

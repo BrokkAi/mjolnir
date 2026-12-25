@@ -2323,7 +2323,7 @@
     },
     "%d working sub-agent will be stopped; the session is told which when it resumes.": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/core/state_session_move.go"
       ],
       "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
     },
@@ -2488,6 +2488,7 @@
     },
     "%s\n%s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go"
       ]
     },
@@ -2509,6 +2510,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
@@ -2585,6 +2587,16 @@
     "%s (stale)": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s (target %s)": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "%s (target unknown)": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "%s (timed out)": {
@@ -3192,6 +3204,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s is present. The profile's environment selects %s, and Mjolnir does not check its credentials.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s is readable only by its owner": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -3463,6 +3480,11 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "%s usage billing": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s uses %s (%s is not offered)": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
@@ -3553,6 +3575,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
@@ -3954,6 +3977,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort": {
       "in": [
         "internal/cli/api_commands.go"
@@ -4341,21 +4369,6 @@
     "AWS target template %s requires region, launch_template, and ssh_user": {
       "in": [
         "internal/core/config_targets.go"
-      ]
-    },
-    "Abort Git operations in progress across this session? [y/N] ": {
-      "in": [
-        "internal/cli/move_consent.go"
-      ]
-    },
-    "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
-    "Abort any in-progress Git operation before moving": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Absolute project directory on the remote machine:": {
@@ -6577,6 +6590,17 @@
     "Continue anyway": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Continue without the Git operations in progress across this session? [y/N] ": {
+      "in": [
+        "internal/cli/move_consent.go"
       ]
     },
     "Continue? [y/N] ": {
@@ -9898,7 +9922,7 @@
         "internal/tui/wizards_move_consent.go"
       ]
     },
-    "I understand that Git operations in progress across this session will be aborted.": {
+    "I understand that Git operations in progress across this session will not be kept.": {
       "in": [
         "internal/tui/wizards_move_consent.go"
       ]
@@ -10133,12 +10157,12 @@
       ],
       "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
-    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+    "In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.": {
       "in": [
         "internal/core/suspend_consent.go"
       ]
     },
-    "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
+    "In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.": {
       "in": [
         "internal/cli/move_consent.go",
         "internal/tui/dialogs_render.go"
@@ -11089,6 +11113,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Make sure the %s credentials work where this profile's sessions run. A Claude login is not used.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -11290,6 +11319,11 @@
         "internal/cli/app_command.go"
       ]
     },
+    "Mjolnir already has session %s, in state %s. Nothing was changed.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
@@ -11299,6 +11333,11 @@
       "in": [
         "internal/chat/chat_active.go",
         "internal/tui/notify.go"
+      ]
+    },
+    "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
@@ -11462,6 +11501,11 @@
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir looked for a worker that the session left behind: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Mjolnir never destroys a harness's own session.": {
@@ -12437,6 +12481,11 @@
     "No worker binary resolves for %s: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "No workspaces.": {
@@ -16340,6 +16389,11 @@
         "internal/core/state.go"
       ]
     },
+    "Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Session %s has no recorded target access settings. Restore target %s in config.toml once, then retry.": {
       "in": [
         "internal/core/state.go"
@@ -16348,6 +16402,16 @@
     "Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Session %s is already being adopted on target %s. Nothing was changed. To finish that adoption, run the command again with --target %s.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Session %s is reachable again.": {
@@ -18505,6 +18569,11 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -18538,6 +18607,11 @@
     "The daemon connection was interrupted during fetch; reconnecting and retrying the download.": {
       "in": [
         "internal/cli/api_client_fetch.go"
+      ]
+    },
+    "The daemon container uses Docker's default network, where other containers can connect to it, because Docker could not create a network for it: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "The daemon container's image. Blank uses this build's daemon image.": {
@@ -18937,6 +19011,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "The session placement changed during suspension preparation; retry the suspension.": {
       "in": [
         "internal/daemon/daemon_close.go"
@@ -19246,6 +19325,11 @@
     "This Grok Build version does not expose compatible plan/default modes.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
@@ -19922,11 +20006,6 @@
     "Untracked files were not copied and remain in %s: %s": {
       "in": [
         "internal/controller/controller_resume_session.go"
-      ]
-    },
-    "Untracked files: %d, nested repositories: %d, untracked stashes: %d": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Untracked items": {
@@ -23174,7 +23253,7 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "in-progress operations (would be aborted):": {
+    "in-progress operations (would not be kept):": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -28214,6 +28293,7 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go",
+        "internal/controller/controller_recovery_scan.go",
         "internal/transcript/transcript.go"
       ]
     },
@@ -28259,7 +28339,8 @@
     },
     "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {

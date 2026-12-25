@@ -236,12 +236,14 @@ func (s *CheckpointRestoreSpec) UnmarshalJSON(data []byte) error {
 }
 
 func RestoreCheckpoint(spec *CheckpointRestoreSpec, git GitCommandRunner) error {
-	return RestoreCheckpointWithNativeState(spec, git, noNativeCheckpointState{})
+	_, err := RestoreCheckpointWithNotices(spec, git, noNativeCheckpointState{})
+	return err
 }
 
-func RestoreCheckpointWithNativeState(spec *CheckpointRestoreSpec, git GitCommandRunner, nativeState NativeCheckpointState) error {
-	_, err := RestoreCheckpointWithNotices(spec, git, nativeState)
-	return err
+// RestoreCheckpointOutcome is what the worker's restore-checkpoint command
+// prints and the controller reads: the lines for the person who resumes.
+type RestoreCheckpointOutcome struct {
+	Notices []string `json:"notices"`
 }
 
 // RestoreCheckpointWithNotices restores a checkpoint and returns the resume
@@ -1008,7 +1010,8 @@ func restoreRepositoriesFromArchive(
 
 // restoreOriginDeltaRepository restores one origin-delta repository from
 // its snapshot metadata and its pack, spooled out of the archive into a
-// temporary file that is removed afterwards.
+// temporary file that is removed afterwards. The notices are those of the
+// capture, then those of the restore.
 func restoreOriginDeltaRepository(
 	archivePath string,
 	archive *VerifiedArchive,
@@ -1050,10 +1053,11 @@ func restoreOriginDeltaRepository(
 		}
 		path = topLevel
 	}
-	notices, err := RestoreWorkspaceSnapshot(git, snapshot, path)
+	restored, err := RestoreWorkspaceSnapshot(git, snapshot, path)
 	if err != nil {
 		return nil, inRepository(err)
 	}
+	notices := slices.Concat(snapshot.Metadata.Notices, restored)
 	for _, notice := range notices {
 		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}

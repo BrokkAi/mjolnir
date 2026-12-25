@@ -185,7 +185,11 @@ func ImportNativeSession(
 		}
 		remap = &created
 	}
-	repositories, err := collectLocalRepositories(&bundle, targets.GitRoots, !raw, control)
+	checkouts, err := repositoryCheckouts(&bundle, &targets)
+	if err != nil {
+		return ImportedClaudeSession{}, err
+	}
+	repositories, err := collectLocalRepositories(&bundle, checkouts, !raw, control)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
@@ -210,7 +214,7 @@ func ImportNativeSession(
 	}
 	var remappedBundle *core.ProjectBundle
 	if remap != nil {
-		if err := remap.apply(&project, repositories); err != nil {
+		if err := remap.apply(&project, checkouts, repositories); err != nil {
 			return ImportedClaudeSession{}, err
 		}
 		remapped := project.Bundle
@@ -425,53 +429,53 @@ func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directo
 	return targets.GitRoots[0], targetID, true
 }
 
-func collectLocalRepositories(
-	bundle *core.ProjectBundle,
-	detectedRoots []string,
-	isolated bool,
-	control *ImportControl,
-) ([]checkpoint.RepositorySnapshot, error) {
-	// Rust collects (identity, root) pairs into a BTreeMap, so a later root
-	// with the same identity replaces an earlier one.
-	detected := map[core.RepositoryIdentity]string{}
-	for _, root := range detectedRoots {
+// repositoryCheckouts decides which detected checkout each bundle repository
+// is imported from, by repository ID.
+//
+// A repository is recognized by its identity, not its path: a bundle names
+// the main working tree of a linked worktree, and can name another clone.
+// When the conversation used several checkouts of one repository, the one it
+// ran in is imported, or else the one the bundle names.
+func repositoryCheckouts(bundle *core.ProjectBundle, targets *SessionEditTargets) (map[string]string, error) {
+	detected := map[string]core.RepositoryIdentity{}
+	for _, root := range targets.GitRoots {
 		identity, err := rootIdentity(root)
 		if err != nil {
 			return nil, err
 		}
-		detected[identity] = root
+		detected[root] = identity
 	}
-	repositoryPaths := map[string]string{}
+	checkouts := map[string]string{}
 	for index := range bundle.Repositories {
 		repository := &bundle.Repositories[index]
-		var path string
-		var found bool
-		if repository.Local != nil {
-			// A local source remains identified by its configured path even
-			// after its checkout gains a network origin. GitHub-origin
-			// detection is still used for configured network sources.
-			configuredPath := importCanonicalizeOr(*repository.Local)
-			for _, root := range detectedRoots {
-				if importComparePaths(importCanonicalizeOr(root), configuredPath) == 0 {
-					path, found = root, true
-					break
-				}
-			}
-		} else {
-			identity, err := ConfiguredRepositoryIdentity(repository)
-			if err != nil {
-				return nil, err
-			}
-			if identity == nil {
-				return nil, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
-			}
-			path, found = detected[identity]
+		identity, err := ConfiguredRepositoryIdentity(repository)
+		if err != nil {
+			return nil, err
 		}
-		if !found {
+		if identity == nil {
+			return nil, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
+		}
+		candidates := []string{targets.CwdRoot}
+		if repository.Local != nil {
+			candidates = append(candidates, importCanonicalizeOr(*repository.Local))
+		}
+		candidates = append(candidates, targets.GitRoots...)
+		chosen := slices.IndexFunc(candidates, func(root string) bool { return detected[root] == identity })
+		if chosen < 0 {
 			return nil, fmt.Errorf("repository %s was not detected in the native session", core.RustDebugString(repository.ID))
 		}
-		repositoryPaths[repository.ID] = path
+		checkouts[repository.ID] = candidates[chosen]
 	}
+	return checkouts, nil
+}
+
+// collectLocalRepositories snapshots each bundle repository from its checkout.
+func collectLocalRepositories(
+	bundle *core.ProjectBundle,
+	checkouts map[string]string,
+	isolated bool,
+	control *ImportControl,
+) ([]checkpoint.RepositorySnapshot, error) {
 	git := checkpoint.SystemGit{}
 	repositoryCount := len(bundle.Repositories)
 	untrackedFiles := checkpoint.UntrackedFilesInclude
@@ -488,7 +492,7 @@ func collectLocalRepositories(
 		go func(index int) {
 			defer group.Done()
 			repository := &bundle.Repositories[index]
-			snapshot, err := collectLocalRepository(git, repository, repositoryPaths[repository.ID], index, repositoryCount, isolated, untrackedFiles, control)
+			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control)
 			snapshots[index], failures[index] = snapshot, err
 		}(index)
 	}
@@ -626,8 +630,10 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 }
 
 // importDeltaBase is the upstream revision an imported repository deltas
-// from. A repository without remote-tracking refs cannot tell us which
-// ancestry a newly provisioned clone has, and Hel never bundles full
+// from: the branch's upstream or the remote's HEAD when it has them, taken
+// by name, and otherwise the nearest commit that the remote-tracking refs of the source's
+// remotes have. A repository without remote-tracking refs cannot tell us
+// which ancestry a newly provisioned clone has, and Hel never bundles full
 // history, so it fails here.
 func importDeltaBase(path string, fetchURL string) (string, error) {
 	remotes, _, err := gitOptionalText(path, "remote")
@@ -639,7 +645,9 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, remote := range importLines(remotes) {
+	all := importLines(remotes)
+	var matching []string
+	for _, remote := range all {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
 			return "", err
@@ -659,6 +667,7 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 		if !sameSource {
 			continue
 		}
+		matching = append(matching, remote)
 		prefix := "refs/remotes/" + remote + "/"
 		revision := prefix + "HEAD"
 		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
@@ -672,17 +681,164 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			return base, nil
 		}
 	}
-	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch its remote first", path)
+	if len(matching) == 0 {
+		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+	}
+	// The fallback picks among every tracking ref, so a ref names its remote
+	// by the fetch refspecs that write it, not by its path: a remote's name
+	// can hold a slash, and a refspec can write into another remote's
+	// refs/remotes/<name>/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	if err != nil {
+		return "", err
+	}
+	base, ok, err := nearestRemoteTrackingBase(path, filter)
+	if err != nil || ok {
+		return base, err
+	}
+	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
+	// branches (#2726), so a fetch with the same refspec would not help.
+	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+}
+
+// nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
+// remote HEAD, the commit on HEAD's history that the remote-tracking refs
+// filter finds usable have and that leaves the fewest commits to bundle. A
+// clone of the source has it. A branch with no commit has no history to
+// share, so it takes the newest ref. False when there is no such ref.
+func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
+	// The type and name of the ref's object, those of the object a tag
+	// points at, which are empty for any other object, and the ref's name
+	// last. A ref name holds no ASCII space but can hold any other
+	// whitespace and need not be UTF-8, so the output is split on spaces
+	// alone and never trimmed.
+	listed, err := gitOutput(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
+		"--format=%(if)%(symref)%(then)%(else)%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)%(end)",
+		"refs/remotes/")
+	if err != nil {
+		return "", false, err
+	}
+	var exclusions []byte
+	newest := ""
+	contested := false
+	for _, line := range importLines(listed) {
+		fields := strings.SplitN(line, " ", 5)
+		if len(fields) != 5 {
+			continue
+		}
+		usable, overlapping := filter.Classify(fields[4])
+		contested = contested || overlapping
+		if !usable {
+			continue
+		}
+		var commit string
+		switch {
+		case fields[0] == "commit":
+			commit = fields[1]
+		case fields[0] == "tag" && fields[2] == "commit":
+			commit = fields[3]
+		default:
+			continue
+		}
+		if newest == "" {
+			newest = commit
+		}
+		exclusions = append(exclusions, "^"+commit+"\n"...)
+	}
+	if newest == "" && contested {
+		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path)
+	}
+	if newest == "" {
+		return "", false, nil
+	}
+	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil || !hasHead {
+		return newest, true, err
+	}
+	walk, err := gitText(path, exclusions, "rev-list", "--boundary", "--stdin", "HEAD")
+	if err != nil {
+		return "", false, err
+	}
+	var boundaries []string
+	delta := false
+	for _, line := range importLines(walk) {
+		if boundary, ok := strings.CutPrefix(line, "-"); ok {
+			boundaries = append(boundaries, boundary)
+		} else {
+			delta = true
+		}
+	}
+	switch {
+	case !delta:
+		return head, true, nil
+	case len(boundaries) == 0:
+		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+	case len(boundaries) == 1:
+		return boundaries[0], true, nil
+	}
+	// A merge of several remote branches has a boundary on each. Each is an
+	// ancestor of HEAD, so the one that leaves the fewest commits outside it
+	// is found by walking only those commits.
+	best, fewest := "", -1
+	for _, boundary := range boundaries {
+		count, err := gitText(path, nil, "rev-list", "--count", "HEAD", "^"+boundary)
+		if err != nil {
+			return "", false, err
+		}
+		value, err := strconv.Atoi(count)
+		if err != nil {
+			return "", false, fmt.Errorf("count the commits of HEAD beyond %s: %w", boundary, err)
+		}
+		if fewest < 0 || value < fewest {
+			best, fewest = boundary, value
+		}
+	}
+	return best, true, nil
+}
+
+// runGit runs `git <arguments>` in cwd with input on its standard input.
+func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, error) {
+	command := exec.Command("git", arguments...)
+	command.Dir = cwd
+	output, err := core.RunWithInput(command, input)
+	if err != nil {
+		return output, fmt.Errorf("start git in %s: %w", cwd, err)
+	}
+	return output, nil
+}
+
+// gitText runs `git <arguments>` in cwd with input on its standard input and
+// returns its trimmed output; an error when Git fails.
+func gitText(cwd string, input []byte, arguments ...string) (string, error) {
+	output, err := gitOutput(cwd, input, arguments...)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.ValidString(output) {
+		return "", errors.New("decode Git output: invalid utf-8 sequence")
+	}
+	return strings.TrimSpace(output), nil
+}
+
+// gitOutput runs `git <arguments>` in cwd with input on its standard input
+// and returns its output as it is; an error when Git fails.
+func gitOutput(cwd string, input []byte, arguments ...string) (string, error) {
+	output, err := runGit(cwd, input, arguments...)
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() {
+		return "", fmt.Errorf("git %s in %s failed: %s", strings.Join(arguments, " "), cwd, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	return string(output.Stdout), nil
 }
 
 // gitOptionalText runs `git <arguments>` in cwd and returns its trimmed
 // output; false when Git fails or prints nothing.
 func gitOptionalText(cwd string, arguments ...string) (string, bool, error) {
-	command := exec.Command("git", arguments...)
-	command.Dir = cwd
-	output, err := core.RunWithInput(command, nil)
+	output, err := runGit(cwd, nil, arguments...)
 	if err != nil {
-		return "", false, fmt.Errorf("start git in %s: %w", cwd, err)
+		return "", false, err
 	}
 	if !output.Status.Success() {
 		return "", false, nil
@@ -795,7 +951,10 @@ func (r *importProjectRemap) remap(path string) (string, bool) {
 	return core.Join(r.destination, relative), true
 }
 
-func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, repositories []checkpoint.RepositorySnapshot) error {
+// apply moves the project and its snapshots to the destination. A local
+// repository moves there from the checkout it was imported from, which the
+// bundle need not name.
+func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, checkouts map[string]string, repositories []checkpoint.RepositorySnapshot) error {
 	remapURL := func(url *string) {
 		if path, ok := r.remap(*url); ok {
 			*url = strings.ToValidUTF8(path, "�")
@@ -806,18 +965,14 @@ func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, reposito
 		if repository.Local == nil {
 			continue
 		}
-		mapped, ok := r.remap(*repository.Local)
+		mapped, ok := r.remap(checkouts[repository.ID])
 		if !ok {
 			return fmt.Errorf("repository %s at %s is outside recorded project root %s; import one repository at a time",
-				repository.ID, *repository.Local, r.recorded)
+				repository.ID, checkouts[repository.ID], r.recorded)
 		}
 		repository.Local = &mapped
-	}
-	for id, identity := range project.Identities {
-		if local, ok := identity.(core.RepositoryIdentityLocal); ok {
-			if mapped, ok := r.remap(local.Root); ok {
-				project.Identities[id] = core.RepositoryIdentityLocal{Root: mapped}
-			}
+		if _, local := project.Identities[repository.ID].(core.RepositoryIdentityLocal); local {
+			project.Identities[repository.ID] = core.RepositoryIdentityLocal{Root: mapped}
 		}
 	}
 	for id, source := range project.NetworkSources {

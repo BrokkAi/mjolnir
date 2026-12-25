@@ -3,7 +3,9 @@
 package controller
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,7 @@ func (c *Controller) adoptOrphanWorker(ctx context.Context, sessionID string, ta
 		Progress:      nil,
 		Installed:     nil,
 		LifecycleGate: core.NewRecoveryGate(),
+		Chosen:        new(atomic.Pointer[string]),
 	})
 	// Rust drops the outcome's admission with the rest of it.
 	outcome.Admission.Release()
@@ -171,7 +174,7 @@ func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
 		if !strings.Contains(retry.Error(), "orphan relay") {
 			t.Fatalf("adoption did not retry the handshake: %v", retry)
 		}
-		if strings.Contains(retry.Error(), "already tracked") {
+		if strings.Contains(retry.Error(), "Mjolnir already has") {
 			t.Fatalf("a session adoption never finished blocked its own retry: %v", retry)
 		}
 	})
@@ -345,9 +348,10 @@ func recoveryContainer(storage core.PodmanWorkspaceStorage) core.ContainerTempla
 func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) {
 	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	document, err := json.Marshal([]any{
-		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "0123456789abcdef0123456789abcdef", "dev.mj.instance": "qa0916"}},
+		map[string]any{"Names": []string{"/other/alias", "/mj-first"}, "Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "0123456789abcdef0123456789abcdef", "dev.mj.instance": "qa0916"}},
 		map[string]any{"Labels": map[string]any{"dev.mj.managed": "false", "dev.mj.session": "not-owned"}},
-		map[string]any{"configuration": map[string]any{"labels": "dev.mj.managed=true,dev.mj.session=abcdef0123456789abcdef0123456789"}},
+		// Apple's listing: https://github.com/apple/container, ManagedContainer.
+		map[string]any{"id": "mj-second", "configuration": map[string]any{"id": "mj-second", "labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "abcdef0123456789abcdef0123456789"}}},
 	})
 	requireNoError(t, err)
 	candidates, err := candidatesFromContainerJSON("local", template, document)
@@ -360,6 +364,9 @@ func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) 
 	}
 	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "qa0916" {
 		t.Fatalf("instance = %v", candidates[0].InstanceID)
+	}
+	if first, second := candidates[0].Resource(), candidates[1].Resource(); first != "mj-first" || second != "mj-second" {
+		t.Fatalf("the scan does not keep the listed names: %q, %q", first, second)
 	}
 	if candidates[1].InstanceID != nil {
 		t.Fatalf("a container without an instance label is of unknown origin: %v", *candidates[1].InstanceID)
@@ -424,11 +431,25 @@ func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
 	}}
 }
 
+// resourceName is the container name of a session that never moved.
+func resourceName(sessionID string) string {
+	name, err := core.ResourceName(sessionID)
+	if err != nil {
+		panic(err)
+	}
+	return name
+}
+
+// listedContainer is a container of the session in Podman's listing.
+func listedContainer(sessionID, name string) map[string]any {
+	return map[string]any{"Names": []string{name}, "Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": sessionID}}
+}
+
 func podmanScanController(record core.SessionRecord) (Controller, *recoveryListing) {
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	listing, err := json.Marshal([]any{
-		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": record.ID}},
+		listedContainer(record.ID, resourceName(record.ID)),
 	})
 	if err != nil {
 		panic(fmt.Sprintf("called unwrap on an error: %v", err))
@@ -544,7 +565,7 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 		destroy := func() error {
 			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
 				if orphan {
-					return controller.DestroyOrphanWorker(ctx, sessionID, "local", sessionID, true, executor)
+					return controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
 				}
 				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
@@ -700,6 +721,444 @@ func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
 	})
 }
 
+// A scan and the actions on its rows see every container of a moved session, and
+// act on one only when the caller's words or the scan's rows single it out
+// (#2556).
+func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	mine, original := identity.String(), resourceName(sessionID)
+	moved, err := core.MoveResourceName(sessionID, "first")
+	requireNoError(t, err)
+	again, err := core.MoveResourceName(sessionID, "second")
+	requireNoError(t, err)
+	layer := recoveryContainer(core.PodmanWorkspaceStorageContainerLayer{})
+	box := core.SshConnection{Host: "box.test"}
+	const ambiguous = "ambiguous"
+	type container struct{ name, marker, instance string }
+	for name, test := range map[string]struct {
+		// docker has the containers on Docker over SSH instead of local Podman.
+		docker     bool
+		containers []container
+		// tracked is the container that the session's record names.
+		tracked  string
+		resource string
+		// rows are "target container", and chosen is the container that a
+		// command for target "a" acts on.
+		rows   []string
+		chosen string
+		// refusal is what the command says when it acts on none.
+		refusal  []string
+		warnings int
+	}{
+		"only the moved container":     {containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
+		"only the moved Docker one":    {docker: true, containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
+		"the original and a moved one": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, rows: []string{"a " + original, "a " + moved}, chosen: ambiguous},
+		"two moved ones, named":        {containers: []container{{moved, "a", mine}, {again, "a", mine}}, resource: again, rows: []string{"a " + moved, "a " + again}, chosen: again},
+		"a stopped one, whose marker cannot be read": {containers: []container{{moved, "a", mine}, {original, "", mine}},
+			rows: []string{"a " + original, "a " + moved}, chosen: ambiguous},
+		"one created by each target": {containers: []container{{moved, "b", mine}, {original, "a", mine}},
+			rows: []string{"a " + original, "b " + moved}, chosen: original},
+		"another instance's":    {containers: []container{{moved, "a", mine}, {original, "a", "other"}}, rows: []string{"a " + moved}, chosen: moved},
+		"a name it cannot have": {containers: []container{{original + "-upgrade-1", "a", mine}}, warnings: 1},
+		"a tracked session's":   {containers: []container{{moved, "a", mine}, {original + "-upgrade-1", "a", mine}}, tracked: moved},
+		// The scan that the caller read listed a worker under "a" too.
+		"another target's, after its own is gone": {containers: []container{{moved, "b", mine}}, rows: []string{"b " + moved},
+			refusal: []string{moved + " (target b)", "--target", "--resource"}},
+		"two other targets'": {containers: []container{{moved, "b", mine}, {original, "c", mine}}, rows: []string{"b " + moved, "c " + original},
+			refusal: []string{original + " (target c), " + moved + " (target b)", "--target", "--resource"}},
+		"another target's, named":              {containers: []container{{moved, "b", mine}}, resource: moved, rows: []string{"b " + moved}, chosen: moved},
+		"two of another instance's":            {containers: []container{{moved, "a", "other"}, {original, "a", "other"}}, refusal: []string{"--all-instances"}},
+		"another target's of another instance": {containers: []container{{moved, "b", "other"}}, refusal: []string{"--all-instances"}},
+		"left by a tracked session's Move": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, tracked: moved,
+			rows: []string{"a " + original}, chosen: original},
+	} {
+		slices.SortFunc(test.rows, strings.Compare)
+		config := core.DefaultConfig()
+		config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "c": core.TargetTemplateLocalPodman{ContainerTemplate: layer}}
+		if test.docker {
+			config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}}
+		}
+		for id, target := range config.Targets {
+			core.StoredTargetOf(id, target, config.Machines)
+		}
+		controller := Controller{Config: config, State: core.NewStateState()}
+		if test.tracked != "" {
+			record := erroredPodmanSession(t, sessionID)
+			record.State = core.SessionStateRunning
+			record.Target = core.TargetLocatorLocalPodman{ContainerID: test.tracked, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			controller.State.Sessions.Insert(sessionID, record)
+		}
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			line := strings.Join(command.Args, " ")
+			if !strings.Contains(line, "ownership.json") {
+				listing := []any{}
+				for _, container := range test.containers {
+					listed := listedContainer(sessionID, container.name)
+					listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+					listing = append(listing, listed)
+				}
+				output, err := json.Marshal(listing)
+				return core.CommandOutput{Stdout: output}, err
+			}
+			for _, container := range test.containers {
+				if container.marker != "" && slices.Contains(strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\'' }), container.name) {
+					return core.CommandOutput{Stdout: []byte(bareMarker(sessionID, container.marker, container.instance, ""))}, nil
+				}
+			}
+			return core.CommandOutput{Status: 1}, nil
+		}}
+
+		scan := controller.ScanOrphanWorkers(engine, false)
+
+		var rows []string
+		for _, candidate := range scan.Candidates {
+			rows = append(rows, candidate.TargetTemplateID+" "+candidate.Resource())
+		}
+		slices.Sort(rows)
+		if !slices.Equal(rows, test.rows) || len(scan.Warnings) != test.warnings {
+			t.Errorf("%s: rows %q, want %q, warnings %q", name, rows, test.rows, scan.Warnings)
+		}
+
+		named, err := controller.ScanOrphanWorkersOnTarget("a", engine, true)
+		requireNoError(t, err)
+		var resource *string
+		if test.resource != "" {
+			resource = &test.resource
+		}
+		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false)
+		switch test.chosen {
+		case "":
+			if err == nil {
+				t.Errorf("%s: chose %q", name, chosen.Resource())
+				continue
+			}
+			for _, words := range test.refusal {
+				if !strings.Contains(err.Error(), words) {
+					t.Errorf("%s: the refusal does not say %q: %v", name, words, err)
+				}
+			}
+			if slices.Contains(test.refusal, "--all-instances") && strings.Contains(err.Error(), "--resource") {
+				t.Errorf("%s: the refusal asks for a flag that does not help: %v", name, err)
+			}
+		case ambiguous:
+			if err == nil || !strings.Contains(err.Error(), original) || !strings.Contains(err.Error(), moved) || !strings.Contains(err.Error(), "--resource") {
+				t.Errorf("%s: chose %q: %v", name, chosen.Resource(), err)
+			}
+		default:
+			if err != nil || chosen.Resource() != test.chosen {
+				t.Errorf("%s: chose %q, want %q: %v", name, chosen.Resource(), test.chosen, err)
+			}
+		}
+	}
+}
+
+// After a Move whose destination could not be removed, the session's record names
+// the destination, and only the Move knows that its retry needs the source.
+// Recovery must neither offer nor delete either of them, and must offer both
+// what is left over and the source once the Move gives it up (#2556).
+func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	locator := func(name string) core.TargetLocator {
+		return core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	}
+	moved := func(operationID string) string {
+		name, err := core.MoveResourceName(sessionID, operationID)
+		requireNoError(t, err)
+		return name
+	}
+	source, destination, leftover := moved("earlier"), moved("move-source-recovery"), resourceName(sessionID)
+
+	session := erroredPodmanSession(t, sessionID)
+	session.State, session.Target = core.SessionStateRunning, locator(source)
+	controller, listing := podmanScanController(session)
+	requireNoError(t, store.SaveSession(&session))
+	operation := SourceRecoveryOperation(&session)
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	sealed := session
+	operation.RecoverySession, operation.Phase = &sealed, core.MovePhaseRestoring
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	session.State, session.Target = core.SessionStateProvisioning, locator(destination)
+	requireNoError(t, store.SaveLifecycleSession(&session))
+
+	listed, err := json.Marshal([]any{listedContainer(sessionID, source), listedContainer(sessionID, destination), listedContainer(sessionID, leftover)})
+	requireNoError(t, err)
+	listing.listing, listing.teardown = string(listed), &recoveryContainerTeardown{allowRemove: true}
+	executor := listing.executor(t)
+	scanned := func(what string, notes []string, want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		full := controller.ScanOrphanWorkers(executor, true)
+		one, err := controller.ScanOrphanWorkersOnTarget("local", executor, true)
+		requireNoError(t, err)
+		for _, scan := range []core.RecoveryScan{full, one} {
+			var rows []string
+			for _, candidate := range scan.Candidates {
+				rows = append(rows, candidate.Resource())
+			}
+			if !slices.Equal(rows, want) {
+				t.Errorf("%s: offered %q, want %q", what, rows, want)
+			}
+			warnings := strings.Join(scan.Warnings, "\n")
+			for _, note := range notes {
+				if !strings.Contains(warnings, note) {
+					t.Errorf("%s: the scan does not say %q: %q", what, note, warnings)
+				}
+			}
+			if len(notes) == 0 && warnings != "" {
+				t.Errorf("%s: %q", what, warnings)
+			}
+		}
+	}
+	destroy := func(name string) error {
+		return store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			return controller.DestroyOrphanWorker(ctx, sessionID, "local", &name, sessionID, true, executor)
+		})
+	}
+	refused := func(what, name string, words ...string) {
+		t.Helper()
+		err := destroy(name)
+		if err == nil || listing.teardown.removed.Load() {
+			t.Fatalf("%s: destroyed %s: %v", what, name, err)
+		}
+		for _, word := range words {
+			if !strings.Contains(err.Error(), word) {
+				t.Errorf("%s: the refusal does not say %q: %v", what, word, err)
+			}
+		}
+		environment, err := store.MoveSourceEnvironment(operation.OperationID)
+		requireNoError(t, err)
+		if environment == nil || environment.Phase != store.EnvironmentPhaseActive || !environment.Placement.Target.SameResource(locator(source)) {
+			t.Fatalf("%s: source environment = %+v", what, environment)
+		}
+	}
+
+	// The controller read the session before the Move reserved its destination,
+	// as when an engine answers a full scan slowly.
+	scanned("a scan older than the Move", []string{destination}, leftover)
+
+	operation.Phase = core.MovePhaseFailed
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	session.State = core.SessionStateError
+	requireNoError(t, store.SaveLifecycleSession(&session))
+	controller.State.Sessions.Insert(sessionID, session)
+	unfinished := []string{source, "unfinished Move", "Let the Move finish or retry it."}
+	scanned("a failed Move", unfinished, leftover)
+	refused("a failed Move", source, unfinished...)
+	refused("a failed Move", destination)
+
+	// The ledger still binds the destination when the record lost its locator.
+	unnamed := session
+	unnamed.Target = nil
+	controller.State.Sessions.Insert(sessionID, unnamed)
+	scanned("a failed Move without a locator", []string{source, destination}, leftover)
+	refused("a failed Move without a locator", destination, "unfinished Move")
+	controller.State.Sessions.Insert(sessionID, session)
+
+	// Earlier releases kept a source after the Move completed.
+	environment, err := store.MoveSourceEnvironment(operation.OperationID)
+	requireNoError(t, err)
+	body, err := json.Marshal(sealed)
+	requireNoError(t, err)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('earlier',?1,?2,'[]','now',?3)", sessionID, string(body), environment.ID)
+	requireNoError(t, err)
+	operation.RecoverySession = nil
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	scanned("a kept source", []string{source, "move-sources --session " + sessionID}, leftover)
+	refused("a kept source", source, "move-sources")
+	// Adopting the tracked session repeats the note once, whether or not the
+	// session left another worker behind and however the request names one.
+	withLeftover := listing.listing
+	onlySource, err := json.Marshal([]any{listedContainer(sessionID, source)})
+	requireNoError(t, err)
+	for _, containers := range []string{withLeftover, string(onlySource)} {
+		listing.listing = containers
+		for _, resource := range []*string{nil, &source} {
+			request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local", Resource: resource, AllInstances: true}
+			outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, executor, AdoptionControl{
+				Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
+			})
+			outcome.Admission.Release()
+			if err := outcome.Result.Err; err == nil || strings.Count(err.Error(), "move-sources --session "+sessionID) != 1 {
+				t.Errorf("adopting with the resource %v and %s says %v", resource, containers, err)
+			}
+		}
+	}
+	listing.listing = withLeftover
+
+	requireNoError(t, store.ForgetRetainedMoveSource("earlier"))
+	scanned("a source that the Move gave up", nil, source, leftover)
+	requireNoError(t, destroy(source))
+	if !listing.teardown.removed.Load() {
+		t.Fatal("the container was not removed")
+	}
+}
+
+// Adoption saves its session before it attaches, so a retry can name another
+// container than the first attempt chose (#2556).
+func TestAdoptionRetryWithAnotherContainerNamesBoth(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	adopted, other := resourceName(sessionID), "mj-other"
+	record := erroredPodmanSession(t, sessionID)
+	record.State = core.SessionStateDisconnected
+	record.Target = core.TargetLocatorLocalPodman{ContainerID: adopted, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	requireNoError(t, store.SaveSession(&record))
+	controller, listing := podmanScanController(record)
+	request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local", Resource: &other}
+	outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, listing.executor(t), AdoptionControl{
+		Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
+	})
+	outcome.Admission.Release()
+	err := outcome.Result.Err
+	if err == nil {
+		t.Fatal("the retry adopted another container")
+	}
+	for _, words := range []string{"--resource " + adopted, RecoveryDestroyCommand(sessionID, "local", &other, false)} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("the refusal does not say %q: %v", words, err)
+		}
+	}
+	if strings.Contains(err.Error(), "without --resource") {
+		t.Errorf("the refusal gives up the caller's choice: %v", err)
+	}
+}
+
+// Adopting a session that Mjolnir already has suggested destroying what it left
+// behind, also when it left nothing behind (#2587).
+func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	mine, own := identity.String(), resourceName(sessionID)
+	left, err := core.MoveResourceName(sessionID, "a-move")
+	requireNoError(t, err)
+	type container struct{ name, instance string }
+	for name, test := range map[string]struct {
+		state core.SessionState
+		// named is the container that the session's record names, if any.
+		named string
+		// unfinished is an adoption that never attached.
+		unfinished   bool
+		containers   []container
+		target       string
+		resource     string
+		allInstances bool
+		unreachable  bool
+		// destroys is the container that the refusal suggests destroying.
+		destroys string
+		says     string
+	}{
+		"its own worker":                 {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, says: "in state running"},
+		"its own worker, by name":        {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, resource: own, says: "in state running"},
+		"its own disconnected worker":    {state: core.SessionStateDisconnected, named: own, containers: []container{{own, mine}}, says: "in state disconnected"},
+		"a leftover beside its own":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, destroys: left, says: "in state running"},
+		"the leftover, by name":          {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, resource: left, destroys: left, says: "in state running"},
+		"a name that no worker has":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, resource: "mj-typo", says: `with the resource "mj-typo" was found`},
+		"its own name on another target": {state: core.SessionStateRunning, named: own, target: "second", resource: own, says: "was found on target \"second\""},
+		"provisioning":                   {state: core.SessionStateProvisioning, containers: []container{{own, mine}}, says: "in state provisioning"},
+		"suspending":                     {state: core.SessionStateClosing, containers: []container{{own, mine}}, says: "in state closing"},
+		"checkpointing":                  {state: core.SessionStateCheckpointing, named: own, containers: []container{{own, mine}}, says: "in state checkpointing"},
+		"being destroyed":                {state: core.SessionStateDestroying, containers: []container{{own, mine}}, says: "in state destroying"},
+		"suspended":                      {state: core.SessionStateStopped, says: "in state stopped"},
+		"suspended, with a leftover":     {state: core.SessionStateStopped, containers: []container{{own, mine}}, destroys: own, says: "in state stopped"},
+		"failed, with a leftover":        {state: core.SessionStateError, containers: []container{{own, mine}}, destroys: own, says: "in state error"},
+		"another instance's worker":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, says: "in state running"},
+		"another instance's, by name":    {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, resource: left, says: "pass --all-instances"},
+		"two leftovers":                  {state: core.SessionStateError, containers: []container{{own, mine}, {left, mine}}, says: "add --resource with the one you mean"},
+		"another instance's, asked for":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, allInstances: true, destroys: left, says: "in state running"},
+		"a host that does not answer":    {state: core.SessionStateRunning, named: own, unreachable: true, says: "host is down"},
+		"unfinished on another target":   {state: core.SessionStateDisconnected, named: own, unfinished: true, containers: []container{{own, mine}}, target: "second", says: "run the command again with --target local"},
+		"finished, asked of another one": {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, target: "second", says: "in state running"},
+	} {
+		record := erroredPodmanSession(t, sessionID)
+		record.State = test.state
+		// The session has left the bare machine whose workspace was a guess.
+		record.AdoptedWorkspaceGuess = "/srv/" + sessionID
+		if test.named != "" {
+			record.Target = core.TargetLocatorLocalPodman{ContainerID: test.named, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		}
+		if !test.unfinished {
+			native := "native-session"
+			record.NativeSessionID = &native
+		}
+		controller, _ := podmanScanController(record)
+		controller.Config.Targets["second"] = controller.Config.Targets["local"]
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program != "podman" || command.Args[0] != "ps" {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			if test.unreachable {
+				return core.CommandOutput{}, errors.New("host is down")
+			}
+			listing := []any{}
+			for _, container := range test.containers {
+				listed := listedContainer(sessionID, container.name)
+				listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+				listing = append(listing, listed)
+			}
+			output, err := json.Marshal(listing)
+			return core.CommandOutput{Stdout: output}, err
+		}}
+		request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: cmp.Or(test.target, "local"), AllInstances: test.allInstances}
+		if test.resource != "" {
+			request.Resource = &test.resource
+		}
+
+		outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, engine, AdoptionControl{
+			Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
+		})
+		outcome.Admission.Release()
+
+		err := outcome.Result.Err
+		if err == nil || !strings.Contains(err.Error(), test.says) {
+			t.Errorf("%s: the refusal does not say %q: %v", name, test.says, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "workspace_prefix") {
+			t.Errorf("%s: the refusal warns about a workspace that the session left: %v", name, err)
+		}
+		if test.destroys == "" {
+			if strings.Contains(err.Error(), "destroy") && test.state != core.SessionStateDestroying {
+				t.Errorf("%s: the refusal suggests destroying something: %v", name, err)
+			}
+			continue
+		}
+		if command := RecoveryDestroyCommand(sessionID, request.TargetID, &test.destroys, test.allInstances); !strings.HasSuffix(err.Error(), command) || strings.Count(err.Error(), "recover destroy") != 1 {
+			t.Errorf("%s: the refusal does not suggest only %q: %v", name, command, err)
+		}
+		// The suggested command must be one that `recover destroy` acts on.
+		scan, err := controller.ScanOrphanWorkersOnTarget(request.TargetID, engine, true)
+		requireNoError(t, err)
+		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances); err != nil || chosen.Resource() != test.destroys {
+			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
+		}
+	}
+}
+
 func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -780,6 +1239,28 @@ func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
 		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) != 0 {
 			t.Errorf("%s: %+v", name, scan)
 		}
+		if test.target == nil {
+			continue
+		}
+		// The same placement as the source that a failed Move keeps, while the
+		// record names the destination (#2556).
+		requireNoError(t, store.SaveSession(&record))
+		operation := SourceRecoveryOperation(&record)
+		operation.OperationID = name
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		sealed := record
+		operation.RecoverySession, operation.Phase = &sealed, core.MovePhaseFailed
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		record.State, record.Target = core.SessionStateError, core.TargetLocatorLocalDocker{ContainerID: "mj-destination"}
+		requireNoError(t, store.SaveLifecycleSession(&record))
+		controller.State.Sessions.Insert(sessionID, record)
+
+		scan = controller.ScanOrphanWorkers(executor, true)
+
+		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) == 0 != test.orphaned {
+			t.Errorf("%s, kept by a Move: %+v", name, scan)
+		}
+		requireNoError(t, store.DeleteSession(sessionID))
 	}
 }
 
@@ -999,7 +1480,7 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	}, &commands)
 
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, sessionID, false, host)
+		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
 	}))
 
 	environments, err := store.WorkerEnvironments(sessionID)
@@ -1051,7 +1532,7 @@ func (h *recoveryHosts) executor(t *testing.T) *ctlTestExecutor {
 		containers := []any{}
 		for _, sessionID := range slices.Sorted(maps.Keys(h.markers)) {
 			found.WriteString(".local/share/hel/workers/" + sessionID + "/ownership.json\n")
-			containers = append(containers, map[string]any{"Labels": map[string]any{
+			containers = append(containers, map[string]any{"Names": []string{resourceName(sessionID)}, "Labels": map[string]any{
 				"dev.mj.managed": "true", "dev.mj.session": sessionID, "dev.mj.instance": h.instance,
 			}})
 		}
@@ -1301,22 +1782,25 @@ aws_secret_access_key = fixture
 		marker, address         string
 		unmarked                bool
 		others                  []string
+		// refusal is what a command for target "a" without a resource says about
+		// the worker it can see; empty when it acts on that one.
+		refusal string
 	}{
-		{name: "what they launch", targets: []core.TargetTemplateAwsEc2{template, large, named}, rows: []string{"b"}, describes: 1, reads: 1},
-		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@"},
-		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7"},
-		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key"},
-		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true},
+		{name: "what they launch", targets: []core.TargetTemplateAwsEc2{template, large, named}, rows: []string{"b"}, describes: 1, reads: 1, refusal: "(target b)"},
+		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", refusal: "(target unknown)"},
+		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7", refusal: "(target unknown)"},
+		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key", refusal: "(target unknown)"},
+		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true, refusal: "(target b)"},
 		{name: "first profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 1, denyDescribe: "Credential=fixture/"},
-		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/"},
-		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2},
+		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/", refusal: "(target b)"},
+		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2, refusal: "(target b)"},
 		{name: "different regions", targets: []core.TargetTemplateAwsEc2{template, west}, rows: []string{"a", "b"}, describes: 2, reads: 2},
-		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}},
-		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7"},
+		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}, refusal: "(target unknown)"},
+		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7", refusal: "(target unknown)"},
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
-		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
-		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
-		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
+		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true, refusal: "(target unknown)"},
+		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a", "a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a", refusal: "more than one worker"},
+		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b", "b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@", refusal: "more than one worker"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
@@ -1402,13 +1886,25 @@ aws_secret_access_key = fixture
 			} else if len(scan.Warnings) != 0 {
 				t.Errorf("unexpected warnings: %q", scan.Warnings)
 			}
+			if !strings.Contains(test.denyDescribe, "fixture") {
+				named, err := controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
+				requireNoError(t, err)
+				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false)
+				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) {
+					t.Errorf("without a resource: chose %+v, want the refusal %q: %v", chosen, test.refusal, err)
+				}
+				resource := named.Candidates[0].Resource()
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false); err != nil || chosen.Resource() != resource {
+					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)
+				}
+			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {
 				t.Errorf("hidden = %d", scan.HiddenOtherInstances)
 			}
 			if test.duplicateInstance {
 				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
 				requireNoError(t, err)
-				if len(named.Candidates) != 1 || named.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID != scan.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID {
+				if len(named.Candidates) != 2 || named.Candidates[0].Resource() != scan.Candidates[0].Resource() || named.Candidates[1].Resource() != scan.Candidates[1].Resource() {
 					t.Errorf("named rescan instance mismatch: full=%+v named=%+v", scan.Candidates, named.Candidates)
 				}
 			}
@@ -1519,7 +2015,9 @@ func TestClosingAnAdoptedPodmanWorkerRemovesItsWorkspaceVolume(t *testing.T) {
 func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T) {
 	template := core.TargetTemplateLocalDocker{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	session := "0123456789abcdef0123456789abcdef"
-	output := fmt.Sprintf("{\"Labels\":\"dev.mj.managed=true,dev.mj.session=%s,dev.mj.instance=abc123\"}\n{\"Labels\":\"dev.mj.managed=false,dev.mj.session=ignored\"}\n", session)
+	container, err := core.MoveResourceName(session, "a-move")
+	requireNoError(t, err)
+	output := fmt.Sprintf("{\"Names\":\"other/alias, %s\",\"Labels\":\"dev.mj.managed=true,dev.mj.session=%s,dev.mj.instance=abc123\"}\n{\"Labels\":\"dev.mj.managed=false,dev.mj.session=ignored\"}\n", container, session)
 
 	candidates, err := candidatesFromContainerJSON("docker", template, []byte(output))
 	requireNoError(t, err)
@@ -1533,8 +2031,6 @@ func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T)
 	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "abc123" {
 		t.Fatalf("instance = %v", candidates[0].InstanceID)
 	}
-	container, err := core.ResourceName(session)
-	requireNoError(t, err)
 	docker, ok := candidates[0].Locator.(core.TargetLocatorLocalDocker)
 	if !ok || docker.ContainerID != container {
 		t.Fatalf("locator = %+v", candidates[0].Locator)

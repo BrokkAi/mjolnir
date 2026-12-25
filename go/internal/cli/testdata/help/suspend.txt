@@ -10,7 +10,7 @@ Options:
       --fix-blockers        Clear hidden index flags and move eligible worktrees inside the clone
       --session <SESSION>   Session id, as `mj sessions` lists it
       --discard-untracked   Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents
-      --abort-operation     Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)
+      --abort-operation     Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are
       --without-checkpoint  Stop the session without taking a fresh checkpoint
       --yes                 Confirm `--without-checkpoint` when no verified checkpoint exists to resume from
       --dry-run             Inspect what would be saved and what would be lost without changing anything

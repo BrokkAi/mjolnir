@@ -186,9 +186,10 @@ Sessions and workspaces:
   unstaged changes to tracked files, and linked worktrees. Untracked files are
   lost unless they are `git add`ed first. Git-ignored files are never kept.
   `$MJ_KEEP_DIR` is not saved. Pass `--dry-run` to preview, `--discard-untracked`
-  or `--abort-operation` to confirm discarding untracked files or aborting an
-  in-progress Git operation, or `--without-checkpoint` to stop without taking a
-  new checkpoint.
+  to confirm discarding untracked files, or `--without-checkpoint` to stop
+  without taking a new checkpoint. Pass `--abort-operation` to continue without
+  keeping an in-progress Git operation. Uncommitted changes to tracked files
+  are saved, with conflicts as ordinary edits.
 - `mj move` — continue a live session on another profile or target. A move to
   another machine keeps the same Git state and does not keep untracked or
   ignored files. `$MJ_KEEP_DIR` travels with that move (pass `--skip <path>` to

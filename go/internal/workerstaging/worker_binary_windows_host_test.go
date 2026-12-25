@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -282,6 +283,42 @@ func TestWindowsUpgradeCommandsUseWindowsPathsAndStdin(t *testing.T) {
 	line := config.Args[len(config.Args)-1]
 	if !strings.Contains(line, "write-private-file") || !strings.Contains(line, `hel.exe`) {
 		t.Fatal(line)
+	}
+}
+
+// A Windows host has no POSIX shell, so the session token is installed by
+// the root's own hel.exe, and the token is only ever its input (#2640).
+func TestASessionTokenReachesAWindowsWorkerRootOnlyAsInput(t *testing.T) {
+	const token = "github_pat_windows"
+	host := newWindowsTestHost(nil)
+	root := fmt.Sprintf(`.local\share\hel\workers\%s`, windowsTestSession)
+	locator := windowsTestLocator()
+	executor := host.executor().(*workerTestExecutor)
+	execute := executor.execute
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		encoded, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, form := range []string{string(encoded), fmt.Sprintf("%#v", command), fmt.Sprintf("%+v", command)} {
+			if strings.Contains(form, token) {
+				t.Errorf("a printed or serialized form of the command holds the token: %s", form)
+			}
+		}
+		return execute(command)
+	}
+	if err := WriteSessionGithubToken(token, executor, &locator, root); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.seen) != 1 {
+		t.Fatalf("ran %d commands", len(host.seen))
+	}
+	want := fmt.Sprintf(`cd /d "%%USERPROFILE%%" && "%[1]s\hel.exe" "worker" "write-private-file" "--path" "%[1]s\github-token" "--size" "%[2]d"`, root, len(token)+1)
+	if got := host.seen[0].script; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if string(host.seen[0].input) != token+"\n" {
+		t.Fatalf("input = %q", host.seen[0].input)
 	}
 }
 

@@ -88,18 +88,25 @@ func TestAProfilesLoginStatusIsWhatThisMachineUses(t *testing.T) {
 		name        string
 		kind        core.HarnessKind
 		environment map[string]string
+		login       bool
 		signedIn    bool
 		needsNone   bool
 	}{
 		{name: "setup token", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, signedIn: true},
 		{name: "API key", kind: core.HarnessKindClaude, environment: map[string]string{"ANTHROPIC_API_KEY": "key"}, signedIn: true},
-		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}},
+		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}, needsNone: true},
+		{name: "login beside Foundry", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, login: true, needsNone: true},
 		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
 		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := profileLoginProfile(tc.kind, t.TempDir())
 			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			if tc.login {
+				if err := os.WriteFile(profile.AuthenticationMarker(), []byte(`{"claudeAiOauth":{"accessToken":"leftover"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			config := core.DefaultConfig()
 			config.Profiles = map[string]core.HarnessProfile{"edited": profile}
 			config.Targets = map[string]core.TargetTemplate{

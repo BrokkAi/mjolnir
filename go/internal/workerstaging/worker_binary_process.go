@@ -231,11 +231,19 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 	return result.HandledCommands, nil
 }
 
-// InspectStoppedWorker is the state that a stopped worker's journal holds, nil
+// StoppedWorker is what a stopped worker left in its root.
+type StoppedWorker struct {
+	core.RelayOperationalState
+	// UnfinishedToolRequests counts the tool requests with an effect that the
+	// daemon has not finished. The journal does not show them.
+	UnfinishedToolRequests int
+}
+
+// InspectStoppedWorker is the state that a stopped worker's root holds, nil
 // for a root without one, with its times on this host's clock
 // (core.RelayOperationalState.OnThisClock). The caller holds lifecycle
 // ownership for the root.
-func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
+func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*StoppedWorker, error) {
 	sentMs := core.EpochMillis()
 	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
 	if err != nil {
@@ -245,7 +253,8 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	var result struct {
 		Operational *core.RelayOperationalState `json:"operational"`
 		// Only this daemon's own build answers, so it always sends its time.
-		WorkerTimeMs int64 `json:"worker_time_ms"`
+		WorkerTimeMs           int64 `json:"worker_time_ms"`
+		UnfinishedToolRequests int   `json:"unfinished_tool_requests"`
 	}
 	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
 		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
@@ -256,7 +265,7 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
 	// No harness of it can be waited for.
 	operational.CheckpointOnly = true
-	return &operational, nil
+	return &StoppedWorker{RelayOperationalState: operational, UnfinishedToolRequests: result.UnfinishedToolRequests}, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
@@ -369,33 +378,31 @@ func WorkerRecoveryCommand(locator *core.TargetsTargetLocator, workerRoot string
 }
 
 // DirectoryPresenceCommand: positive directory presence/absence; lookup
-// failures remain errors.
+// failures, and a directory that cannot be read, remain errors.
 func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory string) core.CommandSpec {
 	return directoryProbeCommand(locator, directory, false).WithPurpose("probe retained environment directory")
 }
 
-const findListedEntry = `hel_lists() {
-  hel_entries=$1
-  shift
-  while IFS= read -r hel_entry; do
-    for hel_name in "$@"; do
-      if [ "$hel_entry" = "$hel_name" ]; then return 0; fi
-    done
-  done <<MJ_ENTRIES
-$hel_entries
-MJ_ENTRIES
-  return 1
-};`
+// entriesNamed is a shell command that prints, as `./name`, the entries of a
+// directory that have one of the names. It fails when the directory cannot be
+// read. The target's settings can change the names that ls prints and what a
+// shell pattern expands to, but not what find finds (#2613). directory is shell
+// text. `cd -P` follows a link before a `..` after it, as `[ -d ]` does.
+func entriesNamed(directory string, names ...string) string {
+	tests := make([]string, len(names))
+	for i, name := range names {
+		tests[i] = "-name " + core.PosixQuote(findLiteral.Replace(name))
+	}
+	return "CDPATH= cd -P -- " + directory + " && LC_ALL=C find . -mindepth 1 -maxdepth 1 \\( " + strings.Join(tests, " -o ") + " \\) -print"
+}
+
+// findLiteral escapes what `find -name` reads as a pattern.
+var findLiteral = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 // provePathAbsent: a failed file test is not absence. Climb to a readable
-// ancestor directory (ls also succeeds for a file): if its listing contains
-// the next component, the failed lookup is Unknown. Only a readable listing
-// without that component proves absence. The listing has one name per line, so
-// it proves nothing about a name that contains a newline.
+// ancestor directory: if it holds the next component, the failed lookup is
+// Unknown. Only a readable directory without that component proves absence.
 func provePathAbsent(path, answer string) string {
-	if strings.Contains(path, "\n") {
-		return "printf '%s\\n' 'cannot check a path that contains a newline' >&2; exit 1; "
-	}
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
 		name, ok := pathFileName(ancestor)
@@ -406,29 +413,25 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if [ -d %s ] && entries=$(ls -1A %s); then if hel_lists \"$entries\" %s %s; then exit 1; fi; printf '%%s\\n' %s; exit 0; fi; ",
-			core.PosixQuote(parent), core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(name), core.PosixQuote(answer))
+		fmt.Fprintf(&missing, "if [ -d %s ] && found=$(%s); then [ -z \"$found\" ] || exit 1; printf '%%s\\n' %s; exit 0; fi; ",
+			core.PosixQuote(parent), entriesNamed(core.PosixQuote(parent), name), core.PosixQuote(answer))
 	}
 	return missing.String()
 }
 
 func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string, relayContents bool) core.CommandSpec {
 	missing := provePathAbsent(directory, "absent")
-	present := "printf 'present\\n';"
+	present := "ls -- \"$root\" >/dev/null || exit 1; printf 'present\\n';"
 	if relayContents {
-		artifacts := make([]string, len(core.RelayRootDurableArtifacts))
-		for i, name := range core.RelayRootDurableArtifacts {
-			artifacts[i] = core.PosixQuote(name)
-		}
-		present = "if hel_lists \"$entries\" resume-checkout-recovery.json resume-checkout-recovery.json; then printf 'checkout-partial\\n'; " +
-			"elif hel_lists \"$entries\" resume-parent-recovery.json resume-parent-recovery.json; then printf 'partial\\n'; " +
-			"elif hel_lists \"$entries\" " + strings.Join(artifacts, " ") + "; then " +
-			"printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
+		receipts := []string{"resume-checkout-recovery.json", "resume-parent-recovery.json"}
+		present = "nl='\n'; found=$(" + entriesNamed(`"$root"`, append(receipts, core.RelayRootDurableArtifacts...)...) + ") || exit 1; " +
+			"case \"$nl$found$nl\" in *\"$nl./resume-checkout-recovery.json$nl\"*) printf 'checkout-partial\\n';; " +
+			"*\"$nl./resume-parent-recovery.json$nl\"*) printf 'partial\\n';; " +
+			"\"$nl$nl\") printf 'nothing\\n';; *) printf 'recoverable\\n';; esac;"
 	}
 	script := "root=" + core.PosixQuote(directory) + "; " +
-		findListedEntry + " " +
 		"if [ -d \"$root\" ]; then " +
-		"entries=$(ls -1A \"$root\") || exit 1; " + present + " " +
+		present + " " +
 		"else " + missing + " exit 1; fi"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
 }
@@ -508,7 +511,7 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 
 	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
-	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
+	script := "path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
@@ -588,7 +591,8 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 		if session == nil {
 			return errors.New("session disappeared before installing its GitHub token")
 		}
-		if ControllerWritesSessionGithubToken(session, locator) {
+		// A credential-free session never holds a token.
+		if !session.NoGithubCredentials {
 			if err := InstallConfiguredSessionGithubToken(github, executor, locator, workerRoot); err != nil {
 				return err
 			}

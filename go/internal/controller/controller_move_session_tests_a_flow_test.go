@@ -259,6 +259,79 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	}
 }
 
+// A Move that only resizes a running session's container offers to replace the
+// container, and cannot change the profile with it. A parked session moves as it
+// is, because a replacement would first wake it with the profile it leaves.
+func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
+	if !taInChild(t, "MJ_PARKED_RESIZE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	template := core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	config.Targets["docker"] = template
+	name, err := core.ResourceName("resized-session")
+	requireNoError(t, err)
+	session := store.CheckpointTestSession("resized-session")
+	session.HarnessKind = core.HarnessKindCodex
+	session.LastProfile = "source"
+	session.TargetTemplateID = "docker"
+	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: []core.AdditionalMount{}}
+	session.TargetRuntime = &runtime
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify SSH connectivity":
+			return core.CommandOutput{}, nil
+		case "probe retained environment directory":
+			return core.CommandOutput{Stdout: []byte("present\n")}, nil
+		case "inspect retained session container":
+			return core.CommandOutput{Stdout: []byte(`[{"Id":"id","Name":"` + name + `","Image":"sha256:image","ImageName":"image","HostConfig":{},` +
+				`"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],` +
+				`"Config":{"Image":"image","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"resized-session"}},` +
+				`"State":{"Running":true,"Status":"running"}}]`)}, nil
+		case "verify control-state transfer support":
+			return core.CommandOutput{Stdout: []byte("--one-file-system --unlink-first --strip-components --no-recursion --occurrence")}, nil
+		case "inspect selected upgrade image":
+			return core.CommandOutput{Stdout: []byte("sha256:image\n")}, nil
+		}
+		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
+	}}
+	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+		for _, profile := range []string{"source", "other"} {
+			session.State = state
+			requireNoError(t, store.SaveSession(&session))
+			controller := Controller{Config: config, State: core.NewStateState()}
+			controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+			controller.State.Sessions.Insert(session.ID, session)
+			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+				SessionID:          session.ID,
+				ProfileID:          &profile,
+				ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+				SkipKeepPaths:      []string{},
+			}, executor, nil)
+			if state == core.SessionStateRunning && profile == "other" {
+				if refusal, _ := core.RefusalOf(err); err == nil || !strings.Contains(refusal.Error(), "then Move to change the profile") {
+					t.Errorf("a running session resized and changed its profile: %v", err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s with profile %s: %s", state, profile, alternateErrorText(err))
+				continue
+			}
+			if replaces := prepared.ContainerUpgrade != nil; replaces != (state == core.SessionStateRunning) || prepared.InPlace {
+				t.Errorf("%s with profile %s: replaces its container %v, in place %v", state, profile, replaces, prepared.InPlace)
+			}
+		}
+	}
+}
+
 // The Resume wizard says that a session starts without its saved directories on
 // a bare target, not that it loses them. That holds only while accepting a
 // Resume without a list leaves the stored ones alone.

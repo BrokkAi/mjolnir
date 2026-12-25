@@ -79,7 +79,7 @@ offer this choice. Opening an empty workspace does not create a session.
 
 Provisioning runs in the background. The new row appears immediately in Sessions, its status changes as each launch stage completes, and a failure remains visible with useful diagnostics. `prefix+shift+c` cancels an in-flight launch without blocking the rest of the dashboard.
 
-Per-session CPU, memory, and attachment choices live in Mjolnir's state database, not `config.toml`. Container settings use the same allocation as New, Resume, and Move: whole CPUs and memory in GiB. Saving validates the size; host admission runs when the next container is created. A running container continues to count at its applied size until then. Container edits made later through the command palette (`prefix+:`) → **Container settings** take effect when that container is next created.
+Per-session CPU, memory, and attachment choices live in Mjolnir's state database, not `config.toml`. Container settings use the same allocation as New, Resume, and Move: whole CPUs and memory in GiB. Saving validates the size; host admission runs when the next container is created. A running container continues to count at its applied size until then. To edit them later, open the command palette (`prefix+:`) → **Container settings**. For a running or parked session whose workspace can be kept, Mjolnir offers to replace the container now, and saves the edits when you confirm. Otherwise it saves the edits for the next container.
 
 ## Work, queue, and cancel
 
@@ -264,6 +264,8 @@ files stay where they are.
 prompt, run a `!` command, open a new terminal in it or start a review, and
 when a message arrives that needs a turn, such as a message from another
 agent, an answer to one of its questions or a GitHub event it subscribed to.
+Confirming a container upgrade, or container settings that need a new container,
+also starts it, because the replacement needs its worker.
 The input is delivered once the harness has loaded the conversation, which can
 take tens of seconds. If the start fails, the session stays parked and Mjolnir
 reports why. Opening the session, reading it and typing a draft do not start it.
@@ -775,6 +777,10 @@ Adopt a resource after checking its reported session and target IDs:
 ```sh
 mj recover adopt --session <session-id> --target <target-id>
 ```
+
+If the session has more than one container or EC2 instance on that target, both `adopt` and `destroy` stop and list them. Add `--resource <name>` with the name from the last column of the scan.
+
+While an unfinished move still needs a container or instance, for example the source that a retry would restore from, the scan leaves it out with a note, and neither command acts on it.
 
 Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`. That path destroys the managed resource and should be used only after verifying it is not recoverable.
 

@@ -437,6 +437,48 @@ func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
 	}
 }
 
+// A remote session that is not connected is refused a Resume when its host can
+// be reached. During an outage of the daemon's store, or before the daemon's
+// first attach to the worker ends, that is not because of the worker, and there
+// is no worker connection to restore.
+func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "ssh", "exit 0\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["remote"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession("11111111111111111111111111111111", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.TargetTemplateID = "remote"
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
+	for _, test := range []struct {
+		view    *wiretypes.ViewError
+		refusal string
+	}{
+		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "disk I/O error"}, "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"},
+		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}, "Mjolnir cannot use its database: disk I/O error; run the command again once the database works"},
+		{nil, "Mjolnir is still connecting to the session's worker; run the command again once it has connected"},
+	} {
+		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{Error: test.view})
+		err := state.ResumeSession(t.Context(), resumeRequest(session.ID, core.DefaultWorkspaceID, "codex", "remote"))
+		if err == nil || !strings.HasSuffix(err.Error(), test.refusal) {
+			t.Errorf("%v: Resume = %v, want %q", test.view, err, test.refusal)
+		}
+	}
+}
+
 func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return

@@ -1621,6 +1621,7 @@ func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *
 	gitLine(checkout, "add", "cross.txt")
 	gitLine(checkout, "commit", "-m", "cross-target commit")
 	checkpointWriteFile(t, filepath.Join(checkout, "cross.txt"), []byte("dirty edit\n"))
+	gitLine(checkout, "bisect", "start")
 
 	// Capture under HOST_CHECKOUT_REPOSITORY ("project") with a different
 	// relative_destination than the container's primary_repository_root.
@@ -1649,8 +1650,12 @@ func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *
 		PrimaryRepositoryRoot: &primaryRoot,
 	}
 	notices := checkpointMust(RestoreCheckpointWithNotices(&restoreSpec, SystemGit{}, noNativeCheckpointState{}))(t)
-	if len(notices) != 0 {
-		t.Fatalf("clean restore should emit no unexpected notices: %q", notices)
+	// The capture's notices say what the restored checkout lacks, so they
+	// reach the person who resumes. The restore itself adds none.
+	manifest := checkpointMust(ReadCheckpointManifest(spec.OutputPath))(t)
+	if captured := manifest.Repositories[0].Metadata.OriginDelta.Notices; !slices.Equal(notices, captured) ||
+		!slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "(bisect) was not saved") }) {
+		t.Fatalf("notices %q, want those of the capture %q", notices, captured)
 	}
 	if branch := gitLine(primaryRoot, "symbolic-ref", "--short", "HEAD"); branch != "feature/cross-target" {
 		t.Fatalf("branch = %s", branch)

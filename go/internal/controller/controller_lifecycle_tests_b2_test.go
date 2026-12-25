@@ -431,6 +431,29 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 		t.Fatalf("cutoff policy = %v", policy)
 	}
 
+	// A sub-agent that works in the checkout starts where its owner did.
+	child := rawSession
+	child.ID = "raw-child"
+	controller.State.Sessions.Insert(child.ID, child)
+	controller.State.EnvironmentOwners.Insert(child.ID, "raw-session")
+	for _, id := range []string{"raw-session", child.ID} {
+		layout, err := controller.SessionExportLayout(id, core.ProcessExecutor{})
+		requireNoError(t, err)
+		if layout.LaunchRecordSession != "raw-session" {
+			t.Fatalf("%s: launch record of %q", id, layout.LaunchRecordSession)
+		}
+	}
+
+	// An ordinary folder has no launch record to remove.
+	plainSession.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), plainSession.ID)}
+	requireNoError(t, controller.removeRawLaunchRecord(&plainSession, core.ProcessExecutor{}))
+	// A checkout whose repository cannot be reached may still have one.
+	gone, goneSession := t.TempDir(), plainSession
+	requireNoError(t, os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: "+filepath.Join(gone, "missing")+"\n"), 0o666))
+	goneSession.ProjectDirectory = &gone
+	if err := controller.removeRawLaunchRecord(&goneSession, core.ProcessExecutor{}); err == nil {
+		t.Fatal("a checkout that Git could not read counted as one without a launch record")
+	}
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)
@@ -1135,23 +1158,28 @@ func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubag
 		controller   *Controller
 		repositories *[]core.SyncRepository
 		historyOnly  bool
+		operation    bool
 		want         uint32
 	}{
-		{"owning sub-agent resolves repositories", &owning, nil, false, core.RelaySyncRepositoryBorrowedProtocol},
-		{"owning sub-agent sends a captured repository", &owning, &captured, false, core.RelaySyncRepositoryBorrowedProtocol},
-		{"top-level session", &topLevel, nil, false, core.RelayManagedWorktreeSyncProtocol},
-		{"borrowing sub-agent", &borrowing, nil, false, core.RelayManagedWorktreeSyncProtocol},
-		{"owning sub-agent history-only", &owning, nil, true, core.RelayManagedWorktreeSyncProtocol},
-		{"owning sub-agent sends no repository", &owning, &empty, false, core.RelayManagedWorktreeSyncProtocol},
-		{"owning sub-agent sends only borrowed repositories", &owning, &borrowedOnly, false, core.RelayManagedWorktreeSyncProtocol},
-		{"owning sub-agent without ownership binding", &unbound, nil, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent resolves repositories", &owning, nil, false, false, core.RelaySyncRepositoryBorrowedProtocol},
+		{"owning sub-agent sends a captured repository", &owning, &captured, false, false, core.RelaySyncRepositoryBorrowedProtocol},
+		{"top-level session", &topLevel, nil, false, false, core.RelayManagedWorktreeSyncProtocol},
+		{"borrowing sub-agent", &borrowing, nil, false, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent history-only", &owning, nil, true, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent sends no repository", &owning, &empty, false, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent sends only borrowed repositories", &owning, &borrowedOnly, false, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent without ownership binding", &unbound, nil, false, false, core.RelayManagedWorktreeSyncProtocol},
+		{"top-level session with a Git operation", &topLevel, nil, false, true, core.RelayOperationEditsProtocol},
+		{"owning sub-agent with a Git operation", &owning, &captured, false, true, core.RelayOperationEditsProtocol},
+		{"sub-agent with only its parent's checkout and a Git operation", &borrowing, &borrowedOnly, false, true, core.RelayManagedWorktreeSyncProtocol},
+		{"history-only with a Git operation", &topLevel, nil, true, true, core.RelayManagedWorktreeSyncProtocol},
 	} {
-		got := tc.controller.finalCheckpointWorkerProtocol(childID, tc.repositories, tc.historyOnly)
+		got := tc.controller.finalCheckpointWorkerProtocol(childID, tc.repositories, tc.historyOnly, tc.operation)
 		if got != tc.want {
 			t.Fatalf("%s: required protocol %d, want %d", tc.name, got, tc.want)
 		}
-		if upgrade := keptWorker < got; upgrade != (tc.want == core.RelaySyncRepositoryBorrowedProtocol) {
-			t.Fatalf("%s: protocol %d worker upgrade decision %v, want %v", tc.name, keptWorker, upgrade, tc.want == core.RelaySyncRepositoryBorrowedProtocol)
+		if upgrade := keptWorker < got; upgrade != (tc.want != core.RelayManagedWorktreeSyncProtocol) {
+			t.Fatalf("%s: protocol %d worker upgrade decision %v, want %v", tc.name, keptWorker, upgrade, tc.want != core.RelayManagedWorktreeSyncProtocol)
 		}
 	}
 }

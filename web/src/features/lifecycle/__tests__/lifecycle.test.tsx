@@ -127,8 +127,8 @@ describe('Session lifecycle dialogs', () => {
 
     expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
-    expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout\./)).toBeInTheDocument();
-    expect(screen.queryByText(/will be aborted/)).toBeNull();
+    expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout and does not travel with the session\./)).toBeInTheDocument();
+    expect(screen.queryByText(/will not be kept/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
@@ -147,7 +147,7 @@ describe('Session lifecycle dialogs', () => {
     openModal('suspend');
 
     expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
-    expect(screen.getByText(/Rebase: conflict resolution is discarded/)).toBeInTheDocument();
+    expect(screen.getByText(/Rebase: uncommitted changes to tracked files are saved, with conflicts as ordinary edits/)).toBeInTheDocument();
     expect(screen.getByText(/1 sub-agent has not handed back/)).toBeInTheDocument();
     expect(screen.getByText(/Existing checkpoint/)).toBeInTheDocument();
     expect(
@@ -168,7 +168,7 @@ describe('Session lifecycle dialogs', () => {
       }),
     );
     fireEvent.click(
-      screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }),
+      screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
 
@@ -200,7 +200,7 @@ describe('Session lifecycle dialogs', () => {
     const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     fireEvent.click(button);
     const retry = await screen.findByRole('button', { name: 'Interrupt & suspend' });
     expect(actions[0]).not.toHaveProperty('interrupt');
@@ -225,7 +225,7 @@ describe('Session lifecycle dialogs', () => {
     await screen.findByText('/repo/scratch.txt');
     const checkbox = screen.getByRole('checkbox', { name: /^I understand all untracked files/ });
     fireEvent.click(checkbox);
-    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(error);
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
@@ -235,7 +235,7 @@ describe('Session lifecycle dialogs', () => {
     expect(checkbox).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Suspend session' })).toBeDisabled();
     fireEvent.click(checkbox);
-    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     expect(screen.getByRole('button', { name: 'Suspend session' })).toBeEnabled();
   });
 
@@ -257,7 +257,7 @@ describe('Session lifecycle dialogs', () => {
     expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toHaveLength(1));

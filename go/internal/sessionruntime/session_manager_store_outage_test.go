@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"database/sql"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -230,7 +232,8 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(previous)
-	actor, views := smActorWithoutLoop(t.Context(), t, smRelayRoot(t))
+	relayRoot := smRelayRoot(t)
+	actor, views := smActorWithoutLoop(t.Context(), t, relayRoot)
 	const answered = 30 * time.Second
 	_, actor.workerRecovery = async.NewWatch(&sessiontypes.WorkerRecoveryPlan{})
 
@@ -411,6 +414,11 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		{"tick", func(*testing.T) { actor.handle(evTick{}) }},
 		{"relay operation", func(t *testing.T) { requireLocal(t, "stopping a task", stopTask()) }},
 		{"lease request", func(t *testing.T) { requireLocal(t, "lease", lease()) }},
+		{"unverified lease request", func(t *testing.T) {
+			reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+			actor.handleCommand(ActorCommandLease{Returns: actor.releases, Admission: store.RelayAdmission(core.LeasedRelaySession), Reply: reply, Mode: LeaseModeIdleReplacementUnverified{Harness: core.HarnessKindCodex, Replacement: core.WorkerReplacementAutomaticUpgrade}})
+			requireLocal(t, "unverified lease", smMustRecv(t, response, answered, "the lease request was answered").Err)
+		}},
 	} {
 		t.Run("begins and ends without a sync command: "+first.name, func(t *testing.T) {
 			logged := reports()
@@ -461,6 +469,130 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		}
 		requireReports(t, logged, 1, 1)
 	})
+
+	// A lessee advances the borrowed connection while the daemon's store fails.
+	// Only a complete sync, which also reads the worker's restart, shows that
+	// the store works, so returning the lease must not publish the connection
+	// as current.
+	t.Run("returned lease during a store failure", func(t *testing.T) {
+		before, logged := requireLive(t, "the last subtest"), reports()
+		reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+		actor.handleCommand(ActorCommandLease{Returns: actor.releases, Admission: store.RelayAdmission(core.LeasedRelaySession), Reply: reply, Mode: LeaseModeNormal{}})
+		held := smMustRecv(t, response, answered, "the lease request was answered")
+		if held.Err != nil {
+			t.Fatal(held.Err)
+		}
+		lease := held.Value
+		generation := lease.ConnectionMut().ConnectionGeneration()
+		repair := breakSync(t)
+		ordinal, err := lease.ConnectionMut().Submit(t.Context(), smNewCommandID(t, "prompt"), smPrompt("lessee"))
+		if err != nil {
+			t.Fatalf("the lessee's own sync does not read the worker's restart: %v", err)
+		}
+		lease.Release()
+		returned, ok, _ := actor.releases.TryRecv()
+		if !ok {
+			t.Fatal("the lease was not returned")
+		}
+		actor.handle(evReturned{returned: &returned})
+		if view := views.Borrow(); view.Connected && view.Error == nil && view.Snapshot.Materialized.AppliedEventOrdinal >= ordinal {
+			t.Errorf("after the return: view connected at %d without an error, before %d, while every complete sync fails", view.Snapshot.Materialized.AppliedEventOrdinal, before.Snapshot.Materialized.AppliedEventOrdinal)
+		}
+		actor.handle(evTick{})
+		requireOutage(t, "a tick after the return")
+		requireReports(t, logged, 1, 0)
+		repair()
+		actor.handle(evTick{})
+		after := requireLive(t, "a complete tick")
+		if after.ConnectionGeneration != generation || after.Snapshot.Materialized.AppliedEventOrdinal < ordinal {
+			t.Errorf("view at generation %d, ordinal %d, want generation %d and at least %d", after.ConnectionGeneration, after.Snapshot.Materialized.AppliedEventOrdinal, generation, ordinal)
+		}
+		requireReports(t, logged, 1, 1)
+	})
+	// An owed repair of the worker's sub-agent admission after a Move runs
+	// inside the complete sync, so a failure of the daemon's own store keeps the
+	// connection, shows as an outage, and is retried by the tick alone.
+	admission := func(t *testing.T) (open bool, calls int) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(relayRoot, "subagent-admission.json")); err != nil {
+			return false, 0
+		}
+		return smAdmissionState(t, relayRoot)
+	}
+	for _, repairing := range []struct {
+		name string
+		run  func(t *testing.T, breakStore func())
+	}{
+		{"gate reopened", func(_ *testing.T, breakStore func()) {
+			// The Move's gate hold deferred the repair; the gate reopens.
+			busy := core.RefusalCauseSessionHeld
+			actor.repairWaiting = &busy
+			breakStore()
+			actor.handle(evRepairGate{ready: true})
+		}},
+		{"returned lease", func(t *testing.T, breakStore func()) {
+			reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+			actor.handleCommand(ActorCommandLease{Returns: actor.releases, Admission: store.RelayAdmission(core.LeasedRelaySession), Reply: reply, Mode: LeaseModeNormal{}})
+			held := smMustRecv(t, response, answered, "the lease request was answered")
+			if held.Err != nil {
+				t.Fatal(held.Err)
+			}
+			// The Move's gate hold deferred the repair, so the return retries it.
+			busy := core.RefusalCauseSessionHeld
+			actor.repairWaiting = &busy
+			breakStore()
+			held.Value.Release()
+			returned, ok, _ := actor.releases.TryRecv()
+			if !ok {
+				t.Fatal("the lease was not returned")
+			}
+			actor.handle(evReturned{returned: &returned})
+		}},
+	} {
+		t.Run("repair after a Move: "+repairing.name, func(t *testing.T) {
+			before, logged := requireLive(t, "the last subtest"), reports()
+			_, calls := admission(t)
+			var repair func()
+			repairing.run(t, func() { repair = sync.OnceFunc(smBreakTable(t, "subagent_sessions")) })
+			defer repair()
+			if actor.connection == nil || actor.connection.ConnectionGeneration() != before.ConnectionGeneration {
+				t.Errorf("after the repair: the worker's healthy connection was dropped")
+			}
+			view := views.Borrow()
+			if view.Connected || view.Error == nil || view.Error.Kind != "store_failed" {
+				t.Fatalf("after the repair: view connected %v error %+v, want the store's failure", view.Connected, view.Error)
+			}
+			// Only the tick retries, on the outage's backoff, and the repair
+			// stays owed.
+			for range 3 {
+				if actor.repairWakeArmed() {
+					t.Fatal("the gate wakes the actor during an outage")
+				}
+				actor.handle(evTick{})
+				requireOutage(t, "a tick that fails to repair")
+				if actor.repairWaiting == nil {
+					t.Fatal("the repair was forgotten while it failed")
+				}
+			}
+			requireReports(t, logged, 1, 0)
+			if _, now := admission(t); now != calls {
+				t.Fatalf("the worker's admission was set %d times, want the %d before", now, calls)
+			}
+			repair()
+			actor.handle(evTick{})
+			after := requireLive(t, "a complete tick")
+			if after.ConnectionGeneration != before.ConnectionGeneration {
+				t.Error("the worker was reconnected")
+			}
+			if actor.repairWaiting != nil {
+				t.Error("the repair is still owed after it ran")
+			}
+			if open, now := admission(t); !open || now != calls+1 {
+				t.Errorf("admission open %v after %d calls, want open after %d", open, now, calls+1)
+			}
+			requireReports(t, logged, 1, 1)
+		})
+	}
 }
 
 // A suspend syncs again after it reserves the worker. When the store ends that

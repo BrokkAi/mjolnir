@@ -47,11 +47,6 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 		if options.Method != nil {
 			return nil, false, fmt.Errorf("%s signs in only with its command-line login; run `mj login --profile %s`", profile.Kind.DisplayName(), profileID)
 		}
-		// A profile that signs in with a token has no login to run, and
-		// needs no CLI located to say so.
-		if _, _, err := core.LoginCommand(profile); err != nil {
-			return nil, false, fmt.Errorf("profile %q: %w", profileID, err)
-		}
 		if !options.CLI {
 			pinned, err := locatePinnedCLI(ctx, profile)
 			if err != nil {
@@ -88,9 +83,6 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 			plan.release()
 			plan.pinned = &pinned
 			plan.deviceAuth = true
-		case acpLoginOutcomeNoLogin:
-			plan.release()
-			return nil, false, errors.New(outcome.Value)
 		case acpLoginOutcomeUnavailable:
 			if core.PreparationCancellation(ctx).Err() != nil {
 				plan.release()

@@ -723,10 +723,6 @@ func (r *RuntimeState) RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequ
 	return r.requestUI(body)
 }
 
-// How long each attempt to reach the session actor, or to observe a view
-// change, blocks before the record state is re-read.
-const startPoll time.Duration = 5 * time.Second
-
 // How long one worker export command may run. A diff of a large checkout over
 // SSH is slow; a target that has stopped answering must not hold the caller's
 // HTTP request open indefinitely.
@@ -1783,12 +1779,15 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 func waitForStartedWorker(ctx context.Context, sessions client.SessionControl, sessionID string) error {
 	deadline := time.Now().Add(unparkAttachTimeout)
 	handle, err := sessions.WaitForSession(ctx, sessionID, unparkAttachTimeout)
-	if err != nil {
-		return &wakeNotReady{value: fmt.Sprintf("the restarted session did not reattach: %s", errorChainText(err))}
-	}
 	for {
+		if err != nil {
+			return &wakeNotReady{value: fmt.Sprintf("the restarted session did not reattach: %s", errorChainText(err))}
+		}
 		view := handle.View()
-		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+		// A retired actor's last view stays readable. The actor stops before its
+		// view closes and never starts again, so an actor that still runs after
+		// the view was read was running when it was read.
+		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() && !handle.IsStopped() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -1797,9 +1796,19 @@ func waitForStartedWorker(ctx context.Context, sessions client.SessionControl, s
 		if !time.Now().Before(deadline) {
 			return &wakeNotReady{value: fmt.Sprintf("the restarted session was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
 		}
-		changed, cancel := context.WithTimeout(ctx, startPoll)
-		_, _ = handle.Changed(changed)
+		wait, cancel := context.WithDeadline(ctx, deadline)
+		_, changedErr := handle.Changed(wait)
+		retired := changedErr != nil && wait.Err() == nil
 		cancel()
+		if !retired {
+			continue
+		}
+		// This actor was retired; its replacement shows the worker.
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			continue
+		}
+		handle, err = sessions.WaitForSession(ctx, sessionID, remaining)
 	}
 }
 
@@ -4393,6 +4402,9 @@ func sessionDiffArguments(layout *controller.SessionExportLayout, options server
 	}
 	arguments := []string{"diff", "--repository", repository}
 	arguments = append(arguments, sessionBaseArguments(layout, options.Base)...)
+	if options.Base == nil && layout.LaunchRecordSession != "" {
+		arguments = append(arguments, "--session-id", layout.LaunchRecordSession)
+	}
 	if options.JSON {
 		arguments = append(arguments, "--json")
 	}
@@ -6497,9 +6509,11 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	}
 	// Git decides whether this push is authorized. The App token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
-	// the repository, so failing to renew it does not stop the push.
+	// the repository, so failing to renew it does not stop the push. A
+	// credential-free session never holds a token. A Windows push does not
+	// read the token yet (#2639), so it must not wait on renewing one.
 	var renewalErr error
-	if found && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
+	if found && !record.NoGithubCredentials && !layout.Backend.HostOS().IsWindows() {
 		renewalErr = a.renewSessionGithubAppToken(ctx, sessionID, &layout)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}

@@ -536,8 +536,23 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			Body:            body,
 		}
 	case parkRequestOf(request.Request) != nil && standInExists(filepath.Join(root, "park-processes")):
-		response = standInParkAnswer(relay, request, filepath.Join(root, "park-processes"))
+		envelope := *request
+		envelope.ProtocolVersion = core.RelayProtocolVersion
+		response = standInParkAnswer(relay, &envelope, filepath.Join(root, "park-processes"))
 		response.ProtocolVersion = capProtocol(maxProtocol, request.ProtocolVersion)
+	case standInParkCommit(request.Request):
+		relay.unfinishedToolRequests = func() int {
+			unfinished := 0
+			for _, queued := range standInQueueValues[core.SubagentToolRequest](readTestSubagentQueue(testSubagentQueuePath(root)), "requests") {
+				if !queued.Action.SideEffectFree() {
+					unfinished++
+				}
+			}
+			return unfinished
+		}
+		attempt := tryAcceptQuiesce(relay, &runtimeEventGate{}, &quiesceMutationGate{}, request.Request)
+		response = core.RelayResponseEnvelope{RequestID: request.RequestID,
+			ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion), Body: attempt.answer}
 	default:
 		if queued := subagentConnectionResponse(request); queued != nil {
 			response = *queued
@@ -649,6 +664,11 @@ func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, 
 		})
 }
 
+func standInParkCommit(request core.RelayRequest) bool {
+	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
+	return ok && quiesce.Park
+}
+
 // capProtocol is `max_protocol.map(|limit| limit.min(RELAY_PROTOCOL_VERSION))
 // .unwrap_or(requested)`.
 func capProtocol(maxProtocol *uint32, requested uint32) uint32 {
@@ -743,6 +763,10 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 			// protocol, as the Rust one does.
 			RelayVersion: "older-protocol-test",
 			SessionID:    core.LatchRelaySession,
+		}
+	case core.RelayRequestBeginLiveBaseline:
+		if _, lost := os.LookupEnv(core.LatchRelayLostHistory); lost {
+			payload = core.RelayResponsePayloadLiveBaselineWaiting{Blockers: []string{"a running turn"}}
 		}
 	case core.RelayRequestPollSubagentQueue, core.RelayRequestWaitForChange, core.RelayRequestSubagentRequests:
 		if response := subagentConnectionResponse(request); response != nil {
@@ -1011,6 +1035,19 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 		standInMust(err, "seed the running prompt")
 		if len(claimed) != 1 || claimed[0].CommandID != "seed-running-prompt" {
 			panic(fmt.Sprintf("claimed %#v", claimed))
+		}
+	}
+	if _, lost := os.LookupEnv(core.LatchRelayLostHistory); lost {
+		response := relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "acknowledge-history",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAcknowledge{
+				ThroughOrdinal: relay.LatestOrdinal(),
+				ThroughDigest:  relay.LatestDigest(),
+			},
+		})
+		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+			panic(fmt.Sprintf("the history was not acknowledged: %#v", response.Body))
 		}
 	}
 	return relay

@@ -1,16 +1,19 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -75,19 +78,79 @@ const (
 var standInContainerMounts = []string{"/var/lib/hel", core.ContainerWorkspace}
 
 func init() {
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "docker" {
+	program := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	var run func([]string) (int, error)
+	switch {
+	case program == "docker":
+		run = runStandInDocker
+	case program == "hel" && os.Getenv(standInContainerRootKey) != "":
+		run = runStandInContainerWorker
+	default:
 		return
 	}
-	status, err := runStandInDocker(os.Args[1:])
+	status, err := run(os.Args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "stand-in docker: %v\n", err)
+		fmt.Fprintf(os.Stderr, "stand-in %s: %v\n", program, err)
 	}
 	os.Exit(status)
 }
 
+// standInWorkerStopMarker is the file in its worker root that a stand-in
+// worker leaves when it is run for anything but a suspend preflight.
+const standInWorkerStopMarker = "worker-stop-called"
+
+// installStandInContainerWorker puts the stand-in `hel` in the worker root of
+// a session in the stand-in container. It is this test binary, as the
+// stand-in `docker` is.
+func installStandInContainerWorker(t *testing.T, workerRoot string) {
+	t.Helper()
+	fencedMustNoError(t, "create the container's worker root", os.MkdirAll(workerRoot, 0o777))
+	name := "hel"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	fencedMustNoError(t, "install the stand-in worker", copyTestBinary(filepath.Join(workerRoot, name)))
+}
+
+// runStandInContainerWorker carries out one `hel` invocation inside the
+// stand-in container: the worker's own suspend preflight, on the container's
+// file system. Anything else leaves the stop marker and fails.
+func runStandInContainerWorker(args []string) (int, error) {
+	switch {
+	case slices.Equal(args, []string{"worker", "build-id"}):
+		fmt.Println(core.WorkerBuildID())
+		return 0, nil
+	case slices.Equal(args, []string{"worker", "suspend-preflight", "--spec", "-"}):
+		input, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return 1, err
+		}
+		var spec core.WorkerSuspendPreflightSpec
+		mapped := mapStandInContainerPaths(string(input), filepath.ToSlash(os.Getenv(standInContainerRootKey)))
+		if err := json.Unmarshal([]byte(mapped), &spec); err != nil {
+			return 1, err
+		}
+		result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
+		if err != nil {
+			return 1, err
+		}
+		return 0, json.NewEncoder(os.Stdout).Encode(result)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return 1, err
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(program), standInWorkerStopMarker), nil, 0o666); err != nil {
+		return 1, err
+	}
+	return 1, fmt.Errorf("runs only the suspend preflight, not %q", args)
+}
+
 // runStandInDocker carries out one `docker` invocation and returns its exit
-// status. It runs `exec`, and answers `container inspect` for the running
-// container of the fixtures' session. It refuses any other use of the engine, so a test that reaches the
+// status. It runs `exec`, and answers `container inspect` and the listing by
+// which a Windows host learns whether a container exists (Test-MjResource in
+// core/assets/host-steps.ps1) for the running container of the fixtures'
+// session. It refuses any other use of the engine, so a test that reaches the
 // container some other way fails naming the command.
 func runStandInDocker(args []string) (int, error) {
 	root, shell := os.Getenv(standInContainerRootKey), os.Getenv(standInContainerShellKey)
@@ -99,8 +162,16 @@ func runStandInDocker(args []string) (int, error) {
 			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
 		return 0, nil
 	}
+	if slices.Equal(args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}) {
+		container, err := core.ResourceName(core.LatchRelaySession)
+		if err != nil {
+			return 125, err
+		}
+		fmt.Printf("%064d %s\n", 1, container)
+		return 0, nil
+	}
 	if len(args) == 0 || args[0] != "exec" {
-		return 125, fmt.Errorf("runs only `exec` and `container inspect`, not %q", args)
+		return 125, fmt.Errorf("runs only `exec`, `container inspect` and the listing of every container, not %q", args)
 	}
 	rest := args[1:]
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {

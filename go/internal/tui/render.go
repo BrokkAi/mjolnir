@@ -127,9 +127,25 @@ type TerminalSizeRequirementHeight struct{ Value int }
 func (TerminalSizeRequirementWidth) isTerminalSizeRequirement()  {}
 func (TerminalSizeRequirementHeight) isTerminalSizeRequirement() {}
 
-// renderTerminalTooSmall replaces the frame with a centered notice saying
+// OnlyTooSmallShown reports whether the last frame's "Terminal too small" is
+// all there is to see, so input would act on something the person cannot see.
+// An open dialog is still drawn over the height notice; over the width notice
+// only the away dialog is.
+func (d *DashboardState) OnlyTooSmallShown() bool {
+	switch d.tooSmall.(type) {
+	case TerminalSizeRequirementWidth:
+		return d.awayDialog() == nil
+	case TerminalSizeRequirementHeight:
+		return !d.componentModalOpen()
+	default:
+		return false
+	}
+}
+
+// renderTerminalTooSmall replaces the dashboard with a centered notice saying
 // how much larger the terminal must be.
-func renderTerminalTooSmall(frame *chat.Frame, area uv.Rectangle, requirement TerminalSizeRequirement) {
+func renderTerminalTooSmall(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, requirement TerminalSizeRequirement) {
+	dashboard.tooSmall = requirement
 	var instructions []chat.Line
 	switch requirement := requirement.(type) {
 	case TerminalSizeRequirementWidth:

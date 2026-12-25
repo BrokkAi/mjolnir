@@ -68,10 +68,12 @@ func (v *ScanRecoveryRequest) UnmarshalJSON(data []byte) error {
 }
 
 type DestroyRecoveryRequest struct {
-	SessionID    string `json:"session_id"`
-	TargetID     string `json:"target_id"`
-	Confirmation string `json:"confirmation"`
-	AllInstances bool   `json:"all_instances"`
+	SessionID string `json:"session_id"`
+	TargetID  string `json:"target_id"`
+	// Resource is RecoveryAdoptionRequest.Resource.
+	Resource     *string `json:"resource,omitempty"`
+	Confirmation string  `json:"confirmation"`
+	AllInstances bool    `json:"all_instances"`
 }
 
 func (v DestroyRecoveryRequest) MarshalJSON() ([]byte, error) {
@@ -152,9 +154,9 @@ func (c *HttpDaemonClient) ScanRecovery(ctx context.Context, allInstances bool) 
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID, confirmation string, allInstances bool) error {
+func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID string, resource *string, confirmation string, allInstances bool) error {
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/recovery/destroy", DestroyRecoveryRequest{
-		SessionID: sessionID, TargetID: targetID, Confirmation: confirmation, AllInstances: allInstances,
+		SessionID: sessionID, TargetID: targetID, Resource: resource, Confirmation: confirmation, AllInstances: allInstances,
 	})
 	return err
 }

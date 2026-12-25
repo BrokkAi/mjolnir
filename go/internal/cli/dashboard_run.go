@@ -239,7 +239,7 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 	pacer.markUrgent()
 	// The watches wake on a send after their channel was taken, so the
 	// channels are taken once and renewed only after each wake.
-	presenceChanged := c.daemonPresence.Changed()
+	presenceReader, presenceChanged := c.openDaemonPresence()
 	daemonBuildChanged := c.daemonBuild.Changed()
 	// The keep-alive's first refresh usually lands before this loop exists,
 	// and a wake is only for a send after the channel was taken. Read what
@@ -656,27 +656,13 @@ loop:
 				pacer.mark()
 			}
 		case wokePresence:
-			// The keep-alive no longer starts a daemon, so a daemon that is
-			// gone has to be visible instead of silently replaced.
 			c.loopStalls.woke("daemon_presence")
-			presenceChanged = c.daemonPresence.Changed()
-			pacer.mark()
-			switch presence := c.daemonPresence.Borrow().(type) {
-			case DaemonPresenceUpgraded:
-				if c.shutdownRequestedAt == nil {
-					target := presence.Target
-					restartExecutable = &target
-					c.requestShutdown()
-				}
-			case DaemonPresenceAttached:
-				c.dashboard.InvalidateDraftCapabilities()
-				c.daemonRunningAgain = showDaemonReattached(c.dashboard)
-			case DaemonPresenceMissing:
-				// The reason is already in the log. The notice bar is one
-				// line, so it carries the action instead.
-				slog.Warn("the Mjolnir daemon is not running", "reason", presence.Reason)
-				c.dashboard.SetFailureNotice(l10n.T(daemonUnavailableNotice))
+			var restart *UpgradeTarget
+			presenceChanged, restart = c.followDaemonPresence(presenceReader)
+			if restart != nil {
+				restartExecutable = restart
 			}
+			pacer.mark()
 		case wokeAutoAfk:
 			c.loopStalls.woke("auto_afk")
 			c.dashboard.SetFailureNotice(autoAfkError)
@@ -755,6 +741,57 @@ loop:
 		return nil, l10n.Errorf("the terminal closed while the dashboard was open")
 	}
 	return exit, err
+}
+
+// openDaemonPresence is the loop's one reader of the keep-alive's presence
+// and the channel that wakes the loop for it. The keep-alive's first refresh
+// usually lands before the loop exists, and a channel taken after a send is
+// not woken by it. So the reader looks at what was already reported after
+// the channel is taken, and a report other than the Attached the keep-alive
+// starts with is left unseen behind a channel that is already closed: the
+// first pass takes it through the same wake as any later change, so a newer
+// daemon ends that pass like a restart reported a moment later would.
+func (c *dashboardContext) openDaemonPresence() (*async.WatchCellReader[DaemonPresence], <-chan struct{}) {
+	reader := c.daemonPresence.Reader()
+	changed := c.daemonPresence.Changed()
+	if _, attached := reader.BorrowAndUpdate().(DaemonPresenceAttached); attached {
+		return reader, changed
+	}
+	reader.MarkChanged()
+	reported := make(chan struct{})
+	close(reported)
+	return reader, reported
+}
+
+// followDaemonPresence answers a wake of the presence channel with the
+// channel for the next change and the build to restart into when a newer
+// daemon owns the instance. It acts only on a presence reader has not seen,
+// so a send that falls between taking a channel and the read that sees it is
+// not acted on twice.
+func (c *dashboardContext) followDaemonPresence(reader *async.WatchCellReader[DaemonPresence]) (<-chan struct{}, *UpgradeTarget) {
+	changed := c.daemonPresence.Changed()
+	if unseen, _ := reader.HasChanged(); !unseen {
+		return changed, nil
+	}
+	// The keep-alive no longer starts a daemon, so a daemon that is gone has
+	// to be visible instead of silently replaced.
+	switch presence := reader.BorrowAndUpdate().(type) {
+	case DaemonPresenceUpgraded:
+		if c.shutdownRequestedAt == nil {
+			target := presence.Target
+			c.requestShutdown()
+			return changed, &target
+		}
+	case DaemonPresenceAttached:
+		c.dashboard.InvalidateDraftCapabilities()
+		c.daemonRunningAgain = showDaemonReattached(c.dashboard)
+	case DaemonPresenceMissing:
+		// The reason is already in the log. The notice bar is one line, so
+		// it carries the action instead.
+		slog.Warn("the Mjolnir daemon is not running", "reason", presence.Reason)
+		c.dashboard.SetFailureNotice(l10n.T(daemonUnavailableNotice))
+	}
+	return changed, nil
 }
 
 // dispatchDashboardFeeds leaves queued feeds for the pass after an input
@@ -848,7 +885,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			}
 			c.loopStalls.phase(loopStallsPhaseArm)
 		}
-		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen(), c.dashboard.NotificationFormOwnsKeyboard()) {
+		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen() || c.dashboard.OnlyTooSmallShown(), c.dashboard.NotificationFormOwnsKeyboard()) {
 			c.cancelChatOpen()
 			c.dashboard.FocusSessions()
 			c.dashboard.SetNotice(l10n.T("Session opening cancelled. Press Enter in Sessions to retry."))
@@ -1222,30 +1259,42 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	if err != nil {
 		return nil, err
 	}
+	// Each source comes before the read of its opening value, and the read
+	// goes through it and marks that value seen, so a value published at any
+	// later moment is delivered by the feed and none is applied twice.
 	runtimeStateSource := daemonfeed.NewWatchSource(remoteWorker.State)
+	healthSource := daemonfeed.NewWatchSource(remoteWorker.Health)
+	reviewSource := daemonfeed.NewWatchSource(remoteWorker.Reviews)
+	noticeSource := daemonfeed.NewWatchSource(remoteWorker.Notices)
+	decisionCardSource := daemonfeed.NewWatchSource(remoteWorker.DecisionCards)
+	uiRequestSource := daemonfeed.NewWatchSource(remoteWorker.UIRequests)
+	quotaSource := daemonfeed.NewWatchSource(remoteWorker.Quotas)
+	profileCapabilitySource := daemonfeed.NewWatchSource(remoteWorker.ProfileCapabilities)
+	configSource := daemonfeed.NewWatchSource(remoteWorker.Config)
+	initialState := runtimeStateSource.BorrowAndUpdate()
 	// Apply bootstrap lifecycle and resource views even when the first
 	// delta contains no changes and therefore causes no watch wakeup.
 	runtimeStateSource.MarkChanged()
-	initialState := remoteWorker.State.Borrow()
 	dashboard.SetSessionVerdicts(initialState.Verdicts)
 	dashboard.SetMoveSnapshot(initialState.Moves)
 	dashboard.SetRecentLaunch(initialState.RecentLaunch)
 	dashboard.SetContainerCapacities(initialState.ContainerCapacities)
+	dashboard.SetFeedFailure(healthSource.BorrowAndUpdate().Error())
 	runtimeReviewViews := map[string][]wiretypes.RuntimeReviewView{}
 	var reviews []wiretypes.RuntimeReviewView
-	for _, review := range remoteWorker.Reviews.Borrow() {
+	for _, review := range reviewSource.BorrowAndUpdate() {
 		runtimeReviewViews[review.SessionID] = append(runtimeReviewViews[review.SessionID], review)
 	}
 	for _, sessionID := range sortedKeys(runtimeReviewViews) {
 		reviews = append(reviews, runtimeReviewViews[sessionID]...)
 	}
 	dashboard.SetSessionReviews(reviews)
-	dashboard.SetDecisionCards(remoteWorker.DecisionCards.Borrow())
+	dashboard.SetDecisionCards(decisionCardSource.BorrowAndUpdate())
 	// Notices already queued when this surface attaches belong to whatever
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.
 	var reportedNoticeID *uint64
-	for _, notice := range remoteWorker.Notices.Borrow() {
+	for _, notice := range noticeSource.BorrowAndUpdate() {
 		if reportedNoticeID == nil || notice.ID > *reportedNoticeID {
 			id := notice.ID
 			reportedNoticeID = &id
@@ -1253,13 +1302,10 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
-	uiRequestCursor := wiretypes.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
-	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
-	// The source comes first: a snapshot published after it was created counts
-	// as unseen, so none falls between this read and the feed.
-	quotaSource := daemonfeed.NewWatchSource(remoteWorker.Quotas)
-	dashboard.SetQuotaSnapshot(quotaSource.Borrow().Snapshot)
-	runtimeLaunch := remoteWorker.Config.Borrow()
+	uiRequestCursor := wiretypes.UiRequestCursorAfter(uiRequestSource.BorrowAndUpdate())
+	dashboard.SetProfileCapabilities(profileCapabilitySource.BorrowAndUpdate())
+	dashboard.SetQuotaSnapshot(quotaSource.BorrowAndUpdate().Snapshot)
+	runtimeLaunch := configSource.BorrowAndUpdate()
 	dashboard.SetRuntimeConfigWithKeys(runtimeLaunch.Config, runtimeLaunch.Availability, runtimeLaunch.ProfileCapabilityKeys)
 	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
 	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
@@ -1324,16 +1370,16 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
-		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](daemonfeed.NewWatchSource(remoteWorker.Health)),
-		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
-		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
+		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](healthSource),
+		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](reviewSource),
+		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](noticeSource),
 		reportedNoticeID:                reportedNoticeID,
-		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(remoteWorker.DecisionCards)),
-		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
+		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](decisionCardSource),
+		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](uiRequestSource),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,
-		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(remoteWorker.Config)),
-		profileCapabilities:             daemonfeed.NewFeed[core.ProfileCapabilitiesSnapshot](daemonfeed.NewWatchSource(remoteWorker.ProfileCapabilities)),
+		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](configSource),
+		profileCapabilities:             daemonfeed.NewFeed[core.ProfileCapabilitiesSnapshot](profileCapabilitySource),
 		remoteLifecycleOperations:       map[string]remoteLifecycleObservation{},
 		workerCommandsTx:                remoteWorker.Control,
 		workerShutdown:                  remoteWorker.Shutdown,

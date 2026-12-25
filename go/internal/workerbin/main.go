@@ -434,6 +434,9 @@ type workerCommandDiff struct {
 	// branch is the session branch, whose reflog names the commit it was
 	// created at.
 	branch *string
+	// sessionID is the session whose launch record in the checkout names the
+	// base.
+	sessionID *string
 	// paths are tracked checkout-relative paths to diff.
 	paths []string
 	// patch exports the unified patch of all tracked changes.
@@ -1410,6 +1413,13 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			OrchestratorsEnabled: false,
 		})
 	case workerCommandDiff:
+		if command.base == nil && command.sessionID != nil {
+			base, failure := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)
+			if failure != nil {
+				return exportError(failure)
+			}
+			command.base = &base
+		}
 		if command.patch {
 			patch, failure := checkpoint.SessionDiffPatchBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch)
 			if failure != nil {

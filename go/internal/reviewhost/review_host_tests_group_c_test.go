@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // groupCMustSend is Rust's `reply.send(value).unwrap()`: the receiver must
@@ -1827,6 +1828,43 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 	if refusal := groupCRefusal(t, err); refusal != "the session's worker predates push review; restart the session" {
 		t.Fatalf("the old worker is refused with %q", refusal)
 	}
+	groupCShutdown(t, host)
+}
+
+// A session whose worker is gone has to be resumed before a review. While the
+// daemon cannot use its own store, or before its first attach to the worker
+// ends, the session is not connected either, but resuming it does not help,
+// and the same request works once the daemon is connected.
+func TestAReviewAsksForAResumeOnlyWhenTheWorkerIsUnreachable(t *testing.T) {
+	session := testSessionID("storeoutage")
+	manager := newFakeManager(t, session)
+	host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
+	live := view(t, session, core.MaterializedExecutionStateIdle{})
+	failed := func(kind wiretypes.ViewErrorKind) client.ManagedSessionView {
+		shown := live
+		shown.Connected, shown.ConnectionGeneration = false, 0
+		shown.Error = &wiretypes.ViewError{Kind: kind, Message: "disk I/O error"}
+		return shown
+	}
+	for _, test := range []struct {
+		name    string
+		shown   client.ManagedSessionView
+		refusal string
+	}{
+		{"unreachable", failed(wiretypes.ViewErrorKindUnreachable), "this session is not connected; resume it before requesting review"},
+		{"store failed", failed(wiretypes.ViewErrorKindStoreFailed), "Mjolnir cannot use its database: disk I/O error; request the review again once the database works"},
+		{"connecting", client.ManagedSessionView{}, "Mjolnir is still connecting to the session's worker; request the review again once it has connected"},
+	} {
+		groupCPublish(t, manager, session, test.shown)
+		_, err := host.BeginPush(testContext(t), session, ReviewScopeWorkingDirectory{})
+		if refusal := groupCRefusal(t, err); refusal != test.refusal {
+			t.Errorf("%s: refused with %q, want %q", test.name, refusal, test.refusal)
+		}
+	}
+	groupCPublish(t, manager, session, live)
+	go func() { _, _ = host.BeginPush(t.Context(), session, ReviewScopeWorkingDirectory{}) }()
+	_, reply := groupCNextCapture(manager)
+	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
 	groupCShutdown(t, host)
 }
 

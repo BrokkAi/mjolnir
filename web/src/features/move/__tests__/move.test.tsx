@@ -534,7 +534,7 @@ describe('move session', () => {
         raw: true, untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
       }));
       const confirm = await openPrepared();
-      expect(screen.getByText(/^In-progress Git operation \(Merge\) stays in the raw checkout\./)).toBeVisible();
+      expect(screen.getByText(/^In-progress Git operation \(Merge\) stays in the raw checkout and does not travel with the session\./)).toBeVisible();
       expect(screen.queryByLabelText(ABORT)).toBeNull();
       expect(screen.queryByLabelText(DISCARD)).toBeNull();
       expect(confirm).toBeEnabled();

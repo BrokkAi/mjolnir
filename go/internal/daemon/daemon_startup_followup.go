@@ -11,8 +11,8 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type startupRejected struct {
@@ -143,30 +143,23 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 	}{{commandID, step}}, nil, context.Background())
 }
 
-// storeOutage is the store failure that keeps a session's view from becoming
-// current, or nil. A wait for a session to become ready asks this first,
-// because the view keeps the snapshot from before the failure: a step judged on
-// that could be refused for something the worker can do by now. A wait that
-// holds the delivery gate ends with this failure, which the startup queue tries
-// again without using up the step's attempts; waitForReadySession, which does
-// not hold the gate between its polls, waits for the outage to end.
-func storeOutage(viewError *wiretypes.ViewError) error {
-	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
-		return nil
-	}
-	return &store.LocalFailure{Cause: errors.New(viewError.Detail())}
-}
-
 // configureStartup applies one startup configuration step. delivering says an
 // earlier round already handed commandID to the worker, whose reply may have
 // been lost after it applied the setting.
+//
+// Its wait for the session to become ready asks for a store outage first: a
+// setting judged on the snapshot from before the outage could be refused for
+// something the worker can do by now. This wait holds the delivery gate, so it
+// ends with the outage, which the startup queue tries again without using up
+// the step's attempts. waitForReadySession does not hold the gate between its
+// polls and waits for the outage to end.
 func configureStartup(ctx context.Context, handle *client.SessionHandle, commandID string, key string, value string, optional bool, delivering bool) (uint64, bool, error) {
 	viewHandle := handle.Clone()
 	deadline := time.Now().Add(core.NativeSessionStartupTimeout)
 	var operational *core.RelayOperationalState
 	for {
 		view := viewHandle.View()
-		if err := storeOutage(view.Error); err != nil {
+		if err := sessionruntime.StoreOutage(view.Error); err != nil {
 			return 0, false, err
 		}
 		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
@@ -266,7 +259,7 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		// the next round settles it from the worker's result.
 		var view *client.SessionViewFailed
 		if errors.As(err, &view) {
-			if outage := storeOutage(&view.Cause); outage != nil {
+			if outage := sessionruntime.StoreOutage(&view.Cause); outage != nil {
 				err = outage
 			}
 		}

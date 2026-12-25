@@ -696,28 +696,9 @@ func TestAQuotaRefreshWaitsForACycleLaterThanThoseAlreadyPublished(t *testing.T)
 	}
 	const opening = 4
 	quotas := async.NewWatchCell(quotaPublication("daemon", opening))
-	loaded := loadedDashboard{
-		workspaceID: core.DefaultWorkspaceID,
-		controller:  controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-	}
-	loaded.bootstrap.Projection.Metadata.DefaultWorkspaceExists = true
-	c, err := openDashboardContext(loaded, nil, nil, async.NewWatchCell[DaemonPresence](nil), async.NewWatchCell(""), DaemonHooks{
-		SpawnRemoteDashboardWorkerPoller: func(string, wiretypes.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
-			return daemonfeed.RemoteDashboardWorkerPoller{
-				Alerts:              async.NewUnbounded[daemonfeed.AlertBatch](),
-				State:               async.NewWatchCell(daemonfeed.RuntimeStateUpdate{}),
-				Reviews:             async.NewWatchCell[[]wiretypes.RuntimeReviewView](nil),
-				Notices:             async.NewWatchCell[[]wiretypes.RuntimeNotice](nil),
-				DecisionCards:       async.NewWatchCell[[]core.DecisionCard](nil),
-				UIRequests:          async.NewWatchCell[[]wiretypes.UiRequest](nil),
-				Quotas:              quotas,
-				ProfileCapabilities: async.NewWatchCell(core.ProfileCapabilitiesSnapshot{}),
-				Config:              async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: core.DefaultConfig()}),
-				Health:              async.NewWatchCell(daemonfeed.RuntimeFeedHealth{}),
-			}, nil
-		},
-	})
-	check(t, err)
+	worker := idleRemoteDashboardWorker()
+	worker.Quotas = quotas
+	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
 
 	for _, published := range []uint64{opening, opening + 2} {
 		quotas.SendReplace(quotaPublication("daemon", published))
@@ -729,4 +710,133 @@ func TestAQuotaRefreshWaitsForACycleLaterThanThoseAlreadyPublished(t *testing.T)
 		c.drainQuotaUpdates()
 		requireNotice(t, c.dashboard, quotaRefreshedNotice)
 	}
+}
+
+// The runtime feed can fail before the dashboard opens on it. The failure is
+// on screen from the first frame rather than once the feed's health changes.
+func TestAFeedFailurePublishedBeforeTheDashboardOpensIsShown(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_OPENING_FEED_FAILURE_CHILD") {
+		return
+	}
+	failure := "Could not follow the daemon: connection refused"
+	worker := idleRemoteDashboardWorker()
+	worker.Health = async.NewWatchCell(daemonfeed.RuntimeFeedHealth{RefreshError: &failure})
+	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
+	requireNotice(t, c.dashboard, failure)
+}
+
+// idleRemoteDashboardWorker is a remote worker poller whose feeds hold
+// nothing and never change unless a test sends to them.
+func idleRemoteDashboardWorker() daemonfeed.RemoteDashboardWorkerPoller {
+	return daemonfeed.RemoteDashboardWorkerPoller{
+		Alerts:              async.NewUnbounded[daemonfeed.AlertBatch](),
+		State:               async.NewWatchCell(daemonfeed.RuntimeStateUpdate{}),
+		Reviews:             async.NewWatchCell[[]wiretypes.RuntimeReviewView](nil),
+		Notices:             async.NewWatchCell[[]wiretypes.RuntimeNotice](nil),
+		DecisionCards:       async.NewWatchCell[[]core.DecisionCard](nil),
+		UIRequests:          async.NewWatchCell[[]wiretypes.UiRequest](nil),
+		Quotas:              async.NewWatchCell(daemonfeed.QuotaPublication{}),
+		ProfileCapabilities: async.NewWatchCell(core.ProfileCapabilitiesSnapshot{}),
+		Config:              async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: core.DefaultConfig()}),
+		Health:              async.NewWatchCell(daemonfeed.RuntimeFeedHealth{}),
+	}
+}
+
+// openDashboardOver opens the default workspace's dashboard on worker, with
+// presence as the keep-alive's report.
+func openDashboardOver(t *testing.T, worker daemonfeed.RemoteDashboardWorkerPoller, presence *async.WatchCell[DaemonPresence]) *dashboardContext {
+	t.Helper()
+	loaded := loadedDashboard{
+		workspaceID: core.DefaultWorkspaceID,
+		controller:  controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
+	}
+	loaded.bootstrap.Projection.Metadata.DefaultWorkspaceExists = true
+	c, err := openDashboardContext(loaded, nil, nil, presence, async.NewWatchCell(""), DaemonHooks{
+		SpawnRemoteDashboardWorkerPoller: func(string, wiretypes.RuntimeReplica) (daemonfeed.RemoteDashboardWorkerPoller, error) {
+			return worker, nil
+		},
+	})
+	check(t, err)
+	return c
+}
+
+// The keep-alive starts before the dashboard loop and its first refresh
+// usually lands first. What that refresh reported wakes the loop's first
+// pass: a newer daemon restarts the dashboard into it and a missing one is on
+// the bar, while the Attached the keep-alive starts with says nothing. A
+// value already acted on is not acted on again by a wake its send may still
+// cause, and a later change still wakes the loop.
+func TestADaemonPresenceReportedBeforeTheDashboardLoopWakesItOnce(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_OPENING_DAEMON_PRESENCE_CHILD") {
+		return
+	}
+	isClosed := func(changed <-chan struct{}) bool {
+		select {
+		case <-changed:
+			return true
+		default:
+			return false
+		}
+	}
+
+	t.Run("upgraded", func(t *testing.T) {
+		target := UpgradeTarget{Executable: "/opt/mj/new/mj", Generation: "7"}
+		presence := async.NewWatchCell[DaemonPresence](DaemonPresenceAttached{})
+		presence.SendReplace(DaemonPresenceUpgraded{Target: target})
+		c := openDashboardOver(t, idleRemoteDashboardWorker(), presence)
+		reader, changed := c.openDaemonPresence()
+		if !isClosed(changed) {
+			t.Fatal("an upgraded daemon reported before the loop does not wake it")
+		}
+		_, restart := c.followDaemonPresence(reader)
+		if restart == nil || *restart != target {
+			t.Fatalf("restart = %v, want %v", restart, target)
+		}
+		if c.shutdownRequestedAt == nil {
+			t.Fatal("an upgraded daemon reported before the loop did not end the dashboard")
+		}
+	})
+
+	t.Run("missing then attached", func(t *testing.T) {
+		presence := async.NewWatchCell[DaemonPresence](DaemonPresenceAttached{})
+		presence.SendReplace(DaemonPresenceMissing{Reason: "connection refused"})
+		c := openDashboardOver(t, idleRemoteDashboardWorker(), presence)
+		reader, changed := c.openDaemonPresence()
+		if !isClosed(changed) {
+			t.Fatal("a missing daemon reported before the loop does not wake it")
+		}
+		_, restart := c.followDaemonPresence(reader)
+		if restart != nil {
+			t.Fatalf("a missing daemon restarted into %v", *restart)
+		}
+		requireNotice(t, c.dashboard, daemonUnavailableNotice)
+		shown, _ := c.dashboard.ShownNotice()
+		// A send between taking the channel and the read that saw it wakes
+		// the loop for a value that read already acted on.
+		changed, _ = c.followDaemonPresence(reader)
+		if again, _ := c.dashboard.ShownNotice(); again != shown {
+			t.Fatalf("the missing daemon was reported again (notice %d, was %d)", again, shown)
+		}
+		presence.SendReplace(DaemonPresenceAttached{})
+		if !isClosed(changed) {
+			t.Fatal("the daemon coming back did not wake the loop")
+		}
+		c.followDaemonPresence(reader)
+		requireNotice(t, c.dashboard, daemonRunningAgainNotice)
+	})
+
+	t.Run("attached", func(t *testing.T) {
+		presence := async.NewWatchCell[DaemonPresence](DaemonPresenceAttached{})
+		c := openDashboardOver(t, idleRemoteDashboardWorker(), presence)
+		reader, changed := c.openDaemonPresence()
+		if isClosed(changed) {
+			t.Fatal("the Attached the keep-alive starts with woke the loop")
+		}
+		presence.SendReplace(DaemonPresenceMissing{Reason: "connection refused"})
+		if !isClosed(changed) {
+			t.Fatal("the daemon going away did not wake the loop")
+		}
+		c.followDaemonPresence(reader)
+		requireNotice(t, c.dashboard, daemonUnavailableNotice)
+	})
 }
