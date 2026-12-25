@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -89,11 +88,14 @@ func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 // to a directory resolved as the system resolves it, so that filepath.Join,
 // which removes `name/..` as text, then names the same file. Unix follows a
 // link before it steps out with `..`, so `link/..` names the parent of the
-// link's target. That parent is spelled as the link's own parent when both
-// are the same directory, so an alias or a relative spelling before the
-// link is kept. Every other `..` (after a directory, a part that does not
-// exist yet, a file or a dangling link) and every other part is cleaned as
-// text, as filepath.Join would: there the text names what the system names.
+// link's target. At the last `..` that parent is spelled as the link's own
+// parent when both are the same directory, so an alias or a relative
+// spelling before the link is kept; an earlier `..` takes the target's
+// parent as the file system has it, because a later `..` from a bind
+// mount's spelling could reach a different directory. Every other `..`
+// (after a directory, a part that does not exist yet, a file or a dangling
+// link) and every other part is cleaned as text, as filepath.Join would:
+// there the text names what the system names.
 // Windows removes `..` as text itself, so there path is returned as written,
 // as is a path without a `..` part.
 func resolveParentSteps(path string) string {
@@ -101,16 +103,22 @@ func resolveParentSteps(path string) string {
 		return path
 	}
 	parts := strings.Split(path, "/")
-	if !slices.Contains(parts, "..") {
+	last := -1
+	for i, part := range parts {
+		if part == ".." {
+			last = i
+		}
+	}
+	if last < 0 {
 		return path
 	}
 	kept := ""
 	if strings.HasPrefix(path, "/") {
 		kept = "/"
 	}
-	for _, part := range parts {
+	for i, part := range parts {
 		if part == ".." {
-			if parent, ok := linkTargetParent(kept); ok {
+			if parent, ok := linkTargetParent(kept, i == last); ok {
 				kept = parent
 				continue
 			}
@@ -121,9 +129,9 @@ func resolveParentSteps(path string) string {
 }
 
 // linkTargetParent is the parent of the directory the link path leads to,
-// spelled as path's own parent when that is the same directory; false when
-// path is not a link to a directory.
-func linkTargetParent(path string) (string, bool) {
+// spelled as path's own parent when keepSpelling is set and that is the
+// same directory; false when path is not a link to a directory.
+func linkTargetParent(path string, keepSpelling bool) (string, bool) {
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
 		return "", false
@@ -136,6 +144,9 @@ func linkTargetParent(path string) (string, bool) {
 		return "", false
 	}
 	own, parent := filepath.Dir(path), filepath.Dir(target)
+	if !keepSpelling {
+		return parent, true
+	}
 	ownInfo, errOwn := os.Stat(own)
 	parentInfo, errParent := os.Stat(parent)
 	if errOwn == nil && errParent == nil && os.SameFile(ownInfo, parentInfo) {

@@ -58,6 +58,7 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		{"A/link/..", b},
 		{"rel/link/..", "rel"},
 		{alias + "/l2/../x", at("alias", "x")},
+		{alias + "/l2/../../x", at("x")},
 		// No link directly before `..`: the text is cleaned, as before.
 		{alias + "/sub/../x", at("alias", "x")},
 		{alias + "/missing/../x", at("alias", "x")},
