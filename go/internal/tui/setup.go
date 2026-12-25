@@ -344,6 +344,7 @@ type SetupSize struct {
 // managedKeyEntry is the key page of the managed chooser. An agent that
 // authenticates with an API key asks for it when Mjolnir's environment has
 // none, and saves it to the secrets file rather than the configuration.
+// SetupControlField is its text field.
 type managedKeyEntry struct {
 	kind  core.HarnessKind
 	input chat.TextInput
