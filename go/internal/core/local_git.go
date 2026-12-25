@@ -1118,126 +1118,25 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
+	// The refusals name the settings Git takes the URL from and how to find
+	// where each is set, and never the URL, which can name a private path or
+	// host. Only Git knows which setting or rewrite rule produced a URL, so
+	// they identify a push URL by its place in Git's own list. Their commands
+	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		words, err := fetchURLRefusal(path, fetchRemote, fetchURL, executor)
-		if err != nil {
-			return NetworkGitSource{}, err
-		}
-		return NetworkGitSource{}, RefusalUnusableMsg(words).Wrap(detail)
+		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
 	}
-	for _, pushURL := range pushURLs {
+	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
-			words, err := pushURLRefusal(path, pushRemote, pushURL, executor)
-			if err != nil {
-				return NetworkGitSource{}, err
+			if len(pushURLs) == 1 {
+				return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.", pushRemote, pushRemote, pushRemote).Wrap(detail)
 			}
-			return NetworkGitSource{}, RefusalUnusableMsg(words).Wrap(detail)
+			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
-}
-
-// The refusals of a remote URL that is not a network URL name the Git
-// setting that holds the URL, or the kind of rule that rewrote it, and how to
-// find where it is set. They never show the URL, which can name a private
-// path or host. They suggest no command that writes the configuration:
-// Git reads a setting from several files, includes and rewrite rules, and no
-// single write undoes that for every configuration.
-//
-// Git takes a remote's push URLs from remote.<name>.pushurl, rewritten by
-// url.<base>.insteadOf rules, and only without those from remote.<name>.url,
-// rewritten by url.<base>.pushInsteadOf or insteadOf rules. It fetches from
-// remote.<name>.url, rewritten by insteadOf rules. A URL that equals none of
-// the setting's values was therefore rewritten.
-
-// fetchURLRefusal is the refusal of url, the URL remote fetches from.
-func fetchURLRefusal(path, remote, url string, executor CommandExecutor) (l10n.Message, error) {
-	key := "remote." + remote + ".url"
-	values, err := configuredValues(path, key, executor)
-	switch {
-	case err != nil:
-		return l10n.Message{}, err
-	// The remote comes from a file in .git/remotes or .git/branches.
-	case len(values) == 0:
-		return l10n.Msg("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", remote, remote), nil
-	}
-	if words, found := valueRefusal(remote, key, url, values); found {
-		return words, nil
-	}
-	return l10n.Msg("Git remote %s uses %s, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Change the rule where it is set, or use a URL that it does not rewrite: `git config --show-origin --get-regexp insteadof` lists the rules and the files that set them.", remote, key), nil
-}
-
-// pushURLRefusal is the refusal of url, one of the URLs remote pushes to.
-func pushURLRefusal(path, remote, url string, executor CommandExecutor) (l10n.Message, error) {
-	key := "remote." + remote + ".pushurl"
-	values, err := configuredValues(path, key, executor)
-	if err != nil {
-		return l10n.Message{}, err
-	}
-	if words, found := valueRefusal(remote, key, url, values); found {
-		return words, nil
-	}
-	// Git ignores remote.<name>.url while remote.<name>.pushurl has values.
-	// Git 2.46 and newer read a final empty value as clearing them.
-	if len(values) > 0 && len(values[len(values)-1]) > 0 {
-		return l10n.Msg("Git remote %s uses %s, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Change the rule where it is set, or use a URL that it does not rewrite: `git config --show-origin --get-regexp insteadof` lists the rules and the files that set them.", remote, key), nil
-	}
-	key = "remote." + remote + ".url"
-	values, err = configuredValues(path, key, executor)
-	switch {
-	case err != nil:
-		return l10n.Message{}, err
-	// The remote comes from a file in .git/remotes or .git/branches.
-	case len(values) == 0:
-		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
-	}
-	if words, found := valueRefusal(remote, key, url, values); found {
-		return words, nil
-	}
-	return l10n.Msg("Git remote %s pushes to %s, and a url.<base>.insteadOf or url.<base>.pushInsteadOf rule rewrites it to a URL that is not a network URL. Change the rule where it is set: `git config --show-origin --get-regexp insteadof` lists the rules and the files that set them.", remote, key), nil
-}
-
-// valueRefusal is the refusal of url when it is one of values, the values of
-// key. The last equal value is the one Git uses. Values are compared as
-// remoteURLs read url, without surrounding white space.
-func valueRefusal(remote, key, url string, values [][]byte) (l10n.Message, bool) {
-	for i := len(values) - 1; i >= 0; i-- {
-		if string(bytes.TrimSpace(values[i])) != url {
-			continue
-		}
-		if len(values) == 1 {
-			return l10n.Msg("Git remote %s uses %s, which is not a network URL. Replace it with a network URL where it is set: `git config --show-origin --get-all %s` shows the file that sets it.", remote, key, key), true
-		}
-		return l10n.Msg("Git remote %s uses value %d of the %d values of %s, which is not a network URL. Replace that value with a network URL where it is set: `git config --show-origin --get-all %s` lists each value and the file that sets it.", remote, i+1, len(values), key, key), true
-	}
-	return l10n.Message{}, false
-}
-
-// configuredValues is every value of key as Git stores it, in the order
-// `git config --get-all` lists them; none when key is not set.
-func configuredValues(path, key string, executor CommandExecutor) ([][]byte, error) {
-	purpose := "read Git setting " + key
-	if executor.CancellationRequested() {
-		return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
-	}
-	command := gitCommand(path, []string{"config", "--null", "--get-all", key}).WithPurpose(purpose)
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, fmt.Errorf("%s in %s: %w", purpose, path, err)
-	}
-	if executor.CancellationRequested() {
-		return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
-	}
-	switch output.Status {
-	case 0:
-		return bytes.Split(bytes.TrimSuffix(output.Stdout, []byte{0}), []byte{0}), nil
-	// Git uses 1 when the setting has no value.
-	case 1:
-		return nil, nil
-	}
-	return nil, fmt.Errorf("%s in %s failed with status %d: %s", purpose, path, output.Status, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
 }
 
 func gitCommand(path string, args []string) CommandSpec {

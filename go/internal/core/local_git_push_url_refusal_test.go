@@ -5,14 +5,15 @@ import (
 	"testing"
 )
 
-// The refusal of a remote URL that is not a network URL names the Git
-// setting that holds it, or the kind of rule that rewrote it, and never the
-// URL, which can name a private path or host.
-func TestRemoteURLRefusalNamesTheSettingThatProducedTheURL(t *testing.T) {
+// The refusal of a remote URL that is not a network URL names the settings
+// Git takes the URL from and the commands that show where they are set,
+// identifies a push URL by its place in Git's list, and never shows the URL,
+// which can name a private path or host.
+func TestRemoteURLRefusalNamesItsSourcesWithoutTheURL(t *testing.T) {
 	const network = "https://example.com/repo.git"
 	const private = "../secret-repo"
 	const privateBase = "../secret-base/"
-	const rules = "`git config --show-origin --get-regexp insteadof`"
+	const inspect = "`git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings"
 	for _, tc := range []struct {
 		name  string
 		setup [][]string
@@ -25,60 +26,26 @@ func TestRemoteURLRefusalNamesTheSettingThatProducedTheURL(t *testing.T) {
 				{"config", "--add", "remote.origin.pushurl", "https://example.com/push.git"},
 				{"config", "--add", "remote.origin.pushurl", private},
 			},
-			want: []string{"value 2 of the 2 values of remote.origin.pushurl", "`git config --show-origin --get-all remote.origin.pushurl`"},
+			want: []string{"Push URL 2 of the 2 push URLs of Git remote origin", "remote.origin.pushurl, or from remote.origin.url when there are none", "keep the others"},
 		},
 		{
-			name: "a single push URL is local",
-			setup: [][]string{
-				{"remote", "add", "origin", network},
-				{"config", "remote.origin.pushurl", private},
-			},
-			want: []string{"Git remote origin uses remote.origin.pushurl, which is not a network URL", "`git config --show-origin --get-all remote.origin.pushurl`"},
-		},
-		{
-			name: "insteadOf rewrites a push URL to a local path",
-			setup: [][]string{
-				{"remote", "add", "origin", "https://example.org/repo.git"},
-				{"config", "remote.origin.pushurl", network},
-				{"config", "url." + privateBase + ".insteadOf", "https://example.com/"},
-			},
-			want: []string{"uses remote.origin.pushurl, and a url.<base>.insteadOf rule", rules},
-		},
-		{
-			name: "pushInsteadOf rewrites the URL to a local path",
+			name: "pushInsteadOf rewrites the only push URL to a local path",
 			setup: [][]string{
 				{"remote", "add", "origin", network},
 				{"config", "url." + privateBase + ".pushInsteadOf", "https://example.com/"},
 			},
-			want: []string{"pushes to remote.origin.url, and a url.<base>.insteadOf or url.<base>.pushInsteadOf rule", rules},
+			want: []string{"The push URL of Git remote origin", "url.<base>.pushInsteadOf"},
 		},
 		{
-			name: "insteadOf and pushInsteadOf rewrite a push remote's URL to the same local path",
-			setup: [][]string{
-				{"remote", "add", "origin", "https://example.org/repo.git"},
-				{"remote", "add", "publish", network},
-				{"config", "remote.pushDefault", "publish"},
-				{"config", "url." + privateBase + ".insteadOf", "https://example.com/"},
-				{"config", "url." + privateBase + ".pushInsteadOf", "https://example.com/"},
-			},
-			want: []string{"pushes to remote.publish.url, and a url.<base>.insteadOf or url.<base>.pushInsteadOf rule", rules},
-		},
-		{
-			name: "a separate push remote has a local URL and no push URL",
+			// A push remote named in a way a shell would read as syntax
+			// appears only in prose, never in a command.
+			name: "a separate push remote has a local URL",
 			setup: [][]string{
 				{"remote", "add", "origin", network},
-				{"remote", "add", "publish", private},
-				{"config", "remote.pushDefault", "publish"},
+				{"remote", "add", "pub$(x)", private},
+				{"config", "remote.pushDefault", "pub$(x)"},
 			},
-			want: []string{"Git remote publish uses remote.publish.url, which is not a network URL", "`git config --show-origin --get-all remote.publish.url`"},
-		},
-		{
-			name: "one of several URLs is local and the remote has no push URL",
-			setup: [][]string{
-				{"remote", "add", "origin", network},
-				{"config", "--add", "remote.origin.url", private},
-			},
-			want: []string{"value 2 of the 2 values of remote.origin.url", "`git config --show-origin --get-all remote.origin.url`"},
+			want: []string{"The push URL of Git remote pub$(x)", "remote.pub$(x).url when there are none"},
 		},
 		{
 			name: "insteadOf rewrites the fetch URL to a local path",
@@ -86,27 +53,19 @@ func TestRemoteURLRefusalNamesTheSettingThatProducedTheURL(t *testing.T) {
 				{"remote", "add", "origin", network},
 				{"config", "url." + privateBase + ".insteadOf", "https://example.com/"},
 			},
-			want: []string{"uses remote.origin.url, and a url.<base>.insteadOf rule", rules},
+			want: []string{"The URL of Git remote origin is not a network URL", "first value of remote.origin.url", "url.<base>.insteadOf"},
 		},
 		{
-			name: "the first of several URLs is local",
-			setup: [][]string{
-				{"remote", "add", "origin", private},
-				{"config", "--add", "remote.origin.url", network},
-			},
-			want: []string{"value 1 of the 2 values of remote.origin.url"},
-		},
-		{
-			// Git fetches only from the first URL, and the push URLs hide the
-			// others, so a later URL that remoteURLs could not read does not
-			// stop the refusal.
+			// Git fetches only from the first URL, and the push URLs hide
+			// the others, so a later URL with white space does not stop the
+			// refusal.
 			name: "a later URL contains white space",
 			setup: [][]string{
 				{"remote", "add", "origin", private},
 				{"config", "--add", "remote.origin.url", "../secret two"},
 				{"config", "remote.origin.pushurl", network},
 			},
-			want: []string{"value 1 of the 2 values of remote.origin.url"},
+			want: []string{"The URL of Git remote origin is not a network URL"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,7 +79,7 @@ func TestRemoteURLRefusalNamesTheSettingThatProducedTheURL(t *testing.T) {
 				t.Fatalf("expected an unusable remote refusal, got %v", err)
 			}
 			message := refusal.Message()
-			for _, want := range tc.want {
+			for _, want := range append(tc.want, inspect) {
 				if !strings.Contains(message, want) {
 					t.Errorf("refusal %q does not contain %q", message, want)
 				}

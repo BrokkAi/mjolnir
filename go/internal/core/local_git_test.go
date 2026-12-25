@@ -508,7 +508,7 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	if !ok || refusal.Kind() != RefusalKindUnusable {
 		t.Fatalf("expected an unusable remote refusal, got %v", err)
 	}
-	if !strings.Contains(refusal.Message(), "Git remote upstream uses remote.upstream.url, which is not a network URL") ||
+	if !strings.Contains(refusal.Message(), "Git remote upstream is not a network URL") ||
 		!strings.Contains(refusal.Message(), "remote.upstream.url") || strings.Contains(refusal.Message(), private) {
 		t.Fatalf("refusal = %q", refusal.Message())
 	}
