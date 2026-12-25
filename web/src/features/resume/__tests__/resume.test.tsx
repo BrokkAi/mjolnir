@@ -627,6 +627,42 @@ it('keeps the spaces of checkout names and shows every character', () => {
   }
 });
 
+it('keeps the spaces of suspended session locations and saved directories and shows every character', async () => {
+  const exact = (text: string) => text;
+  const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+  const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+  const summary = { ...suspendedSummary(), display_location: name } as ViewerSession;
+  seedStore([summary], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })]);
+  mockFetch({
+    '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [summary], total: 1, has_more: false }),
+    '/api/v1/sessions/s1/row': () => jsonResponse({
+      revision: 1,
+      row: {
+        ...suspendedDetail(),
+        display_location: name,
+        compatible_resume_targets: ['t2', 'bare'],
+        additional_mounts: [
+          { source: '/host/my  dir', destination: '/work/a', access: 'ro' },
+          { source: name, destination: '/work/b', access: 'ro' },
+        ],
+      },
+    } as SessionRowResponse),
+    '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+  });
+  render(<ResumeView workspaceId="w1" sessionId="s1" />);
+  const header = await screen.findByText(`suspended · ${shown} · p1`, { normalizer: exact });
+  expect(header).toHaveClass('whitespace-pre-wrap');
+  const row = screen.getByText(`${shown} · p1 · running`, { normalizer: exact });
+  expect(row).toHaveClass('whitespace-pre', 'text-ellipsis');
+  expect(row).not.toHaveClass('truncate');
+  fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'bare' } });
+  const saved = screen.getByText(
+    `A bare target cannot attach directories. The session starts without its saved directories: /host/my  dir, ${shown}. They stay saved for a later resume in a container.`,
+    { normalizer: exact },
+  );
+  expect(saved).toHaveClass('whitespace-pre-wrap');
+});
+
 // Hard-won: #2570: the preview said that untracked files are copied into the container
 it('says which uncommitted work a converted checkout loses', () => {
   const warnings = (preview: Partial<RawConversionPreview>) => {
