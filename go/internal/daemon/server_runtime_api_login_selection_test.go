@@ -205,22 +205,31 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}
 }
 
-func TestCodexCandidatesReadKeyNamesByTheirHostsRules(t *testing.T) {
+// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key` is
+// offered for a Windows runtime and refused for a POSIX one. The runtime that
+// places the launch decides what a target is: the catalogue still holds a
+// configuration from before "win" was added and "pos" was moved to a POSIX
+// host.
+func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
-	config := core.DefaultConfig()
-	config.Profiles = map[string]core.HarnessProfile{"agent": profile}
-	config.Targets = map[string]core.TargetTemplate{
+	adopted := core.DefaultConfig()
+	adopted.Profiles = map[string]core.HarnessProfile{"agent": profile}
+	adopted.Targets = map[string]core.TargetTemplate{
+		"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsWindows}},
+	}
+	placing := adopted
+	placing.Targets = map[string]core.TargetTemplate{
 		"win": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}},
 		"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}},
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"agent": {"luna"}}))
-	catalog.SyncNow(t.Context(), &config)
+	catalog.SyncNow(t.Context(), &adopted)
 	_, feed := async.NewWatch(accounts.QuotaReportMap{})
-	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{})
+	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{config: placing})
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaPublications(feed)
 	backend = backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())

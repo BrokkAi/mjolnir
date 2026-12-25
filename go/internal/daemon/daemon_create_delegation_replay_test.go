@@ -170,6 +170,70 @@ func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	}
 }
 
+// A profile drawn before the destination was chosen is checked again there,
+// for a new session and for a Move alike: a Codex profile without auth.json
+// whose key is spelled `OpenAI_Api_Key` stays chosen for a Windows runtime and
+// gives way to another OpenAI profile for a POSIX one.
+func TestPreDrawnProviderProfileIsRecheckedAtTheChosenTarget(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	root := core.CurrentDataLayout().Root()
+	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
+	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	signedIn := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-signed-in"))
+	for _, home := range []string{windowsOnly.Home, signedIn.Home} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(signedIn.Home, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("pre-drawn selection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := runtimeTestSession("moved", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&moved); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	drawn := "codex-windows"
+	for _, move := range []*string{nil, &moved.ID} {
+		for target, want := range map[string]string{"win": "codex-windows", "pos": "codex-signed-in"} {
+			request := client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &drawn, TargetTemplateID: &target, MoveSessionID: move}
+			if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != want {
+				t.Errorf("move %v to %s: selected %q, %v; want %s", move != nil, target, got, err, want)
+			}
+		}
+	}
+}
+
 func TestUnconfiguredMjolnirCreationIsRefusedBeforeRegistrationOrProvisioning(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return

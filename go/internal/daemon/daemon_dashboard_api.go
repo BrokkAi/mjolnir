@@ -69,12 +69,26 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		destination = target
 		destinationID = id
 	}
-	profileCompatibleWithTarget := func(profile core.HarnessProfile) bool {
+	// loginReadableAtTarget: a profile drawn before the destination was chosen
+	// may hold its key in a spelling only another system reads, so it is
+	// checked again where the session will run. It reads the profile's home.
+	loginReadableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
 		if destination == nil {
-			return true
+			return true, nil
 		}
-		_, refused := core.TargetLaunchRefusal(profile.Kind, destination)
-		return !refused
+		site := core.TemplateSite(destination)
+		return blocking(ctx, func() (bool, error) {
+			_, missing := config.MissingNativeLogin(id, profile, &site)
+			return !missing, nil
+		})
+	}
+	profileCompatibleWithTarget := func(id string, profile core.HarnessProfile) (bool, error) {
+		if destination != nil {
+			if _, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
+				return false, nil
+			}
+		}
+		return loginReadableAtTarget(id, profile)
 	}
 	if request.MoveSessionID != nil {
 		profiles := make(map[string]core.HarnessProfile)
@@ -103,10 +117,18 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
 				}
 			}
-			return *request.ProfileID, nil
+			readable, err := loginReadableAtTarget(*request.ProfileID, profile)
+			if err != nil {
+				return "", err
+			}
+			if readable {
+				return *request.ProfileID, nil
+			}
+			// Another of the provider's profiles may work there; the draw
+			// below refuses with the reason when none does.
 		}
 	}
-	if request.ProfileID != nil {
+	if request.ProfileID != nil && request.MoveSessionID == nil {
 		if profile, enabled := config.EnabledProfile(*request.ProfileID); enabled {
 			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
 				return profile.QuotaProvider(), nil
@@ -117,7 +139,11 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
-			if profileCompatibleWithTarget(profile) {
+			compatible, err := profileCompatibleWithTarget(*request.ProfileID, profile)
+			if err != nil {
+				return "", err
+			}
+			if compatible {
 				return *request.ProfileID, nil
 			}
 		}

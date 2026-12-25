@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -44,6 +45,11 @@ func newParkingTestExports(state core.SessionState, failure error, modern bool) 
 	}
 	return &parkingTestExports{records: map[string]core.SessionRecord{"parent-1": apiParentRecord("parent-1", "parent"), "child-1": child}, unparkFailure: failure, protocol: protocol}
 }
+func (e *parkingTestExports) CandidateSite(host server.CandidateHost) (*core.LaunchSite, error) {
+	record, found := e.SessionRecord(host.SessionID)
+	return resolveCandidateSite(host, record, found, &core.Config{})
+}
+
 func (e *parkingTestExports) SessionRecord(id string) (core.SessionRecord, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

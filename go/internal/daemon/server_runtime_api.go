@@ -184,6 +184,9 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// CandidateSite is where a profile chosen for host, which is not the zero
+	// value, will run, by the configuration that places the launch.
+	CandidateSite(host server.CandidateHost) (*core.LaunchSite, error)
 	// (Rust provides a default body.)
 	RuntimeProjection() (wiretypes.RuntimeProjection, bool, error)
 	// Whether a close the daemon admitted is still running for this session.
@@ -845,13 +848,25 @@ func (q *quotaWait) wait(ctx context.Context) error {
 }
 
 // candidateSite is the launch site host names, or nil when the target is not
-// chosen yet. A session's site is its runtime as its launches use it; a
-// template's is checked the way a launch from it is, so a turned-off or
-// unknown runtime is refused here with the reason the launch would give.
-func (a *ApiBackend) candidateSite(host server.CandidateHost, config *core.Config) (*core.LaunchSite, error) {
+// chosen yet. The runtime that will place the launch answers it
+// (ExportRuntime.CandidateSite), not the profile catalogue's adopted copy of
+// the configuration, which can lag behind a runtime just added or edited.
+func (a *ApiBackend) candidateSite(host server.CandidateHost) (*core.LaunchSite, error) {
+	if host == (server.CandidateHost{}) {
+		return nil, nil
+	}
+	return a.exports.CandidateSite(host)
+}
+
+// resolveCandidateSite is where a profile chosen for host runs, read from
+// record (the session host.SessionID names, when found) and config, the
+// configuration that places the launch. A session's site is its runtime as its
+// launches use it; a template's is checked the way a launch from it is, so a
+// turned-off or unknown runtime is refused with the reason the launch would
+// give.
+func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, found bool, config *core.Config) (*core.LaunchSite, error) {
 	if host.SessionID != "" {
-		record, ok := a.exports.SessionRecord(host.SessionID)
-		if !ok {
+		if !found {
 			return nil, core.RefusalPreconditionf("Session %s is missing", host.SessionID)
 		}
 		runtime, err := record.TargetRuntimeSettings(config)
@@ -864,15 +879,29 @@ func (a *ApiBackend) candidateSite(host server.CandidateHost, config *core.Confi
 		}
 		return &site, nil
 	}
-	if host.TargetTemplateID == "" {
-		return nil, nil
-	}
 	target, err := config.EnsureTargetEnabled(host.TargetTemplateID)
 	if err != nil {
 		return nil, err
 	}
 	site := core.TemplateSite(target)
 	return &site, nil
+}
+
+// CandidateSite reads the session and the configuration in one owner
+// snapshot, then resolves outside the lock: a target's secret references may
+// need reading.
+func (r *RuntimeState) CandidateSite(host server.CandidateHost) (*core.LaunchSite, error) {
+	type snapshot struct {
+		record core.SessionRecord
+		found  bool
+		config core.Config
+	}
+	held := withOwner(r, func(owner *runtimeStateOwner) snapshot {
+		ctl := owner.controller()
+		record, found := ctl.State.Sessions.Get(host.SessionID)
+		return snapshot{record, found, ctl.Config}
+	})
+	return resolveCandidateSite(host, held.record, held.found, &held.config)
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
@@ -890,7 +919,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	V0 string
 	V1 string
 }, error) {
-	site, siteErr := a.candidateSite(host, config)
+	site, siteErr := a.candidateSite(host)
 	if siteErr != nil {
 		return nil, nil, siteErr
 	}
