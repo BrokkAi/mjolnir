@@ -4749,8 +4749,8 @@ func shouldStageControlWorker(locator *core.TargetsTargetLocator, result async.R
 		(errors.Is(result.Err, os.ErrNotExist) || errors.Is(result.Err, exec.ErrNotFound))
 }
 
-// Install a renewed GitHub App token on a session, through its live actor
-// when one is attached and directly in its worker root otherwise.
+// Install a current GitHub token on a session, through its live actor when
+// one is attached and directly in its worker root otherwise.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there.
@@ -6486,10 +6486,12 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	return joined.bytes, joined.err
 }
 
-// renewSessionGithubAppToken gives the session a current GitHub App token
-// when an App supplies its token.
-func (a *ApiBackend) renewSessionGithubAppToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout) error {
-	token, err := sessionruntime.RenewSessionGithubAppToken(ctx, sessionID)
+// refreshSessionGithubToken gives the session the token it should hold now,
+// as credential sync would, so a push does not use a copy that sync last
+// wrote: a session with no live actor never receives another, and a live one
+// may push before the next sync pass.
+func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout) error {
+	token, err := sessionruntime.CurrentSessionGithubToken(ctx, sessionID)
 	if err != nil || token == nil {
 		return err
 	}
@@ -6512,18 +6514,18 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	}
 	record, found := a.exports.SessionRecord(sessionID)
 	// Load the layout once; a session with no live actor still needs
-	// its target to receive a renewed export token.
+	// its target to receive a current token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.PushedBranch{}, err
 	}
-	// Git decides whether this push is authorized. The App token does not
+	// Git decides whether this push is authorized. The GitHub token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
-	// the repository, so failing to renew it does not stop the push. A
+	// the repository, so failing to refresh it does not stop the push. A
 	// credential-free session never holds a token.
-	var renewalErr error
+	var refreshErr error
 	if found && !record.NoGithubCredentials {
-		renewalErr = a.renewSessionGithubAppToken(ctx, sessionID, &layout)
+		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
 		}
@@ -6554,14 +6556,14 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", nil, stager)
 	if err != nil {
 		var failed server.ExportErrorFailed
-		if renewalErr != nil && errors.As(err, &failed) {
-			// %v: a refusal inside the renewal error is not this push's.
-			return server.PushedBranch{}, server.ExportErrorFailed{Err: fmt.Errorf("%w (the session's GitHub App token could not be renewed before the push: %v)", failed.Err, renewalErr)}
+		if refreshErr != nil && errors.As(err, &failed) {
+			// %v: a refusal inside the refresh error is not this push's.
+			return server.PushedBranch{}, server.ExportErrorFailed{Err: fmt.Errorf("%w (the session's GitHub token could not be refreshed before the push: %v)", failed.Err, refreshErr)}
 		}
 		return server.PushedBranch{}, err
 	}
-	if renewalErr != nil {
-		slog.Info("pushed a session branch without renewing its GitHub App token", "session_id", sessionID, "error", renewalErr)
+	if refreshErr != nil {
+		slog.Info("pushed a session branch without refreshing its GitHub token", "session_id", sessionID, "error", refreshErr)
 	}
 	var pushed checkpoint.PushedBranch
 	if err := json.Unmarshal(stdout, &pushed); err != nil {
