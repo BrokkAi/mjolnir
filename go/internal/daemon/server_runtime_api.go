@@ -4220,7 +4220,7 @@ func liveDirectChildren(projection *wiretypes.RuntimeProjection) map[string]int 
 
 // agentRepoURLs is the repository links of a session's project, in bundle
 // order: a GitHub repository as its web page, another network source
-// without credentials. A session without an accepted project reads its
+// without credentials, userinfo or query alike. A session without an accepted project reads its
 // configured bundle.
 func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProjection) []string {
 	urls := []string{}
@@ -4246,7 +4246,7 @@ func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProj
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
-			urls = append(urls, core.DisplayURL(expanded))
+			urls = append(urls, core.DisplayRepositoryURL(expanded))
 		}
 	}
 	return urls
