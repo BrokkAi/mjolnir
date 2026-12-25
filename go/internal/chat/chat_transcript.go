@@ -1001,16 +1001,16 @@ func collapsedStreakLines(entries *client.EntryList, group client.StreakGroupInf
 		if e.ToolSummary != nil {
 			title = *e.ToolSummary
 		}
-		title = core.SanitizeTerminalLine(title)
+		parts := strings.Split(sanitizeTerminalText(title), "\n")
 		if e.EndedAfterInterrupt {
-			title += ThemeGlyphs().FooterSeparator + label
+			parts[len(parts)-1] += ThemeGlyphs().FooterSeparator + label
 		}
 		_, open := cache.expandedToolCalls[e.StartSeq]
 		if open {
 			glyph = ThemeGlyphs().Dropdown + " " + glyph
 			style = style.Add(ModifierBold)
 			if when, ok := FormatEventRange(e.RecordedAtMs, e.ToolEndedAtMs); ok {
-				title += ThemeGlyphs().FooterSeparator + when
+				parts[0] += ThemeGlyphs().FooterSeparator + when
 			}
 		}
 		appendText := func(text string, style Style) {
@@ -1018,7 +1018,13 @@ func collapsedStreakLines(entries *client.EntryList, group client.StreakGroupInf
 			c.lines = append(c.lines, lines...)
 			track.Copies = append(track.Copies, copies...)
 		}
-		appendText(glyph+" "+title, style)
+		for idx, part := range parts {
+			if idx == 0 {
+				appendText(glyph+" "+part, style)
+			} else {
+				appendText("  "+part, style)
+			}
+		}
 		if open {
 			detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
 			c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, len(c.lines))...)

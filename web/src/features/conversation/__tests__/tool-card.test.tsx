@@ -397,4 +397,12 @@ describe('grouped tools', () => {
     expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
     expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
   });
+
+  it('preserves repeated spaces in compact tool titles', () => {
+    const exact = (text: string) => text;
+    render(feed([toolEntry({ id: 1, stable_id: 'space-1', lines: ['Read a  b.txt'] })]));
+    const label = screen.getByText('Read a  b.txt', { normalizer: exact });
+    expect(label).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(label).not.toHaveClass('truncate');
+  });
 });

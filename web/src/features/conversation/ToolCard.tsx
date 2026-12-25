@@ -14,7 +14,7 @@ import type {
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
 import { onLanguageChange, t, tf, tn } from '../../l10n';
-import { visiblePath } from '../../visibleText';
+import { visiblePath, visibleText } from '../../visibleText';
 import { entryKey } from '../../stores/useTranscriptStore';
 import { useSessionStore } from '../../stores/useSessionStore';
 
@@ -381,7 +381,7 @@ export function ToolCard({ entry, sessionId, onBeforeExpand, compact, expanded: 
         <span className={`shrink-0 font-mono text-[10.5px] uppercase tracking-wide ${style.text}`}>
           {entry.glyph || t('tool')}
         </span>
-        <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${style.text}`}>{displayLabel}</span>
+        <span className={`min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre font-mono text-[13px] ${style.text}`}>{visibleText(displayLabel)}</span>
         {style.badge && (
           <span className={`max-w-[40%] rounded bg-raised px-1.5 py-0.5 text-[10px] ${style.text}`}>{style.badge}</span>
         )}

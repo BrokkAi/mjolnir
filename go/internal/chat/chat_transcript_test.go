@@ -2367,3 +2367,13 @@ func TestRollingToolListKeepsOpenDetailVisibleUntilClosedOrHidden(t *testing.T) 
 		t.Fatalf("Hide earlier should collapse opened earlier call: %#v", rows)
 	}
 }
+
+func TestToolListPreservesSignificantSpacesAndSanitizesEscapes(t *testing.T) {
+	chat := newTranscriptChat()
+	first := completedTool(1, "Read a  b.txt")
+	first.ToolSummary = transcriptPtr("Read \x1b[31ma  b.txt\x1b[0m")
+	second := completedTool(2, "Read a b.txt")
+	second.ToolSummary = transcriptPtr("Read a b.txt")
+	chat.entries.Append(first, second)
+	assertStrings(t, transcriptText(chat, 80), "✓ Read a  b.txt", "✓ Read a b.txt", "")
+}
