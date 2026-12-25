@@ -4218,22 +4218,31 @@ func liveDirectChildren(projection *wiretypes.RuntimeProjection) map[string]int 
 	return counts
 }
 
+// agentRepoURLs is the repository links of a session's project, in bundle
+// order: a GitHub repository as its web page, another network source
+// without credentials. A session without an accepted project reads its
+// configured bundle.
 func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProjection) []string {
 	urls := []string{}
 	if record == nil || record.ProjectDirectory != nil || record.ManagedWorktree != nil || projection == nil {
 		return urls
 	}
-	bundle := record.ProjectBundle(projection.Metadata.Config.Get())
-	if bundle == nil {
-		return urls
+	project := record.Project
+	if project == nil {
+		bundle, found := projection.Metadata.Config.Get().Bundles[record.BundleID]
+		if !found {
+			return urls
+		}
+		project = &core.ProjectBundleSnapshot{Bundle: bundle}
 	}
-	for _, repository := range bundle.Repositories {
-		if repository.Github == nil {
+	for index := range project.Bundle.Repositories {
+		repository := &project.Bundle.Repositories[index]
+		if github, ok := project.GithubRepositoryOf(repository); ok {
+			urls = append(urls, "https://github.com/"+github.Owner+"/"+github.Repository)
 			continue
 		}
-		source := *repository.Github
-		if remote := core.ParseGithubRemote(source, core.ShorthandAllowed); remote != nil && remote.IsDefaultEndpoint() {
-			urls = append(urls, "https://github.com/"+remote.Owner+"/"+remote.Repository)
+		source, recorded := project.RecordedSource(repository)
+		if !recorded || strings.TrimSpace(source) == "" {
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
