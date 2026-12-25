@@ -310,6 +310,12 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	if err != nil {
 		return nil, err
 	}
+	if checkoutMissing {
+		// Resume would end in recoverMissingCheckout; answer as it does.
+		if err := missingCheckoutRestoreError(&selection); err != nil {
+			return nil, err
+		}
+	}
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
 }
 

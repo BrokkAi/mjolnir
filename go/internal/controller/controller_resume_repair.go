@@ -1350,6 +1350,22 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
+// missingCheckoutRestoreError is why a lost checkout cannot be restored from
+// selection, or nil when a recovery copy was selected. No copy, or only
+// history-only ones, decides that the files are gone: a final refusal. Any
+// other failure, such as a read error, does not, so it stays plain.
+func missingCheckoutRestoreError(selection *restoreSelection) error {
+	if _, none := selection.Source.(restoreSourceNone); !none {
+		return nil
+	}
+	for _, failure := range selection.Failures {
+		if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
+			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		}
+	}
+	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
+}
+
 func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -1357,15 +1373,8 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	record := *current
 	source := selection.Source
-	// No copy, or only history-only ones, decides that the files are gone. Any
-	// other failure, such as a read error, does not, so it stays plain.
-	if _, none := source.(restoreSourceNone); none {
-		for _, failure := range selection.Failures {
-			if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
-				return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
-			}
-		}
-		return core.MaterializedSession{}, core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
+	if err := missingCheckoutRestoreError(selection); err != nil {
+		return core.MaterializedSession{}, err
 	}
 	// A container upgrade reaches here without Resume's check.
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
