@@ -37,7 +37,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	}
 	resume := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, resumeRefusal(&ViewerSession{ResumeRefusals: map[string]l10n.Message{
-			"ssh-bare": resumeRefusalWords(core.RefusalUnusableMsg(
+			"ssh-bare": ResumeRefusalWords(core.RefusalUnusableMsg(
 				l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", "/srv/project", "dev@builder"),
 			)),
 		}}, "ssh-bare")

@@ -627,7 +627,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if loss != nil && (selectedIsMirror || (selectedIsLegacy && historyOnlyArchive)) {
 			plan = client.ResumePlanRawToWorkspace
 		} else {
-			return none, errors.New(remoteRawRecoveryRefusal(&previous, checkout, "the host is not confirmed lost; resume it there"))
+			return none, remoteRawRecoveryRefusal(&previous)
 		}
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)

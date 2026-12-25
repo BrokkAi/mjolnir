@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 	"os"
@@ -18,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -138,15 +138,31 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		for name, target := range hostConfig.Targets {
 			controller.Config.Targets[name] = target
 		}
-		for _, status := range []int{0, 255} {
-			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(status))
-			if err == nil || !strings.Contains(alternateErrorText(err), "on an SSH host") {
-				t.Fatalf("status %d: %v", status, err)
+		// A host that answers, or that SSH reports unreachable, is a reason
+		// with a next step; a probe that could not run is not. Restoring access
+		// to an unreachable host lets the same request succeed, so only that
+		// refusal asks for a retry.
+		for _, probe := range []struct {
+			status int
+			want   string
+			final  bool
+		}{{0, "is reachable", true}, {255, "is unreachable and not confirmed gone", false}} {
+			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(probe.status))
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() != probe.final || !strings.Contains(refusal.Message(), probe.want) {
+				t.Fatalf("status %d: %v", probe.status, err)
 			}
+		}
+		unrunnable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{}, errors.New("injected executor failure")
+		}}
+		if _, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, unrunnable); err == nil {
+			t.Fatal("a probe that could not run succeeded")
+		} else if _, refused := core.RefusalOf(err); refused || !strings.Contains(err.Error(), "could not be checked") {
+			t.Fatalf("a probe that could not run answered %v", err)
 		}
 		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
 		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
-		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
+		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "differs from recorded kind") {
 			t.Fatalf("%v", err)
 		}
 		source := *controller.State.Sessions.GetShared(id)
@@ -371,8 +387,8 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if credentialProject == nil {
 			t.Fatal("the credential state has no project snapshot")
 		}
-		repositories := sessionruntime.ProjectGithubRepositories(credentialProject)
-		if want := []sessionruntime.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
+		repositories := credentialProject.GithubRepositories()
+		if want := []core.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
 			t.Fatalf("repositories = %v, want %v", repositories, want)
 		}
 		converted := *current

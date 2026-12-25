@@ -16,6 +16,11 @@ import (
 // automatic rule, and one whose repository vanished fails rather than turning
 // into direct edits of a session recorded as a Git checkout. A session
 // recorded as plain that asks for a managed worktree is still refused.
+//
+// `branch` asks for a managed clone as `base` does, so a linked worktree
+// given one gets the clone registration reported (#2839). A record that says
+// no managed worktree, as one registered before admission refused that pair
+// carries, still runs in its folder.
 func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_PLAIN_PROJECT_LAUNCH_CHILD") {
 		return
@@ -31,15 +36,22 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		store.TestGit(directory, []string{"add", "."})
 		store.TestGit(directory, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "-q", "-m", "first"})
 	}
-	yes := true
+	linkedWorktree := func() string {
+		linked := filepath.Join(t.TempDir(), "linked")
+		store.TestGit(CommittedRepository(t), []string{"worktree", "add", "-q", "-b", "linked", linked})
+		return linked
+	}
+	yes, no := true, false
 	for _, tc := range []struct {
 		name string
 		// directory returns the folder to register in.
 		directory func() string
 		// betweenRegistrationAndLaunch changes the folder after registration.
 		betweenRegistrationAndLaunch func(directory string)
+		// branch is the registration's `branch`.
+		branch *string
 		// recordedCreate is stored after registration, as a session
-		// registered before admission refused it (c841f1b0c0) carries it.
+		// registered before admission refused it (c841f1b0c0, #2839) carries it.
 		recordedCreate *bool
 		plain          bool
 		managedClone   bool
@@ -80,12 +92,30 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			managedClone: true,
 		},
 		{
-			name: "linked worktree",
+			name:      "linked worktree",
+			directory: linkedWorktree,
+		},
+		{
+			name: "subdirectory of a primary checkout with a branch",
 			directory: func() string {
-				linked := filepath.Join(t.TempDir(), "linked")
-				store.TestGit(CommittedRepository(t), []string{"worktree", "add", "-q", "-b", "linked", linked})
-				return linked
+				repository := CommittedRepository(t)
+				store.TestGit(repository, []string{"branch", "topic"})
+				return filepath.Join(repository, "nested")
 			},
+			branch:       ctlStr("topic"),
+			managedClone: true,
+		},
+		{
+			name:         "linked worktree with a branch",
+			directory:    linkedWorktree,
+			branch:       ctlStr("master"),
+			managedClone: true,
+		},
+		{
+			name:           "linked worktree with a branch recorded with no managed worktree",
+			directory:      linkedWorktree,
+			branch:         ctlStr("master"),
+			recordedCreate: &no,
 		},
 		{
 			name:      "primary checkout whose repository was removed",
@@ -102,6 +132,7 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		directory := tc.directory()
 		options := launchOptions(nil)
 		options.ProjectDirectory = &directory
+		options.Branch = tc.branch
 		registration, err := controller.RegisterSessionReportingReview("codex", "project", "local", tc.name, options)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -127,6 +158,9 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		}
 		if prepared != tc.managedClone || (session.ManagedWorktree != nil) != tc.managedClone {
 			t.Fatalf("%s: managed clone prepared=%v recorded=%v, want %v", tc.name, prepared, session.ManagedWorktree != nil, tc.managedClone)
+		}
+		if tc.managedClone && tc.branch != nil && session.ManagedWorktree.Branch != *tc.branch {
+			t.Fatalf("%s: managed clone branch = %q, want %q", tc.name, session.ManagedWorktree.Branch, *tc.branch)
 		}
 		if !tc.managedClone {
 			if session.ProjectDirectory == nil || *session.ProjectDirectory != recordedDirectory {

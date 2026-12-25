@@ -200,8 +200,22 @@ func requestFailure(err error) (*ApiFailure, bool) {
 
 // IsCallerFailure reports whether the caller can correct a rejected request.
 func IsCallerFailure(err error) bool {
+	_, ok := CallerFailureWords(err)
+	return ok
+}
+
+// CallerFailureWords is what a caller who can correct err reads, for any
+// reader's language to word, and whether err is such a failure. It never
+// includes the private cause a refusal wraps.
+func CallerFailureWords(err error) (l10n.Message, bool) {
 	failure, ok := requestFailure(err)
-	return ok && failure.Status < http.StatusInternalServerError
+	if !ok || failure.Status >= http.StatusInternalServerError {
+		return l10n.Message{}, false
+	}
+	if failure.Words.IsZero() {
+		return l10n.Msg("%s", failure.Message), true
+	}
+	return failure.Words, true
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -94,5 +96,74 @@ func TestWorkerRootFenceUsesInstalledRecord(t *testing.T) {
 		if err != nil || fenced != tc.fenced {
 			t.Fatalf("%s: fenced=%t err=%v", tc.script, fenced, err)
 		}
+	}
+}
+
+// remoteShellExecutor runs an SSH command's remote command line on this
+// machine, as sshd would, with the host's /bin/sh replaced by sh.
+type remoteShellExecutor struct {
+	core.ProcessExecutor
+	sh string
+}
+
+func (e remoteShellExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Program != "ssh" {
+		panic("unexpected command: " + command.Program)
+	}
+	line := strings.Replace(command.Args[len(command.Args)-1], core.PosixQuote("/bin/sh"), core.PosixQuote(e.sh), 1)
+	local := core.NewCommandSpec("/bin/sh", []string{"-c", line})
+	return e.ProcessExecutor.Execute(&local)
+}
+
+// Every SSH command runs under the host's /bin/sh, and each shell words a
+// failed exec its own way: dash says "not found", bash run as sh says "No
+// such file or directory", both in the host's language (#2814).
+func TestRemoteFenceFindsAMissingWorkerWhateverShellTheHostRuns(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bashAsSh := filepath.Join(dir, "sh")
+	if err := os.Symlink(bash, bashAsSh); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "host"}}
+	prepared := filepath.Join(dir, "prepared")
+	if err := os.WriteFile(prepared, []byte("#!/bin/sh\necho published\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, sh := range map[string]string{"system sh": "/bin/sh", "bash as sh": bashAsSh} {
+		t.Run(name, func(t *testing.T) {
+			executor := remoteShellExecutor{sh: sh}
+			root := filepath.Join(t.TempDir(), "worker root")
+			if _, installed, err := ReadInstalledLaunchFence(executor, locator, root); err != nil || installed {
+				t.Fatalf("%s, missing root: installed %v, error %v", sh, installed, err)
+			}
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, installed, err := ReadInstalledLaunchFence(executor, locator, root); err != nil || installed {
+				t.Fatalf("%s, missing worker: installed %v, error %v", sh, installed, err)
+			}
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var install *launchfence.WorkerInstallRequired
+			if _, err := SettledWorkerRootLayout(executor, locator, root, ""); !errors.As(err, &install) {
+				t.Fatalf("%s, cutover without a worker: %v", sh, err)
+			}
+			if _, err := SettledWorkerRootLayout(executor, locator, root, prepared); err != nil {
+				t.Fatalf("%s, cutover with a prepared worker: %v", sh, err)
+			}
+			// A worker that is installed but cannot start is not a missing one,
+			// though both shells report its interpreter as not found.
+			if err := os.WriteFile(filepath.Join(root, "hel"), []byte("#!/nonexistent/interpreter\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ReadInstalledLaunchFence(executor, locator, root); err == nil {
+				t.Fatalf("%s: a worker that cannot start was read as missing", sh)
+			}
+		})
 	}
 }

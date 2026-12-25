@@ -434,7 +434,28 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 			t.Fatalf("git daemon does not accept connections at %s: %v", address, err)
 		}
 	}
-	store.TestGit(checkout, []string{"remote", "set-url", "origin", fmt.Sprintf("git://127.0.0.1:%d/remote.git", port)})
+	config, state, id := phoneRawMirrorSession(t, checkout, fmt.Sprintf("git://127.0.0.1:%d/remote.git", port), false)
+	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	converting, ok := result.Value.(server.PreflightResumeConvertingRawCheckout)
+	if !ok {
+		t.Fatalf("expected mirror conversion preview: %#v", result)
+	}
+	preview := converting.Preview
+	if preview.Branch == nil || *preview.Branch != "refs/heads/captured-branch" {
+		t.Fatalf("preview branch = %v, want refs/heads/captured-branch", preview.Branch)
+	}
+	if preview.CaptureDescription == nil {
+		t.Fatal("the preview has no capture description")
+	}
+}
+
+// phoneRawMirrorSession saves a raw session on a local bare target whose
+// checkout records origin, with one published mirror generation. Unless
+// keepCheckout, the checkout then disappears, so a resume on a container
+// target previews its conversion from that mirror.
+func phoneRawMirrorSession(t *testing.T, checkout string, origin string, keepCheckout bool) (core.Config, core.StateState, string) {
+	t.Helper()
+	store.TestGit(checkout, []string{"remote", "set-url", "origin", origin})
 	store.TestGit(checkout, []string{"checkout", "-b", "captured-branch"})
 	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(checkout, "pack"), nil, nil)
 	if err != nil {
@@ -497,19 +518,11 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 	if _, err := store.PublishTestGeneration(id, 1, 0, "one", string(encoded), false); err != nil {
 		t.Fatal(err)
 	}
+	if keepCheckout {
+		return config, state, id
+	}
 	if err := os.RemoveAll(checkout); err != nil {
 		t.Fatal(err)
 	}
-	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
-	converting, ok := result.(server.PreflightResumeConvertingRawCheckout)
-	if !ok {
-		t.Fatalf("expected mirror conversion preview: %#v", result)
-	}
-	preview := converting.Preview
-	if preview.Branch == nil || *preview.Branch != "refs/heads/captured-branch" {
-		t.Fatalf("preview branch = %v, want refs/heads/captured-branch", preview.Branch)
-	}
-	if preview.CaptureDescription == nil {
-		t.Fatal("the preview has no capture description")
-	}
+	return config, state, id
 }

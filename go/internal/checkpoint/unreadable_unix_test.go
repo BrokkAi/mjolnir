@@ -121,7 +121,6 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				// Retained module metadata has its own unconditional blocker.
 				snapMustDo(os.RemoveAll(filepath.Join(r.checkout, ".git/modules/vendor")))
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "vendor", "sub", "left"), []byte("untracked"), 0644))
-				// Git lists vendor/ alone, which is not the submodule's path.
 				locked, mode := filepath.Join(r.checkout, "vendor", "sub"), os.FileMode(0)
 				if tc.extra == "vendor-parent" {
 					locked, mode = filepath.Join(r.checkout, "vendor"), 0o600
@@ -326,7 +325,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				for _, item := range inv.Untracked {
 					got = append(got, item.Path)
 				}
-				want := []string{"vendor/sub/"}
+				var want []string
 				switch tc.extra {
 				case "linked":
 					want = []string{"t"}
@@ -335,9 +334,11 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				case "module-root":
 					want = []string{"sub/"}
 				}
-				if tc.extra == "vendor-parent" {
-					// The gitlink itself is a tracked path Git cannot look up.
-					if len(inv.Blockers) != 1 || !slices.Equal(inv.Blockers[0].Paths, []Scoped[string]{scoped(core.DefaultCheckoutKey(), "vendor")}) {
+				if tc.extra == "vendor" || tc.extra == "vendor-parent" {
+					// The gitlink itself is a tracked path Git cannot look up,
+					// or a folder that may hide a checked-out submodule.
+					folder := map[string]string{"vendor": "vendor/sub", "vendor-parent": "vendor"}[tc.extra]
+					if len(inv.Blockers) != 1 || !slices.Equal(inv.Blockers[0].Paths, []Scoped[string]{scoped(core.DefaultCheckoutKey(), folder)}) {
 						t.Fatalf("blockers %v", inv.Blockers)
 					}
 					if _, ok := refusedAs[SnapshotRefusedUnreadableCheckout](func() error { _, err := capture(anyConsent()); return err }()); !ok {
@@ -660,5 +661,135 @@ func TestStatusAfterAWarningSkipsAHiddenSubmodule(t *testing.T) {
 	arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
 	if dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state"); dirty || err != nil {
 		t.Fatalf("dirty = %t, error = %v", dirty, err)
+	}
+}
+
+// A submodule whose folder cannot be searched may hold changes, so the
+// submodule checks must not take it as never checked out (#2899).
+func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct{ name, path, folder string }{
+		{name: "submodule folder", path: "sub", folder: "sub"},
+		{name: "folder above the submodule", path: "vendor/sub", folder: "vendor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, tc.path)
+			snapGit(r.checkout, "commit", "-m", "submodule")
+			snapGit(r.checkout, "push", "origin", "main")
+			sub := filepath.Join(r.checkout, tc.path)
+			snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("uncommitted\n"), 0644))
+			dir := filepath.Join(r.checkout, tc.folder)
+			t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+			snapMustDo(os.Chmod(dir, 0600))
+			unreadable := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				if !ok || !slices.Equal(problem.Folders, []string{tc.folder}) {
+					t.Errorf("%s: error %v, want %s named unreadable", what, err, tc.folder)
+				}
+			}
+			inspection, err := InspectSubmodules(fileGit{}, r.checkout)
+			unreadable("submodule inspection", err)
+			if err == nil {
+				t.Logf("submodule inspection: dirty %q", inspection.Dirty)
+			}
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			unreadable("snapshot submodule inspection", err)
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Errorf("inventory: %v", err)
+			} else if len(inv.Blockers) != 1 || inv.Blockers[0].Kind.refusedKind() != "unreadable_checkout" ||
+				!slices.Equal(inv.Blockers[0].Paths, []Scoped[string]{scoped(core.DefaultCheckoutKey(), tc.folder)}) {
+				// The submodule's Git directory is not unsupported state:
+				// removing it would delete the submodule's repository.
+				t.Errorf("inventory blockers %v", inv.Blockers)
+			}
+			_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+			unreadable("live capture", err)
+			// The retained-files preview of a checkout that stays in place
+			// names the submodule it could not look up.
+			snapGit(r.checkout, "remote", "remove", "origin")
+			inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+			kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+			if !kept.InPlaceOnly || !slices.ContainsFunc(kept.Notices, func(notice string) bool {
+				return strings.Contains(notice, tc.path+"/.git: permission denied")
+			}) {
+				t.Errorf("retained preview notices %q", kept.Notices)
+			}
+		})
+	}
+}
+
+// While a submodule's folder, or the folder of the submodule holding it,
+// cannot be searched, nobody can tell which Git directory the submodule
+// uses, and removing it would delete the submodule's repository. The
+// structure audit leaves unclaimed Git directories to the unreadable
+// blocker until the folder can be searched, then reports the retained one.
+func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		folder, key, name string
+		renamed           bool
+	}{
+		{folder: "outer", key: "", name: "outer"},
+		{folder: "outer", key: "", name: "outer", renamed: true},
+		{folder: "outer/inner", key: "outer", name: "inner"},
+		{folder: "wt/outer", key: "wt", name: "outer"},
+		{folder: "wt/outer/inner", key: "wt/outer", name: "inner"},
+		{folder: "vendor/lib", key: "", name: "vendor/lib"},
+	} {
+		t.Run(fmt.Sprintf("%s renamed=%t", tc.folder, tc.renamed), func(t *testing.T) {
+			r := newSnapRepo(t)
+			outer := newSnapRepo(t)
+			snapGit(outer.checkout, "submodule", "add", newSnapRepo(t).origin, "inner")
+			snapGit(outer.checkout, "commit", "-m", "inner")
+			snapGit(outer.checkout, "push", "origin", "main")
+			snapGit(r.checkout, "submodule", "add", outer.origin, "outer")
+			snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+			snapGit(r.checkout, "commit", "-m", "outer")
+			snapGit(r.checkout, "push", "origin", "main")
+			// Git keeps the worktree's submodules below .git/worktrees/wt.
+			worktree := filepath.Join(r.checkout, "wt")
+			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			snapGit(worktree, "submodule", "update", "--init", "--recursive")
+			// Git keeps these below the folder .git/modules/vendor.
+			for _, path := range []string{"vendor/lib", "vendor/old"} {
+				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, path)
+				snapGit(r.checkout, "commit", "-m", path)
+				snapGit(r.checkout, "push", "origin", "main")
+			}
+			snapGit(r.checkout, "submodule", "deinit", "-f", "--", "vendor/old")
+			if tc.renamed {
+				// The Git directory keeps the name the submodule had.
+				snapGit(r.checkout, "config", "--file", ".gitmodules", "--rename-section", "submodule.outer", "submodule.renamed")
+				snapGit(r.checkout, "commit", "-am", "rename")
+			}
+			dir := filepath.Join(r.checkout, tc.folder)
+			t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+			snapMustDo(os.Chmod(dir, 0600))
+			root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
+			blockers := func() []string {
+				var got []string
+				for _, blocker := range snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).Blockers {
+					for _, path := range blocker.Paths {
+						got = append(got, fmt.Sprintf("%s %s:%s", blocker.Kind.refusedKind(), path.Checkout.CheckoutPath, strings.TrimPrefix(path.Value, root)))
+					}
+				}
+				return got
+			}
+			if got, want := blockers(), []string{fmt.Sprintf("unreadable_checkout %s:%s", tc.key, tc.name)}; !slices.Equal(got, want) {
+				t.Errorf("blockers %q, want %q", got, want)
+			}
+			snapMustDo(os.Chmod(dir, 0755))
+			if got, want := blockers(), []string{"unrepresented_git_state :.git/modules/vendor/old"}; !slices.Equal(got, want) {
+				t.Errorf("blockers once searchable %q, want %q", got, want)
+			}
+		})
 	}
 }

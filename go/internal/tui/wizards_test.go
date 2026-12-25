@@ -3772,6 +3772,34 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 		}
 	}
 
+	d := dashboardWithSession(runningSession())
+	reload(d, containerTarget("alpha", "image"))
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	chooseMoveProvider(t, d)
+	w := resumeWizard(d)
+	d.selectWizardTarget(w, "podman")
+	draw := drawMoveProvider(t, d)
+	if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("expected preparation")
+	}
+	reload(d, containerTarget("alpha", "newer"))
+	if w.step != WizardStepReview {
+		t.Fatal("image edit interrupted review")
+	}
+	// Back on the destination steps draws again under the new configuration,
+	// since the client cannot tell what the daemon's draw read from it.
+	pressBack(t, d)
+	draw = drawMoveProvider(t, d)
+	if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw after an image edit did not prepare the Move")
+	}
+	reload(d, containerTarget("beta", "newer"))
+	if w.step != WizardStepTarget || w.TargetID(d) != "podman" {
+		t.Fatal("machine change must return to Target")
+	}
+	drawMoveProvider(t, d)
 	// Nothing the wizard holds depends on the image.
 	for stage, enter := range stages {
 		for name, dashboard := range attachedWizards(t, configuration(containerTarget("alpha", "image"))) {
@@ -9032,6 +9060,26 @@ func TestNewSessionLikeIgnoresProviderDiscovery(t *testing.T) {
 	}
 }
 
+func chooseMoveProvider(t *testing.T, d *DashboardState) {
+	t.Helper()
+	wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+	w := resumeWizard(d)
+	if w.step != WizardStepTarget || w.picker.focusedProvider == nil || w.destinationProfile() != "" || w.SelectionPending() {
+		t.Fatalf("expected provider awaiting target, step %v picker %+v", w.step, w.picker)
+	}
+}
+
+func drawMoveProvider(t *testing.T, d *DashboardState) DashboardActionSelectProviderProfile {
+	t.Helper()
+	target := resumeWizard(d).TargetID(d)
+	action := readyKey(d, key(tea.KeyEnter))
+	draw, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != target || draw.Request.ProfileID != nil {
+		t.Fatalf("expected automatic draw for %q, got %#v", target, action)
+	}
+	return draw
+}
+
 func TestMoveProviderSelectionStaysPinnedAndRejectsStaleReplies(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.config.Mut().Targets["localhost"] = core.TargetTemplateLocalBare{}
@@ -9051,27 +9099,23 @@ func TestMoveProviderSelectionStaysPinnedAndRejectsStaleReplies(t *testing.T) {
 		t.Fatal("OpenAI provider missing")
 	}
 	wizard.SelectProfileRow(dashboard, row, false)
-	first, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
-	if !ok {
-		t.Fatal("provider choice must resolve in background")
+	chooseMoveProvider(t, dashboard)
+	first := drawMoveProvider(t, dashboard)
+	if !wizard.SelectionPending() {
+		t.Fatal("selection must remain pending")
 	}
-	if wizard.ProfileAdvanceEnabled(dashboard) {
-		t.Fatal("selection remains pending")
-	}
+	pressBack(t, dashboard)
 	wizard.SelectProfileRow(dashboard, row, false)
-	second, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
-	if !ok {
-		t.Fatal("changed selection must be retryable")
-	}
+	chooseMoveProvider(t, dashboard)
+	second := drawMoveProvider(t, dashboard)
 	dashboard.ApplyProviderProfileSelection(first.Generation, "codex-1", nil)
-	if wizard.step != WizardStepProfile || wizard.picker.profileSelectionRequest == nil {
+	if wizard.step != WizardStepTarget || wizard.picker.profileSelectionRequest == nil {
 		t.Fatal("stale reply advanced or cleared current selection")
 	}
-	dashboard.ApplyProviderProfileSelection(second.Generation, "codex-2", nil)
-	if wizard.step != WizardStepTarget || wizard.destinationProfile() != "codex-2" {
+	action := dashboard.ApplyProviderProfileSelection(second.Generation, "codex-2", nil)
+	if wizard.step != WizardStepReview || wizard.destinationProfile() != "codex-2" {
 		t.Fatalf("step %v profile %s", wizard.step, wizard.destinationProfile())
 	}
-	action := dashboard.advanceResumeWizard(wizard)
 	move, ok := action.(DashboardActionMoveSession)
 	if !ok || *move.ProfileID != "codex-2" {
 		t.Fatalf("preparation must use resolved profile: %#v", action)
@@ -9093,16 +9137,274 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 		t.Fatal("OpenAI provider missing")
 	}
 	wizard.SelectProfileRow(dashboard, row, false)
-	selection := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, dashboard)
+	selection := drawMoveProvider(t, dashboard)
 	dashboard.ApplyProviderProfileSelection(selection.Generation, "", errors.New("unavailable"))
-	if wizard.step != WizardStepProfile || !wizard.ProfileAdvanceEnabled(dashboard) {
+	if wizard.step != WizardStepTarget || wizard.SelectionPending() {
 		t.Fatal("failure should leave picker ready to retry")
 	}
 	notice, _ := dashboard.notices.Current()
 	wzContains(t, notice, "unavailable")
-	if _, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile); !ok {
-		t.Fatal("retry did not select provider")
+	drawMoveProvider(t, dashboard)
+}
+
+// A Move to a provider draws the provider's account for the target the
+// session will run on, so the target's own refusals (a harness that cannot
+// launch there, a login that system cannot read) decide the draw. The draw
+// waits for the target step when the target is still to be chosen, is made
+// again for a different target, and a sub-agent's fixed target is used at
+// once.
+func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	d.config.Mut().Targets["builder"] = bareSshTarget()
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	w := resumeWizard(d)
+	if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) {
+		t.Fatalf("focused provider %#v", w.picker.focusedProvider)
 	}
+	if action := readyKey(d, key(tea.KeyEnter)); !wizardActionIsNone(action) {
+		t.Fatalf("the profile step drew an account before the target was chosen: %#v", action)
+	}
+	if w.step != WizardStepTarget {
+		t.Fatalf("step %v", w.step)
+	}
+	d.selectWizardTarget(w, "podman")
+	draw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
+		draw.Request.MoveSessionID == nil || *draw.Request.MoveSessionID != session.ID ||
+		draw.Request.Provider != (core.QuotaProviderOpenAI{}) || draw.Request.ProfileID != nil {
+		t.Fatalf("draw %#v", draw)
+	}
+	// Next again, or the poll offering the only target left, while the draw
+	// is in flight asks nothing more.
+	wzAction(t, d.advanceResumeWizard(w), DashboardActionNone{})
+	disabled := d.config.Mut()
+	disabled.DisabledTargets = map[string]struct{}{"podman": {}}
+	if action, _ := d.TakePrerequisiteCheck(); action != nil {
+		if _, drew := action.(DashboardActionSelectProviderProfile); drew {
+			t.Fatalf("the poll drew again: %#v", action)
+		}
+	}
+	disabled.DisabledTargets = nil
+	// A reply drawn for a target the person has since left is not used.
+	d.selectWizardTarget(w, "builder")
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.step != WizardStepTarget || w.destinationProfile() != "" || w.SelectionPending() {
+		t.Fatalf("stale draw applied: step %v choice %+v pending %v", w.step, w.picker.profile, w.SelectionPending())
+	}
+	d.selectWizardTarget(w, "podman")
+	draw = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	move, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
+		t.Fatalf("preparation %#v", move)
+	}
+	// Back on the same target keeps the account; another target draws again.
+	pressBack(t, d)
+	if w.step != WizardStepTarget {
+		t.Fatalf("step after back %v", w.step)
+	}
+	if _, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok {
+		t.Fatal("the same target must keep the drawn account")
+	}
+	pressBack(t, d)
+	d.selectWizardTarget(w, "builder")
+	redraw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
+		t.Fatalf("redraw %#v", redraw)
+	}
+	// Going back to the profile step drops a draw still in flight.
+	pressBack(t, d)
+	if w.step != WizardStepProfile || w.SelectionPending() {
+		t.Fatalf("step %v pending %v", w.step, w.SelectionPending())
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
+	if w.step != WizardStepProfile {
+		t.Fatalf("a dropped draw advanced the wizard to %v", w.step)
+	}
+
+	// A sub-agent moves on its parent's target, so its draw names it at once.
+	child := runningSession()
+	child.ID = "child"
+	d = dashboardWithSession(child)
+	relation := wzWorkerRelation(&child, "parent")
+	relation.Kind = core.SubagentKindReviewer
+	state := *d.state.Get()
+	state.Subagents.Insert(child.ID, relation)
+	d.SetState(state)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	fixed, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || fixed.Request.TargetTemplateID == nil || *fixed.Request.TargetTemplateID != child.TargetTemplateID {
+		t.Fatalf("fixed-target draw %#v", fixed)
+	}
+	// The provider's other account goes while the draw is in flight, leaving
+	// one. The profile step then waits for Next instead of drawing again on
+	// every event, which would repeat a failed draw without end.
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	codex := config.Profiles["codex-1"]
+	codex.Enabled = false
+	config.Profiles["codex-1"] = codex
+	d.SetConfig(config)
+	d.ApplyProviderProfileSelection(fixed.Generation, "", errors.New("unavailable"))
+	if w := resumeWizard(d); w.step != WizardStepProfile || w.ProfileCount(d) != 1 || w.SelectionPending() {
+		t.Fatalf("fixture: step %v, %d profiles, pending %v", w.step, w.ProfileCount(d), w.SelectionPending())
+	}
+	for range 2 {
+		if action, _ := d.TakePrerequisiteCheck(); action != nil {
+			if _, drew := action.(DashboardActionSelectProviderProfile); drew {
+				t.Fatalf("the poll drew again: %#v", action)
+			}
+		}
+	}
+	if _, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile); !ok {
+		t.Fatal("Next must draw again")
+	}
+
+	// The only target the session can use is drawn for at once, also while
+	// the wizard still holds another offered row, and its reply prepares
+	// the Move there without drawing again.
+	d = dashboardWithSession(session)
+	d.config.Mut().Targets = map[string]core.TargetTemplate{"a-local": core.TargetTemplateLocalBare{}, "b-ssh": bareSshTarget()}
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	if lone, ok := d.loneTarget(resumeWizard(d)); !ok || lone != "b-ssh" || resumeWizard(d).target == lone {
+		t.Fatalf("fixture: lone %q (%v), row %q", lone, ok, resumeWizard(d).target)
+	}
+	lone, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("lone-target draw %#v", lone)
+	}
+	// The draw holds for the machine its target named. Repointing b-ssh at
+	// another machine while the draft still shows a-local drops the draw in
+	// flight and its reply.
+	repoint := func(host string) {
+		t.Helper()
+		config := *d.config.Get()
+		config.Targets = maps.Clone(config.Targets)
+		target := bareSshTarget().(core.TargetTemplateSshBare)
+		target.SSH.Host = host
+		config.Targets["b-ssh"] = target
+		d.SetConfig(config)
+	}
+	w = resumeWizard(d)
+	repoint("other.example.com")
+	if w.SelectionPending() {
+		t.Fatal("a draw for a repointed target is still pending")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.step != WizardStepProfile || w.destinationProfile() != "" {
+		t.Fatalf("a draw for the old machine applied: step %v choice %+v", w.step, w.picker.profile)
+	}
+	lone, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("lone-target redraw %#v", lone)
+	}
+	move, ok = d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || *move.TargetTemplateID != "b-ssh" || *move.ProfileID != "codex-2" {
+		t.Fatalf("lone-target preparation %#v", move)
+	}
+	// A drawn account does not survive its target naming another machine,
+	// whether the draft shows that target then or another row.
+	repoint("third.example.com")
+	if w.step != WizardStepTarget {
+		t.Fatalf("step after redefinition %v", w.step)
+	}
+	redraw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *redraw.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("redraw after redefinition %#v", redraw)
+	}
+	if _, ok := d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw did not prepare the Move")
+	}
+	pressBack(t, d)
+	d.selectWizardTarget(w, "a-local")
+	repoint("fourth.example.com")
+	d.selectWizardTarget(w, "b-ssh")
+	redraw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *redraw.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("redraw after a redefinition seen from another row %#v", redraw)
+	}
+
+	// Any other change to the configuration counts too, such as the cloud
+	// login a container target hands the agent: the daemon's draw may have
+	// read it. A draw in flight is dropped and its reply refused; a drawn
+	// account stays with its review but is drawn again from the target step.
+	d = dashboardWithSession(session)
+	setEnvironment := func(value string) {
+		t.Helper()
+		config := *d.config.Get()
+		config.Targets = maps.Clone(config.Targets)
+		podman := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		podman.ContainerTemplate.Environment = core.EnvironmentFromMap(map[string]string{"ANTHROPIC_BASE_URL": value})
+		config.Targets["podman"] = podman
+		d.SetConfig(config)
+	}
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	chooseMoveProvider(t, d)
+	w = resumeWizard(d)
+	draw = drawMoveProvider(t, d)
+	setEnvironment("https://one.example.com")
+	if w.SelectionPending() {
+		t.Fatal("a draw asked under the old environment is still pending")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.destinationProfile() != "" {
+		t.Fatalf("a draw for the old environment applied: %+v", w.picker.profile)
+	}
+	draw = drawMoveProvider(t, d)
+	if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw did not prepare the Move")
+	}
+	setEnvironment("https://two.example.com")
+	if w.step != WizardStepReview || w.destinationProfile() != "codex-2" {
+		t.Fatalf("an environment edit interrupted the review: step %v choice %+v", w.step, w.picker.profile)
+	}
+	pressBack(t, d)
+	drawMoveProvider(t, d)
+
+	// A second target the session can use comes online while a draw for the
+	// only one is in flight. The profile step no longer knows the target, so
+	// the draw is dropped at once instead of holding Next until its reply,
+	// and the reply is refused.
+	d = dashboardWithSession(session)
+	second := bareSshTarget().(core.TargetTemplateSshBare)
+	second.SSH.Host = "second.example.com"
+	d.config.Mut().Targets = map[string]core.TargetTemplate{"a-local": core.TargetTemplateLocalBare{}, "b-ssh": bareSshTarget(), "c-ssh": second}
+	answerAvailability(d, func(d *DashboardState) wiretypes.RuntimeAvailability {
+		answer := availabilityAnswer(d, nil, nil)
+		answer.Targets["c-ssh"] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "unreachable"}
+		return answer
+	})
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	lone, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("lone-target draw %#v", lone)
+	}
+	w = resumeWizard(d)
+	revision := d.config.Revision()
+	answerTargetChecks(d, nil)
+	capturedDrawn(d, 120, 30)
+	if d.config.Revision() != revision || !d.targetOffered("c-ssh") {
+		t.Fatalf("fixture: revision moved %v, c-ssh offered %v", d.config.Revision() != revision, d.targetOffered("c-ssh"))
+	}
+	if w.SelectionPending() || !w.ProfileAdvanceEnabled(d) {
+		t.Fatal("an obsolete draw still holds the profile step")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.step != WizardStepProfile || w.destinationProfile() != "" {
+		t.Fatalf("an obsolete draw applied: step %v choice %+v", w.step, w.picker.profile)
+	}
+	chooseMoveProvider(t, d)
 }
 
 func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {
@@ -9191,8 +9493,9 @@ func TestMoveDiscoveryKeepsExplicitAccountUntilProvidersAreKnown(t *testing.T) {
 	if _, open := picker.effectiveExpandedProviders(dashboard)[picker.focusedProvider]; open {
 		t.Fatal("Left must collapse the selected provider")
 	}
-	selection, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || selection.Request.Provider != (core.QuotaProviderOther{Value: "proxy"}) {
+	chooseMoveProvider(t, dashboard)
+	selection := drawMoveProvider(t, dashboard)
+	if selection.Request.Provider != (core.QuotaProviderOther{Value: "proxy"}) {
 		t.Fatalf("resolved provider selection %#v", selection)
 	}
 	draw()
@@ -9229,10 +9532,9 @@ func TestMoveSingleProviderOffersAutomaticSelectionFromCurrentAccount(t *testing
 		t.Fatal("moving to the provider header must leave its accounts visible")
 	}
 	readyKey(dashboard, key(tea.KeyUp))
-	selection, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok {
-		t.Fatal("Up then Enter must choose automatic provider placement")
-	}
+	chooseMoveProvider(t, dashboard)
+	selection := drawMoveProvider(t, dashboard)
+
 	if selection.Request.Provider != (core.QuotaProviderOpenAI{}) || selection.Request.ProfileID != nil ||
 		selection.Request.MoveSessionID == nil || *selection.Request.MoveSessionID != wizard.sessionID {
 		t.Fatalf("selection %#v", selection.Request)
@@ -9291,10 +9593,9 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 			w := resumeWizard(d)
 			// The current account is in an expanded OpenAI group; Up selects it.
 			readyKey(d, key(tea.KeyUp))
-			pending, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-			if !ok {
-				t.Fatal("provider selection did not start")
-			}
+			chooseMoveProvider(t, d)
+			pending := drawMoveProvider(t, d)
+
 			if w.destinationProfile() != "" {
 				t.Fatal("provider choice retained an unrelated account")
 			}
@@ -9327,7 +9628,17 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 				t.Fatal("provider choice was discarded")
 			}
 			if keepMember {
+				// The draw was asked under the old configuration, so its reply
+				// is refused and Next draws again under the new one.
+				if w.SelectionPending() {
+					t.Fatal("a draw asked under the old configuration is still pending")
+				}
 				d.ApplyProviderProfileSelection(pending.Generation, "codex-2", nil)
+				if w.destinationProfile() != "" {
+					t.Fatal("a reply drawn under the old configuration chose the account")
+				}
+				again := drawMoveProvider(t, d)
+				d.ApplyProviderProfileSelection(again.Generation, "codex-2", nil)
 				if w.destinationProfile() != "codex-2" {
 					t.Fatal("a valid provider should resolve after the old account disappears")
 				}
@@ -9490,14 +9801,12 @@ func TestMoveReviewShowsPreparedCrossHarnessWarningForAutoProvider(t *testing.T)
 			d.FocusSessions()
 			wzAction(t, d.beginMove(), DashboardActionNone{})
 			readyKey(d, key(tea.KeyHome))
-			selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-			if !ok || selection.Request.Provider != (core.QuotaProviderAnthropic{}) {
+			chooseMoveProvider(t, d)
+			selection := drawMoveProvider(t, d)
+			if selection.Request.Provider != (core.QuotaProviderAnthropic{}) {
 				t.Fatalf("provider selection %#v", selection)
 			}
 			action := d.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil)
-			if _, ok := action.(DashboardActionMoveSession); !ok {
-				action = readyKey(d, key(tea.KeyEnter))
-			}
 			move, ok := action.(DashboardActionMoveSession)
 			if !ok || move.PreparationRequestID == nil || *move.ProfileID != "claude-1" {
 				t.Fatalf("preparation request %#v", action)
@@ -9525,16 +9834,14 @@ func TestMoveAutoAccountProviderChangeInvalidatesPreparedMove(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok {
-		t.Fatal("automatic provider selection did not start")
-	}
-	wzAction(t, d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil), DashboardActionNone{})
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
+
+	action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
 	w := resumeWizard(d)
 	if w.picker.profile.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatal("resolved account lost the provider choice")
 	}
-	action := readyKey(d, key(tea.KeyEnter))
 	move, ok := action.(DashboardActionMoveSession)
 	if !ok || move.PreparationRequestID == nil {
 		t.Fatalf("preparation %#v", action)
@@ -9604,7 +9911,8 @@ func TestMoveAutoAccountWaitsForProviderRediscovery(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
 	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
 	w := resumeWizard(d)
 	d.quotaProviders.requestRefresh()
@@ -9647,9 +9955,10 @@ func TestMoveAutoProviderRefreshInvalidatesReviewUntilDiscovered(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
-	action := readyKey(d, key(tea.KeyEnter))
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
+	action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+
 	move, ok := action.(DashboardActionMoveSession)
 	if !ok || move.PreparationRequestID == nil {
 		t.Fatalf("preparation %#v", action)
@@ -9673,7 +9982,8 @@ func TestMoveAutoAccountDisappearanceDuringRefreshRequiresNewChoice(t *testing.T
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
 	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
 	w := resumeWizard(d)
 	d.quotaProviders.requestRefresh()
@@ -9701,9 +10011,9 @@ func TestMoveAutoProviderChangeRejectsPreparationBeforeDraw(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
-	move := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
+	move := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil).(DashboardActionMoveSession)
 	profile := d.config.Get().Profiles["codex-2"]
 	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
 	preparation := movePreparation()
@@ -9868,8 +10178,21 @@ func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, d)
+	wzPressAddMachine(t, d)
+	for range 3 {
+		readyKey(d, key(tea.KeyEscape))
+	}
+	if _, ok := d.TakeWizardReturn(); !ok {
+		t.Fatal("Move did not reopen")
+	}
+	if w := resumeWizard(d); w.step != WizardStepProfile || w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) || w.destinationProfile() != "" {
+		t.Fatalf("pending provider lost across Add machine: step %v provider %#v profile %+v", w.step, w.picker.focusedProvider, w.picker.profile)
+	}
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
 	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	pressBack(t, d)
 	w := resumeWizard(d)
 	if w.step != WizardStepTarget {
 		t.Fatal("automatic choice must reach Target")
@@ -9894,7 +10217,7 @@ func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
 		t.Fatal("Move did not reopen after Cancel")
 	}
 	w = resumeWizard(d)
-	if w.step != WizardStepTarget || w.destinationProfile() != "codex-2" || w.picker.profile.ExpectedProvider != (core.QuotaProviderOpenAI{}) || w.picker.profile.Invalid {
+	if w.step != WizardStepTarget || w.destinationProfile() != "codex-2" || w.picker.profile.Target != "podman" || w.picker.profile.ExpectedProvider != (core.QuotaProviderOpenAI{}) || w.picker.profile.Invalid {
 		t.Fatalf("automatic choice was not retained: step %v choice %+v", w.step, w.picker.profile)
 	}
 	profile := config.Profiles["codex-2"]
@@ -10005,7 +10328,8 @@ func TestMoveFocusedProviderLossRequiresReselection(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	pending := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, d)
+	pending := drawMoveProvider(t, d)
 	w := resumeWizard(d)
 	original := *d.config.Get()
 	changed := original
@@ -10016,6 +10340,11 @@ func TestMoveFocusedProviderLossRequiresReselection(t *testing.T) {
 		changed.Profiles[id] = p
 	}
 	d.SetConfig(changed)
+	notice, _ := d.notices.Current()
+	wzContains(t, notice, "OpenAI is no longer available")
+	if w.step != WizardStepProfile {
+		t.Fatal("lost provider must return to Profile")
+	}
 	if !w.picker.profile.Invalid {
 		t.Fatal("observed provider loss must be latched")
 	}
@@ -10068,8 +10397,10 @@ func TestMoveAddMachineObservesProviderDiscovery(t *testing.T) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
 	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	pressBack(t, d)
 	wzPressAddMachine(t, d)
 	profile := d.config.Get().Profiles["codex-2"]
 	handle := &providerTaskHandle{done: make(chan struct{}), provider: core.QuotaProviderOther{Value: "proxy"}}
@@ -10334,12 +10665,11 @@ func openAutomaticMoveReview(t *testing.T) (*DashboardState, *ResumeWizard) {
 	d.FocusSessions()
 	wzAction(t, d.beginMove(), DashboardActionNone{})
 	readyKey(d, key(tea.KeyUp))
-	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok {
-		t.Fatal("automatic provider selection did not start")
-	}
-	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
-	action := readyKey(d, key(tea.KeyEnter))
+	chooseMoveProvider(t, d)
+	selection := drawMoveProvider(t, d)
+
+	action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+
 	move, ok := action.(DashboardActionMoveSession)
 	if !ok || move.PreparationRequestID == nil {
 		t.Fatalf("preparation %#v", action)

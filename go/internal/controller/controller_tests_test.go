@@ -606,25 +606,55 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	}
 }
 
-func TestRegistrationRejectsABaseItCannotHonour(t *testing.T) {
-	controller := registrationController(registrationConfig())
+func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_BASE_OR_BRANCH_REGISTRATION") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	controller := registrationController(config)
 
 	options := launchOptions(nil)
 	options.Base = ctlStr("   ")
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "blank", options)
 	requireUnusableRefusal(t, err, "`base` must not be empty")
 
-	// Without a worktree there is nowhere to apply the base: the session runs
-	// in the selected directory as it stands.
-	options = launchOptions(nil)
-	options.Base = ctlStr("HEAD~1")
+	// A raw project without a managed worktree runs in the selected
+	// directory as it stands, so there is nowhere to apply the base, or the
+	// branch (#2839).
 	no := false
-	options.CreateManagedWorktree = &no
-	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "no worktree", options)
-	requireUnusableRefusal(t, err, "cannot be combined with `create_managed_worktree: false`")
-
+	directory := CommittedRepository(t)
+	for _, tc := range []struct {
+		base, branch *string
+		want         string
+	}{
+		{base: ctlStr("HEAD~1"), want: "`base` chooses where"},
+		{branch: ctlStr("topic"), want: "`branch` names the branch"},
+	} {
+		options = launchOptions(nil)
+		options.ProjectDirectory = &directory
+		options.Base = tc.base
+		options.Branch = tc.branch
+		options.CreateManagedWorktree = &no
+		_, err = controller.RegisterSessionWithResources("codex", "", "local", "no worktree", options)
+		requireUnusableRefusal(t, err, tc.want)
+	}
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
+	}
+
+	// A container checks out its own workspace at the branch and base
+	// whatever the raw-project worktree choice says.
+	options = launchOptions(nil)
+	options.Base = ctlStr("HEAD~1")
+	options.Branch = ctlStr("topic")
+	options.CreateManagedWorktree = &no
+	id, err := controller.RegisterSessionWithResources("codex", "project", "podman", "container", options)
+	requireNoError(t, err)
+	session, _ := controller.State.Sessions.Get(id)
+	if session.LaunchBranch == nil || *session.LaunchBranch != "topic" || session.LaunchBase == nil || *session.LaunchBase != "HEAD~1" {
+		t.Fatalf("container session recorded branch %v and base %v", session.LaunchBranch, session.LaunchBase)
 	}
 }
 
