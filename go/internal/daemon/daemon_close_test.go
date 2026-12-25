@@ -48,6 +48,11 @@ func closeTestWaiter(release <-chan struct{}) func(context.Context, *RuntimeStat
 	}
 }
 
+// closeTestDone is the work of a Suspend whose admission is under test.
+func closeTestDone(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+	return daemonLifecycleResultDone{}, nil
+}
+
 // closeTestEnteredWaiter is closeTestWaiter with a channel that closes once the
 // operation owns its session. A cancel sent before that ends the wait for
 // admission, and the work never runs.
@@ -239,10 +244,11 @@ func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *test
 		if committed && !control.GrantCommit() {
 			t.Fatal("the commit was refused")
 		}
-		closeHold := state.sessionGate().AcquireCloseKind("close-race", core.CloseKindClose)
-		defer closeHold.Release()
 		waiter := make(chan error, 1)
-		go func() { waiter <- state.waitBeforeClose(ctx, "close-race") }()
+		go func() {
+			_, err := state.runLifecycle(ctx, "close-race", lifecycleKindSuspend, closeTestDone)
+			waiter <- err
+		}()
 		if !committed {
 			// The close asks the automatic operation to stop; wait for it.
 			deadline := time.Now().Add(closeTestTimeout)
@@ -308,7 +314,10 @@ func TestAWaitingClosePreservesTheIntentOfReservedRestartTeardown(t *testing.T) 
 		t.Fatal(err)
 	}
 	closing := make(chan error, 1)
-	go func() { closing <- state.waitBeforeClose(ctx, "session-1") }()
+	go func() {
+		_, err := state.runLifecycle(ctx, "session-1", lifecycleKindSuspend, closeTestDone)
+		closing <- err
+	}()
 	// Drive the waiting close while teardown is deliberately held. It must
 	// neither cancel that owner nor delete the durable recovery permission.
 	select {
@@ -375,7 +384,7 @@ func TestAWaitingClosePreservesTheIntentOfReservedRestartTeardown(t *testing.T) 
 		return struct{}{}
 	})
 	assertRestartIntents(t, []store.SessionRestartIntent{intent})
-	if err := state.waitBeforeClose(ctx, "session-1"); err != nil {
+	if _, err := state.runLifecycle(ctx, "session-1", lifecycleKindSuspend, closeTestDone); err != nil {
 		t.Fatal(err)
 	}
 	assertRestartIntents(t, nil)
@@ -598,7 +607,10 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 		t.Fatal(err)
 	}
 	waiting := make(chan error, 1)
-	go func() { waiting <- state.waitBeforeClose(ctx, "session-2") }()
+	go func() {
+		_, err := state.runLifecycle(ctx, "session-2", lifecycleKindSuspend, closeTestDone)
+		waiting <- err
+	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for !secondControl.Cancelled.Load() {
 		if time.Now().After(deadline) {

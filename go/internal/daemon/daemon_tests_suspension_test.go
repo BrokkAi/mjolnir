@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,20 @@ import (
 // lifecycle's failure is recorded.
 func (r *RuntimeState) recordFailedClose(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure) {
 	r.recordLifecycleFailure(ctx, sessionID, reference, failure, core.SessionFailureClose)
+}
+
+// recordSuspensionIntent leaves what a Suspend interrupted after its intent was
+// saved leaves: the record Closing, with its close intent durable. It runs the
+// step the suspend lifecycle runs, under the same session admission.
+func (r *RuntimeState) recordSuspensionIntent(ctx context.Context, sessionID string) error {
+	foreground, err := r.sessionGate().EnterForeground(ctx, sessionID, "suspend preparation", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+	if err != nil {
+		return err
+	}
+	defer foreground.Release()
+	control := NewLifecycleControl()
+	_, err = r.persistSuspensionIntent(ctx, sessionID, nil, nil, false, nil, core.CloseKindSuspend, &control)
+	return err
 }
 
 func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testing.T) {
@@ -58,7 +73,7 @@ func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testin
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.PrepareSuspension(ctx, session.ID); err != nil {
+	if err := state.recordSuspensionIntent(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := store.LoadState()

@@ -1111,16 +1111,7 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 
 	checkout := session.RecordCheckout()
 	_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
-	if err == nil {
-		t.Fatal("a plain directory was planned into a workspace")
-	}
-	detail = err.Error()
-	if !strings.Contains(detail, "without a committed Git checkout") {
-		t.Fatalf("%s", detail)
-	}
-	if !strings.Contains(detail, "cannot move into a target") {
-		t.Fatalf("%s", detail)
-	}
+	requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
 }
 
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
@@ -1274,5 +1265,66 @@ func TestProjectRootLookupReportsGitFailuresInsteadOfTreatingThemAsNonGit(t *tes
 		if err != nil || found {
 			t.Errorf("%s: root = %q, %v, %v", gone, root, found, err)
 		}
+	}
+}
+
+func requireWorkspaceRefusal(t *testing.T, err error, kind core.RefusalKind, want string) {
+	t.Helper()
+	r, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("%v is not a refusal", err)
+	}
+	if r.Kind() != kind || !r.IsFinal() || r.Error() != want {
+		t.Fatalf("kind %v final %v: %q, want kind %v final: %q", r.Kind(), r.IsFinal(), r.Error(), kind, want)
+	}
+}
+
+func TestRawToWorkspaceRefusals(t *testing.T) {
+	for _, name := range []string{"subdirectory", "two repositories", "changed origin", "missing source", "non-Git source", "damaged source"} {
+		t.Run(name, func(t *testing.T) {
+			repo, _, _ := CheckoutWithNetworkRemote(t)
+			project, err := mjimport.Snapshot(&core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &repo, Destination: "project"}}}, core.ProcessExecutor{}, false)
+			requireNoError(t, err)
+			session := RawSessionOn("local-bare", repo)
+			kind := core.RefusalKindUnusable
+			var want string
+			switch name {
+			case "subdirectory":
+				sub := filepath.Join(repo, "sub")
+				requireNoError(t, os.Mkdir(sub, 0755))
+				session.ProjectDirectory = &sub
+				want = "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target."
+			case "two repositories":
+				other := CommittedRepository(t)
+				project.Bundle.Repositories = append(project.Bundle.Repositories, core.ProjectRepository{ID: "other", Local: &other, Destination: "other"})
+				want = "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target."
+			case "changed origin":
+				store.TestGit(repo, []string{"remote", "set-url", "origin", "https://different.example.test/project.git"})
+				kind = core.RefusalKindPrecondition
+				want = `Repository "project" now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.`
+			default:
+				session = ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+				session.ManagedWorktree.SourceRepository = repo
+				git := filepath.Join(repo, ".git")
+				if name == "missing source" {
+					requireNoError(t, os.RemoveAll(repo))
+				} else {
+					requireNoError(t, os.RemoveAll(git))
+					if name == "damaged source" {
+						requireNoError(t, os.Mkdir(git, 0755))
+					}
+				}
+				kind = core.RefusalKindPrecondition
+				want = fmt.Sprintf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", repo)
+			}
+			_, err = planRawToWorkspaceWithCheckout(session.RecordCheckout(), &project, false, core.ProcessExecutor{})
+			if name == "damaged source" {
+				if _, ok := core.RefusalOf(err); ok || err == nil {
+					t.Fatalf("expected internal error, got %v", err)
+				}
+				return
+			}
+			requireWorkspaceRefusal(t, err, kind, want)
+		})
 	}
 }

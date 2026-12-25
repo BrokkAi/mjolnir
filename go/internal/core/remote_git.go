@@ -127,6 +127,28 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // The default branch is intentionally not inferred here; callers that need
 // it must make the separate DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	source, err := resolveRepository(repository, executor)
+	if err == nil || repository.Local == nil || repository.Github != nil {
+		return source, err
+	}
+	// A checkout the person must fix, including tracking this caller cannot
+	// offer to repair, is refused so the reason travels to whoever asked for
+	// the session instead of stopping at the daemon log. A failure to read
+	// the checkout is not theirs to fix and stays unmarked.
+	var repair LocalRemoteRepair
+	if _, refused := RefusalOf(err); !refused && !errors.As(err, &repair) {
+		return NetworkGitSource{}, err
+	}
+	refusal := RefusalPreconditionf(
+		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
+		debugString(repository.ID),
+	)
+	return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
+}
+
+// resolveRepository is ResolveRepository with a local checkout's failures as
+// localCheckoutSource classifies them.
+func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	if repository.GitRef != nil {
 		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
@@ -138,18 +160,7 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		}
 		return NetworkGitSource{FetchURL: fetchURL, PushURLs: []string{fetchURL}}, nil
 	case repository.Github == nil && repository.Local != nil:
-		// A missing remote is the person's to fix, so the reason is marked
-		// as a refusal and travels to whoever asked for the session instead
-		// of stopping at the daemon log.
-		source, err := ResolveLocalRepository(*repository.Local, executor)
-		if err != nil {
-			refusal := RefusalPreconditionf(
-				"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
-				debugString(repository.ID),
-			)
-			return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
-		}
-		return source, nil
+		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
 		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
@@ -167,40 +178,54 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // owns its timeout, cancellation, and subprocess supervision; this function
 // only makes the command noninteractive and parses its bounded result.
 func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
-	if err := ValidateNetworkURL(source.FetchURL); err != nil {
-		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
+	return probeDefaultBranch("", source.FetchURL, source.FetchURL, executor)
+}
+
+// probeDefaultBranch asks repository, a URL, or the name of a remote of
+// checkout when checkout is not empty, for the branch its HEAD names.
+// fetchURL is the URL Git fetches it from: it decides credentials and names
+// it in errors. A remote named in its checkout is reached with the checkout's
+// configuration, such as an `http.extraHeader` holding its credentials, and
+// its URL rewritten once, as a fetch there does.
+func probeDefaultBranch(checkout string, repository string, fetchURL string, executor CommandExecutor) (string, error) {
+	if err := ValidateNetworkURL(fetchURL); err != nil {
+		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(fetchURL), err)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 
-	command := UnattendedRemoteGit(source.FetchURL, []string{"ls-remote", "--symref", "--", source.FetchURL, "HEAD"}).
-		WithPurpose("resolve remote default branch")
+	args := []string{"ls-remote", "--symref", "--", repository, "HEAD"}
+	if checkout != "" {
+		args = append([]string{"-C", checkout}, args...)
+	}
+	command := UnattendedRemoteGit(fetchURL, args).WithPurpose("resolve remote default branch")
 
 	output, err := executor.Execute(&command)
 	if err != nil {
-		detail := sanitizeDiagnostic(err.Error(), source.FetchURL)
-		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(source.FetchURL), detail)
+		detail := sanitizeDiagnostic(err.Error(), fetchURL)
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
-		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), source.FetchURL)
+		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
 		if detail == "" {
-			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(source.FetchURL), output.Status)
+			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(fetchURL), output.Status)
 		}
-		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(source.FetchURL), detail)
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	branch, err := parseDefaultBranch(&output)
 	if err != nil {
-		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(source.FetchURL), err)
+		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(fetchURL), err)
 	}
 	return branch, nil
 }
 
 // UnattendedRemoteGit scopes GitHub token/CLI authentication to one
-// command. Pass the actual URL to Git and use DisplayURL for diagnostics.
+// command. url is the URL Git reaches, even when args name a remote; use
+// DisplayURL for diagnostics.
 func UnattendedRemoteGit(url string, args []string) CommandSpec {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {

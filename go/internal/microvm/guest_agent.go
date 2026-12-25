@@ -32,6 +32,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // microvmDefaultPath is the PATH a command gets when its environment has
@@ -1383,22 +1385,13 @@ func microvmOtherProcessesAlive() bool {
 		if !ok || pid == 1 || pid == 2 {
 			continue
 		}
-		// /proc/PID/stat is "pid (comm) state ppid ..."; comm may contain ")".
-		stat, err := os.ReadFile(filepath.Join("/proc", name, "stat"))
-		if err != nil || !utf8.Valid(stat) {
+		stat, found, err := core.ReadProcStat(pid)
+		if err != nil || !found {
 			continue // exited while we looked
 		}
-		index := strings.LastIndex(string(stat), ") ")
-		if index < 0 {
-			continue
-		}
-		fields := strings.Split(string(stat)[index+2:], " ")
-		state := fields[0]
-		parent, hasParent := "", len(fields) > 1
-		if hasParent {
-			parent = fields[1]
-		}
-		if state != "Z" && !(hasParent && parent == "2") {
+		// A process whose leader thread has exited still has threads that
+		// can hold a mount or write to it.
+		if !stat.Zombie() && stat.Ppid != 2 {
 			return true
 		}
 	}
