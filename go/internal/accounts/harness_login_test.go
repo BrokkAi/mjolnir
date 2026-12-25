@@ -61,7 +61,7 @@ func TestACloudClaudeProfileHasNoLoginToRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, options := range []LoginOptions{{}, {CLI: true}, {SetupToken: true}} {
-		_, err := Login(t.Context(), "cloud", &profile, options)
+		_, err := Login(t.Context(), "cloud", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, options)
 		if err == nil || err.Error() != `profile "cloud": this profile authenticates with Google Vertex AI, so it has no interactive login` {
 			t.Fatalf("%+v: %v", options, err)
 		}

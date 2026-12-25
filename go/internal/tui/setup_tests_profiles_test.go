@@ -236,6 +236,27 @@ func TestAnOlderSignInStatusReadDoesNotReplaceANewerOne(t *testing.T) {
 	}
 }
 
+// Which login counts depends on the runtimes, so a status read before one was
+// switched off is not shown after (#2647).
+func TestSwitchingARuntimeReadsTheSignInStatusesAgain(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.TakeProfileLoginRefresh()
+	dashboard.SetProfileLoginStatuses(5, map[string]core.LoginStatus{"codex-1": core.LoginStatusSignedIn{}})
+	config := core.DeepClone(*dashboard.Config())
+	config.DisabledTargets = map[string]struct{}{"docker": {}}
+	dashboard.SetConfig(config)
+	if _, shown := dashboard.profileLoginStatus("codex-1"); shown {
+		t.Fatal("a status judged by the old runtimes is still shown")
+	}
+	dashboard.SetProfileLoginStatuses(5, map[string]core.LoginStatus{"codex-1": core.LoginStatusSignedIn{}})
+	if _, shown := dashboard.profileLoginStatus("codex-1"); shown {
+		t.Fatal("a read that was already in flight replaced the statuses")
+	}
+	if _, requested := dashboard.TakeProfileLoginRefresh(); !requested {
+		t.Fatal("the statuses are not read again")
+	}
+}
+
 func TestEditingAProfileDisablesSignInUntilTheChangeIsSaved(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	entry := "codex-1"
