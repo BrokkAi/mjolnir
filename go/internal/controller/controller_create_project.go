@@ -25,10 +25,18 @@ const projectStagingPrefix = ".mj-new-project-"
 const folderFilledStatus = 10
 
 // prepareFolderScript creates the folder in $1 unless it is there, and prints
-// the staging folder it made inside.
+// the staging folder it made inside. ls only tells whether the folder can be
+// read. The shell reads its entries, and leaves a pattern that matches nothing
+// as it is.
 const prepareFolderScript = `if [ -d "$1" ]; then
-	entries=$(` + core.ListNames + ` -A -- "$1") || exit 1
-	printf '%s\n' "$entries" | LC_ALL=C grep -v '^\` + projectStagingPrefix + `' | LC_ALL=C grep -q . && exit 10
+	ls -- "$1" >/dev/null || exit 1
+	for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		case ${entry##*/} in
+		` + projectStagingPrefix + `*) continue ;;
+		'*' | '.[!.]*' | '..?*') [ -e "$entry" ] || [ -L "$entry" ] || continue ;;
+		esac
+		exit 10
+	done
 elif [ -e "$1" ]; then
 	exit 10
 else

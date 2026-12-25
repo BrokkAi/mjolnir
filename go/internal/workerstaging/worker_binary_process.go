@@ -379,7 +379,8 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 // component, the failed lookup is Unknown. Only a readable directory without
 // that component proves absence. `ls` tells whether the directory can be read.
 // The shell reads its entries, because `ls` can print a name in another form
-// (#2613).
+// (#2613). It leaves `*` as it is in a directory with no visible entry, so for a
+// component of that name an empty listing decides.
 func provePathAbsent(path, answer string) string {
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
@@ -391,7 +392,7 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/* %[1]s/.*; do case ${entry##*/} in %[2]s) exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
+		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/* %[1]s/.*; do case ${entry##*/} in %[2]s) [ %[2]s = '*' ] && visible=$(ls -- %[1]s) && [ -z \"$visible\" ] || exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
 			core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(answer))
 	}
 	return missing.String()

@@ -43,7 +43,7 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 // be, however the target's `ls` writes its name (#2613).
 func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheQuotingStyle(t *testing.T) {
 	for _, style := range []string{"literal", "shell-always", "c"} {
-		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden"} {
+		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden", "*"} {
 			t.Run(style+"/"+name, func(t *testing.T) {
 				t.Setenv("QUOTING_STYLE", style)
 				parent := t.TempDir()
