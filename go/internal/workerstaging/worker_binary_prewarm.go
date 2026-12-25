@@ -82,7 +82,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	stage := pathJoin(staging, "profile")
-	if err := StageProfile(&profile, core.CanonicalSkillSources(profile.Kind), stage); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(backend.HostOS()), core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 		return nil, err
 	}
 	// The provider's model catalog (`models.json`) is a shared file, but
@@ -98,7 +98,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 		// A failed catalog step may have left a partial change in the stage;
 		// stage the plain profile again rather than offer it.
 		_, _ = core.RemoveDirAll(stage)
-		if err := StageProfile(&profile, core.CanonicalSkillSources(profile.Kind), stage); err != nil {
+		if err := StageProfile(&profile, core.ProfileOnlySite(backend.HostOS()), core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 			return nil, err
 		}
 	}

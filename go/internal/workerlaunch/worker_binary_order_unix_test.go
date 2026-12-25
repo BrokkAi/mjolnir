@@ -158,3 +158,71 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeInstallOverExistingLogin(t *testing.T) {
+	const marker = "MJ_TEST_CLAUDE_INSTALL_LOGIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).
+			Env(marker, "1").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+	for i, tc := range []struct {
+		name                  string
+		profileEnv, targetEnv map[string]string
+		wantLogin             bool
+	}{
+		{"profile", bedrock, nil, false},
+		{"target", nil, bedrock, false},
+		{"native", nil, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := strings.Repeat(fmt.Sprint(i+1), 32)
+			dir, source := t.TempDir(), t.TempDir()
+			workerLaunchWriteFile(t, filepath.Join(source, ".credentials.json"), `{"claudeAiOauth":{"accessToken":"new","refreshToken":"refresh"}}`)
+			config := core.DefaultConfig().WithLocalTargets()
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, source)
+			profile.Environment = core.EnvironmentFromMap(tc.profileEnv)
+			config.Profiles["claude"] = profile
+			root := filepath.Join(dir, id)
+			backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+			session := store.CheckpointTestSession(id)
+			session.LastProfile, session.HarnessKind = "claude", profile.Kind
+			session.NativeSessionID = nil
+			session.NoProjectMemory = true
+			session.ProjectDirectory = &dir
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+			session.TargetTemplateID = "localhost"
+			settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["localhost"])
+			settings.Environment = tc.targetEnv
+			session.TargetRuntime = &settings
+			workerLaunchMust(t, store.SaveSession(&session))
+			state := workerLaunchValue[core.StateState](t)(store.LoadState())
+			home := targets.TargetProfileHome(&backend, id, &profile)
+			workerLaunchMkdirAll(t, home)
+			login := filepath.Join(home, ".credentials.json")
+			workerLaunchWriteFile(t, login, `{"claudeAiOauth":{"accessToken":"old"}}`)
+			store.WorkerTestScope(t.Context(), id, func(ctx context.Context) struct{} {
+				_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{}, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, workerstaging.LaunchHistoryStored{}, nil)
+				workerLaunchMust(t, err)
+				return struct{}{}
+			})
+			data, err := os.ReadFile(login)
+			if tc.wantLogin {
+				var got map[string]map[string]string
+				workerLaunchMust(t, err)
+				workerLaunchMust(t, json.Unmarshal(data, &got))
+				if oauth := got["claudeAiOauth"]; len(oauth) != 1 || oauth["accessToken"] != "new" {
+					t.Errorf("installed login = %s", data)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("Bedrock install left login %s (read error %v)", data, err)
+			}
+		})
+	}
+}

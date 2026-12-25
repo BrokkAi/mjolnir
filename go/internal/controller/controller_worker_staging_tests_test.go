@@ -906,7 +906,7 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 		// OpenCode's logins live in its database: the sync pushes its export
 		// into the staged home, and never copies a session's back.
 		if kind.KeepsLoginsInDatabase() {
-			requireNoError(t, workerstaging.StageProfile(&profile, core.SkillSourcesForHome(profile.Home), launch.HarnessHome))
+			requireNoError(t, workerstaging.StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), launch.HarnessHome))
 			workerstaging.WriteOpencodeDatabase(database, "sk-generation-2")
 			export, err := accounts.ProfileLogins(&profile)
 			requireNoError(t, err)
@@ -933,7 +933,7 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 			}
 			continue
 		}
-		requireNoError(t, workerstaging.StageProfile(&profile, core.SkillSourcesForHome(profile.Home), launch.HarnessHome))
+		requireNoError(t, workerstaging.StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), launch.HarnessHome))
 		// #1490: a staged Claude login never carries the refresh token the
 		// daemon alone may spend; the profile's own file keeps it.
 		if kind.CopiesOmitRefreshToken() {

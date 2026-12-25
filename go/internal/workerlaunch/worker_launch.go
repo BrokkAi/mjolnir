@@ -611,6 +611,14 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	); err != nil {
 		return fail(err)
 	}
+	// An install can reuse a restored home. Remove an earlier login after
+	// installation has replaced any legacy link to the profile home. Refresh
+	// and reload already clear the credential path through ProfileClearSpec.
+	if !refresh && profile.Kind == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile() {
+		if err := workerstaging.ClearProfilePaths(executor, backend, sessionID, targetProfileHome, []string{profile.Kind.CredentialFileName()}, nil); err != nil {
+			return fail(fmt.Errorf("clear unused Claude login: %w", err))
+		}
+	}
 	if err := installSeed(); err != nil {
 		return fail(err)
 	}

@@ -43,7 +43,7 @@ func TestStageClaudeProfileFollowsSymlinkedEntries(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,7 +95,7 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {
@@ -139,7 +139,7 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(outside), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(outside), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,7 +157,7 @@ func TestDanglingCodexRulesLinkNeverEnablesInheritedApprovals(t *testing.T) {
 	writeFixture(t, filepath.Join(defaultHome, "rules/default.rules"), []byte("prefix_rule(pattern=[\"example\"], decision=\"allow\")\n"))
 	makeFixtureLink(t, filepath.Join(defaultHome, "missing"), filepath.Join(profile.Home, "rules"))
 	staged := t.TempDir()
-	if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(defaultHome), staged); err != nil {
 		t.Fatal(err)
 	}
 	if fixtureExists(filepath.Join(staged, "rules")) {
@@ -194,7 +194,7 @@ func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
 	}
 	staged := t.TempDir()
 	sources := core.SkillSourcesForHome(defaultHome)
-	if err := StageProfile(&profile, sources, staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), sources, staged); err != nil {
 		t.Fatal(err)
 	}
 	synced, err := core.SessionSkillsFromSources(profile.Kind, sources.ForProfile(profile.Home), core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)

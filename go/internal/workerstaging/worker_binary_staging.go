@@ -19,25 +19,18 @@ import (
 )
 
 // ApplyClaudeSetupToken hands a Claude worker the profile's long-lived
-// setup token, when it has one. Whether the environment now authenticates
-// Claude with a setup token.
+// setup token when the launch uses a Claude login. It reports whether
+// the environment supplies a setup token for that login.
 //
 // Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` ahead of the `/login`
 // credentials file, and a setup token does not rotate, so a container copy
 // cannot lose the single-use refresh race with the host. A profile that
 // sets the variable itself stays authoritative.
-func ApplyClaudeSetupToken(environment map[string]string, kind core.HarnessKind, tokenPath string) bool {
-	target := core.SshHostOsPosix
-	if runtime.GOOS == "windows" {
-		target = core.SshHostOsWindows
-	}
-	return ApplyClaudeSetupTokenForTarget(environment, kind, tokenPath, target)
-}
-
-func ApplyClaudeSetupTokenForTarget(environment map[string]string, kind core.HarnessKind, tokenPath string, target core.SshHostOs) bool {
-	if kind != core.HarnessKindClaude {
+func ApplyClaudeSetupToken(environment map[string]string, profile *core.HarnessProfile, tokenPath string, site core.LaunchSite) bool {
+	if profile.Kind != core.HarnessKindClaude || !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile() {
 		return false
 	}
+	target := site.OS
 	if value, ok := core.LookupEnvironmentForTarget(environment, core.ClaudeOauthTokenEnv, target); ok && strings.TrimSpace(value) != "" {
 		return true
 	}

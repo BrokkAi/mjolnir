@@ -286,7 +286,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
-func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
+func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
@@ -340,7 +340,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 	if err := stageLayeredSkills(harness, skillSources.ForProfile(source), destination); err != nil {
 		return err
 	}
-	if err := StripStagedRefreshToken(harness, destination); err != nil {
+	if err := prepareStagedLogin(profile, site, destination); err != nil {
 		return err
 	}
 	// `codex app-server` refuses `--profile`, so a Codex profile overlay
@@ -415,15 +415,22 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 	return nil
 }
 
-// StripStagedRefreshToken: every staged copy of a login is made here
+// prepareStagedLogin: every staged copy of a login is made here
 // (sessions, reviewers, sub-agents and capability probes), so this is where
 // a harness copy loses the refresh token that only the daemon may spend
 // (#1490).
-func StripStagedRefreshToken(harness core.HarnessKind, destination string) error {
+func prepareStagedLogin(profile *core.HarnessProfile, site core.LaunchSite, destination string) error {
+	harness := profile.Kind
 	if !harness.CopiesOmitRefreshToken() {
 		return nil
 	}
 	path := pathJoin(destination, harness.CredentialFileName())
+	if harness == core.HarnessKindClaude && !profile.AuthSchemeAt(nil, site).UsesNativeLoginFile() {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove unused Claude login %s: %w", path, err)
+		}
+		return nil
+	}
 	fileKind, login, err := core.ReadRegularFile(path)
 	if err != nil {
 		return fmt.Errorf("read staged login %s: %w", path, rustIOError(err))
@@ -450,7 +457,7 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
 func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, skillSources, destination); err != nil {
+	if err := StageProfile(profile, site, skillSources, destination); err != nil {
 		return err
 	}
 	return StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
