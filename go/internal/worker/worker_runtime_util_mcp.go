@@ -204,7 +204,9 @@ func (s *utilMCPService) admitScheduledWake() (release func(), err error) {
 	}, nil
 }
 
-func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcRequest) (any, error) {
+// call answers one tool request. ctx is the service's; connected also ends when
+// the client stops waiting for the answer.
+func (s *utilMCPService) call(ctx, connected context.Context, request core.UtilMcpRpcRequest) (any, error) {
 	s.runtimeMu.Lock()
 	capabilities := s.capabilities
 	s.runtimeMu.Unlock()
@@ -264,7 +266,7 @@ func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcReques
 	case "web_fetch":
 		return utilMCPWebFetch(ctx, s.fetchCache, arguments)
 	case "monitor":
-		return utilMCPMonitorStart(s, arguments)
+		return utilMCPMonitorStart(connected, s, arguments)
 	case "monitor_stop":
 		id, err := utilMCPRequired(arguments, "task_id")
 		if err != nil {
@@ -581,15 +583,19 @@ func serveUtilMCPClient(ctx context.Context, service *utilMCPService, stream net
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
-	line, err := bufio.NewReader(stream).ReadString('\n')
+	reader := bufio.NewReader(stream)
+	line, err := reader.ReadString('\n')
 	if err != nil && line == "" {
 		return err
 	}
+	// A client keeps its end open until it has the answer or gives up.
+	connected, stopWatching := core.ContextUntilInputCloses(ctx, reader)
+	defer stopWatching()
 	var request core.UtilMcpRpcRequest
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return err
 	}
-	result, err := service.call(ctx, request)
+	result, err := service.call(ctx, connected, request)
 	response := jsonvalue.Object{{Key: "ok", Value: err == nil}}
 	if err != nil {
 		response = append(response, jsonvalue.Member{Key: "error", Value: err.Error()})

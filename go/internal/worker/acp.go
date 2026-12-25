@@ -1423,7 +1423,7 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 
 // startBridgeProcess starts the bridge process with exactly the spec's
 // environment, its working directory, and piped standard streams.
-func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+func startBridgeProcess(ctx context.Context, spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	launchError := func(err error) error {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			if info, statErr := os.Stat(spec.Cwd); statErr != nil || !info.IsDir() {
@@ -1463,7 +1463,7 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 	command.Stdin = stdinRead
 	command.Stdout = stdoutWrite
 	command.Stderr = stderrWrite
-	startErr := core.SpawnChild(command)
+	startErr := core.SpawnChildInDirectory(ctx, command)
 	// The child holds its own ends now; this side keeps only its ends.
 	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
 	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
@@ -1581,7 +1581,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		}
 	}
 	beganMs := core.EpochMillis()
-	child, stdin, stdout, stderr, err := startBridgeProcess(&launch, extraArgs...)
+	child, stdin, stdout, stderr, err := startBridgeProcess(ctx, &launch, extraArgs...)
 	if err != nil {
 		return nil, err
 	}
