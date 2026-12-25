@@ -655,6 +655,9 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 		return targets.RetainedContainer{}, false, err
 	}
 	plan, err := c.planContainerReplacement(sessionID, operationID, settings, executor)
+	if errors.Is(err, targets.ErrRetainedContainerMissing) {
+		return targets.RetainedContainer{}, false, nil
+	}
 	if err != nil {
 		if refusal, ok := core.RefusalOf(err); ok {
 			if code, ok := refusal.Code(); ok && code == "container-storage-not-preserved" {

@@ -34,7 +34,8 @@ import (
 // parked-settings modes confirm new container settings instead of a new image.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving",
-		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving"} {
+		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
+		"parked-settings-missing", "parked-settings-removed"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -141,9 +142,31 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if mode == "parked-settings-late" {
 		saveState(core.SessionStateRunning) // The session parks while the person decides.
 	}
+	if mode == "parked-settings-missing" {
+		// There is no container to replace, so the settings wait for the next one.
+		write("removed", "")
+		if _, replaces, err := state.SetContainerSettings(ctx, id, settings); err != nil || replaces {
+			t.Fatalf("settings without a container: replaces %v, %v", replaces, err)
+		}
+		if _, err := state.PreviewContainerUpgrade(ctx, id); !errors.Is(err, targets.ErrRetainedContainerMissing) {
+			t.Errorf("an image upgrade without a container: %v", err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if !reflect.DeepEqual(record.ResourceAllocation, settings.ResourceAllocation) || !slices.Equal(record.AdditionalMounts, settings.Mounts) {
+			t.Errorf("saved %+v, %+v, want %+v", record.ResourceAllocation, record.AdditionalMounts, settings)
+		}
+		if applied := core.AppliedContainerSettingsOf(record); record.State != core.SessionStateParked || applied.ResourceAllocation != nil || exists("started") {
+			t.Errorf("saving left the session %s with %+v applied, container started %v", record.State, applied, exists("started"))
+		}
+		noUpgrade()
+		return
+	}
 	selection, err := preview()
 	must(err)
 	switch mode {
+	case "parked-settings-removed":
+		write("removed", "")
 	case "parked-settings-late":
 		saveState(core.SessionStateParked)
 	case "parked-settings-replaced":
@@ -253,6 +276,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		"parked-moving":    "a Move still owns this environment",
 
 		"parked-settings-replaced":  "container or settings changed since confirmation",
+		"parked-settings-removed":   "review settings again",
 		"parked-settings-gone":      "does not exist or is not a directory",
 		"parked-settings-oversized": "exceeds this host's reported CPU or memory limit",
 		"parked-settings-moving":    "a Move still owns this environment",

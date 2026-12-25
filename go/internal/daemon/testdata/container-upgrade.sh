@@ -24,6 +24,7 @@ case "$MJ_TEST_MODE $*" in
         exit ;;
     parked*" container inspect "*)
         if [ -f stall ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
+        if [ -f removed ]; then echo "Error: no such container" >&2; exit 125; fi
         current=source-container label= running=true status=running
         if [ -f other ]; then current=other-container; fi
         if [ -f killed ]; then running=false status=exited; fi
