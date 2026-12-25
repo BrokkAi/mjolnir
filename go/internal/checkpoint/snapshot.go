@@ -2763,6 +2763,21 @@ func refspecSuffix(pattern string, reference string) (string, bool) {
 	return "", pattern == reference
 }
 
+// fetchDestination is the ref a fetch refspec's destination names. Git
+// expands one without a wildcard as `get_local_ref` in `remote.c` does:
+// `heads/`, `tags/` and `remotes/` go under `refs/`, and any other name
+// outside `refs/` is a branch. Git ignores a wildcard destination outside
+// `refs/` as a "funny ref", so that one never matches a ref.
+func fetchDestination(pattern string) string {
+	if pattern == "" || strings.HasPrefix(pattern, "refs/") || strings.Contains(pattern, "*") {
+		return pattern
+	}
+	if strings.HasPrefix(pattern, "heads/") || strings.HasPrefix(pattern, "tags/") || strings.HasPrefix(pattern, "remotes/") {
+		return "refs/" + pattern
+	}
+	return "refs/heads/" + pattern
+}
+
 // mappedFetchSources are all effective source refs that could have
 // populated a destination. Origin shares the same provenance rule as other
 // remotes; one eligible mapping is not proof when another mapping can put
@@ -2777,7 +2792,7 @@ func mappedFetchSources(specs []string, destination string) []string {
 		if !ok {
 			continue
 		}
-		suffix, ok := refspecSuffix(pattern, destination)
+		suffix, ok := refspecSuffix(fetchDestination(pattern), destination)
 		if !ok {
 			continue
 		}
