@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -250,7 +251,7 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 		if err := p.Release(); err != nil {
 			t.Fatal(err)
 		}
-		for processExists(pid) {
+		for client.ProcessIsAlive(pid) {
 			if time.Now().After(deadline) {
 				t.Fatalf("daemon %d survived interruption", pid)
 			}

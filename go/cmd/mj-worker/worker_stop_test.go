@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -63,12 +64,6 @@ func hel(t *testing.T, args []string, root string, extra ...string) (helOutput, 
 }
 
 func token(output helOutput) string { return strings.TrimSpace(string(output.stdout)) }
-
-func gone(t *testing.T, pid int) bool {
-	t.Helper()
-	state := strings.TrimSpace(string(run(t, exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid))).stdout))
-	return state == "" || strings.HasPrefix(state, "Z")
-}
 
 func waitFor(t *testing.T, path string) {
 	t.Helper()
@@ -338,7 +333,7 @@ func TestStoppingAWorkerKillsADescendantThatLeftItsProcessGroup(t *testing.T) {
 			t.Fatal(stop)
 		}
 		_ = holder.Wait()
-		if !gone(t, descendant) || !gone(t, cleaner) {
+		if client.ProcessIsAlive(uint32(descendant)) || client.ProcessIsAlive(uint32(cleaner)) {
 			t.Fatalf("a descendant survived (kill=%v)", kill)
 		}
 		if _, err := os.Stat(filepath.Join(root, "cleaned")); (err == nil) != !kill {

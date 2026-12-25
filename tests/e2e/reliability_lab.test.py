@@ -30,21 +30,28 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from reliability_lab import Lab, daemon_request  # noqa: E402
+from reliability_lab import Lab, daemon_request, process_is_running  # noqa: E402
 from session_cpu_usage import CpuLab  # noqa: E402
 
 HEL = pathlib.Path("/bin/true")
 SLEEPER = "import time; time.sleep(300)"
+# LEADER_EXITS is a process whose leader thread exits while another thread
+# runs on. pthread_exit ends only the calling thread, unlike exit; the other
+# thread touches the file named by its argument once it runs.
+LEADER_EXITS = textwrap.dedent(
+    """
+    import ctypes, pathlib, sys, threading, time
+    def run():
+        pathlib.Path(sys.argv[1]).touch()
+        time.sleep(300)
+    threading.Thread(target=run).start()
+    ctypes.CDLL(None).pthread_exit(None)
+    """
+)
 
 
-def running(pid: int) -> bool:
-    try:
-        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
-
-
+# zombie is the raw state letter, the leader thread's, on purpose: it checks
+# that a stand-in has exited and waits only to be reaped.
 def zombie(pid: int) -> bool:
     try:
         stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
@@ -161,7 +168,7 @@ class LabCleanupTest(unittest.TestCase):
         # terminal does, so none of its own cleanup can run.
         os.killpg(driver.pid, signal.SIGKILL)
 
-        self.assertTrue(eventually(lambda: not running(sleeper)), "the watchdog left the owned process running")
+        self.assertTrue(eventually(lambda: not process_is_running(sleeper)), "the watchdog left the owned process running")
         self.assertTrue(eventually(lambda: not runtime.exists()), "the watchdog left the abandoned runtime")
         trace = json.loads((root / "trace.json").read_text())
         self.assertEqual(trace["outcome"], "abandoned")
@@ -175,7 +182,7 @@ class LabCleanupTest(unittest.TestCase):
         self.assertEqual(driver.wait(), 0)
 
         self.assertTrue(eventually(lambda: not watchdogs(root)), "the watchdog did not exit")
-        self.assertFalse(running(sleeper))
+        self.assertFalse(process_is_running(sleeper))
         self.assertTrue(runtime.exists(), "the watchdog removed a runtime the driver kept")
         self.assertNotIn("watchdog", json.loads((root / "trace.json").read_text()))
 
@@ -225,10 +232,30 @@ class LabCleanupTest(unittest.TestCase):
         )
 
         self.assertEqual(finished.returncode, 0, finished.stderr)
-        self.assertTrue(eventually(lambda: not running(sleeper.pid)))
+        self.assertTrue(eventually(lambda: not process_is_running(sleeper.pid)))
         self.assertFalse(lab.runtime_root.exists())
         self.assertEqual((lab.root / "leaks.txt").read_text(), "")
 
+
+
+class ProcessIsRunningTests(unittest.TestCase):
+    # Linux shows the leader thread's state for the whole process, so a
+    # process whose leader has exited reads `Z` while its other thread still
+    # runs. It has exited only once the leader is its last thread.
+    def test_a_process_runs_until_its_last_thread_exits(self) -> None:
+        ready = pathlib.Path(tempfile.mkdtemp()) / "ready"
+        self.addCleanup(shutil.rmtree, ready.parent)
+        child = subprocess.Popen([sys.executable, "-c", LEADER_EXITS, str(ready)])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertTrue(eventually(lambda: ready.exists() and zombie(child.pid)), "the leader thread did not exit")
+        self.assertTrue(process_is_running(child.pid))
+
+        child.kill()
+        # Nothing reaps the child until the cleanup's wait, so it stays a
+        # zombie with only its leader left.
+        self.assertTrue(eventually(lambda: not process_is_running(child.pid)))
+        self.assertTrue(zombie(child.pid))
 
 class CpuAcceptanceCleanupTests(unittest.TestCase):
     # Hard-won: e584948ba: shutdown failures skipped process and container cleanup.
