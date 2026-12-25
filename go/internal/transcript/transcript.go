@@ -688,8 +688,8 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	if nextKind != acp.ToolKindExecute {
 		return filePresentation(title, nextKind, effectiveInput, state.LocationPaths, diffs, previous)
 	}
-	if rawInput != nil {
-		if source := commandSource(rawInput); source != nil {
+	if effectiveInput != nil {
+		if source := commandSource(effectiveInput); source != nil {
 			return presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
 		}
 	}
@@ -1440,11 +1440,10 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 		case *syntax.CallExpr:
 			switch {
 			case len(cmd.Args) == 0:
-				before := len(c.commands)
 				if len(cmd.Assigns) > 0 {
 					c.assignmentSubstitutions(cmd)
 				}
-				if len(c.commands) == before && redirs.summary != "" {
+				if redirs.summary != "" {
 					c.commands = append(c.commands, redirs)
 				}
 			case len(cmd.Args) == 1 && wordText(cmd.Args[0], c.source) == ":":
@@ -1454,6 +1453,12 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 				}
 			case !isNonCommandBuiltin(wordText(cmd.Args[0], c.source)):
 				c.addCommand(cmd, redirs)
+			}
+			return false
+		case *syntax.DeclClause:
+			c.assignmentSubstitutions(cmd)
+			if redirs.summary != "" {
+				c.commands = append(c.commands, redirs)
 			}
 			return false
 		case *syntax.Subshell:

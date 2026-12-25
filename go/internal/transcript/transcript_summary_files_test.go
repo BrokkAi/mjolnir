@@ -166,6 +166,8 @@ func TestFilePresentationLiveParity(t *testing.T) {
 		{acp.ToolCallUpdate{Locations: []acp.ToolCallLocation{{Path: "dir/report:123", Line: new(uint32(9))}}}, false, "Read report:123"},
 		{acp.ToolCallUpdate{Locations: []acp.ToolCallLocation{{Path: "a/lib.rs"}, {Path: "b/lib.rs"}, {Path: "a/lib.rs"}}}, true, "Read lib.rs +1"},
 		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker")}, true, "Read"},
+		{acp.ToolCallUpdate{Kind: new(acp.ToolKindExecute), Title: new("Bash"), RawInput: json.RawMessage(`{"command":"cat src/script"}`)}, true, "Bash"},
+		{acp.ToolCallUpdate{Name: new("bash")}, true, "cat script"},
 	} {
 		tc.update.ToolCallID = call.ToolCallID
 		if ToolCallUpdateChangesPresentation(call, &tc.update) != tc.changed {
@@ -290,6 +292,17 @@ func TestFileSummaryOperandSelection(t *testing.T) {
 		{"a; { [ -e foo ]; } > log; b", "a ; > log ; b"},
 		{"{ (a) > inner.log; } > outer.log", "(a) > inner.log > outer.log"},
 		{"x=1 > out.log", "> out.log"},
+		{"result=$(cat input.txt) > out.txt", "cat input.txt ; > out.txt"},
+		{"export result=$(cat input.txt) > out.txt", "cat input.txt ; > out.txt"},
+		{"export x=1 > out.txt", "> out.txt"},
+		{"sort -o /tmp/results.csv", "sort > results.csv"},
+		{"sort -uo /tmp/results.csv dir/in.csv", "sort in.csv > results.csv"},
+		{"sort -o/tmp/results.csv", "sort > results.csv"},
+		{"sort --output=/tmp/results.csv", "sort > results.csv"},
+		{`sort --output="$DIR/results.csv"`, "sort > results.csv"},
+		{"sort -o /tmp/a.csv -o /dev/null", "sort"},
+		{"zstd -o /tmp/out.zst dir/in.bin", "zstd in.bin > out.zst"},
+		{"patch -o /tmp/out.go dir/in.go", "patch in.go > out.go"},
 		{"cmd >& out.log", "cmd >& out.log"},
 		{"cmd >&2; cmd >&-; cmd 2>&1", "cmd ; cmd ; cmd"},
 	})

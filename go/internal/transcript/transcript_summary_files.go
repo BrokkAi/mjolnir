@@ -460,6 +460,26 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			return nil
 		}
 	}
+	hasOutputOption := name == "sort" || name == "zstd" || name == "patch"
+	var outputFile string
+	setOutputArg := func(arg invocationArgument) {
+		outputFile = ""
+		if names := arg.fileNames(); len(names) == 1 {
+			outputFile = names[0]
+		}
+	}
+	setOutputAttached := func(arg invocationArgument, val string) {
+		outputFile = ""
+		if arg.literal {
+			if base, ok := summaryFileName(val); ok {
+				outputFile = formatShellFileName(base)
+			}
+		} else if arg.word != nil {
+			if file, ok := shellWordFileName(arg.word, arg.source); ok {
+				outputFile = file
+			}
+		}
+	}
 	var positional []invocationArgument
 	options := true
 	for i := 0; i < len(args); i++ {
@@ -477,7 +497,7 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			continue
 		}
 		if options && strings.HasPrefix(v, "--") {
-			key, _, attached := strings.Cut(v[2:], "=")
+			key, val, attached := strings.Cut(v[2:], "=")
 			switch key {
 			case "reference", "regexp", "file", "files", "expression", "from-file":
 				skip = false
@@ -491,6 +511,15 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			case slices.Contains(strings.Fields(opts.longValues), key):
 				if !attached {
 					i++
+					if hasOutputOption && key == "output" {
+						if i < len(args) {
+							setOutputArg(args[i])
+						} else {
+							outputFile = ""
+						}
+					}
+				} else if hasOutputOption && key == "output" {
+					setOutputAttached(a, val)
 				}
 			case slices.Contains(strings.Fields(opts.longFlags), key):
 			default:
@@ -529,6 +558,15 @@ func invocationFiles(name string, args []invocationArgument) []string {
 				}
 				if j+1 == len(v) {
 					i++
+					if hasOutputOption && flag == 'o' {
+						if i < len(args) {
+							setOutputArg(args[i])
+						} else {
+							outputFile = ""
+						}
+					}
+				} else if hasOutputOption && flag == 'o' {
+					setOutputAttached(a, v[j+1:])
 				}
 				break
 			}
@@ -556,9 +594,14 @@ func invocationFiles(name string, args []invocationArgument) []string {
 		}
 		files = append(files, a.fileNames()...)
 	}
+	preserveOrder := false
 	switch name {
 	case "cp", "mv", "ln", "diff", "cmp", "comm":
-		return formatFileList(files, true)
+		preserveOrder = true
 	}
-	return formatFileList(files, false)
+	out := formatFileList(files, preserveOrder)
+	if outputFile != "" {
+		out = append(out, "> "+outputFile)
+	}
+	return out
 }
