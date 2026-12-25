@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, symlinkSync, lstatSync, chmodSync, chownSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -304,7 +304,7 @@ const waits = running => until('it waited', running, () => /waiting for another 
 function pathWith(f, lockers) {
   const dir = join(f.dir, `path-${lockers.join('-')}`);
   mkdirSync(dir);
-  for (const name of ['awk', 'bash', 'cat', 'chmod', 'cp', 'dirname', 'find', 'grep', 'gzip', 'head', 'install', 'ln', 'mkdir', 'mktemp', 'mv', 'rm', 'sed', 'sha256sum', 'sleep', 'tar', ...lockers]) {
+  for (const name of ['awk', 'bash', 'cat', 'chgrp', 'chmod', 'cp', 'dirname', 'find', 'grep', 'gzip', 'head', 'install', 'ln', 'ls', 'mkdir', 'mktemp', 'mv', 'rm', 'sed', 'sha256sum', 'sleep', 'tar', ...lockers]) {
     const found = spawnSync('bash', ['-c', 'type -P "$1"', 'bash', name], { encoding: 'utf8' });
     assert.equal(found.status, 0, `${name} is missing`);
     symlinkSync(found.stdout.trim(), join(dir, name));
@@ -401,17 +401,43 @@ exit $status`);
   assert.deepEqual(installed(f), every(f, 'new'));
 });
 
-test('whoever may write the install directory may write the lock file, whatever the umask of the installer', t => {
+// Gives a directory a group that is not this user's own: one that the user is in
+// as well, or any when the user is root. A user of a single group keeps that one.
+function giveAnotherGroup(dir) {
+  const own = process.getegid();
+  for (const group of [...process.getgroups(), own + 1]) {
+    if (group === own) continue;
+    try {
+      return chownSync(dir, -1, group);
+    } catch (error) {
+      if (!['EPERM', 'EINVAL'].includes(error.code)) throw error;
+    }
+  }
+}
+
+test('whoever may write the install directory may write the lock file, whatever the umask and group of the installer', t => {
   const f = installer(t);
   const older = { FIXTURE: olderRelease(f).FIXTURE };
-  for (const [directory, lock, env] of [[0o775, 0o664, older], [0o755, 0o644, {}]]) {
+  giveAnotherGroup(f.bin);
+  const shared = statSync(f.bin).gid;
+  // What the system gives a new file: the group of the user on Linux, and that of
+  // the directory on macOS.
+  const ordinary = join(f.bin, 'ordinary');
+  writeFileSync(ordinary, '');
+  const own = statSync(ordinary).gid;
+  rmSync(ordinary);
+  // The last one is of a user who may not give a file that group.
+  for (const [directory, mode, group, env, chgrp] of [[0o775, 0o664, shared, older], [0o755, 0o644, own, {}], [0o775, 0o664, own, older, 'exit 1']]) {
     rmSync(join(f.bin, lockName));
     chmodSync(f.bin, directory);
+    if (chgrp) script(join(f.tools, 'chgrp'), chgrp);
     const umask = process.umask(0o077);
     const result = f.run(env);
     process.umask(umask);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.equal(statSync(join(f.bin, lockName)).mode & 0o777, lock);
+    const lock = statSync(join(f.bin, lockName));
+    assert.deepEqual([lock.mode & 0o777, lock.gid], [mode, group]);
+    assert.equal(/warning: cannot give .* the group of its directory/.test(result.stderr), directory === 0o775 && group !== shared, result.stderr);
   }
 });
 

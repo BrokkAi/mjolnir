@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,8 +77,10 @@ func storeBaseArguments(session string) []string {
 // component; UNC sources remain unsupported by #2046. POSIX-to-Windows passes
 // through only conservatively Windows-safe lowercase components and digests
 // every other component, because a Windows volume treats / and \ alike, folds
-// case, and alters reserved or trailing-dot/space names. The original source
-// stays with the daemon; same-OS paths pass through unchanged.
+// case, and alters reserved or trailing-dot/space names. Every destination gets
+// checkpoint.FetchComponent's names, because its command line must be text, and
+// stores the copy under them as they are. The original source stays with the
+// daemon.
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
 	switch {
 	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
@@ -90,7 +91,7 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
 			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
 		}
-		return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
 		parts := strings.Split(source, "/")
 		for index, part := range parts {
@@ -99,12 +100,12 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 			}
 		}
 		return strings.Join(parts, "/"), nil
+	case sourceOS == core.SshHostOsWindows:
+		return checkpoint.FetchComponents(source, `/\`), nil
 	default:
-		return source, nil
+		return checkpoint.FetchComponents(source, "/"), nil
 	}
 }
-
-const windowsStoreFetchDigestPrefix = "mj-fetch-"
 
 // windowsStoreFetchComponent keeps a component only when it is conservatively
 // safe on Windows and already lowercase; otherwise it replaces it with a
@@ -113,12 +114,11 @@ func windowsStoreFetchComponent(name string) string {
 	if windowsStoreFetchComponentSafe(name) {
 		return name
 	}
-	digest := sha256.Sum256([]byte(name))
-	return windowsStoreFetchDigestPrefix + core.LowerHex(digest[:])
+	return checkpoint.FetchComponentDigest(name)
 }
 
 func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || strings.HasPrefix(name, windowsStoreFetchDigestPrefix) {
+	if name == "" || name == "." || name == ".." || len(name) > 251 || checkpoint.FetchComponent(name) != name {
 		return false
 	}
 	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
@@ -474,6 +474,10 @@ die "unexpected fetched kind
 " unless defined $kind && ($kind eq 'file' || $kind eq 'directory');
 die "the fetched path header has no path
 " unless defined $header->{path};
+if (defined $header->{encoded_path} || $header->{path} =~ m{(?:^|/)mj-fetch-}i) {
+    print STDERR "` + noPerlSentinel + `";
+    exit 71;
+}
 my $offset = tell($fh);
 my $actual = (stat($fh))[7] - $offset;
 die "incomplete fetch transfer: expected $header->{length} bytes, received $actual
@@ -492,17 +496,19 @@ exec { $command[0] } @command or die "exec $command[0]: $!
 `
 
 // Exit status the script reports, with [`NO_PERL_SENTINEL`] on stderr, when
-// the host cannot run [`SPOOL_TO_STORE`].
+// the host cannot run [`SPOOL_TO_STORE`], when the source's worker cannot run
+// the fetch, or when the resolved path has a name that
+// checkpoint.FetchComponent replaces. The daemon maps those names, and one
+// name must land in one place whichever way it was fetched.
 const noPerlExit int32 = 71
 
 const noPerlSentinel = "__mj_fetch_no_perl__"
 
-// The result of the same-host script. A host without perl and `JSON::PP`
-// cannot do the fetch there, which is not a failure: `None` sends the caller
-// down the daemon-routed path, which needs neither.
+// The result of the same-host script. A fetch that the host cannot do itself
+// is not a failure: `None` sends the caller down the daemon-routed path.
 func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
 	if int32(output.Status) == noPerlExit && strings.Contains(string(output.Stderr), noPerlSentinel) {
-		slog.Debug("same-host fetch needs perl with JSON::PP; fetching through the daemon")
+		slog.Debug("the host cannot do this fetch itself; fetching through the daemon")
 		return nil, false, nil
 	}
 	body, err := workerOutput(output, "session same-host file fetch")
@@ -527,6 +533,10 @@ if [ "$status" -eq {refused} ]; then
     cat -- "$tmp/spool"
     exit {refused}
 fi
+if [ "$status" -eq {usage} ] || [ "$status" -eq {not_found} ]; then
+    printf '{no_perl}\n' >&2
+    exit {no_perl_exit}
+fi
 [ "$status" -eq 0 ] || exit "$status"
 perl -e {program} "$tmp/spool" -- {destination}
 `
@@ -535,8 +545,11 @@ perl -e {program} "$tmp/spool" -- {destination}
 // the source's output lands in a private temporary file, then feeds the
 // destination. Both are argv vectors for that host. The payload never leaves
 // the machine. A host without perl and `JSON::PP` is refused up front, before
-// anything is spooled. A refusal (`EXPORT_REFUSED_EXIT_CODE`) is passed through with
-// its output; any other source failure exits with the source's status.
+// anything is spooled. A source whose worker is missing or too old for the
+// command is handed back the same way before the destination runs, because only
+// the daemon's route can stage a worker (shouldStageControlWorker). A refusal
+// (`EXPORT_REFUSED_EXIT_CODE`) is passed through with its output; any other
+// source failure exits with the source's status.
 func sameHostFetchScript(source []string, destination []string) string {
 	quote := func(argv []string) string {
 		words := make([]string, len(argv))
@@ -552,5 +565,7 @@ func sameHostFetchScript(source []string, destination []string) string {
 		"{no_perl}", noPerlSentinel,
 		"{no_perl_exit}", strconv.Itoa(int(noPerlExit)),
 		"{refused}", strconv.Itoa(checkpoint.ExportRefusedExitCode),
+		"{usage}", strconv.Itoa(int(clapUsageExitCode)),
+		"{not_found}", strconv.Itoa(int(controlNotFoundExitCode)),
 	).Replace(sameHostFetchTemplate)
 }
