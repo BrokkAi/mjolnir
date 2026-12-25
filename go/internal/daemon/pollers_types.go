@@ -27,10 +27,10 @@ type QuotaRefreshBatch struct {
 	// so it can overlap Profiles or Extra until the next source scan.
 	Grants []accounts.QuotaRefreshRequest
 	// Disabled profiles asked about directly (`mj quota --with-disabled`):
-	// each is probed once when the source scan admits it, never on the
-	// batch's schedule. The scan builds these requests too, so an entry
-	// never overlaps Profiles and leaves when its profile is enabled,
-	// deleted or changes identity.
+	// each is probed once when the source scan admits it and once more when
+	// its identity changes, never on the batch's schedule. The scan builds
+	// these requests too, so an entry never overlaps Profiles and leaves
+	// when its profile is enabled or deleted.
 	Extra []accounts.QuotaRefreshRequest
 	// Profiles the person asked to refresh by name, each with its request's
 	// sequence: probed once per sequence, off the profile's schedule, even

@@ -1085,10 +1085,10 @@ func TestAOneOffProbeNeverOverridesTheScannedRequest(t *testing.T) {
 	}
 }
 
-// A probed profile that is deleted, or edited while disabled, stops being
-// probed and published; asking again probes the current identity, even one
-// the poller answered before.
-func TestAOneOffProbeLastsOnlyWhileItsIdentityHolds(t *testing.T) {
+// A one-off probe follows its profile through edits, answered or not, with
+// a new probe for each new identity, including a forced refresh that races
+// an edit; it leaves when the profile is enabled or deleted.
+func TestAOneOffProbeFollowsItsProfileUntilEnabledOrDeleted(t *testing.T) {
 	if isolateRuntimeFeedTest(t, policyTestModule) {
 		return
 	}
@@ -1099,7 +1099,20 @@ func TestAOneOffProbeLastsOnlyWhileItsIdentityHolds(t *testing.T) {
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
 	quotaExtraAnswer(p, requestA)
-	firstProbe := p.batch.ForcedProbes["x"]
+	stamp := p.batch.ForcedProbes["x"]
+	requireHeld := func(request accounts.QuotaRefreshRequest, probed bool, why string) {
+		t.Helper()
+		if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+			t.Fatalf("%s: the probe does not hold the current request", why)
+		}
+		if identity, _ := quotaExtraPublished(p); identity != request.CacheIdentity() {
+			t.Fatalf("%s: the published identity is not the current one", why)
+		}
+		if got := p.batch.ForcedProbes["x"]; probed != (got > stamp) {
+			t.Fatalf("%s: probed again = %v, want %v", why, got > stamp, probed)
+		}
+		stamp = p.batch.ForcedProbes["x"]
+	}
 
 	// Another configuration change keeps the probe it does not touch.
 	withOwner(p.state, func(owner *runtimeStateOwner) struct{} {
@@ -1111,47 +1124,40 @@ func TestAOneOffProbeLastsOnlyWhileItsIdentityHolds(t *testing.T) {
 	})
 	p.Sync(false)
 	quotaExtraScan(t, p)
-	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != requestA.CacheIdentity() {
-		t.Fatal("an unrelated edit dropped the probe")
-	}
-	if p.batch.ForcedProbes["x"] != firstProbe {
-		t.Fatal("an unrelated edit probed the profile again")
-	}
+	requireHeld(requestA, false, "an unrelated edit")
 	// A plain ask for the held identity does not probe it again; a forced
 	// one does.
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
-	if p.batch.ForcedProbes["x"] != firstProbe {
-		t.Fatal("a plain ask probed the held profile again")
-	}
+	requireHeld(requestA, false, "a plain ask")
 	p.probeProfiles(map[string]bool{"x": true})
 	quotaExtraScan(t, p)
-	if p.batch.ForcedProbes["x"] <= firstProbe {
-		t.Fatal("a forced ask did not probe the held profile again")
-	}
-	firstProbe = p.batch.ForcedProbes["x"]
+	requireHeld(requestA, true, "a forced ask")
 
-	setProfile(t.TempDir(), false, false)
+	// The profile is edited before the forced probe is answered: the new
+	// identity is probed although an older report exists.
+	requestB := setProfile(t.TempDir(), false, false)
 	quotaExtraScan(t, p)
-	if _, found := quotaExtraPublished(p); found {
-		t.Fatal("the edited profile still publishes the old probe")
-	}
-	if _, held := quotaExtraHeld(p); held {
-		t.Fatal("the edited profile is still probed")
-	}
+	requireHeld(requestB, true, "an edit racing a forced probe")
 
-	// Asking again with the first identity probes it again, although the
-	// poller remembers answering it.
+	// An edit back to an identity the poller once answered probes it again.
 	setProfile(homeA, false, false)
 	quotaExtraScan(t, p)
+	requireHeld(requestA, true, "an edit back to the first identity")
+
+	setProfile(homeA, true, false)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("the enabled profile is still a one-off probe")
+	}
+	setProfile(homeA, false, false)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("a profile disabled again is probed without an ask")
+	}
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
-	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != requestA.CacheIdentity() {
-		t.Fatal("the asked profile is not probed")
-	}
-	if p.batch.ForcedProbes["x"] <= firstProbe {
-		t.Fatal("asking again did not probe again")
-	}
+	requireHeld(requestA, true, "asking again")
 
 	setProfile("", false, true)
 	quotaExtraScan(t, p)
@@ -1343,8 +1349,8 @@ func TestAnUnappliedScanKeepsItsProbeAsks(t *testing.T) {
 	failScan(false, true)
 }
 
-// A probe that is not answered yet follows its profile to a new identity,
-// so the asker gets a report; once answered, a new identity expires it.
+// A probe follows its profile to a new identity whether or not it was
+// answered, so the asker gets a report for the current identity.
 func TestAnUnansweredProbeFollowsItsProfileToANewIdentity(t *testing.T) {
 	if isolateRuntimeFeedTest(t, policyTestModule) {
 		return
@@ -1354,30 +1360,26 @@ func TestAnUnansweredProbeFollowsItsProfileToANewIdentity(t *testing.T) {
 	quotaExtraScan(t, p)
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
-	first := p.batch.ForcedProbes["x"]
-
-	requestB := setProfile(t.TempDir(), false, false)
-	quotaExtraScan(t, p)
-	held, found := quotaExtraHeld(p)
-	if !found || held.CacheIdentity() != requestB.CacheIdentity() {
-		t.Fatal("the unanswered probe did not follow the new identity")
+	stamp := p.batch.ForcedProbes["x"]
+	follows := func(why string) accounts.QuotaRefreshRequest {
+		t.Helper()
+		request := setProfile(t.TempDir(), false, false)
+		quotaExtraScan(t, p)
+		if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+			t.Fatalf("%s: the probe did not follow the new identity", why)
+		}
+		if p.batch.ForcedProbes["x"] <= stamp {
+			t.Fatalf("%s: the new identity is not probed", why)
+		}
+		stamp = p.batch.ForcedProbes["x"]
+		if identity, _ := quotaExtraPublished(p); identity != request.CacheIdentity() {
+			t.Fatalf("%s: the published identity is not the new one", why)
+		}
+		return request
 	}
-	if p.batch.ForcedProbes["x"] <= first {
-		t.Fatal("the new identity is not probed")
-	}
-	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
-		t.Fatal("the published identity is not the new one")
-	}
-
+	requestB := follows("unanswered")
 	quotaExtraAnswer(p, requestB)
-	setProfile(t.TempDir(), false, false)
-	quotaExtraScan(t, p)
-	if _, held := quotaExtraHeld(p); held {
-		t.Fatal("an answered probe followed a new identity")
-	}
-	if _, found := quotaExtraPublished(p); found {
-		t.Fatal("an answered probe is still published")
-	}
+	follows("answered")
 }
 
 // A probe asked about with a configuration that changes before the scan
@@ -1419,16 +1421,15 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	if len(p.batch.Grants) != 1 || p.batch.Grants[0].CacheIdentity() != requestB.CacheIdentity() {
 		t.Fatal("the grant request did not follow the edit")
 	}
-	quotaExtraScan(t, p)
-	if _, held := quotaExtraHeld(p); held {
-		t.Fatal("the edited profile is still probed")
-	}
-	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
-		t.Fatal("published identity is not the grant's")
-	}
-	p.probeProfiles(map[string]bool{"x": false})
+	stamp := p.batch.ForcedProbes["x"]
 	quotaExtraScan(t, p)
 	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != requestB.CacheIdentity() {
-		t.Fatal("the asked profile is not probed with its current request")
+		t.Fatal("the probe does not follow the edit")
+	}
+	if p.batch.ForcedProbes["x"] <= stamp {
+		t.Fatal("the edited profile is not probed")
+	}
+	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
+		t.Fatal("published identity is not the scanned one")
 	}
 }
