@@ -975,14 +975,14 @@ func TestLiveAcpDiffsRenderPathsWithoutCountingLinesOnTheEventLoop(t *testing.T)
 		`{"sessionUpdate":"tool_call","toolCallId":"edit-lib","title":"Edit src/lib.rs","status":"in_progress","content":[{"type":"diff","path":"/workspace/src/lib.rs","oldText":"alpha\n","newText":"alpha\nbeta\n"}]}`,
 	))
 
-	assertStrings(t, transcriptText(chat, 80), "● Tool · running", "│ Edit", "│ /workspace/src/lib.rs", "")
+	assertStrings(t, transcriptText(chat, 80), "● Tool · running", "│ Edit lib.rs", "│ /workspace/src/lib.rs", "")
 
 	chat.applySessionUpdate(2, json.RawMessage(
 		`{"sessionUpdate":"tool_call_update","toolCallId":"edit-lib","status":"completed","content":[{"type":"diff","path":"/workspace/src/lib.rs","oldText":"alpha\n","newText":"gamma\n"}]}`,
 	))
 
 	assertStrings(t, chat.entries.At(0).ToolDiffstats, "/workspace/src/lib.rs")
-	assertStrings(t, transcriptText(chat, 80), "✓ Tool · done", "│ Edit", "│ /workspace/src/lib.rs", "")
+	assertStrings(t, transcriptText(chat, 80), "✓ Tool · done", "│ Edit lib.rs", "│ /workspace/src/lib.rs", "")
 }
 
 func TestCompletedToolRunCollapsesToSingleSummaryCell(t *testing.T) {
@@ -1128,7 +1128,7 @@ func TestKimiShellToolRunCollapsesToCommandNames(t *testing.T) {
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
-		"│ rg, cargo test, npm run preview",
+		"│ rg src, cargo test, npm run preview",
 		"",
 		"❯ You",
 		"│ continue",
@@ -1150,7 +1150,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
-		"│ sed, build.sh, ls",
+		"│ sed notes.md, build.sh, ls",
 		"",
 		"❯ You",
 		"│ continue",

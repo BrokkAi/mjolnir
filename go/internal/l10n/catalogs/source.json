@@ -19400,6 +19400,11 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "The shared Jev proxy rate limit was reached. Turn, question, handback, or GitHub relevance checks may fall back. Add your Fastino key in Settings → Jev to use your own quota.": {
       "in": [
         "internal/daemon/daemon_jev_limit.go"
@@ -20141,6 +20146,11 @@
     "To recover it, open Workspaces and choose Drafts.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Toggle transcript rendering": {

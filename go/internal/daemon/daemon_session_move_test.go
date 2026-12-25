@@ -258,7 +258,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				readyOperation.PreparedDestination = nil
 				movesMust(t, store.SaveMoveOperation(&readyOperation))
 				ready := testRuntimeStateLoadingTheStore(t)
-				movesMust(t, ready.PrepareSuspension(ctx, id))
+				movesMust(t, ready.recordSuspensionIntent(ctx, id))
 				saved := movesLoadSession(t, id)
 				savedMove := movesLoadMove(t, id)
 				if saved.State != core.SessionStateClosing {
@@ -355,7 +355,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				movesMust(t, store.SaveResumedSession(&destination, nil))
 			}
 			if requestedClose && restart {
-				movesMust(t, testRuntimeStateLoadingTheStore(t).PrepareSuspension(ctx, id))
+				movesMust(t, testRuntimeStateLoadingTheStore(t).recordSuspensionIntent(ctx, id))
 			}
 			if requestedClose && restart && hasPreparedDestination {
 				movesRawExec(t, `CREATE TRIGGER reject_move_settlement BEFORE UPDATE OF operation_json ON session_moves
@@ -436,7 +436,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 			cloning := make(chan struct{}, 1)
 			var activeMove lifecycleWatch
 			if restart {
-				movesMust(t, state.PrepareSuspension(ctx, id))
+				movesMust(t, state.recordSuspensionIntent(ctx, id))
 				// Even with every archive gone, GC must retain the durable owner
 				// until close publishes its terminal outcome.
 				beforeGC := movesLoadMove(t, id)
@@ -738,7 +738,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 						t.Fatalf("close marker = %q, want %q", marker, completed.OperationID)
 					}
 				}
-				admissionUnwrap(t, runtime.PrepareSuspension(ctx, id))
+				admissionUnwrap(t, runtime.recordSuspensionIntent(ctx, id))
 				if movesLoadSession(t, id).State != lifecycle {
 					t.Fatalf("resolved Move must preserve the existing cleanup route")
 				}
