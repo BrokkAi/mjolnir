@@ -7396,9 +7396,9 @@
         "internal/cli/daemon_choice.go"
       ]
     },
-    "Could not verify %s for repository %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
       "in": [
-        "internal/mjimport/import_native_import.go"
+        "internal/cli/import.go"
       ]
     },
     "Coverage": {

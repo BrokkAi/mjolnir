@@ -21,7 +21,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -192,7 +191,7 @@ func ImportNativeSession(
 		}
 		remap = &created
 	}
-	repositories, notices, err := collectLocalRepositories(&bundle, checkouts.byRepository, !raw, control, request.NetworkGit)
+	repositories, unverifiedSources, err := collectLocalRepositories(&bundle, checkouts.byRepository, !raw, control, request.NetworkGit)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
@@ -337,14 +336,14 @@ func ImportNativeSession(
 		Checkpoint:                &checkpointMetadata,
 	})
 	return ImportedClaudeSession{
-		Notices:         notices,
-		SessionID:       sessionID,
-		NativeSessionID: nativeSessionID,
-		SourceJSONL:     sourcePath,
-		SourceCwd:       transcriptForImport.Cwd,
-		BundleID:        recordedBundleID,
-		ArchivePath:     archivePath,
-		RemappedBundle:  remappedBundle,
+		UnverifiedSources: unverifiedSources,
+		SessionID:         sessionID,
+		NativeSessionID:   nativeSessionID,
+		SourceJSONL:       sourcePath,
+		SourceCwd:         transcriptForImport.Cwd,
+		BundleID:          recordedBundleID,
+		ArchivePath:       archivePath,
+		RemappedBundle:    remappedBundle,
 	}, nil
 }
 
@@ -507,7 +506,7 @@ func collectLocalRepositories(
 	isolated bool,
 	control *ImportControl,
 	network core.CommandExecutor,
-) ([]checkpoint.RepositorySnapshot, []l10n.Message, error) {
+) ([]checkpoint.RepositorySnapshot, []string, error) {
 	if network == nil {
 		network = core.ProcessExecutor{}
 		if control != nil {
@@ -523,7 +522,7 @@ func collectLocalRepositories(
 	// Rust's indexed parallel iteration keeps repository and manifest order
 	// identical to the configured bundle; so does collecting by index here.
 	snapshots := make([]checkpoint.RepositorySnapshot, repositoryCount)
-	notices := make([]l10n.Message, repositoryCount)
+	unverifiedSources := make([]string, repositoryCount)
 	failures := make([]error, repositoryCount)
 	var group sync.WaitGroup
 	for index := range bundle.Repositories {
@@ -531,7 +530,7 @@ func collectLocalRepositories(
 		go func(index int) {
 			defer group.Done()
 			repository := &bundle.Repositories[index]
-			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control, network, &notices[index])
+			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control, network, &unverifiedSources[index])
 			snapshots[index], failures[index] = snapshot, err
 		}(index)
 	}
@@ -541,7 +540,7 @@ func collectLocalRepositories(
 			return nil, nil, err
 		}
 	}
-	return snapshots, slices.DeleteFunc(notices, l10n.Message.IsZero), nil
+	return snapshots, slices.DeleteFunc(unverifiedSources, func(source string) bool { return source == "" }), nil
 }
 
 // collectLocalRepository snapshots one bundle repository from its detected
@@ -556,7 +555,7 @@ func collectLocalRepository(
 	untrackedFiles checkpoint.UntrackedFiles,
 	control *ImportControl,
 	network core.CommandExecutor,
-	notice *l10n.Message,
+	unverifiedSource *string,
 ) (checkpoint.RepositorySnapshot, error) {
 	if control != nil {
 		if err := control.Report(ImportArchiveProgressRepository{Current: index + 1, Total: total, ID: repository.ID}); err != nil {
@@ -589,7 +588,7 @@ func collectLocalRepository(
 		base, err := liveImportBase(path, source.FetchURL, local, network)
 		if errors.Is(err, errImportSourceUnavailable) {
 			base = local
-			*notice = l10n.Msg("Could not verify %s for repository %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.", core.DisplayURL(source.FetchURL), repository.ID)
+			*unverifiedSource = repository.ID + " (" + core.DisplayURL(source.FetchURL) + ")"
 		} else if err != nil {
 			return checkpoint.RepositorySnapshot{}, err
 		}
@@ -855,6 +854,11 @@ func nearestBoundary(path, head string, exclusions []byte) (string, bool, error)
 // runGit runs `git <arguments>` in cwd with input on its standard input.
 func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, error) {
 	command := exec.Command("git", append([]string{"-C", cwd}, arguments...)...)
+	// Import ancestry checks must only use objects already available, even
+	// when the scratch repository has a promisor pack.
+	if len(arguments) > 0 && (arguments[0] == "cat-file" || arguments[0] == "rev-list") {
+		command.Env = append(command.Environ(), "GIT_NO_LAZY_FETCH=1")
+	}
 	output, err := core.RunWithInput(command, input)
 	if err != nil {
 		return output, fmt.Errorf("start git in %s: %w", cwd, err)

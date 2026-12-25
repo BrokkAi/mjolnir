@@ -576,10 +576,10 @@ func importSessionFromProfile(
 	report(4, &four, l10n.T("Finalizing imported session…"), true)
 	succeeded = true
 	return dashboardImportTaskResultImported{success: &dashboardImportSuccess{
-		notices:          imported.Notices,
-		archiveDirectory: archiveDirectory,
-		harness:          profile.Kind.DisplayName(),
-		sessionID:        imported.SessionID,
-		controller:       *ctrl,
+		unverifiedSources: imported.UnverifiedSources,
+		archiveDirectory:  archiveDirectory,
+		harness:           profile.Kind.DisplayName(),
+		sessionID:         imported.SessionID,
+		controller:        *ctrl,
 	}}, nil
 }

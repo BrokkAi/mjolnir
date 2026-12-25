@@ -2,6 +2,7 @@ package mjimport
 
 import (
 	"cmp"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,8 +27,9 @@ func TestMain(m *testing.M) {
 
 type importTransport struct {
 	core.ProcessExecutor
-	server    string
-	failFetch bool
+	server       string
+	failFetch    bool
+	inspectFetch func(string) error
 }
 
 func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
@@ -39,7 +41,11 @@ func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader
 	cmd.Env["GIT_CONFIG_VALUE_1"] = "0"
 	cmd.Env["GIT_CONFIG_KEY_0"] = "url." + e.server + ".insteadOf"
 	cmd.Env["GIT_CONFIG_VALUE_0"] = "https://github.com/example/app.git"
-	return e.ProcessExecutor.ExecuteWithStdin(cmd, input)
+	out, err := e.ProcessExecutor.ExecuteWithStdin(cmd, input)
+	if err == nil && out.Status == 0 && e.inspectFetch != nil && slices.Contains(cmd.Args, "fetch") {
+		err = e.inspectFetch(cmd.Args[slices.Index(cmd.Args, "-C")+1])
+	}
+	return out, err
 }
 
 // A branch with neither an upstream nor a remote HEAD imports into a
@@ -72,9 +78,11 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		{name: "live rewritten", live: "rewrite", base: "origin/main"},
 		{name: "live stale upstream", live: "upstream", base: "origin/main"},
 		{name: "live failed fetch", live: "fail-fetch", base: "origin/topic"},
+		{name: "live filtered", live: "filtered", base: "origin/topic"},
 		{name: "live advanced", live: "advance", base: "origin/topic"},
 		{name: "live annotated tag", live: "tag", base: "origin/topic"},
 		{name: "live unborn", live: "unborn", base: "origin/main"},
+		{name: "live unborn advanced", live: "unborn-advance", base: "origin/a-topic"},
 		{name: "live unrelated", live: "unrelated", refusal: "shares no history with the branches and tags"},
 		{name: "live offline", live: "offline", base: "origin/topic"},
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
@@ -203,7 +211,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				test.prepare(t, app)
 			} else {
 				commit(t, app, "published")
-				if test.live == "unborn" {
+				if strings.HasPrefix(test.live, "unborn") {
 					// Sort before main if both commits have the same timestamp.
 					importTestGit(t, app, "update-ref", "refs/remotes/origin/a-topic", "HEAD")
 					importTestGit(t, app, "switch", "--orphan", "pages")
@@ -229,12 +237,16 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
 			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
 
-			server := origin
+			transport := importTransport{server: origin, failFetch: test.live == "fail-fetch"}
 			switch test.live {
-			case "advance", "fail-fetch", "rewrite", "unrelated":
+			case "advance", "filtered", "unborn-advance", "fail-fetch", "rewrite", "unrelated":
 				other := filepath.Join(directory, "other")
 				importTestGit(t, directory, "clone", "-q", origin, other)
-				start := "origin/topic"
+				branch := "topic"
+				if test.live == "unborn-advance" {
+					branch = "a-topic"
+				}
+				start := "origin/" + branch
 				if test.live == "rewrite" {
 					start = "main"
 				}
@@ -243,8 +255,29 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 					importTestGit(t, other, "switch", "--orphan", "new")
 					importTestGit(t, origin, "update-ref", "-d", "refs/heads/main")
 				}
-				importTestGit(t, other, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "server")
-				importTestGit(t, other, "push", "-qf", "origin", "HEAD:refs/heads/topic")
+				importTestWrite(t, filepath.Join(other, "server-only"), "server-only")
+				importTestGit(t, other, "add", "server-only")
+				importTestGit(t, other, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "server")
+				importTestGit(t, other, "push", "-qf", "origin", "HEAD:refs/heads/"+branch)
+				if test.live == "filtered" || test.live == "advance" {
+					filtered := test.live == "filtered"
+					if filtered {
+						importTestGit(t, origin, "config", "uploadpack.allowFilter", "true")
+					}
+					objects := importTestGitOutput(t, other, "rev-parse", "HEAD^{tree}", "HEAD:server-only")
+					transport.inspectFetch = func(scratch string) error {
+						result, err := gitOutput(scratch, nil, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+						if err != nil {
+							return err
+						}
+						for _, oid := range strings.Fields(objects) {
+							if strings.Contains(result, oid) == filtered {
+								return fmt.Errorf("filtered=%v: unexpected presence or absence of server-only object %s", filtered, oid)
+							}
+						}
+						return nil
+					}
+				}
 			case "unborn":
 				importTestGit(t, origin, "update-ref", "-d", "refs/heads/a-topic")
 			case "delete", "upstream", "tag":
@@ -253,7 +286,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 				importTestGit(t, origin, "update-ref", "-d", "refs/heads/topic")
 			case "offline":
-				server = filepath.Join(directory, "missing")
+				transport.server = filepath.Join(directory, "missing")
 			}
 			config := core.DefaultConfig()
 			config.Bundles = map[string]core.ProjectBundle{"app": {
@@ -272,7 +305,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			imported, err := ImportNativeSession(&config, &state, NativeImportRequest{
 				Harness: core.HarnessKindMuse, HarnessHome: filepath.Join(directory, "muse"),
 				NativeSessionID: MuseID, SourcePath: session, Transcript: &transcript, BundleID: "app",
-				NetworkGit:       importTransport{server: server, failFetch: test.live == "fail-fetch"},
+				NetworkGit:       transport,
 				ArchiveDirectory: filepath.Join(directory, "archives"),
 			}, nil)
 			if test.refusal != "" {
@@ -283,12 +316,12 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				t.Fatal(err)
 			}
 			if test.live == "offline" || test.live == "fail-fetch" {
-				if len(imported.Notices) != 1 {
-					t.Fatalf("got notices %v", imported.Notices)
+				if len(imported.UnverifiedSources) != 1 {
+					t.Fatalf("got unverified sources %v", imported.UnverifiedSources)
 				}
-				importTestEqual(t, imported.Notices[0].English(), "Could not verify https://github.com/example/app.git for repository app. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.")
-			} else if len(imported.Notices) != 0 {
-				t.Fatalf("unexpected notices: %v", imported.Notices)
+				importTestEqual(t, imported.UnverifiedSources[0], "app (https://github.com/example/app.git)")
+			} else if len(imported.UnverifiedSources) != 0 {
+				t.Fatalf("unexpected unverified sources: %v", imported.UnverifiedSources)
 			}
 			verified, err := checkpoint.ReadArchiveVerified(imported.ArchivePath)
 			if err != nil {

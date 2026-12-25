@@ -981,12 +981,12 @@ func (remotePreflightOutcomeReady) isRemotePreflightOutcome()  {}
 func (remotePreflightOutcomeRepair) isRemotePreflightOutcome() {}
 
 type importedDashboardSessionApply struct {
-	notices         []l10n.Message
-	verdict         wiretypes.SessionVerdict
-	harness         string
-	nativeSessionID string
-	session         core.SessionRecord
-	bundle          core.ProjectBundle
+	unverifiedSources []string
+	verdict           wiretypes.SessionVerdict
+	harness           string
+	nativeSessionID   string
+	session           core.SessionRecord
+	bundle            core.ProjectBundle
 }
 
 type createdBundleUpdate struct {
@@ -1905,10 +1905,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// wizard opens on.
 		c.dashboard.RememberStoppedRecord(client.SessionRecordWithVerdict{Record: applied.session, Verdict: applied.verdict})
 		c.resolveProjectSources()
-		c.dashboard.SetNotice(l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID))
-		for _, notice := range applied.notices {
-			c.dashboard.SetNotice(notice.In(l10n.Current()))
+		message := l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID)
+		if len(applied.unverifiedSources) > 0 {
+			message += " " + importWarning(applied.unverifiedSources)
 		}
+		c.dashboard.SetNotice(message)
 		// Import completion can arrive after a tab switch. Keep the imported
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.

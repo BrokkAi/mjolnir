@@ -1789,7 +1789,7 @@
     "Could not upgrade mbx: %s": "Impossible de mettre à niveau mbx : %s",
     "Could not use project: %s": "Impossible d'utiliser le projet : %s",
     "Could not use the daemon on %s: %s": "Impossible d'utiliser le démon sur %s : %s",
-    "Could not verify %s for repository %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": "Impossible de vérifier %s pour le dépôt %s. L’importation a utilisé les références locales de suivi des branches distantes. La reprise dans un espace de travail peut échouer si une branche a été supprimée ou réécrite sur le serveur.",
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": "Impossible de vérifier %s. L’importation a utilisé les références locales de suivi des branches distantes. La reprise dans un espace de travail peut échouer si une branche a été supprimée ou réécrite sur le serveur.",
     "Coverage": "Couverture",
     "Coverage: %d/%d turns priced; %d missing usage, %d missing cost, %d unfinished": "Couverture : %d/%d tours tarifés ; %d usages manquants, %d coûts manquants, %d tours inachevés",
     "Create": "Créer",

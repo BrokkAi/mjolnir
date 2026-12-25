@@ -455,10 +455,8 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 		return nil, err
 	}
 	fmt.Println(importSuccessMessage(&imported))
-	for _, warning := range imported.Notices {
-		if err := writeStartNotice(os.Stderr, warning.In(l10n.Current())); err != nil {
-			return nil, err
-		}
+	if len(imported.UnverifiedSources) > 0 {
+		fmt.Fprintln(os.Stderr, importWarning(imported.UnverifiedSources))
 	}
 	if notice != nil {
 		if err := writeStartNotice(os.Stderr, *notice); err != nil {
@@ -478,6 +476,10 @@ func importReview(config *core.Config, review core.SessionReview) (core.SessionR
 	}
 	notice := off.Notice()
 	return review, &notice
+}
+
+func importWarning(sources []string) string {
+	return l10n.F("Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.", strings.Join(sources, ", "))
 }
 
 func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
@@ -599,8 +601,8 @@ type importBundlePrompt struct {
 
 // dashboardImportSuccess is a finished import.
 type dashboardImportSuccess struct {
-	notices []l10n.Message
-	harness string
+	unverifiedSources []string
+	harness           string
 	// archiveDirectory is the temporary directory the archive was staged
 	// in, removed with the success (Rust's tempfile::TempDir).
 	archiveDirectory string

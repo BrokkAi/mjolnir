@@ -555,3 +555,21 @@ func idleDrainContext(dashboard *tui.DashboardState) *dashboardContext {
 func idleFeed[T any]() *daemonfeed.Feed[T] {
 	return daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(async.NewUnbounded[T]()))
 }
+
+func TestDashboardImportedSessionNotice(t *testing.T) {
+	config, state := core.DefaultConfig(), core.NewStateState()
+	config.Bundles = map[string]core.ProjectBundle{"project": {}}
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	c := dashboardContext{dashboard: dashboard, controller: controller.Controller{Config: config, State: state}}
+	c.applyDashboardIoUpdate(dashboardIoUpdateImportedSessionApplied{applied: importedDashboardSessionApply{
+		harness: "Claude", nativeSessionID: "abc",
+		session:           core.SessionRecord{ID: "imported", BundleID: "project", WorkspaceID: "elsewhere"},
+		unverifiedSources: []string{"app (https://example.com/app)", "lib (https://example.com/lib)"},
+	}})
+	got, _ := dashboard.Notice()
+	for _, want := range []string{"Imported Claude session abc.", "app (https://example.com/app)", "lib (https://example.com/lib)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("notice %q missing %q", got, want)
+		}
+	}
+}
