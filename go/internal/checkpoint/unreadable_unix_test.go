@@ -64,12 +64,30 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		{name: "beside removed index files", folder: "u", edit: true, extra: "removed"},
 		{name: "also unlistable tracked directory", folder: "u", extra: "d"},
 		{name: "also unreadable ignore file", folder: "u", extra: ".gitignore"},
+		{name: "unreadable ignored folder", extra: "ignored"},
+		{name: "unreadable folder named like a pattern", extra: "pattern"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
 			switch tc.extra {
 			case "config":
 				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+			case "ignored", "pattern":
+				// The warning makes the scan look for folders Git skipped.
+				snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+				exclude := filepath.Join(r.checkout, ".git", "info", "exclude")
+				snapMustDo(os.MkdirAll(filepath.Dir(exclude), 0755))
+				snapMustDo(os.WriteFile(exclude, []byte("ignored_sub/\n"), 0644))
+				name := "ignored_sub"
+				if tc.extra == "pattern" {
+					// Read as a pattern, this name would match the ignored one.
+					name = "[i]gnored_sub"
+				}
+				dir := filepath.Join(r.checkout, "x", name)
+				snapMustDo(os.MkdirAll(dir, 0755))
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "x", "a"), []byte("untracked"), 0644))
+				t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+				snapMustDo(os.Chmod(dir, 0))
 			case "file":
 				file := filepath.Join(r.checkout, "file")
 				snapMustDo(os.WriteFile(file, []byte("unreadable edit\n"), 0644))
@@ -169,6 +187,28 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				return
 			}
 			inv := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+			if tc.extra == "ignored" || tc.extra == "pattern" {
+				var got []string
+				for _, item := range inv.Untracked {
+					got = append(got, item.Path)
+				}
+				want, folders := []string{"x/a"}, []string(nil)
+				if tc.extra == "pattern" {
+					want, folders = []string{"x/", "x/a"}, []string{"x/"}
+				}
+				if len(inv.Blockers) != 0 || !slices.Equal(got, want) {
+					t.Fatalf("blockers %v, untracked %q, want %q", inv.Blockers, got, want)
+				}
+				noProgress := func(GitSnapshotProgress) error { return nil }
+				_, err := collectUntrackedTar[[]byte](fileGit{}, r.checkout, UntrackedFilesInclude, nil, noProgress, inlinePayloads{})
+				if folders == nil && err != nil {
+					t.Fatalf("untracked tar: %v", err)
+				}
+				if problem, ok := errors.AsType[*unreadableCheckoutError](err); folders != nil && (!ok || !slices.Equal(problem.Folders, folders)) {
+					t.Fatalf("untracked tar error = %v, want folders %q", err, folders)
+				}
+				return
+			}
 			capture := func(consent CaptureConsent) (WorkspaceSnapshot, error) {
 				return CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "pack"), consent, nil)
 			}

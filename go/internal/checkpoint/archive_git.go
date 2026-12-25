@@ -3769,7 +3769,19 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, sc
 		if !ok || (scope != nil && !scope(dir)) {
 			continue
 		}
-		err := filepath.WalkDir(gitJoin(checkout, dir), func(_ string, entry fs.DirEntry, err error) error {
+		root := gitJoin(checkout, dir)
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrPermission) && path != root {
+				// Git does not open a folder it ignores, so only it can say
+				// whether this one hides anything.
+				ignored, ignoreErr := gitIgnores(runner, checkout, env, path)
+				if ignoreErr != nil {
+					return ignoreErr
+				}
+				if ignored {
+					return filepath.SkipDir
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -3821,6 +3833,29 @@ func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string, sc
 		slog.Debug("Git scan warning without unreadable untracked folders", "checkout", checkout, "warning", result.warning)
 	}
 	return result, nil
+}
+
+// gitIgnores asks Git whether its exclusion rules ignore path, a folder in
+// checkout.
+func gitIgnores(runner GitCommandRunner, checkout string, env [][2]string, path string) (bool, error) {
+	relative, err := filepath.Rel(checkout, path)
+	if err != nil {
+		return false, err
+	}
+	// check-ignore refuses pathspec magic such as --literal-pathspecs. It
+	// matches each argument as a path, so a name like "[a]" stays literal.
+	command := GitCommand{Arguments: []string{"check-ignore", "-q", "--", filepath.ToSlash(relative)}, Env: env}
+	output, err := runner.Run(checkout, &command)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, gitFailure("check whether Git ignores "+relative, &output)
 }
 
 // untrackedPaths lists the untracked files and repositories replacing tracked files.
