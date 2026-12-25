@@ -550,6 +550,22 @@ func TestScanAfterAFolderBecomesSearchable(t *testing.T) {
 			t.Fatalf("restored a tracked file Git counts as gone: %v", err)
 		}
 	})
+	t.Run("submodule replaced by a file", func(t *testing.T) {
+		r, _ := setup(t)
+		snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "vendor/sub")
+		snapGit(r.checkout, "commit", "-m", "submodule")
+		sub := filepath.Join(r.checkout, "vendor", "sub")
+		snapMustDo(os.RemoveAll(sub))
+		// Retained module metadata has its own unconditional blocker.
+		snapMustDo(os.RemoveAll(filepath.Join(r.checkout, ".git", "modules", "vendor")))
+		snapMustDo(os.WriteFile(sub, []byte("file\n"), 0o644))
+		vendor := filepath.Join(r.checkout, "vendor")
+		t.Cleanup(func() { snapMustDo(os.Chmod(vendor, 0o755)) })
+		restored := restore(snapMust(capture(during(vendor, scan), r)), r)
+		if got, err := os.ReadFile(filepath.Join(restored, "vendor", "sub")); err != nil || string(got) != "file\n" {
+			t.Fatalf("restored vendor/sub = %q, %v", got, err)
+		}
+	})
 	t.Run("repository in place of a tracked file", func(t *testing.T) {
 		r, dir := setup(t)
 		file := filepath.Join(dir, "f")

@@ -2034,7 +2034,7 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 			continue
 		}
 		listed[string(change.path)] = true
-		trees.filesChanged = trees.filesChanged || !change.gitlink
+		trees.filesChanged = trees.filesChanged || !change.submodule
 		if change.gone {
 			gone = append(append(gone, change.path...), 0)
 		} else {
@@ -3933,8 +3933,10 @@ type trackedChange struct {
 	path []byte
 	// gone is whether Git counts the file as gone: nothing is at its path,
 	// or the path leads through a file or a symbolic link.
-	gone    bool
-	gitlink bool
+	gone bool
+	// submodule is whether only a submodule changed: the index holds a
+	// gitlink, and nothing or a folder is at its path.
+	submodule bool
 }
 
 // gitScanTracked runs a scan of the tracked files. Git leaves out a tracked
@@ -4005,16 +4007,16 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		if found.hidden && !found.modified {
 			continue
 		}
-		metadata, err := worktreeEntry(checkout, path)
+		metadata, err := gitWorktreeEntry(checkout, path)
 		switch {
 		case errors.Is(err, fs.ErrPermission):
 			folders[hidingFolder(err)] = true
-		case err != nil && !errors.Is(err, errThroughJunction):
+		case err != nil:
 			return trackedScan{}, err
-		case err == nil && metadata == nil:
-			scan.changed = append(scan.changed, trackedChange{path: found.raw, gone: true, gitlink: found.gitlink})
+		case metadata == nil:
+			scan.changed = append(scan.changed, trackedChange{path: found.raw, gone: true, submodule: found.gitlink})
 		case found.modified:
-			scan.changed = append(scan.changed, trackedChange{path: found.raw, gitlink: found.gitlink})
+			scan.changed = append(scan.changed, trackedChange{path: found.raw, submodule: found.gitlink && metadata.IsDir()})
 		}
 	}
 	warning := scanWarning(output.Stderr)
@@ -4059,11 +4061,11 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 		}
 	}
 	for _, link := range scan.gitlinks {
-		metadata, err := worktreeEntry(checkout, gitJoin(link, ".git"))
+		metadata, err := gitWorktreeEntry(checkout, gitJoin(link, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
 			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: scanWarning(scan.Stderr)}
 		}
-		if err != nil && !errors.Is(err, errThroughJunction) {
+		if err != nil {
 			return false, err
 		}
 		if metadata == nil {
@@ -4081,7 +4083,7 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 func unsearchableFolders(checkout string, paths []string) []string {
 	folders := map[string]bool{}
 	for _, path := range paths {
-		if _, err := worktreeEntry(checkout, path); errors.Is(err, fs.ErrPermission) {
+		if _, err := gitWorktreeEntry(checkout, path); errors.Is(err, fs.ErrPermission) {
 			folders[hidingFolder(err)] = true
 		}
 	}
@@ -4222,7 +4224,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		return nil, err
 	}
 	for _, change := range scan.changed {
-		if !change.gitlink {
+		if !change.submodule {
 			records = append(records, diffRecord{path: change.path})
 		}
 	}
@@ -4252,14 +4254,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		}
 		seen[path] = true
 		directory := gitJoin(checkout, path)
-		metadata, err := worktreeEntry(checkout, path)
-		if errors.Is(err, errThroughJunction) {
-			// Git looks through a junction, so what is behind it counts.
-			metadata, err = os.Lstat(directory)
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-				continue
-			}
-		}
+		metadata, err := gitWorktreeEntry(checkout, path)
 		if err != nil {
 			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
 		}
@@ -5015,6 +5010,17 @@ var errThroughJunction = errors.New("traverses a junction")
 // systems report that differently. A Windows junction is refused: Git sees the
 // files behind it.
 func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
+	return walkWorktree(root, relative, false)
+}
+
+// gitWorktreeEntry is worktreeEntry as Git sees the checkout: Git looks
+// through a Windows junction as through a folder. It is only for deciding
+// what Git reports; nothing is written or removed through it.
+func gitWorktreeEntry(root string, relative string) (fs.FileInfo, error) {
+	return walkWorktree(root, relative, true)
+}
+
+func walkWorktree(root string, relative string, throughJunctions bool) (fs.FileInfo, error) {
 	current := root
 	components := archivePathComponents(relative)
 	for index, component := range components {
@@ -5038,7 +5044,9 @@ func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
 			return metadata, nil
 		case metadata.IsDir():
 		case core.ModeIsLink(metadata.Mode()) && metadata.Mode()&fs.ModeSymlink == 0:
-			return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
+			if !throughJunctions {
+				return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
+			}
 		default:
 			return nil, nil
 		}
