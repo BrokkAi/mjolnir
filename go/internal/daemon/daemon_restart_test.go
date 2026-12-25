@@ -6,13 +6,18 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -89,10 +94,11 @@ func TestRestartRecoveryDiscardsIntentsSupersededBySuspendOrDestroy(t *testing.T
 	}
 }
 
-// statusExecutor answers every command with one exit status.
+// statusExecutor answers every command with one exit status and stdout.
 type statusExecutor struct {
 	core.CommandExecutorDefaults
 	status int
+	stdout []byte
 }
 
 func (statusExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
@@ -118,7 +124,7 @@ func (e statusExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ t
 }
 
 func (e statusExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	return core.CommandOutput{Status: e.status, Stdout: []byte{}, Stderr: []byte{}}, nil
+	return core.CommandOutput{Status: e.status, Stdout: append([]byte{}, e.stdout...), Stderr: []byte{}}, nil
 }
 
 func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.T) {
@@ -267,6 +273,69 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 			notices, err := store.LoadSessionNotices(tc.id)
 			if err != nil || len(notices) != 0 {
 				t.Fatalf("the refusal left notices %+v, error %v", notices, err)
+			}
+		})
+	}
+}
+
+// Older daemons persisted the Fallback phase for restart recovery at startup.
+func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryCopy(t *testing.T) {
+	isolateTestStore(t)
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	id := "session-1"
+	containerID, err := core.ResourceName(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryCopy := &core.CheckpointMetadata{ArchivePath: "session.tar"}
+	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
+	for _, tc := range []struct {
+		name       string
+		status     int
+		stdout     []byte
+		checkpoint *core.CheckpointMetadata
+		want       string
+	}{
+		{"missing with copy", 1, nil, recoveryCopy, "Resume the session"},
+		{"missing without copy", 1, nil, nil, "Start a new session"},
+		{"unreachable", 125, nil, recoveryCopy, "check the session's container"},
+		{"still there", 0, stopped, recoveryCopy, "still exists"},
+		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projection := state.controllerProjection()
+			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session.TargetTemplateID = "podman"
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			session.Checkpoint = tc.checkpoint
+			projection.State.Sessions.Insert(id, session)
+			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status, stdout: tc.stdout}, new(atomic.Bool))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("fallback error = %v, want %q", err, tc.want)
+			}
+			message := err.Error()
+			if tc.status == 125 || tc.status == 0 {
+				if _, refused := core.RefusalOf(err); refused || strings.Contains(message, "Resume") {
+					t.Fatalf("a container that may still exist was refused as gone: %v", err)
+				}
+				return
+			}
+			if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
+				t.Fatalf("wrong advice without a recovery copy: %v", err)
+			}
+			interrupted := tc.status == core.ContainerExistsRemovalInterrupted
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") == interrupted {
+				t.Fatalf("interrupted removal %v reported as %v", interrupted, err)
+			}
+			refusal, ok := core.RefusalOf(err)
+			if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() {
+				t.Fatalf("want a final precondition refusal, got %v", err)
+			}
+			if words := refusal.Words(); words.In(l10n.For("fr")) == words.English() {
+				t.Fatalf("missing French translation for %v", err)
 			}
 		})
 	}

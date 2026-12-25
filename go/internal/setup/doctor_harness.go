@@ -53,7 +53,16 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 		// Advice to sign in asks what `mj login` asks: every runtime the saved
 		// configuration would give a session, not only those offered here.
 		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
-		checks = append(checks, harnessProfileChecks(id, &profile, offered, loginSites, executor)...)
+		// The profile is judged where a new session can start now. When no
+		// runtime can take one, it is judged where sessions start once one
+		// can, as `mj login` judges it, not on this machine with no runtime
+		// (#2796).
+		sites := loginSites
+		for range offered.SessionTargets(profile.Kind) {
+			sites = offered.SessionSites(profile.Kind)
+			break
+		}
+		checks = append(checks, harnessProfileChecks(id, &profile, sites, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
@@ -62,15 +71,14 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 	return checks
 }
 
-// harnessProfileChecks checks one profile at each launch site its sessions can
-// have among the targets cfg offers: a system and a target environment. One
+// harnessProfileChecks checks one profile at each of sites, the launch sites
+// its sessions can have: a system and a target environment. One
 // that passes at any of them is ready. Otherwise a site it fails at comes
 // before one whose credentials nothing here can check. The targets whose launch
 // would refuse the profile, whose environment changes how it authenticates, or
 // whose sessions need a stored login the profile lacks, are then named in
 // warnings of their own.
-func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
-	sites := cfg.SessionSites(profile.Kind)
+func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
 	// Each site is checked once at most, so a probe the search ran is not
 	// run again below.
 	checked := make([]*DoctorCheck, len(sites))
