@@ -6,7 +6,10 @@ package core
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -81,3 +84,54 @@ func Canonicalize(path string) (string, error) {
 // this package calls this, never filepath's, which fails on Windows for any
 // path that passes through a junction (see that platform's resolveLinks).
 func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
+
+// resolveParentSteps is path with each `..` that directly follows a link
+// to a directory resolved as the system resolves it, so that filepath.Join,
+// which removes `name/..` as text, then names the same file. Unix follows a
+// link before it steps out with `..`, so `link/..` names the parent of the
+// link's target, which is taken as the file system has it. Every other `..`
+// (after a directory, a part that does not exist yet, a file or a dangling
+// link) and every other part is cleaned as text, as filepath.Join would:
+// there the text names what the system names. Windows removes `..` as text
+// itself, so there path is returned as written, as is a path without a `..`
+// part.
+func resolveParentSteps(path string) string {
+	if runtime.GOOS == "windows" || !strings.Contains(path, "..") {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	if !slices.Contains(parts, "..") {
+		return path
+	}
+	kept := ""
+	if strings.HasPrefix(path, "/") {
+		kept = "/"
+	}
+	for _, part := range parts {
+		if part == ".." {
+			if parent, ok := linkTargetParent(kept); ok {
+				kept = parent
+				continue
+			}
+		}
+		kept = filepath.Join(kept, part)
+	}
+	return kept
+}
+
+// linkTargetParent is the parent of the directory the link path leads to;
+// false when path is not a link to a directory.
+func linkTargetParent(path string) (string, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := Canonicalize(path)
+	if err != nil {
+		return "", false
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return filepath.Dir(target), true
+}

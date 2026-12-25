@@ -320,7 +320,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	if err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := profile.EnsureStagedInstructionsDeliverable("dsh", staged); err != nil {
@@ -338,7 +338,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		!strings.HasSuffix(message, "Shorten the file by at least 1 byte.") {
 		t.Fatal(message)
 	}
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	message = refusal(profile.EnsureStagedInstructionsDeliverable("dsh", staged))
@@ -354,7 +354,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	if err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendHelTargetEnvironment(core.HarnessKindDsh, staged, &core.TargetsTargetLocator{

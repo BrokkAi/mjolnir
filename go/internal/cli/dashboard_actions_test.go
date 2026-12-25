@@ -505,3 +505,58 @@ func TestLateTargetTestResultKeepsRetryCancellable(t *testing.T) {
 		t.Fatal("late result removed the retry's cancel handle")
 	}
 }
+
+// Only the completion request in flight answers. A request that a closed
+// draft or a newer request cancelled says nothing, even when its failure was
+// queued before the cancel, and the request in flight stays tracked until
+// its own answer ends it.
+func TestOnlyTheCurrentPathCompletionAnswers(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_PATH_COMPLETION_CHILD") {
+		return
+	}
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
+	complete := func(prefix string) {
+		check(t, applyDashboardAction(t.Context(), &c, tui.DashboardActionCompletePath{
+			Host: core.CompletionHostLocal{}, Kind: core.CompletionKindDirectories, Prefix: prefix,
+		}))
+	}
+	answer := func() dashboardIoUpdate {
+		update, ok := updates.Recv(t.Context())
+		if !ok {
+			t.Fatal("the completion did not answer")
+		}
+		return update
+	}
+	reported := func() bool {
+		notice, ok := c.dashboard.Notice()
+		return ok && strings.HasPrefix(notice, "Path completion failed")
+	}
+
+	c.dashboard.BeginSetup()
+	complete("/a")
+	closed := answer()
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	c.cancelStalePathInput()
+	c.applyDashboardIoUpdate(closed)
+	if reported() {
+		t.Fatal("a completion for a closed draft reported its failure")
+	}
+
+	complete("/b")
+	superseded := answer()
+	complete("/bc")
+	current := c.completionJob
+	c.applyDashboardIoUpdate(superseded)
+	if reported() {
+		t.Fatal("a superseded completion reported its failure")
+	}
+	if c.completionJob != current {
+		t.Fatal("a superseded answer ended the request in flight")
+	}
+	c.applyDashboardIoUpdate(answer())
+	if c.completionJob != nil {
+		t.Fatal("the answered completion is still tracked")
+	}
+}

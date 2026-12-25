@@ -168,7 +168,7 @@ func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor c
 	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, append([]string{"--hel-run"}, checkArgs...)).WithPurpose("verify shared Mjolnir worker")
 	checkStore := func() (bool, error) {
 		missing := errors.New("worker did not start")
-		output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) { return executor.Execute(&check) }, func() error { return missing })
+		output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { return executor.Execute(&check) }, func() error { return missing })
 		if errors.Is(err, missing) {
 			return true, nil
 		}

@@ -1206,6 +1206,82 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 	}
 }
 
+// A retry of an unfinished adoption checks the saved record again before it
+// installs. By then an earlier run of the same adoption may have finished: that
+// is the answer for a session that Mjolnir already has, not a discarded cut
+// (#2721). Another session that names the worker is still a conflict.
+func TestAdoptionRevalidationTellsAFinishedAdoptionFromAnotherOwner(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	native := "native-session"
+	for index, test := range []struct {
+		name string
+		// saved is what the store holds when the retry checks again.
+		saved func(expected core.SessionRecord, otherID string) core.SessionRecord
+		// says is the whole answer, with %[1]s for the session and %[2]s for
+		// the other one; none lets the retry install.
+		says    string
+		refusal bool
+	}{
+		{name: "still unfinished", saved: func(expected core.SessionRecord, _ string) core.SessionRecord { return expected }},
+		{name: "finished first", saved: func(expected core.SessionRecord, _ string) core.SessionRecord {
+			expected.State, expected.NativeSessionID = core.SessionStateRunning, &native
+			return expected
+		}, says: "Mjolnir already has session %[1]s, in state running. Nothing was changed.", refusal: true},
+		{name: "named by another session", saved: func(expected core.SessionRecord, otherID string) core.SessionRecord {
+			expected.ID, expected.State, expected.NativeSessionID = otherID, core.SessionStateRunning, &native
+			return expected
+		}, says: "worker is already named by session %[2]s in state running; adoption cut discarded"},
+	} {
+		// Each case has its own sessions, as the store keeps them all.
+		sessionID, otherID := fmt.Sprintf("%032x", index+1), fmt.Sprintf("%032x", index+101)
+		own := resourceName(sessionID)
+		// What the retry read when it started: the record that an adoption
+		// commits before it attaches.
+		expected := erroredPodmanSession(t, sessionID)
+		expected.State = core.SessionStateDisconnected
+		expected.Target = core.TargetLocatorLocalPodman{ContainerID: own, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		unfinished, err := adoptionUnfinished(&expected, "local")
+		requireNoError(t, err)
+		if !unfinished {
+			t.Fatal("the retry must start from an unfinished adoption")
+		}
+		saved := test.saved(expected, otherID)
+		requireNoError(t, store.SaveSession(&saved))
+		controller, _ := podmanScanController(expected)
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program != "podman" || command.Args[0] != "ps" {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			output, err := json.Marshal([]any{listedContainer(sessionID, own)})
+			return core.CommandOutput{Stdout: output}, err
+		}}
+		request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "local"}
+
+		// AdoptOrphanWorkerControlled answers a settled session once its
+		// admissions are released.
+		err = controller.revalidateAdoptionResource(&expected)
+		if settled, ok := errors.AsType[adoptionSettled](err); ok {
+			err = controller.refuseTrackedAdoption(&settled.record, &request, engine)
+		}
+
+		if test.says == "" {
+			if err != nil {
+				t.Errorf("%s: the retry may install, got %v", test.name, err)
+			}
+			continue
+		}
+		if want := fmt.Sprintf(test.says, sessionID, otherID); err == nil || err.Error() != want {
+			t.Errorf("%s: the retry answered %v, want %q", test.name, err, want)
+		}
+		if refusal, ok := errors.AsType[core.Refusal](err); ok != test.refusal || ok && refusal.Kind() != core.RefusalKindPrecondition {
+			t.Errorf("%s: the answer is a precondition refusal %v, want %v: %#v", test.name, ok, test.refusal, err)
+		}
+	}
+}
+
 func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
 	if !isolatedScan(t) {
 		return
