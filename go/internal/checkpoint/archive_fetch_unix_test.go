@@ -3,23 +3,42 @@
 package checkpoint
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// The directory a session shares is opened before a path in it is checked. A
-// link that then takes the directory's place does not change what is read.
-// (Windows does not let an open directory be renamed.)
-func TestASessionReadStaysInTheSharedDirectoryThatALinkReplaces(t *testing.T) {
-	for _, test := range sessionReads() {
-		t.Run(test.name, func(t *testing.T) {
-			content, err := readWhileReplacing(t, ".", test.read)
-			if err != nil || content == "" || strings.Contains(content, "private") {
-				t.Fatalf("read %q, %v", content, err)
+// A shared directory that is a FIFO is refused at once. Opening it by its plain
+// name waits for a writer.
+func TestASharedDirectoryThatIsAFIFODoesNotHoldUpARead(t *testing.T) {
+	directory := t.TempDir()
+	archiveWriteFile(t, filepath.Join(directory, "file.txt"), []byte("shared\n"))
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots := []string{fifo, directory}
+	answered := make(chan error, 2)
+	go func() {
+		_, err := ReadSessionLines(filepath.Join(directory, "file.txt"), roots, false, nil, nil, 0)
+		answered <- err
+		_, err = ReadSessionLines(fifo, roots, false, nil, nil, 0)
+		answered <- err
+	}()
+	for _, want := range []error{nil, unix.ENOTDIR} {
+		select {
+		case err := <-answered:
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
 			}
-		})
+		case <-time.After(time.Minute):
+			t.Fatal("the read waits for a writer")
+		}
 	}
 }
 

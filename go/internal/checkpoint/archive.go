@@ -3100,19 +3100,18 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	// The directory that was searched, as the caller spelled it, so a refusal
 	// names somewhere the person can look (#1079).
 	searched := root
-	shared, err := openSharedRoot(root)
+	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve session workspace %s: %w", root, err)}
 	}
-	defer shared.close()
-	path, err := core.Canonicalize(filepath.Join(shared.path, relative))
+	path, err := core.Canonicalize(filepath.Join(resolvedRoot, relative))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not in the session workspace %s", relative, searched))
 	}
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s in the session workspace: %w", relative, err)}
 	}
-	if !archivePathStartsWith(path, shared.path) {
+	if !archivePathStartsWith(path, resolvedRoot) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s leaves the session workspace %s", relative, searched))
 	}
 	failed := func(err error) ([]byte, error) {
@@ -3121,7 +3120,7 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
 		return failed(err)
 	}
-	target, err := shared.open(path)
+	target, err := openBelow(resolvedRoot, path)
 	if err != nil {
 		return failed(err)
 	}

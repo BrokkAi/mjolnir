@@ -435,9 +435,9 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 // temporary directory.
 //
 // Containment is checked after symlinks are resolved, so neither a `..` nor
-// a link can reach the rest of the filesystem. The roots are opened before
-// that and the path is opened below its root through directory handles, so a
-// link that a session process plants meanwhile is not followed either. A root that does not exist is
+// a link can reach the rest of the filesystem. The path is then opened below
+// its root through directory handles, so a link that a session process plants
+// there after the check is not followed either. A root that does not exist is
 // skipped: nothing can lie inside it. Inside a directory, symlinks are stored
 // or listed as links and never followed. A refusal is a SessionExportError
 // refusal; any other failure is a SessionExportError failure. It takes
@@ -474,50 +474,27 @@ func (t *fetchTarget) display() string { return strings.ToValidUTF8(t.path, "�
 // errFetchLink reports a link in a path that must be opened without one.
 var errFetchLink = errors.New("the path goes through a symbolic link")
 
-// sharedRoot is a directory a session shares. It is opened before anything is
-// resolved, so what is read is below this directory even when a link takes its
-// place meanwhile.
-type sharedRoot struct {
-	// path is the root after symlinks were resolved.
-	path string
-	// dir is nil when the root could not be opened, which openErr explains,
-	// and once open has taken it over.
-	dir     *os.Root
-	openErr error
-}
-
-// openSharedRoot fails only when root cannot be resolved. A root that cannot
-// be opened matters only to a path that lies in it.
-func openSharedRoot(root string) (*sharedRoot, error) {
-	dir, openErr := os.OpenRoot(root)
-	shared := &sharedRoot{dir: dir, openErr: openErr}
-	var err error
-	if shared.path, err = core.Canonicalize(root); err != nil {
-		shared.close()
-		return nil, err
-	}
-	return shared, nil
-}
-
-func (r *sharedRoot) close() {
-	if r.dir != nil {
-		r.dir.Close() //nolint:errcheck // read-only directory handle
-	}
-}
-
-// open opens path, which lies in r, one name at a time and without following
-// a link. A resolved path has no links, so one that is there now was planted
-// after it was resolved.
-func (r *sharedRoot) open(path string) (_ *fetchTarget, err error) {
-	if r.dir == nil {
-		return nil, r.openErr
-	}
-	relative, err := filepath.Rel(r.path, path)
+// openBelow opens path, which lies in root. Both have their links resolved.
+//
+// A shared root is whatever directory its name leads to when it is opened
+// here: a process that can replace the root itself can redirect a read
+// (#2652). Nothing below the root is read through a link. Each name is opened
+// from the directory before it, and one that is a link by now was planted
+// after path was resolved.
+func openBelow(root, path string) (_ *fetchTarget, err error) {
+	relative, err := filepath.Rel(root, path)
 	if err != nil {
 		return nil, err
 	}
-	dir := r.dir
-	r.dir = nil // The target closes it.
+	// With a separator at its end, the name of a FIFO is refused instead of
+	// waiting for a writer.
+	if !os.IsPathSeparator(root[len(root)-1]) {
+		root += string(filepath.Separator)
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
 	target := &fetchTarget{path: path, dir: dir}
 	defer func() {
 		if err != nil {
@@ -593,21 +570,16 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 		seen[key] = struct{}{}
 		return false
 	})
-	var shared []*sharedRoot
-	defer func() {
-		for _, root := range shared {
-			root.close()
-		}
-	}()
+	var resolvedRoots []string
 	for _, root := range allowed {
-		opened, err := openSharedRoot(root)
+		resolved, err := core.Canonicalize(root)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
 		}
-		shared = append(shared, opened)
+		resolvedRoots = append(resolvedRoots, resolved)
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -616,7 +588,7 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	within := slices.IndexFunc(shared, func(root *sharedRoot) bool { return archivePathStartsWith(resolved, root.path) })
+	within := slices.IndexFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) })
 	if within < 0 {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
 			path, strings.Join(allowed, ", ")))
@@ -628,14 +600,14 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
-		if !archivePathStartsWith(opened, shared[within].path) {
+		if !archivePathStartsWith(opened, resolvedRoots[within]) {
 			return nil, linked
 		}
 	}
 	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
-	target, err := shared[within].open(opened)
+	target, err := openBelow(resolvedRoots[within], opened)
 	if keep && errors.Is(err, errFetchLink) {
 		return nil, linked
 	}
@@ -648,8 +620,8 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 
 // keepPath is path with the links above its first `.mj/keep` resolved, and
 // refuses a path that has none. Links above `.mj` lead to the same keep
-// directory. A link from `.mj` down stays in the result, for
-// sharedRoot.open to refuse: Suspend deletes such a link and not what it leads to, so its
+// directory. A link from `.mj` down stays in the result, for openBelow to
+// refuse: Suspend deletes such a link and not what it leads to, so its
 // contents are not a preview of what is lost.
 func keepPath(path string) (string, error) {
 	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
