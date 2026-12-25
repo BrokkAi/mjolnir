@@ -619,6 +619,28 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
+// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
+// session's committed container upgrade retains its source and storage. Only a
+// retry of that upgrade or a destroy may replace it. The durable intent decides,
+// not the upgrade's lifecycle entry: a failed upgrade's entry is evicted once
+// enough later lifecycles complete, and a new daemon has none until recovery.
+// The caller holds the owner, which orders this read against the commit.
+func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
+	switch kind {
+	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+		return nil
+	default:
+	}
+	intent, err := store.LoadSessionRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent.IsCommittedContainerUpgrade() {
+		return errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+	}
+	return nil
+}
+
 // admitLifecycleLocked registers the lifecycle and starts it, under the
 // owner lock the caller holds, or joins the identical one already running.
 func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, sessionID string, kind lifecycleKind, start lifecycleStart, options lifecycleAdmissionOptions, work lifecycleWork) (startedLifecycle, error) {
@@ -695,12 +717,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		optionalStringsEqual(existing.requestKey, requestKey) && (!permanentClose || existing.permanentClose),
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
-	if completedOtherRequest {
-		retainsSource := existing.kind == lifecycleKindUpgradeContainer && existing.restartIntent != nil && existing.control.isCommitted()
-		replacesIt := kind == lifecycleKindUpgradeContainer || kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped
-		if retainsSource && !replacesIt {
-			return startedLifecycle{}, errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+	if existing == nil || completedOtherRequest {
+		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+			return startedLifecycle{}, err
 		}
+	}
+	if completedOtherRequest {
 		if mode != admissionModeHousekeepingPark {
 			removed := lifecycle[sessionID]
 			delete(lifecycle, sessionID)

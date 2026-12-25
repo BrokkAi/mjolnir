@@ -778,11 +778,11 @@ Adopt a resource after checking its reported session and target IDs:
 mj recover adopt --session <session-id> --target <target-id>
 ```
 
-If the session has more than one container or EC2 instance on that target, both `adopt` and `destroy` stop and list them. Add `--resource <name>` with the name from the last column of the scan.
+If the session has more than one container or EC2 instance on that target, `adopt` stops and lists them. Add `--resource <name>` with the name from the last column of the scan.
 
 While an unfinished move still needs a container or instance, for example the source that a retry would restore from, the scan leaves it out with a note, and neither command acts on it.
 
-Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`. Use it only after verifying the work is not recoverable. If this Mjolnir instance has no ownership record for the environment, it stops only the worker and lists what the scan identified.
+Only older current-v1 workers without ownership markers need `--profile` and `--bundle`. To delete an orphan instead, `mj recover destroy` requires the exact session ID twice—once as `--session` and once as `--confirm`—and, for a container or EC2 instance, its name as `--resource`. Without `--resource`, it changes nothing and prints the complete command for each container or instance it could remove. Use it only after verifying the work is not recoverable. If this Mjolnir instance has no ownership record for the environment, it stops only the worker and lists what the scan identified.
 
 After a Mjolnir upgrade, live workers are replaced at their next quiet point, when no prompt, shell command, or queued work is active. A continuously busy session keeps its original worker until it becomes quiet or is suspended.
 

@@ -166,6 +166,15 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
 			commit(t, app, "local")
 		}},
+		// Git expands a destination written without `refs/`, so this
+		// refspec, too, writes origin's refs/remotes/origin/cache/main.
+		{name: "closer ref a fork fetched into origin's refs by a shorthand destination", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			commit(t, app, "local")
+		}},
 		// origin's branch fork/topic is origin's even though a remote is
 		// named origin/fork, because that remote fetches elsewhere.
 		{name: "origin's branch named like another remote", base: "origin/fork/topic", prepare: func(t *testing.T, app string) {
@@ -193,6 +202,16 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		{name: "upstream a fork fetched into origin's refs", live: "offline", github: true, base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
 			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "fork")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
+		{name: "upstream a fork fetched into origin's refs by a shorthand destination", live: "offline", github: true, base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
 			importTestGit(t, app, "config", "branch.topic.remote", "fork")
