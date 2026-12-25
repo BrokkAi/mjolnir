@@ -450,7 +450,7 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 		if line.Error != nil {
 			return l10n.F("Error: %s", *line.Error)
 		}
-		return line.Text
+		return line.In(l10n.Current())
 	}
 	rows := make([]string, 0, len(preview.Head)+len(preview.Tail)+1)
 	for _, line := range preview.Head {
@@ -955,9 +955,9 @@ func toolDetails(entry *core.ChatEntry) []string {
 // authoritative for the error.
 func toolContentWithoutError(entry *core.ChatEntry) []string {
 	var content []string
-	for _, text := range entry.ToolContent {
-		if entry.ToolError == nil || *entry.ToolError != text {
-			content = append(content, text)
+	for _, detail := range entry.ToolContent {
+		if entry.ToolError == nil || *entry.ToolError != detail.English() {
+			content = append(content, detail.In(l10n.Current()))
 		}
 	}
 	return content

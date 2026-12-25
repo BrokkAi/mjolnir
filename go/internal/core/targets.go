@@ -1458,7 +1458,9 @@ type CommandExecutor interface {
 	ShutdownInterrupted() bool
 
 	// EndResumableWork reacquires named control admission before leaving
-	// resumable work.
+	// resumable work. It can wait for a handoff to drain, and the handoff
+	// waits for every admission, so call it holding no other admission of
+	// this lifecycle.
 	EndResumableWork(label string) error
 
 	// ExecuteWithStdin fails when input fails, but the consumer can see EOF

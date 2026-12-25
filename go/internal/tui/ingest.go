@@ -926,10 +926,14 @@ func (d *DashboardState) installConfig(config core.Config) {
 	} else {
 		d.keybinds = config.Keybinds()
 	}
-	profilesChanged := !reflect.DeepEqual(d.config.Get().Profiles, config.Profiles)
+	previous := d.config.Get()
+	// A profile's login is judged by the runtimes its sessions can use.
+	loginsChanged := !reflect.DeepEqual(previous.Profiles, config.Profiles) ||
+		!reflect.DeepEqual(previous.Targets, config.Targets) ||
+		!reflect.DeepEqual(previous.DisabledTargets, config.DisabledTargets)
 	d.config.Set(config)
 	d.RebuildResumeRows()
-	if profilesChanged {
+	if loginsChanged {
 		d.invalidateProfileLoginStatuses()
 	} else {
 		d.refreshSavedArchivePolicy()

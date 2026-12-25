@@ -201,7 +201,7 @@ func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, fu
 	var decoded acp.ToolCall
 	if err := json.Unmarshal(call, &decoded); err != nil {
 		slog.Warn("could not decode tool for transcript summary", "error", err)
-		name = "[invalid tool call]"
+		name = InvalidToolCallWords.English()
 	} else {
 		name = MaterializedToolCallPresentation(presentation, &decoded).Summary
 	}
