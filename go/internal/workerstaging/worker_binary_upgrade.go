@@ -670,7 +670,7 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	runCandidate := func(command *core.CommandSpec) (core.CommandOutput, error) {
 		var raw core.CommandOutput
 		var executeErr error
-		output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+		output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 			raw, executeErr = executor.Execute(command)
 			return raw, executeErr
 		}, func() error { return errors.New("staged worker did not start") })

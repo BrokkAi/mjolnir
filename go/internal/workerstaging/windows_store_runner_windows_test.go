@@ -152,7 +152,7 @@ func TestWindowsStoreRunnerNativeStartAndRetry(t *testing.T) {
 				}
 				return core.CommandOutput{Status: out.Status.ExitCode(), Stdout: out.Stdout, Stderr: out.Stderr}, nil
 			}
-			_, err := runWindowsStoreOperation(run, func() error { ensures++; return nil })
+			_, err := runWindowsStoreOperation(false, run, func() error { ensures++; return nil })
 			if calls != tc.wantCalls || ensures != tc.wantEnsures || (tc.wantErr == "" && err != nil) || (tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr))) {
 				t.Fatalf("calls=%d ensures=%d err=%v", calls, ensures, err)
 			}
@@ -177,7 +177,7 @@ func TestWindowsStoreRunnerNativeGitStderrFraming(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+			out, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 				result, err := core.RunWithInput(exec.Command(worker, "worker", "--hel-run", "windows-git", "--request", request), nil)
 				if err != nil {
 					return core.CommandOutput{}, err

@@ -184,10 +184,12 @@ esac
 }
 
 // A local bare session in Error keeps its token file but no credential sync
-// reaches it, so a branch push must renew the token it is about to use. A
-// push that needs no App token still works when there is none to be had: the
-// session of a directory project may push over SSH, to another directory, or
-// to a repository that the App does not cover.
+// reaches it, so a branch push must refresh the token it is about to use: a
+// renewed App token, or the token now in `[github] session_token_path`, which
+// a person may have replaced since sync last wrote the session's copy. A push
+// that needs no token still works when there is none to be had: the session
+// of a directory project may push over SSH, to another directory, or to a
+// repository that the App does not cover.
 func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 	const child = "MJ_TEST_LOCAL_PUSH_BRANCH_GITHUB_TOKEN"
 	if os.Getenv(child) == "" {
@@ -209,6 +211,10 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		remote         string
 		credentialFree bool
 		push           string
+		// configured is the text of `[github] session_token_path`, which
+		// then supplies the token instead of the App; "missing" names a
+		// file that is not there.
+		configured string
 		// token is the file's text when the worker pushes.
 		token string
 		// refusal is the whole refusal, and failure the parts of a failure,
@@ -218,6 +224,13 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 	}{
 		{name: "expired token", remote: "https://github.com/acme/widgets.git", push: pushes, token: "renewed-app-token\n"},
 		{name: "without GitHub credentials", remote: "https://github.com/acme/widgets.git", credentialFree: true, push: pushes, token: expired},
+		{name: "rotated configured token", remote: "https://github.com/acme/widgets.git", configured: "rotated-pat\n", push: pushes, token: "rotated-pat\n"},
+		{name: "configured token without GitHub credentials", remote: "https://github.com/acme/widgets.git", configured: "rotated-pat\n", credentialFree: true, push: pushes, token: expired},
+		{
+			name: "missing configured token", remote: "https://github.com/acme/widgets.git", configured: "missing", token: expired,
+			push:    "echo 'Git rejected it' >&2; exit 1",
+			failure: []string{"Git rejected it", "session_token_path"},
+		},
 		{name: "SSH remote outside the App", remote: "git@github.com:uncovered/widgets.git", push: pushes, token: expired},
 		{name: "directory remote", remote: "/srv/git/widgets.git", push: pushes, token: expired},
 		{
@@ -242,6 +255,19 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			if test.remote != "" {
 				liveMust(t, exec.Command("git", "-C", checkout, "remote", "add", "origin", test.remote).Run())
 			}
+			var configured *string
+			if test.configured != "" {
+				path := filepath.Join(directory, "configured-token")
+				if test.configured != "missing" {
+					liveMust(t, os.WriteFile(path, []byte(test.configured), 0o600))
+				}
+				configured = &path
+			}
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Github.SessionTokenPath = configured
+				return struct{}{}, nil
+			})
+			liveMust(t, err)
 			tokenPath := filepath.Join(root, "github-token")
 			liveMust(t, os.WriteFile(tokenPath, []byte(expired), 0o600))
 			used := filepath.Join(directory, "used-token")
@@ -263,7 +289,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			liveMust(t, store.SaveSession(&session))
 
 			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
-			_, err := backend.PushBranch(t.Context(), id, "topic")
+			_, err = backend.PushBranch(t.Context(), id, "topic")
 			switch {
 			case test.refusal != "":
 				if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {
@@ -285,8 +311,8 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			if string(token) != test.token {
 				t.Errorf("the push used %q, want %q", token, test.token)
 			}
-			if test.credentialFree && github.minted != 0 {
-				t.Errorf("asked GitHub for %d tokens for a credential-free session", github.minted)
+			if (test.credentialFree || test.configured != "") && github.minted != 0 {
+				t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
 			}
 		})
 	}

@@ -57,7 +57,7 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, ensures := 0, 0
-			out, err := runWindowsStoreOperation(func() (core.CommandOutput, error) { result := tc.responses[calls]; calls++; return result, nil }, func() error { ensures++; return nil })
+			out, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { result := tc.responses[calls]; calls++; return result, nil }, func() error { ensures++; return nil })
 			if calls != tc.calls || ensures != tc.ensures || out.Status != tc.wantStatus || (tc.wantErr == "" && err != nil) || (tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr))) {
 				t.Fatalf("%+v %v calls=%d ensures=%d", out, err, calls, ensures)
 			}
@@ -67,7 +67,7 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 		})
 	}
 	t.Run("ensure error", func(t *testing.T) {
-		_, err := runWindowsStoreOperation(func() (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }, func() error { return errors.New("offline") })
+		_, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }, func() error { return errors.New("offline") })
 		if err == nil || !strings.Contains(err.Error(), "offline") {
 			t.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 func TestWindowsStoreRunnerPreservesOutput(t *testing.T) {
 	for _, stderr := range []string{"detail", "detail\n", "fake hel-run-exit: 1\nmore", "hel-run-exit: 5\n"} {
 		t.Run(fmt.Sprintf("%q", stderr), func(t *testing.T) {
-			output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+			output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 				return core.CommandOutput{Status: 1, Stdout: []byte("raw\x00bytes"), Stderr: []byte("hel-run-start\n" + stderr + "\nhel-run-exit: 1\n")}, nil
 			}, func() error { t.Fatal("unexpected ensure"); return nil })
 			if err != nil || output.Status != 1 || string(output.Stdout) != "raw\x00bytes" || string(output.Stderr) != stderr {

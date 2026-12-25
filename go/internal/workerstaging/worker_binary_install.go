@@ -1322,6 +1322,11 @@ func UnlinkHostBareProfileHome(executor core.CommandExecutor, locator *core.Targ
 // settings must not inherit the source's.
 func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, home string, harness core.HarnessKind) error {
 	paths, protectedPaths := ProfileClearSpec(harness)
+	return ClearProfilePaths(executor, locator, sessionID, home, paths, protectedPaths)
+}
+
+// ClearProfilePaths removes selected entries from a session's private profile home.
+func ClearProfilePaths(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, home string, paths, protectedPaths []string) error {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		if windows.Local() {
 			return core.ClearWindowsProfile(home, paths, protectedPaths)
