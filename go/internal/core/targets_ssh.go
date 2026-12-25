@@ -567,11 +567,21 @@ var bashOptionVariables = []string{"BASHOPTS", "SHELLOPTS"}
 // program a script runs, so a missing program is still reported by the
 // shell ("not found"), as launchfence expects.
 func WithoutBashOptions(args []string) []string {
-	prefix := []string{"/usr/bin/env"}
+	return withoutBashOptionsBy("/usr/bin/env", args)
+}
+
+// withoutBashOptionsBy is WithoutBashOptions with env as the program that
+// removes the variables. args that already start that way, through either
+// spelling of env, are returned as they are.
+func withoutBashOptionsBy(env string, args []string) []string {
+	var unset []string
 	for _, name := range bashOptionVariables {
-		prefix = append(prefix, "-u", name)
+		unset = append(unset, "-u", name)
 	}
-	return append(prefix, args...)
+	if len(args) > len(unset) && (args[0] == "env" || args[0] == "/usr/bin/env") && slices.Equal(args[1:1+len(unset)], unset) {
+		return args
+	}
+	return append(append([]string{env}, unset...), args...)
 }
 
 // DaemonLoginCommand discovers a daemon using the account's login-shell

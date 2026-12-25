@@ -398,8 +398,8 @@ type goContextRefresh struct {
 	at        time.Time
 }
 
-// pathInputJob is the path completion in flight and the draft it was asked
-// for (Rust's `(String, Arc<AtomicBool>)`).
+// pathInputJob is a path operation or project discovery in flight and the
+// draft or picker context it was asked for (Rust's `(String, Arc<AtomicBool>)`).
 type pathInputJob struct {
 	draft     string
 	cancelled *atomic.Bool
@@ -553,6 +553,11 @@ type dashboardContext struct {
 	// was asked for. A newer request or a changed draft cancels it; only its
 	// own answer is applied, and that answer ends it.
 	completionJob *pathInputJob
+	// discoveryJob is the project discovery in flight, with the picker
+	// context it was asked for. A newer discovery, or a picker that no longer
+	// takes its answer, cancels it; its own answer ends it. The picker decides
+	// whether an answer applies.
+	discoveryJob *pathInputJob
 	// sessionPreflightCancel is the cancellable worker resolving an isolated
 	// session's network clone plan, keyed by the TUI generation that
 	// requested it.

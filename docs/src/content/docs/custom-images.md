@@ -40,6 +40,13 @@ worker's `gh` wrapper. A file is used because some harnesses drop
 credential-shaped variable names from the processes they start, which would
 deliver only part of an equivalent environment setting.
 
+In a session with GitHub credentials, Git settings it inherits through
+`GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` move into a second
+worker-owned file, which `GIT_CONFIG_PARAMETERS` includes. Git applies that variable after every
+configuration file, so these settings still outrank a repository's own, as
+they do outside Mjolnir. The file ends with the same credential helpers, so an
+inherited setting cannot replace them.
+
 ## ACP bridges
 
 For each harness, Mjolnir first looks for an image-baked bridge binary on

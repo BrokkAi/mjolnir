@@ -693,7 +693,9 @@ type dashboardIoUpdateWorkerDiagnosis struct {
 }
 
 type dashboardIoUpdateProjectDiscovery struct {
-	context   string
+	// job is the discovery that answers, and holds the picker context it was
+	// asked for.
+	job       *pathInputJob
 	discovery core.ProjectDiscovery
 	err       error
 }
@@ -2006,7 +2008,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateProfileHydration:
 		c.dashboard.ApplyProfileHydration(update.generation, update.keys, update.err)
 	case dashboardIoUpdateProjectDiscovery:
-		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
+		if update.job == nil || update.job != c.discoveryJob {
+			// A newer discovery, a picker that moved on, or the quit
+			// cancelled this one, perhaps after its answer was queued.
+			slog.Debug("ignored the answer to a cancelled project discovery", "error", update.err)
+			return
+		}
+		c.discoveryJob = nil
+		c.dashboard.ApplyProjectDiscovery(update.job.draft, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
 		if update.job == nil || update.job != c.completionJob {
 			// A newer request or a changed draft cancelled this one, perhaps

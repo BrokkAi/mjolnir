@@ -616,7 +616,7 @@ func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
 		}
 		if origin.Value.ObjectProvider != nil {
 			path := core.PosixQuote(origin.Value.CanonicalPath)
-			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates, and suspend again",
+			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates",
 				origin.Value.Route, *origin.Value.ObjectProvider, path)
 			continue
 		}
@@ -631,13 +631,12 @@ func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
 		} else {
 			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, core.PosixQuote(origin.Value.CanonicalPath))
 		}
-		text.WriteString(", then suspend again")
 	}
 	return text.String()
 }
 
 func (r SnapshotRefusedTrackedKeepFiles) Error() string {
-	return fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD before suspending",
+	return fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
 		len(r.Paths), r.KeepDir)
 }
 
@@ -677,7 +676,7 @@ func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, direct
 
 func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("submodule registration %s is untracked and would not survive discard; run `git%s add -- %s` to preserve it before suspending", names, directory, args)
+		return fmt.Sprintf("submodule registration %s is untracked and would not survive discard; run `git%s add -- %s` to preserve it", names, directory, args)
 	})
 }
 
@@ -689,14 +688,14 @@ func (r SnapshotRefusedIntentToAdd) Error() string {
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s` before suspending or moving", names, directory, args, directory, args)
+		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s`", names, directory, args, directory, args)
 	})
 }
 
 func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	items := make([]string, 0, len(r.Directories)+len(r.Worktrees))
 	for _, item := range r.Directories {
-		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git before suspending", item.Value))
+		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git", item.Value))
 	}
 	type groupKey struct {
 		gitDir  string
@@ -709,7 +708,7 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 		if tree.Locked {
 			git := worktreeGitInvocation(tree.GitDir)
 			path := core.PosixQuote(tree.Path)
-			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s` before suspending",
+			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s`",
 				tree.Path, git, path, git, path))
 			continue
 		}
@@ -742,14 +741,14 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 				alternative = " or move it inside the clone"
 			}
 			path := core.PosixQuote(trees[0].Path)
-			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s before suspending",
+			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s",
 				trees[0].Path, git, path, alternative))
 		} else {
 			alternative := ""
 			if key.movable {
 				alternative = " or move each inside the clone"
 			}
-			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s before suspending",
+			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s",
 				len(trees), git, alternative))
 		}
 	}
@@ -799,7 +798,7 @@ func (r SnapshotRefusedDirtySubmodule) Error() string {
 
 func (r SnapshotRefusedOperationInProgress) Error() string {
 	arguments := abortOperationArguments(r.Kind)
-	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there before suspending",
+	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there",
 		string(r.Kind), formatCheckoutKey(r.Checkout), arguments[0], arguments[1])
 }
 
@@ -818,7 +817,7 @@ func (r SnapshotRefusedUntracked) Error() string {
 			fmt.Fprintf(&text, " %s .mj/keep/", formatCheckoutKey(item.Checkout))
 		}
 	}
-	text.WriteString(". Commit wanted files, move them outside the clone, or remove them before suspending. Preserve wanted stash contents outside the clone before dropping those stashes.")
+	text.WriteString(". Commit wanted files, move them outside the clone, or remove them. Preserve wanted stash contents outside the clone before dropping those stashes.")
 	return text.String()
 }
 
@@ -5067,7 +5066,7 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 		}
 	}
 	if !snapshotValidUTF8(canonical) {
-		return "", false, false, errors.New("origin dependency must be UTF-8; rename it before suspending")
+		return "", false, false, errors.New("origin dependency must be UTF-8; rename it")
 	}
 	return canonical, targetIsRemoved, true, nil
 }
@@ -5375,7 +5374,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}
 	for _, path := range modulePaths {
 		if _, err := slashPath(path); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", path, err)
+			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", path, err)
 		}
 	}
 	paths = append(paths, submodules.untracked...)
@@ -5543,7 +5542,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	}
 	for _, tree := range nested {
 		if _, err := slashPath(tree.relative); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", tree.relative, err)
+			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", tree.relative, err)
 		}
 	}
 	var rootChildren []string

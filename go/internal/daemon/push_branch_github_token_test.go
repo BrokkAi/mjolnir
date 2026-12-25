@@ -281,9 +281,15 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 			session.NoGithubCredentials = test.credentialFree
 			session.ProjectDirectory = &checkout
+			// The identity accepting the directory records: its network
+			// remote, else its path.
+			identity := core.RepositoryIdentityFromRemote(test.remote)
+			if identity == nil {
+				identity = core.RepositoryIdentityLocal{Root: checkout}
+			}
 			session.Project = &core.ProjectBundleSnapshot{
 				Bundle:         store.LocalBundle(checkout),
-				Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+				Identities:     map[string]core.RepositoryIdentity{"project": identity},
 				NetworkSources: map[string]core.NetworkGitSource{},
 			}
 			liveMust(t, store.SaveSession(&session))

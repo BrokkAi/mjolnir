@@ -264,7 +264,7 @@ function Start-MjSessionContainer($Step) {
         if ($Step.temporaryVolume) {
             $exec = @($engine, 'exec')
             if ($Step.execUser) { $exec += @('--user', [string]$Step.execUser) }
-            Invoke-MjChecked ($exec + @($container, 'sh', '-c', 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'))
+            Invoke-MjChecked ($exec + @($container) + $script:ContainerSh + @('set -eu; chown 0:0 /tmp; chmod 1777 /tmp'))
         }
         $started = $true
     } finally {
@@ -277,13 +277,13 @@ function Start-MjSessionContainer($Step) {
 function Initialize-MjContainerHome($Step) {
     $engine = [string]$Step.engine
     $container = [string]$Step.container
-    $owner = Invoke-MjProgram @($engine, 'exec', $container, 'sh', '-c', 'printf "%s:%s" "$(id -u)" "$(id -g)"') capture
+    $owner = Invoke-MjProgram (@($engine, 'exec', $container) + $script:ContainerSh + @('printf "%s:%s" "$(id -u)" "$(id -g)"')) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     # The slash keeps a HOME ending in newlines intact.
-    $containerHome = Invoke-MjProgram @($engine, 'exec', $container, 'sh', '-c', 'printf "%s/" "${HOME:?container HOME is unset}"') capture
+    $containerHome = Invoke-MjProgram (@($engine, 'exec', $container) + $script:ContainerSh + @('printf "%s/" "${HOME:?container HOME is unset}"')) capture
     if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
     if ($containerHome.EndsWith('/')) { $containerHome = $containerHome.Substring(0, $containerHome.Length - 1) }
-    Invoke-MjChecked @($engine, 'exec', '--user', '0', $container, 'sh', '-c', 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"', 'mj-home', $containerHome, $owner)
+    Invoke-MjChecked (@($engine, 'exec', '--user', '0', $container) + $script:ContainerSh + @('set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"', 'mj-home', $containerHome, $owner))
 }
 
 # Stop-MjOwnContainer stops the container Assert-MjOwnContainer found, also one
@@ -428,9 +428,10 @@ function Invoke-MjStep([string]$Op, $Step) {
 }
 
 try {
-    $steps = (ConvertFrom-Json $env:MJ_HOST_STEPS).steps
+    $plan = ConvertFrom-Json $env:MJ_HOST_STEPS
+    $script:ContainerSh = @($plan.containerSh)
     Remove-Item Env:MJ_HOST_STEPS
-    foreach ($step in $steps) { Invoke-MjStep $step.op $step.args }
+    foreach ($step in $plan.steps) { Invoke-MjStep $step.op $step.args }
 } catch {
     $status = $_.Exception.Data['status']
     if ($null -eq $status) { $status = 1 }

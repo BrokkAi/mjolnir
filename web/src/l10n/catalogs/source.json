@@ -1824,6 +1824,11 @@
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
+    "Checkout check": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Checkpoint": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -6626,11 +6631,6 @@
     "Suspend deletes the keep directory without saving its contents.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "Suspend preflight": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Suspend session": {

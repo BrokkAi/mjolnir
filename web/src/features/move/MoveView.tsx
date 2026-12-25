@@ -855,7 +855,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {suspend && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                    {t('Suspend preflight')}
+                    {t('Checkout check')}
                   </h3>
                   <p className="text-xs text-muted">
                     {[
