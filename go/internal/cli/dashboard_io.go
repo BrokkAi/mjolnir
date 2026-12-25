@@ -270,10 +270,9 @@ type dashboardIoUpdateGitStatus struct {
 }
 
 type dashboardIoUpdateGoPrepared struct {
-	workspaceID string
-	retry       tui.DashboardAction
-	recipe      core.GoRecipe
-	err         error
+	launch tui.DashboardActionGoLaunch
+	recipe core.GoRecipe
+	err    error
 }
 
 type dashboardIoUpdateRemotePreflight struct {
@@ -1407,17 +1406,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.goContextInFlight = false
 		c.dashboard.SetGoContext(update.sessionID, update.result)
 	case dashboardIoUpdateGoPrepared:
+		launch := update.launch
 		if update.err == nil {
-			action := c.dashboard.GoLaunchAction(update.workspaceID, update.recipe)
+			action := c.dashboard.GoLaunchAction(launch.WorkspaceID, update.recipe, launch.Simple)
 			startSessionLaunch(c, action)
 			return
 		}
-		if active, ok := c.dashboard.ActiveWorkspaceID(); ok && active == update.workspaceID {
-			c.dashboard.ShowLaunchFailure(update.err.Error(), update.retry)
+		if active, ok := c.dashboard.ActiveWorkspaceID(); ok && active == launch.WorkspaceID {
+			c.dashboard.ShowLaunchFailure(update.err.Error(), launch)
 		} else {
 			c.dashboard.SetFailureNotice(l10n.F(
 				"Session preparation failed in workspace %s: %s. Return to that workspace to retry.",
-				update.workspaceID, update.err.Error(),
+				launch.WorkspaceID, update.err.Error(),
 			))
 		}
 	case dashboardIoUpdateProviderProfileSelection:
@@ -2306,7 +2306,6 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			action = create
 		}
 		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
-		launching = c.dashboard.AnnotateSimpleLaunch(&registered.session, launching)
 		// The daemon publishes what creation changed (a profile fallback, a
 		// delegation downgrade) before it answers. Lead with that change so a
 		// narrow single-line footer does not clip it behind the launch status.

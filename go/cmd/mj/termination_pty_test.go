@@ -1186,10 +1186,10 @@ func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
 
 // The daemon refuses a managed worktree in a folder without a Git commit
 // (#2738). Simple mode has no setting to turn it off, so it starts the
-// conversation in the folder and says so, and a committed repository still
-// gets its own worktree (#2838).
+// conversation in the folder and says so in full on an 80-column footer, and
+// a committed repository still gets its own worktree (#2838).
 func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
-	const note = "Mjolnir found no Git commit in this folder"
+	const note = "No Git commit here: this conversation edits the folder directly."
 	for _, kind := range []string{"plain", "unborn", "committed"} {
 		t.Run(kind, func(t *testing.T) {
 			directory := t.TempDir()
@@ -1216,14 +1216,16 @@ func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
 				if strings.Contains(screen, "Launch failed") {
 					t.Fatalf("simple mode refused the launch:\n%s", screen)
 				}
-				launched := strings.Contains(screen, "Conversation 1") && strings.Contains(screen, "Launching")
-				if launched && kind == "committed" {
+				registered := strings.Contains(screen, "Conversation 1")
+				if kind == "committed" {
 					if strings.Contains(screen, note) {
 						t.Fatalf("a committed repository lost its worktree:\n%s", screen)
 					}
-					break
-				}
-				if launched && strings.Contains(screen, note) {
+					// The launch notice follows the daemon's notices.
+					if registered && strings.Contains(screen, "Launching") {
+						break
+					}
+				} else if registered && strings.Contains(screen, note) {
 					break
 				}
 				if fixture.child.tryWait() != nil || time.Now().After(deadline) {

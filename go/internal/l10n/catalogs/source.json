@@ -11239,6 +11239,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Make a first commit to give the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
     "Make main": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -11627,11 +11632,6 @@
     "Mjolnir disables Mistral Vibe experiments and telemetry": {
       "in": [
         "internal/core/config_harness.go"
-      ]
-    },
-    "Mjolnir found no Git commit in this folder, so the conversation works in the folder directly instead of in its own checkout. Make a first commit to give later conversations their own checkout.": {
-      "in": [
-        "internal/tui/go.go"
       ]
     },
     "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
@@ -12304,6 +12304,11 @@
     "No %s sessions": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "No Git commit here: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
       ]
     },
     "No Guardian reviews recorded yet.": {
@@ -19705,6 +19710,11 @@
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "This conversation edits the folder directly: the folder had no Git commit when it started.": {
+      "in": [
+        "internal/tui/go.go"
       ]
     },
     "This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.": {

@@ -180,6 +180,11 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		// English sentences by the code that decides them.
 		placementNotices = append(placementNotices, l10n.Msg("%s", *warning))
 	}
+	// A request for a worktree when available got none, because the folder
+	// has no Git commit. First, and short, so a one-line footer shows it.
+	if request.ManagedWorktreeWhenAvailable && registered.Session.Project != nil && registered.Session.Project.PrimaryIsPlainDirectory() {
+		placementNotices = append([]l10n.Message{l10n.Msg("No Git commit here: this conversation edits the folder directly.")}, placementNotices...)
+	}
 	if len(placementNotices) > 0 {
 		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
 	}

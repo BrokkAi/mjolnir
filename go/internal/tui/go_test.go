@@ -48,6 +48,30 @@ func goTestSimpleMode() GoMode {
 	return mode
 }
 
+// goTestSimpleLaunch is the launch simple mode's recipe begins in its own
+// workspace.
+func goTestSimpleLaunch(simple GoMode) DashboardActionGoLaunch {
+	return DashboardActionGoLaunch{WorkspaceID: *simple.WorkspaceID, Directory: simple.Directory, Simple: true, Recipe: *simple.Recipe}
+}
+
+// goTestFolderProject is simple mode's folder accepted as a project, plain
+// when it had no Git commit.
+func goTestFolderProject(plain bool) *core.ProjectBundleSnapshot {
+	folder := "/projects/current"
+	project := &core.ProjectBundleSnapshot{
+		Bundle: core.ProjectBundle{
+			PrimaryRepo:  "folder",
+			Repositories: []core.ProjectRepository{{ID: "folder", Local: &folder, Destination: "folder"}},
+		},
+		Identities:     map[string]core.RepositoryIdentity{"folder": core.RepositoryIdentityLocal{Root: folder}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	if plain {
+		project.PlainDirectories = []string{"folder"}
+	}
+	return project
+}
+
 // goTestStartup is the session the daemon would choose in these one-session
 // fixtures.
 func goTestStartup(dashboard *DashboardState) *core.SessionRecord {
@@ -81,7 +105,7 @@ func TestSwitchingWorkspacesChangesNewAndContextWithoutRebindingTheLaunchDirecto
 	if strings.Contains(goTestContext(dashboard), "/projects/current") {
 		t.Fatalf("context = %q, must not name the first directory", goTestContext(dashboard))
 	}
-	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *second.Recipe}) {
+	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{WorkspaceID: secondID, Directory: second.Directory, Recipe: *second.Recipe}) {
 		t.Fatalf("action = %#v, want the second recipe's launch", action)
 	}
 
@@ -91,7 +115,7 @@ func TestSwitchingWorkspacesChangesNewAndContextWithoutRebindingTheLaunchDirecto
 	preparedBundle := "prepared-a"
 	prepared.BundleID = &preparedBundle
 	prepared.Subagents = nil
-	action := dashboard.GoLaunchAction(firstID, prepared)
+	action := dashboard.GoLaunchAction(firstID, prepared, false)
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.Subagents != nil {
 		t.Fatalf("action = %#v, want a launch with no sub-agent policy", action)
@@ -127,7 +151,7 @@ func TestSwitchingWorkspacesChangesNewAndContextWithoutRebindingTheLaunchDirecto
 	if directory := dashboard.GoMode().Directory; directory != first.Directory {
 		t.Fatalf("go directory = %q, want %q", directory, first.Directory)
 	}
-	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: prepared}) {
+	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{WorkspaceID: firstID, Directory: first.Directory, Recipe: prepared}) {
 		t.Fatalf("action = %#v, want the prepared recipe's launch", action)
 	}
 }
@@ -140,7 +164,7 @@ func TestChangeSetupIsExplicitAndCancellingKeepsThePreviousRecipe(t *testing.T) 
 		t.Fatalf("mode = %T, want the new-session wizard", dashboard.mode)
 	}
 	dashboard.CancelModal()
-	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *goTestMode().Recipe}) {
+	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{WorkspaceID: *goTestMode().WorkspaceID, Directory: goTestMode().Directory, Recipe: *goTestMode().Recipe}) {
 		t.Fatalf("action = %#v, want the recipe's launch", action)
 	}
 }
@@ -166,7 +190,7 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 	simple := goTestSimpleMode()
 	simpleDirectory := simple.Directory
 	expected := *simple.Recipe
-	if action := dashboard.BeginGo(simple, false, nil); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: expected}) {
+	if action := dashboard.BeginGo(simple, false, nil); !reflect.DeepEqual(action, goTestSimpleLaunch(simple)) {
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 	if !dashboard.SimpleMode() {
@@ -178,11 +202,11 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 	if dashboard.PrefixPending() {
 		t.Fatal("the prefix must not be pending")
 	}
-	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: expected}) {
+	if action := dashboard.DispatchCommand(CommandIdNewSessionWizard); !reflect.DeepEqual(action, goTestSimpleLaunch(simple)) {
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 
-	action := dashboard.GoLaunchAction("workspace", expected)
+	action := dashboard.GoLaunchAction("workspace", expected, true)
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok {
 		t.Fatalf("simple mode should create a session directly: %#v", action)
@@ -213,7 +237,6 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 func TestSimpleModeDoesNotReuseALocalSessionThatMayBeReviewed(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	simple := goTestSimpleMode()
-	expected := *simple.Recipe
 	reviewed := goTestStartup(dashboard)
 	if reviewed == nil {
 		t.Fatal("fixture session")
@@ -224,7 +247,7 @@ func TestSimpleModeDoesNotReuseALocalSessionThatMayBeReviewed(t *testing.T) {
 	reviewed.CreateManagedWorktree = &createManagedWorktree
 	reviewed.Review = nil
 
-	if action := dashboard.BeginGo(simple, false, reviewed); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: expected}) {
+	if action := dashboard.BeginGo(simple, false, reviewed); !reflect.DeepEqual(action, goTestSimpleLaunch(simple)) {
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 	if _, ok := dashboard.mode.(ModeDashboard); !ok {
@@ -232,38 +255,82 @@ func TestSimpleModeDoesNotReuseALocalSessionThatMayBeReviewed(t *testing.T) {
 	}
 }
 
-// A folder without a Git commit cannot give simple mode a worktree (#2838):
-// the launch says it works in the folder, and the next `mj simple` reopens
-// that conversation rather than starting another beside it.
+// A folder without a Git commit cannot give simple mode a worktree (#2838).
+// The header says the conversation edits the folder, also when the next
+// `mj simple` reopens it, and a direct session in a committed folder is not
+// simple mode's to reopen.
 func TestSimpleModeWorksInAFolderWithoutACommitAndReopensThatConversation(t *testing.T) {
-	dashboard := dashboardWithSession(runningSession())
-	simple := goTestSimpleMode()
-	dashboard.BeginGo(simple, false, nil)
-	session := goTestStartup(dashboard)
-	session.State = core.SessionStateRunning
-	session.TargetTemplateID = simpleTargetID
-	worktree, direct := true, false
-	session.CreateManagedWorktree = &worktree
-	if notice := dashboard.AnnotateSimpleLaunch(session, "Launching…"); notice != "Launching…" {
-		t.Fatalf("notice = %q, want no note for a session with a worktree", notice)
-	}
-	session.CreateManagedWorktree = &direct
-	if notice := dashboard.AnnotateSimpleLaunch(session, "Launching…"); !strings.Contains(notice, "no Git commit") {
-		t.Fatalf("notice = %q, want it to say the folder has no commit", notice)
-	}
-
+	plain := runningSession()
+	plain.State = core.SessionStateRunning
+	plain.TargetTemplateID = simpleTargetID
+	direct := false
+	plain.CreateManagedWorktree = &direct
 	var off core.SessionReview = core.SessionReviewOff{}
-	session.Review = &off
-	session.Project = &core.ProjectBundleSnapshot{
-		Bundle:           core.ProjectBundle{PrimaryRepo: "folder"},
-		PlainDirectories: []string{"folder"},
-	}
-	if action := dashboard.BeginGo(simple, false, session); reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *simple.Recipe}) {
+	plain.Review = &off
+	plain.Project = goTestFolderProject(true)
+	dashboard := dashboardWithSession(plain)
+	simple := goTestSimpleMode()
+	session := goTestStartup(dashboard)
+	if action := dashboard.BeginGo(simple, false, session); reflect.DeepEqual(action, goTestSimpleLaunch(simple)) {
 		t.Fatal("simple mode started another conversation instead of reopening the one in the folder")
 	}
+	if context := goTestContext(dashboard); !strings.Contains(context, "edits the folder directly") || !strings.Contains(context, "first commit") {
+		t.Fatalf("context = %q, want it to say the conversation edits the folder", context)
+	}
+
 	// A committed folder's direct session is not simple mode's.
-	session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{PrimaryRepo: "folder"}}
-	if action := dashboard.BeginGo(simple, false, session); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *simple.Recipe}) {
+	session.Project = goTestFolderProject(false)
+	if action := dashboard.BeginGo(simple, false, session); !reflect.DeepEqual(action, goTestSimpleLaunch(simple)) {
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
+	}
+}
+
+// `mj simple` also opens the saved `mj go` workspaces. A launch keeps the
+// mode it began in when the dashboard switches workspaces before it is
+// prepared: only a simple launch asks for a worktree when available, and a
+// saved recipe keeps its explicit worktree choice (#2838).
+func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	simple := goTestSimpleMode()
+	simpleID := *simple.WorkspaceID
+	worktree, direct := true, false
+	local := goTestMode()
+	localID := "saved-local"
+	local.WorkspaceID = &localID
+	local.Directory = "/projects/local"
+	localRecipe := *local.Recipe
+	localRecipe.TargetID = simpleTargetID
+	localRecipe.BundleID = nil
+	localRecipe.ProjectDirectory = &local.Directory
+	localRecipe.CreateManagedWorktree = &worktree
+	local.Recipe = &localRecipe
+	container := goTestMode()
+	containerID := "saved-container"
+	container.WorkspaceID = &containerID
+	containerRecipe := *container.Recipe
+	containerRecipe.CreateManagedWorktree = &direct
+	container.Recipe = &containerRecipe
+	dashboard.RegisterGoWorkspaces([]GoMode{local, container})
+
+	began, ok := dashboard.BeginGo(simple, false, nil).(DashboardActionGoLaunch)
+	if !ok || !began.Simple || began.WorkspaceID != simpleID {
+		t.Fatalf("launch = %#v, want a simple launch in %q", began, simpleID)
+	}
+	for _, saved := range []GoMode{local, container} {
+		dashboard.SetActiveWorkspace(saved.WorkspaceID)
+		launch, ok := dashboard.DispatchCommand(CommandIdNewSessionWizard).(DashboardActionGoLaunch)
+		want := DashboardActionGoLaunch{WorkspaceID: *saved.WorkspaceID, Directory: saved.Directory, Recipe: *saved.Recipe}
+		if !ok || !reflect.DeepEqual(launch, want) {
+			t.Fatalf("launch = %#v, want %#v", launch, want)
+		}
+		create := dashboard.GoLaunchAction(launch.WorkspaceID, launch.Recipe, launch.Simple).(DashboardActionCreateSession)
+		if create.ManagedWorktreeWhenAvailable || !reflect.DeepEqual(create.CreateManagedWorktree, saved.Recipe.CreateManagedWorktree) {
+			t.Fatalf("%s: create = %#v, want the saved worktree choice", *saved.WorkspaceID, create)
+		}
+	}
+	// The simple launch is prepared after the switch.
+	create := dashboard.GoLaunchAction(began.WorkspaceID, began.Recipe, began.Simple).(DashboardActionCreateSession)
+	if !create.ManagedWorktreeWhenAvailable || create.CreateManagedWorktree != nil || create.WorkspaceID != simpleID {
+		t.Fatalf("create = %#v, want a worktree when available in %q", create, simpleID)
 	}
 }

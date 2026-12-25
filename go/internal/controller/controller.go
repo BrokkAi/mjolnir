@@ -1415,8 +1415,9 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 		plainDirectory = resolved.PlainDirectory
 		if options.ManagedWorktreeWhenAvailable {
-			// Decided from the reading that also records the project, so
-			// the session is plain exactly when it has no worktree.
+			// Decided from the reading that also records the project, so on
+			// a target that supports managed clones the session is plain
+			// exactly when it has no worktree.
 			managed := !plainDirectory && core.ManagedCloneSupported(template)
 			options.CreateManagedWorktree = &managed
 		}
