@@ -907,7 +907,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 			return nil, err
 		}
 	}
-	preflight, err := askSuspendPreflight(ctx, state, sessionID, query.DryRun, query.WithoutCheckpoint, query.HistoryOnly)
+	preflight, err := askSuspendPreflight(ctx, state, sessionID, query.DryRun, query.WithoutCheckpoint, query.HistoryOnly, loopbackAuthenticated(state, r.Header))
 	if err != nil {
 		return nil, err
 	}

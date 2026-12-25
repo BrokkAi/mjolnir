@@ -2045,17 +2045,17 @@ func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionI
 	return result.Value, nil
 }
 
-func askSuspendPreflight(ctx context.Context, state *serverState, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
+func askSuspendPreflight(ctx context.Context, state *serverState, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (core.SuspendPreflight, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
-	result, err := backend.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	result, err := backend.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly, direct)
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
 	if result.Failed {
-		return core.SuspendPreflight{}, newApiError(http.StatusConflict, result.Err)
+		return core.SuspendPreflight{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this session")
 	}
 	return result.Value, nil
 }

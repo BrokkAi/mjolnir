@@ -27847,6 +27847,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not check this session": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "the controller could not create the bundle": {
       "in": [
         "internal/server/server_handlers.go"

@@ -5935,6 +5935,7 @@
     "the container upgrade did not finish; its environment and recovery intent were retained": "a atualização do contêiner não terminou; o ambiente e a intenção de recuperação foram mantidos",
     "the controller could not check this checkout": "o controlador não conseguiu verificar esta cópia de trabalho",
     "the controller could not check this project": "o controlador não conseguiu verificar este projeto",
+    "the controller could not check this session": "o controlador não conseguiu verificar esta sessão",
     "the controller could not create the bundle": "o controlador não conseguiu criar o bundle",
     "the controller could not list that directory": "o controlador não conseguiu listar esse diretório",
     "the controller could not reach stored viewer state": "o controlador não conseguiu acessar o estado salvo do visualizador",

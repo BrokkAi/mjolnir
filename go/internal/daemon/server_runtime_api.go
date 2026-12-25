@@ -5626,9 +5626,28 @@ func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID strin
 }
 
 // Rust: `SubagentBackend::suspend_preflight`.
-// Rust: `SubagentBackend::suspend_preflight`.
-func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (server.InnerResult[core.SuspendPreflight, string], error) {
-	return alternateInner(a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)), nil
+//
+// The request answers the error itself, as new-session preflight decides
+// (newPreflightFailure), when it is direct (loopback-authenticated), when its
+// caller went away, when it is a refusal the person can act on, whose words
+// each reader's language words, and when it is a handoff refusal, which keeps
+// its retry marks. Any other failure means the controller could not check: its
+// detail (host paths, Git output, SSH diagnostics) goes to the log, not to the
+// browser.
+func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, direct bool) (server.InnerResult[core.SuspendPreflight, server.PreflightFailureController], error) {
+	type result = server.InnerResult[core.SuspendPreflight, server.PreflightFailureController]
+	preflight, err := a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	if err == nil {
+		return server.InnerOk[core.SuspendPreflight, server.PreflightFailureController](preflight), nil
+	}
+	if direct || ctx.Err() != nil || isUpgradeHandoffRefusal(err) || server.IsCallerFailure(err) {
+		return result{}, err
+	}
+	message := errorChainText(err)
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		slog.Warn("suspend preflight could not check the session", "session_id", sessionID, "error", message)
+	}
+	return server.InnerErr[core.SuspendPreflight](server.PreflightFailureController{Message: message}), nil
 }
 
 // Rust: `SubagentBackend::purge_untracked`.
