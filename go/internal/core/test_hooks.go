@@ -449,6 +449,10 @@ const (
 	LatchRelayRejectRelease      = "MJ_TEST_LATCH_REJECT_RELEASE"
 	LatchRelayRunning            = "MJ_TEST_LATCH_RELAY_RUNNING"
 	LatchCheckpointOnly          = "MJ_TEST_LATCH_CHECKPOINT_ONLY"
+	// LatchRelayLostHistory opens a relay whose history was acknowledged, so
+	// that a client without any of it needs a live cut, and keeps that cut
+	// waiting as a running turn does.
+	LatchRelayLostHistory = "MJ_TEST_LATCH_LOST_HISTORY"
 	// LatchRelayFreshNative opens a new native session with this id instead
 	// of reloading one, as a restored worker does when its launch names no
 	// native session, or when the harness has no record of the session it

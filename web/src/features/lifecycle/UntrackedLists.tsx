@@ -7,11 +7,11 @@ export function countUntracked(preflight: SuspendPreflight): number {
     new Set(preflight.keep_dirs.map(({ checkout }) => JSON.stringify([checkout.repository_id, checkout.checkout_path]))).size;
 }
 
-/** Says which Git operations stay in a raw checkout, where the capture leaves out the tracked changes. */
+/** Says which Git operations stay in a raw checkout, while tracked changes are saved. */
 export function operationsLeftBehind({ raw, operations }: SuspendPreflight): string | null {
   if (!raw || operations.length === 0) return null;
   return tf(
-    'In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.',
+    'In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.',
     operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
   );
 }

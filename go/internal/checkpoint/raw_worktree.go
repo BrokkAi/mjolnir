@@ -114,9 +114,12 @@ func diffRecords(output []byte) ([]diffRecord, error) {
 func rawWorktreeEntries(runner GitCommandRunner, checkout string, env [][2]string, head string, index string, work string) ([]rawWorktreeEntry, error) {
 	var entries []rawWorktreeEntry
 	seen := map[string]bool{}
+	// Unless submodules are ignored, Git reads .gitmodules here, and fails when
+	// it holds the conflict markers of an unfinished merge. No entry is lost:
+	// this list holds only regular files.
 	for _, from := range []string{index, head} {
 		output, err := gitSuccess(runner, checkout, &GitCommand{
-			Arguments: []string{"diff-tree", "-r", "-z", "--no-renames", from, work, "--"}, Env: env,
+			Arguments: []string{"diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=all", from, work, "--"}, Env: env,
 		}, "list the changed tracked files")
 		if err != nil {
 			return nil, err

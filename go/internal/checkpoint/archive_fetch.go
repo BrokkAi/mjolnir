@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -390,14 +391,19 @@ func FetchComponent(name string) string {
 // FetchComponents applies FetchComponent to each part of path between
 // separators.
 func FetchComponents(path, separators string) string {
+	return mapComponents(path, separators, FetchComponent)
+}
+
+// mapComponents applies change to each part of path between separators.
+func mapComponents(path, separators string, change func(string) string) string {
 	var mapped strings.Builder
 	for {
 		end := strings.IndexAny(path, separators)
 		if end < 0 {
-			mapped.WriteString(FetchComponent(path))
+			mapped.WriteString(change(path))
 			return mapped.String()
 		}
-		mapped.WriteString(FetchComponent(path[:end]))
+		mapped.WriteString(change(path[:end]))
 		mapped.WriteByte(path[end])
 		path = path[end+1:]
 	}
@@ -1113,7 +1119,7 @@ func zipDirectory(dir *os.Root, path string, output io.Writer) error {
 		name = components[len(components)-1].text
 	}
 	writer := zip.NewWriter(output)
-	err := zipEntries(writer, dir, path, strings.ToValidUTF8(name, "�"))
+	err := zipEntries(writer, dir, name, path, fetchedZipNames([]string{name})[0])
 	if err == nil {
 		err = writer.Close()
 	}
@@ -1123,18 +1129,73 @@ func zipDirectory(dir *os.Root, path string, output io.Writer) error {
 	return nil
 }
 
-// zipEntries archives dir as zipName and then everything below it, in name
-// order. Zip names use `/` whatever the target's separator is.
-func zipEntries(writer *zip.Writer, dir *os.Root, path, zipName string) error {
-	if _, err := writer.CreateHeader(archiveFileHeader(zipName+"/", zip.Store, fs.ModeDir|0o755)); err != nil {
+// fetchedZipNames is the last part of the entry name for each of names, which
+// are all in one directory. Unzip tools disagree on, and some refuse, a name
+// that is not UTF-8, so a digest stands for it. Other names never change. Where
+// one is the digest already, in any letter case, the digest's digest is used.
+func fetchedZipNames(names []string) []string {
+	taken := map[string]bool{}
+	for _, name := range names {
+		if utf8.ValidString(name) && FetchComponent(name) != name {
+			taken[strings.ToLower(name)] = true
+		}
+	}
+	mapped := slices.Clone(names)
+	for index, name := range names {
+		if utf8.ValidString(name) {
+			continue
+		}
+		name = FetchComponentDigest(name)
+		for taken[name] {
+			name = FetchComponentDigest(name)
+		}
+		taken[name] = true
+		mapped[index] = name
+	}
+	return mapped
+}
+
+// fetchedZipTarget is the link target stored for target: a digest stands for
+// each name that is not UTF-8, as in the entry names, whatever the target leads
+// to. That depends on other links and on where the archive is unpacked. So a
+// link to a file beside another one that has its digest as a name opens that
+// other file; the link's comment still says its exact target.
+func fetchedZipTarget(target string) string {
+	return mapComponents(target, "/"+string(filepath.Separator), func(name string) string {
+		if utf8.ValidString(name) {
+			return name
+		}
+		return FetchComponentDigest(name)
+	})
+}
+
+// fetchedZipHeader is the header of the entry zipName for a file whose exact
+// name is name. If zipName does not end in that name, the comment is
+// core.EncodePath of it. It leaves out the directories, whose own entries say
+// theirs: a ZIP comment holds 65,535 bytes, a path can be longer, and
+// archive/zip writes a comment that does not fit without an error.
+func fetchedZipHeader(zipName, name string, method uint16, mode fs.FileMode) *zip.FileHeader {
+	header := archiveFileHeader(zipName, method, mode)
+	if pathpkg.Base(zipName) != name {
+		header.Comment = core.EncodePath(name)
+	}
+	return header
+}
+
+// zipEntries archives dir, whose exact name is name, as zipName and then
+// everything below it, in name order. Zip names use `/` whatever the target's
+// separator is.
+func zipEntries(writer *zip.Writer, dir *os.Root, name, path, zipName string) error {
+	if _, err := writer.CreateHeader(fetchedZipHeader(zipName+"/", name, zip.Store, fs.ModeDir|0o755)); err != nil {
 		return err
 	}
 	names, err := directoryNames(dir)
 	if err != nil {
 		return fmt.Errorf("list %s: %w", path, err)
 	}
-	for _, name := range names {
-		if err := zipEntry(writer, dir, name, filepath.Join(path, name), zipName+"/"+strings.ToValidUTF8(name, "�")); err != nil {
+	for index, mapped := range fetchedZipNames(names) {
+		name := names[index]
+		if err := zipEntry(writer, dir, name, filepath.Join(path, name), zipName+"/"+mapped); err != nil {
 			return err
 		}
 	}
@@ -1153,11 +1214,17 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		if err != nil {
 			return fmt.Errorf("read link %s: %w", path, err)
 		}
-		link, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
+		header := fetchedZipHeader(zipName, name, zip.Store, fs.ModeSymlink|0o777)
+		stored := fetchedZipTarget(target)
+		if stored != target {
+			// EncodePath escapes spaces, so the arrow is not part of a name.
+			header.Comment = core.EncodePath(name) + " -> " + core.EncodePath(target)
+		}
+		link, err := writer.CreateHeader(header)
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(link, strings.ToValidUTF8(target, "�"))
+		_, err = io.WriteString(link, stored)
 		return err
 	case mode.IsDir():
 		child, err := core.OpenCheckedDirectory(dir, name, info)
@@ -1165,7 +1232,7 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 			return fmt.Errorf("open %s: %w", path, err)
 		}
 		defer child.Close() //nolint:errcheck // read-only directory handle
-		return zipEntries(writer, child, path, zipName)
+		return zipEntries(writer, child, name, path, zipName)
 	case mode.IsRegular():
 		file, info, err := openRegularFile(dir, name, info)
 		if err != nil {
@@ -1178,7 +1245,7 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		}
 		// archive/zip switches to ZIP64 by itself, which also covers a
 		// file that grows past 4 GiB while it is read.
-		content, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Deflate, permissions))
+		content, err := writer.CreateHeader(fetchedZipHeader(zipName, name, zip.Deflate, permissions))
 		if err != nil {
 			return err
 		}

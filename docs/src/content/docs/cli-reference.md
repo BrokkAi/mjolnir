@@ -282,8 +282,10 @@ moves:
   without moving anything.
 - `--discard-untracked` consents to dropping untracked files when moving a
   managed checkout.
-- `--abort-operation` consents to aborting an in-progress Git operation
-  (merge, rebase, cherry-pick, revert, `am`, or bisect) before capture.
+- `--abort-operation` allows the move to continue with a Git operation in
+  progress (merge, rebase, cherry-pick, revert, `am`, or bisect). The operation
+  is not kept. Uncommitted changes to tracked files are saved, with conflicts
+  as ordinary edits.
 - `--skip <path>` omits a path inside `$MJ_KEEP_DIR` from the transfer. Repeat
   it for each path. Skipped paths are deleted when a managed source is retired
   and remain on disk in a raw checkout.
@@ -334,13 +336,15 @@ existing container and its filesystem.
 
 ```text
 mj recover scan [--json] [--all-instances]
-mj recover adopt --session <id> --target <id> [--profile <id>] [--bundle <id>] [--all-instances]
-mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
+mj recover adopt --session <id> --target <id> [--resource <name>] [--profile <id>] [--bundle <id>] [--all-instances]
+mj recover destroy --session <id> --target <id> [--resource <name>] --confirm <id> [--all-instances]
 ```
 
-- `scan` lists Mjolnir-managed workers that exist on a target but are absent from controller state. By default it lists only workers this Mjolnir instance created (the `--instance` name, or a fingerprint of the data directory). `--all-instances` also lists workers created by other instances and workers from older builds that carry no instance stamp; the plain output shows which instance created each one.
+- `scan` lists Mjolnir-managed workers that exist on a target but are absent from controller state. By default it lists only workers this Mjolnir instance created (the `--instance` name, or a fingerprint of the data directory). `--all-instances` also lists workers created by other instances and workers from older builds that carry no instance stamp; the plain output shows which instance created each one. Its last column is the name of the container, or the ID of the EC2 instance, that the worker runs in.
 - `adopt` probes a worker and adds it back to state. `--profile` and `--bundle` are needed only for older current-v1 workers created before ownership markers were recorded. Adopting a worker from another or an unknown instance requires `--all-instances`.
 - `destroy` deletes an untracked managed resource. `--confirm` must repeat the exact session ID to make accidental deletion harder, and a worker from another or an unknown instance is refused without `--all-instances`.
+- `--resource` takes the name in the last column of `scan`. `adopt` and `destroy` need it when a session has more than one container or EC2 instance on the target, for example after a move was interrupted, or when the only one was created through another target, or may have been. Without it they then stop, list the names, and change nothing. They look at what exists when they run: if `scan` listed two and one has gone since, a command without `--resource` acts on the other, so name the one you mean. It also lets you act on a worker through another target than the one that `scan` lists it under.
+- `scan` leaves out the containers and instances that an unfinished move still needs, and says so. `adopt` and `destroy` do not act on them. Let the move finish, retry it, or remove the whole session with `mj destroy`.
 
 Inspect `scan` output before adopting or destroying anything. See [session recovery](/sessions/#recover-an-orphaned-worker) and [durability](/durability/) for the surrounding guarantees.
 
@@ -822,6 +826,13 @@ shows `�` in the name and, after it, the options that fetch the entry, such as
 `encoded_path`. `--encoded` says that `--path` is percent-encoded. In the local
 copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
 for a name that itself starts with `mj-fetch-`.
+
+In a directory's zip archive a digest stands only for a name that is not valid
+UTF-8. The entry's comment, which `unzip -l` shows, is then the exact name,
+percent-encoded; files inside a renamed directory do not repeat its name. The
+digest also stands for such a name in a symlink's target, so that links between
+the archive's files keep working. The link's comment is then its exact name,
+` -> `, and its exact target.
 
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.

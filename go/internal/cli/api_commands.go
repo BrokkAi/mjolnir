@@ -1339,8 +1339,7 @@ type suspendArgs struct {
 	// discardUntracked discards untracked files, nested repositories,
 	// untracked stashes, and `.mj/keep/` contents.
 	discardUntracked bool
-	// abortOperation aborts any in-progress Git operation (merge, rebase,
-	// cherry-pick, revert, am, bisect).
+	// abortOperation allows suspending without keeping in-progress Git operations.
 	abortOperation bool
 	// withoutCheckpoint stops the session without taking a fresh checkpoint.
 	withoutCheckpoint bool
@@ -1370,7 +1369,7 @@ func (args *suspendArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("session", sessionIDHelp, storeOptional(&args.session))
 	meta.positional("misplaced_session", "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted", storeOptional(&args.misplacedSession), withValueName("SESSION"), hidden())
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents")
-	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)")
+	meta.flag(&args.abortOperation, "abort_operation", "Continue when a Git operation is in progress (merge, rebase, cherry-pick, revert, am, bisect). The operation is not kept; uncommitted changes to tracked files are")
 	meta.flag(&args.withoutCheckpoint, "without_checkpoint", "Stop the session without taking a fresh checkpoint")
 	meta.flag(&args.yes, "yes", "Confirm `--without-checkpoint` when no verified checkpoint exists to resume from")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be saved and what would be lost without changing anything")
@@ -3551,12 +3550,11 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 }
 
 // formatDryRunOperations is what a suspend or Move dry run says about Git
-// operations in progress: a managed checkout's would be aborted, and a raw
-// checkout's stay there.
+// operations in progress. Managed checkouts lose them. Raw checkouts retain them.
 func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	var out strings.Builder
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
-		out.WriteString(l10n.T("in-progress operations (would be aborted):") + "\n")
+		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
 			fmt.Fprintf(&out, "  - %s (%s)\n", core.SanitizeTerminalLine(operation.DisplayName()), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
 		}
