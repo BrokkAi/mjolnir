@@ -18921,11 +18921,6 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
-    "The container of this session still exists, and Restart no longer replaces a container, so an earlier Restart was stopped. Restart the session again to start its agent in that container.": {
-      "in": [
-        "internal/controller/controller_subagent_park.go"
-      ]
-    },
     "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20009,11 +20004,6 @@
     "This session changed while Retry launch was waiting. Check its current status.": {
       "in": [
         "internal/daemon/daemon_create.go"
-      ]
-    },
-    "This session failed to start, and Mjolnir is still cleaning up its container, so Restart cannot continue. When the cleanup finishes, the session offers what you can do next.": {
-      "in": [
-        "internal/controller/controller_subagent_park.go"
       ]
     },
     "This session failed without a recorded error.": {

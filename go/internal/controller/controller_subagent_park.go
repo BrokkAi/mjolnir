@@ -1079,15 +1079,8 @@ func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord,
 
 // containerKeptRefusal tells the user of a session whose container is still
 // there how to go on. Restart never replaces a container, so a kept container
-// ends the fallback in every state, and each answer is final: completion
-// retires the intent once it has saved the refusal, so no daemon start replays
-// it again.
-//
-// Recovery reaches the fallback only in some states. Startup turns
-// Checkpointing into Running before it, a Running session completes the
-// intent instead, and a Parked or Destroying one supersedes it
-// (restartIntentWasSuperseded). Those states still get advice that is true
-// for them.
+// ends the fallback, and each answer is final: completion retires the intent
+// once it has saved the refusal, so no daemon start replays it again.
 func containerKeptRefusal(record *core.SessionRecord, borrowed bool) error {
 	switch record.State {
 	case core.SessionStateClosing, core.SessionStateError, core.SessionStateProvisioning:
@@ -1097,22 +1090,18 @@ func containerKeptRefusal(record *core.SessionRecord, borrowed bool) error {
 		// (FailInterruptedLifecycle). Resume repairs a failed session's
 		// environment, a borrowed one's too.
 		return core.RefusalPreconditionf("The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.").Final()
-	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateParked:
-		// These states admit a new Restart, which starts the agent again in
-		// the session's own environment and leaves the session in its state.
-		return core.RefusalPreconditionf("The container of this session still exists, and Restart no longer replaces a container, so an earlier Restart was stopped. Restart the session again to start its agent in that container.").Final()
-	case core.SessionStateStartupCleanup:
-		// A failed first launch offers Resume, which runs it again. Any other
-		// failed start waits for startup cleanup, which removes the container
-		// and leaves the session failed, offering whatever it can resume from.
-		failedLaunch, err := store.ReadFailedLaunchRecord(record.ID)
-		if err != nil {
-			return err
+	case core.SessionStateStopped:
+		// A suspended session's container only waits for cleanup, so Resume
+		// needs a recovery copy, which a borrowed environment cannot
+		// restore.
+		switch {
+		case borrowed:
+			return core.BorrowedRecoveryRefusal()
+		case record.HasRecoveryCopy():
+			return core.RefusalPreconditionf("This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.").Final()
+		default:
+			return core.RefusalPreconditionf("This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.").Final()
 		}
-		if failedLaunch != nil {
-			return core.RestartRefusal(record.ID, record.State, true)
-		}
-		return core.RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up its container, so Restart cannot continue. When the cleanup finishes, the session offers what you can do next.").Final()
 	case core.SessionStateLost, core.SessionStateDestroyedWithDataLoss:
 		// Neither admits a Restart. `mj resume` restores a lost session from
 		// a recovery copy of its own environment. Otherwise the kept
@@ -1128,18 +1117,13 @@ func containerKeptRefusal(record *core.SessionRecord, borrowed bool) error {
 	case core.SessionStateDestroying:
 		// The person asked to remove the session; `mj destroy` finishes that.
 		return core.RestartRefusal(record.ID, record.State, false)
-	case core.SessionStateStopped:
-		// A suspended session's container only waits for cleanup, so Resume
-		// needs a recovery copy, which a borrowed environment cannot
-		// restore.
-		switch {
-		case borrowed:
-			return core.BorrowedRecoveryRefusal()
-		case record.HasRecoveryCopy():
-			return core.RefusalPreconditionf("This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.").Final()
-		default:
-			return core.RefusalPreconditionf("This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.").Final()
-		}
+	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing,
+		core.SessionStateParked, core.SessionStateStartupCleanup:
+		// Startup recovery never runs the fallback in these states: it
+		// discards the intent (restartIntentWasSuperseded), and startup turns
+		// a checkpointing row into a running one before that. There is no
+		// advice to give, so the plain error keeps the intent.
+		return fmt.Errorf("legacy Restart fallback is superseded in state %s", record.State)
 	}
 	return fmt.Errorf("unknown session state %q", record.State)
 }
