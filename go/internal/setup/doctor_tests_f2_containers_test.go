@@ -658,3 +658,55 @@ func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
 		}
 	}
 }
+
+// Doctor measures where an installed standard engine keeps its data without
+// asking whether the engine works, since a full disk can be why it does not start
+// (#2934). It skips the engine's storage when the engine is not installed,
+// where the probe would measure the nearest existing ancestor instead, and
+// when the runtime is switched off (#2907).
+func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.T) {
+	type engine struct {
+		id, program, storage string
+	}
+	engines := []engine{{"docker", "docker", core.ContainerStorageDocker.Path()}}
+	if runtime.GOOS != "darwin" {
+		engines = append(engines, engine{"podman", "podman", core.LocalHomePath(core.ContainerStoragePodman.Path())})
+	}
+	for _, e := range engines {
+		for _, c := range []struct {
+			name      string
+			installed bool
+			blocks    string
+			want      bool
+		}{
+			{"installed", true, "", true},
+			{"not installed", false, "", false},
+			{"installed, switched off", true, fmt.Sprintf("[targets.%s]\nkind = %q\nimage = \"example.invalid/off\"\nenabled = false\n", e.id, e.id), false},
+		} {
+			t.Run(e.id+", "+c.name, func(t *testing.T) {
+				bin := t.TempDir()
+				if c.installed {
+					name := e.program
+					if runtime.GOOS == "windows" {
+						name += ".exe"
+					}
+					if err := os.WriteFile(filepath.Join(bin, name), nil, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("PATH", bin)
+				config := f2LoadConfig(t, c.blocks)
+				stored := storedTargets(&config)
+				var measured []string
+				for _, host := range targets.DeploymentCapacityTargets(&stored, &core.StateState{}, func() ([]string, error) { return nil, nil }) {
+					if host.Local {
+						measured = host.LocalStoragePaths
+					}
+				}
+				if got := slices.Contains(measured, e.storage); got != c.want {
+					t.Errorf("%s measured = %v, want %v: %v", e.storage, got, c.want, measured)
+				}
+			})
+		}
+	}
+}
