@@ -64,6 +64,39 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	assertRefused(resolve(missingSecret))
 }
 
+// The check before a Mistral sign-in refuses what the key's write cannot
+// replace, on every system, and leaves nothing beside the path (#2904).
+func TestTheVibeKeyPreparationRefusesWhatTheWriteCannotReplace(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Mkdir(VibeSignInKeyPath(directory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareVibeSignInKeyPath(directory); err == nil || !strings.Contains(err.Error(), "is a directory") {
+		t.Fatalf("a directory at the path: %v", err)
+	}
+
+	linked := t.TempDir()
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(elsewhere, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refusable, err := InstallFileLink(elsewhere, VibeSignInKeyPath(linked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareVibeSignInKeyPath(linked); refusable != (err != nil) {
+		t.Fatalf("a link at the path: %v", err)
+	}
+	if body, _ := os.ReadFile(elsewhere); string(body) != "keep" {
+		t.Fatalf("elsewhere %q", body)
+	}
+	for _, home := range []string{directory, linked} {
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 {
+			t.Fatalf("%s holds %v (%v)", home, entries, err)
+		}
+	}
+}
+
 // One profile serves this machine and every session's host, and only a
 // Windows host reads a name in another case.
 func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {

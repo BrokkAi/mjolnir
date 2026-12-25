@@ -267,6 +267,77 @@ func TestTheSetupTokenLoginChecksTheTokenPathBeforeSignIn(t *testing.T) {
 	}
 }
 
+// `mj login` for a Vibe profile checks that the Mistral key can be stored
+// before it starts vibe-acp for the browser sign-in, so a path the write
+// would refuse does not cost the user a sign-in and a lost key (#2904).
+func TestTheVibeLoginChecksTheKeyPathBeforeSignIn(t *testing.T) {
+	blocks := []struct {
+		name  string
+		block func(t *testing.T, path string)
+		cause string
+	}{
+		{"directory", func(t *testing.T, path string) {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is a directory"},
+		{"symbolic link", func(t *testing.T, path string) {
+			symlinkAt(t, filepath.Join(t.TempDir(), "missing"), path)
+		}, "is a symbolic link"},
+	}
+	for _, test := range blocks {
+		t.Run(test.name, func(t *testing.T) {
+			profile, ran := vibeLoginFixture(t)
+			path := core.VibeSignInKeyPath(profile.Home)
+			test.block(t, path)
+
+			err := loginVibe(t.Context(), "vibe", profile, LoginOptions{})
+
+			if _, statErr := os.Stat(ran); !os.IsNotExist(statErr) {
+				t.Errorf("vibe-acp started before the key path was checked (%v)", statErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), test.cause) {
+				t.Errorf("the login said %v, not that %s %s", err, path, test.cause)
+			}
+		})
+	}
+	// The fixture's vibe-acp does start when nothing blocks the path, so the
+	// cases above do not pass only because it cannot be found.
+	t.Run("nothing at the path", func(t *testing.T) {
+		profile, ran := vibeLoginFixture(t)
+		if err := loginVibe(t.Context(), "vibe", profile, LoginOptions{}); err == nil {
+			t.Fatal("a vibe-acp that exits at once signed in")
+		}
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("vibe-acp did not start: %v", err)
+		}
+	})
+}
+
+// vibeLoginFixture is a Vibe profile whose managed vibe-acp creates the
+// returned file and exits without answering.
+func vibeLoginFixture(t *testing.T) (*core.HarnessProfile, string) {
+	t.Helper()
+	root := t.TempDir()
+	xdgCache := filepath.Join(root, "cache")
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cacheRoot, core.HarnessKindVibe)
+	if err := os.MkdirAll(install, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(root, "ran")
+	acpWriteScript(install, "vibe-acp", "#!/bin/sh\n: > "+core.PosixQuote(ran)+"\n")
+	acpWriteManifest(t, install, core.HarnessKindVibe)
+	environment := acpHome(root)
+	environment["XDG_CACHE_HOME"] = xdgCache
+	profile := core.NewHarnessProfile(core.HarnessKindVibe, filepath.Join(root, "vibe-profile"))
+	profile.Environment = core.EnvironmentFromMap(environment)
+	return &profile, ran
+}
+
 func symlinkAt(t *testing.T, target, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

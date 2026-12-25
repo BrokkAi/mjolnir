@@ -29,6 +29,12 @@ func WriteVibeSignInKey(home, key string) error {
 	return writeTokenFile(vibeSignInKeyLabel, VibeSignInKeyPath(home), token)
 }
 
+// PrepareVibeSignInKeyPath is prepareTokenPath for the key
+// WriteVibeSignInKey stores in home.
+func PrepareVibeSignInKeyPath(home string) error {
+	return prepareTokenPath(vibeSignInKeyLabel, VibeSignInKeyPath(home))
+}
+
 // VibeIssuedKey is the key Vibe itself saved in home's `.env` after a
 // sign-in.
 func VibeIssuedKey(home string) (string, error) {

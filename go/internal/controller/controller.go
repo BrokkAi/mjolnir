@@ -38,12 +38,6 @@ import (
 // its recovery data.
 const ArchiveRecoveryRefusal = "archive_recovery_unavailable"
 
-// IsArchiveRecoveryRefusal reports whether error is the archive refusal that
-// kept the session and its recovery data.
-func IsArchiveRecoveryRefusal(error string) bool {
-	return strings.HasPrefix(error, "Archive kept this session and its recovery data because")
-}
-
 // ControllerStoreGuard is the machine-wide advisory lock for one controller
 // data store. This prevents a dashboard, server, or CLI lifecycle command
 // from concurrently acting as a second controller against the same SQLite
