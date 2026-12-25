@@ -15,6 +15,7 @@ import (
 )
 
 type preparedMirrorArchive struct {
+	ContinuationID      string
 	Archive             checkpoint.TransientArchive
 	Mailbox             core.CanonicalMailbox
 	WorkerFieldsOrdinal uint64
@@ -150,7 +151,7 @@ func mirrorArchiveNativeSessionID(record *core.SessionRecord, fields *core.SyncW
 	return ""
 }
 
-func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection *restoreSelection, convertingRaw bool, conversionSource *core.NetworkGitSource, syncExclusion *core.ProjectMemorySyncGuard) (preparedMirrorArchive, error) {
+func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection *restoreSelection, convertingRaw bool, conversionSource *core.NetworkGitSource, syncExclusion *core.ProjectMemorySyncGuard, continueInterruptedTurn bool) (preparedMirrorArchive, error) {
 	mirror, ok := selection.Source.(restoreSourceMirror)
 	if !ok {
 		return preparedMirrorArchive{}, errors.New("selected recovery copy is not a mirror")
@@ -165,7 +166,7 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 	if selection.MirrorFields == nil {
 		return preparedMirrorArchive{}, errors.New("selected mirror fields were not verified")
 	}
-	prepared, err := prepareMirrorCanonicalWithFields(record.ID, *selection.MirrorFields)
+	prepared, err := prepareMirrorCanonicalWithFields(record.ID, *selection.MirrorFields, continueInterruptedTurn)
 	if err != nil {
 		return preparedMirrorArchive{}, err
 	}
@@ -237,6 +238,7 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 		return preparedMirrorArchive{}, err
 	}
 	return preparedMirrorArchive{
+		ContinuationID:      prepared.ContinuationID,
 		Archive:             *archive,
 		Mailbox:             prepared.SeedMailbox,
 		WorkerFieldsOrdinal: manifest.WorkerFieldsOrdinal,

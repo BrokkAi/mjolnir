@@ -464,6 +464,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 		}
 	}()
+	var preparedContinuationID string
 	var verifiedArchive verifiedResumeArchive
 	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
 		snapshot := moveOperation.SourceSnapshot
@@ -570,10 +571,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if historyConversion != nil {
 				conversionSource = &historyConversion.source
 			}
-			prepared, err := c.prepareMirrorArchive(&previous, &selection, convertingRaw, conversionSource, syncExclusion)
+			prepared, err := c.prepareMirrorArchive(&previous, &selection, convertingRaw, conversionSource, syncExclusion, options.FromHostReplacement)
 			if err != nil {
 				return none, err
 			}
+			preparedContinuationID = prepared.ContinuationID
 			archive := prepared.Archive
 			transientArchive = &archive
 			metadata := core.CheckpointMetadata{
@@ -1601,7 +1603,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	// Put back whatever this resume wrote to the durable
 	// projection, including the failed worker's own lines.
-	restoreProjectionAfterFailedResume(sessionID, canonicalSession, discardQueuedPrompts)
+	rollbackSession := canonicalSession
+	restoreQueue := discardQueuedPrompts
+	if preparedContinuationID != "" {
+		rollbackSession = withoutHostReplacementContinuation(canonicalSession, preparedContinuationID)
+		restoreQueue = true
+	}
+	restoreProjectionAfterFailedResume(sessionID, rollbackSession, restoreQueue)
 	if moveOperation != nil {
 		CleanupLocalMoveKeyFiles(moveOperation.GrantedKeys)
 	}
@@ -1994,4 +2002,11 @@ func restoreArchivePath(backend *core.TargetsTargetLocator, verifiedArchive stri
 
 func shouldUploadRestoreArchive(backend *core.TargetsTargetLocator) bool {
 	return backend.Kind != core.TargetsTargetLocatorLocalBare
+}
+
+// A failed replacement must not offer the synthetic prompt to a later manual resume.
+func withoutHostReplacementContinuation(snapshot *core.CanonicalSessionSnapshot, id string) *core.CanonicalSessionSnapshot {
+	cloned := *snapshot
+	cloned.QueuedPrompts = slices.DeleteFunc(slices.Clone(snapshot.QueuedPrompts), func(q core.CanonicalQueuedPrompt) bool { return q.CommandID == id })
+	return &cloned
 }

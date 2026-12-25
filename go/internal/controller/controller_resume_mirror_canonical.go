@@ -14,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+	acp "github.com/BrokkAi/acp-go/schema/unstable"
+
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -21,6 +24,7 @@ import (
 )
 
 type MirrorCanonical struct {
+	ContinuationID         string
 	Canonical              core.CanonicalSessionSnapshot
 	SettledInterruptedTurn bool
 	EvidenceDowngraded     bool
@@ -87,7 +91,7 @@ const (
 	mirrorRestoreInterruptedMessage = "the target was lost"
 )
 
-func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields) (MirrorCanonical, error) {
+func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields, continueInterruptedTurn bool) (MirrorCanonical, error) {
 	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(sessionID)
 	if err != nil {
 		return MirrorCanonical{}, err
@@ -265,7 +269,17 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		cloned := cloneCanonicalMailbox(seedMailbox)
 		canonical.Mailbox = &cloned
 	}
+	// Keep settlement durable and independent of the resume origin. Only the
+	// replacement seed gets a continuation, after all mailbox claims have settled.
+	var continuationID string
+	if continueInterruptedTurn {
+		continuationID, err = enqueueHostReplacementContinuation(&projection, &fields, &canonical, settledCommandID)
+		if err != nil {
+			return MirrorCanonical{}, err
+		}
+	}
 	return MirrorCanonical{
+		ContinuationID:         continuationID,
 		Canonical:              canonical,
 		SettledInterruptedTurn: interrupted,
 		EvidenceDowngraded:     evidenceDowngraded,
@@ -398,22 +412,11 @@ func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **str
 			}
 			// Prepend FrozenPromptContexts first, then PromptContexts, so the
 			// resulting order is [PromptContexts, FrozenPromptContexts, existing].
-			prependContext := func(text string) {
-				var pending *core.PendingPromptContext
-				if *pendingContext != nil {
-					pending = &core.PendingPromptContext{Text: **pendingContext}
-				}
-				core.PrependPendingPromptContext(&pending, text)
-				if pending != nil {
-					combined := pending.Text
-					*pendingContext = &combined
-				}
-			}
 			if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[activeCommandID]; ok {
-				prependContext(frozen)
+				prependMirrorContext(pendingContext, frozen)
 			}
 			if mailContext, ok := mailbox.PromptContexts[activeCommandID]; ok {
-				prependContext(mailContext)
+				prependMirrorContext(pendingContext, mailContext)
 			}
 		}
 	}
@@ -661,4 +664,123 @@ func rekeyMirrorMailboxCommands(mailbox *core.CanonicalMailbox, renames map[stri
 	rekeyStrings(&mailbox.QuotaInput.FrozenPromptContexts)
 	rekeyBlocks(&mailbox.QuotaInput.Claimed)
 	rekeyBlocks(&mailbox.QuotaInput.Steered)
+}
+
+func prependMirrorContext(pendingContext **string, text string) {
+	var pending *core.PendingPromptContext
+	if *pendingContext != nil {
+		pending = &core.PendingPromptContext{Text: **pendingContext}
+	}
+	core.PrependPendingPromptContext(&pending, text)
+	if pending != nil {
+		combined := pending.Text
+		*pendingContext = &combined
+	}
+}
+
+const hostReplacementRecoveryContext = "Your previous EC2 Spot host was terminated. This session was restored from its live checkpoint on a replacement host. State outside the checkpoint, including /tmp, running processes and uncheckpointed edits, was lost. Verify the workspace and command results before repeating commands with external side effects."
+
+func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fields *core.SyncWorkerFields, canonical *core.CanonicalSessionSnapshot, settledID string) (string, error) {
+	if settledID == "" || core.IsParkQuestion(settledID) {
+		return "", nil
+	}
+	root := core.CarriedCommand(settledID)
+	for _, q := range canonical.QueuedPrompts {
+		if q.Kind.Kind != core.CanonicalQueuedCommandKindSetConfig && core.CarriedCommand(q.CommandID) == root {
+			return "", nil
+		}
+	}
+	useRestart := fields.QueuedPrompts == nil || (fields.ActivePromptID != nil && core.CarriedCommand(*fields.ActivePromptID) == root)
+	// Across a different active turn we cannot tell what the harness saw.
+	// Post-checkpoint wakes are already covered by pending mail or outbox replay.
+	if !useRestart && (fields.ActivePromptID != nil || core.CarriesMailboxWake(settledID)) {
+		return "", nil
+	}
+
+	reserved := projectionUsedCommandIDs(projection)
+	for _, q := range canonical.QueuedPrompts {
+		reserved[q.CommandID] = struct{}{}
+	}
+	var id string
+	if useRestart {
+		id = core.RestartContinuationID(settledID)
+		for {
+			if _, taken := reserved[id]; !taken {
+				break
+			}
+			id = core.RestartContinuationID(id)
+		}
+	} else {
+		id = mintMirrorReplayCommandID(settledID, reserved)
+	}
+	if !core.ValidCommandID(id) {
+		return "", nil
+	}
+
+	var userBlocks []json.RawMessage
+	for _, item := range projection.Transcript {
+		if item.StableID == "user:"+settledID {
+			if body, ok := item.Body.(core.TranscriptBodyUser); ok {
+				userBlocks = slices.Clone(body.Content)
+			}
+			break
+		}
+	}
+	var decoded []acpschema.ContentBlock
+	if len(userBlocks) > 0 {
+		decoded = make([]acpschema.ContentBlock, 0, len(userBlocks))
+		for _, raw := range userBlocks {
+			var block acpschema.ContentBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				decoded = nil
+				break
+			}
+			decoded = append(decoded, block)
+		}
+	}
+	var content []json.RawMessage
+	if useRestart {
+		if len(decoded) > 0 && core.PromptIsSlashCommand(decoded) {
+			content = userBlocks
+		} else {
+			// Ordinary restart continuations send only RestartRecoveryNote; emitting
+			// it directly avoids carrying attachment references that may not be in
+			// the mirror cut and handles mailbox wakes without a user transcript item.
+			note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: core.RestartRecoveryNote}})
+			if err != nil {
+				return "", err
+			}
+			content = []json.RawMessage{note}
+		}
+	} else {
+		if len(decoded) == 0 {
+			return "", nil
+		}
+		// Attachments created after the mirror cut S are absent from the mirror;
+		// replaying them would fail restore's attachment verification.
+		unstable := make([]acp.ContentBlock, 0, len(userBlocks))
+		for _, raw := range userBlocks {
+			var block acp.ContentBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				return "", nil
+			}
+			unstable = append(unstable, block)
+		}
+		if refs, err := core.References(unstable); err != nil || len(refs) > 0 {
+			return "", nil
+		}
+		if files, err := core.FileReferences(unstable); err != nil || len(files) > 0 {
+			return "", nil
+		}
+		content = userBlocks
+	}
+	queued := core.CanonicalQueuedPrompt{CommandID: id, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}, Content: content}
+	if projection.LastActivityAtMs != nil {
+		queued.QueuedAtMs = *projection.LastActivityAtMs
+	}
+	canonical.QueuedPrompts = slices.Insert(canonical.QueuedPrompts, 0, queued)
+	if canonical.PendingPromptContext == nil || !strings.Contains(*canonical.PendingPromptContext, hostReplacementRecoveryContext) {
+		prependMirrorContext(&canonical.PendingPromptContext, hostReplacementRecoveryContext)
+	}
+	return id, nil
 }
