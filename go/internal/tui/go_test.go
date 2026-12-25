@@ -232,3 +232,45 @@ func TestSimpleModeDoesNotReuseALocalSessionThatMayBeReviewed(t *testing.T) {
 		t.Fatalf("mode = %T, want the dashboard", dashboard.mode)
 	}
 }
+
+// A folder without a Git commit cannot give simple mode a worktree (#2838):
+// the launch says it works in the folder, and the next `mj simple` reopens
+// that conversation rather than starting another beside it.
+func TestSimpleModeWorksInAFolderWithoutACommitAndReopensThatConversation(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	simple := goTestSimpleMode()
+	direct := *simple.Recipe
+	createManagedWorktree := false
+	direct.CreateManagedWorktree = &createManagedWorktree
+	dashboard.BeginGo(simple, false, nil)
+	launch := dashboard.GoLaunchAction("workspace", direct)
+	create, ok := launch.(DashboardActionCreateSession)
+	if !ok || create.CreateManagedWorktree == nil || *create.CreateManagedWorktree {
+		t.Fatalf("launch = %#v, want a session without a managed worktree", launch)
+	}
+	if notice := DashboardActionAnnotateLaunchNotice(launch, "Launching…"); !strings.Contains(notice, "no Git commit") {
+		t.Fatalf("notice = %q, want it to say the folder has no commit", notice)
+	}
+	if notice := DashboardActionAnnotateLaunchNotice(dashboard.GoLaunchAction("workspace", *simple.Recipe), "Launching…"); notice != "Launching…" {
+		t.Fatalf("notice = %q, want no note for a worktree launch", notice)
+	}
+
+	session := goTestStartup(dashboard)
+	session.State = core.SessionStateRunning
+	session.TargetTemplateID = simpleTargetID
+	session.CreateManagedWorktree = &createManagedWorktree
+	var off core.SessionReview = core.SessionReviewOff{}
+	session.Review = &off
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           core.ProjectBundle{PrimaryRepo: "folder"},
+		PlainDirectories: []string{"folder"},
+	}
+	if action := dashboard.BeginGo(simple, false, session); reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *simple.Recipe}) {
+		t.Fatal("simple mode started another conversation instead of reopening the one in the folder")
+	}
+	// A committed folder's direct session is not simple mode's.
+	session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{PrimaryRepo: "folder"}}
+	if action := dashboard.BeginGo(simple, false, session); !reflect.DeepEqual(action, DashboardActionGoLaunch{Recipe: *simple.Recipe}) {
+		t.Fatalf("action = %#v, want the simple recipe's launch", action)
+	}
+}

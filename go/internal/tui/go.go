@@ -136,12 +136,14 @@ func (d *DashboardState) BeginGo(mode GoMode, setup bool, startup *core.SessionR
 }
 
 // goSimpleStartupEligible says whether simple mode may reopen startup: a
-// live local session in its own worktree that is never reviewed.
+// live local session that is never reviewed, in its own worktree or in a
+// folder that had no Git commit to give it one.
 func goSimpleStartupEligible(session *core.SessionRecord) bool {
 	if !session.State.IsActive() || session.TargetTemplateID != simpleTargetID {
 		return false
 	}
-	if session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree {
+	ownWorktree := session.CreateManagedWorktree != nil && *session.CreateManagedWorktree
+	if !ownWorktree && (session.Project == nil || !session.Project.PrimaryIsPlainDirectory()) {
 		return false
 	}
 	if session.Review == nil {
@@ -245,9 +247,16 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		bundleID = core.RawProjectContextID(projectDirectory)
 	}
 	var review *core.SessionReview
+	carried := CarriedLaunchSettings{}
 	if d.simpleMode {
 		var off core.SessionReview = core.SessionReviewOff{}
 		review = &off
+		// Simple mode turns its worktree off only for a folder without a
+		// commit (simpleCheckout in the CLI).
+		if recipe.CreateManagedWorktree != nil && !*recipe.CreateManagedWorktree {
+			note := l10n.T("Mjolnir found no Git commit in this folder, so the conversation works in the folder directly instead of in its own checkout. Make a first commit to give later conversations their own checkout.")
+			carried.Note = &note
+		}
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
@@ -263,7 +272,7 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		Review:                review,
 		AdditionalMounts:      recipe.AdditionalMounts,
 		ResourceAllocation:    recipe.ResourceAllocation,
-		Carried:               CarriedLaunchSettings{},
+		Carried:               carried,
 	}
 }
 

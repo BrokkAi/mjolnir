@@ -1184,6 +1184,63 @@ func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
 	}
 }
 
+// The daemon refuses a managed worktree in a folder without a Git commit
+// (#2738). Simple mode has no setting to turn it off, so it starts the
+// conversation in the folder and says so, and a committed repository still
+// gets its own worktree (#2838).
+func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
+	const note = "Mjolnir found no Git commit in this folder"
+	for _, kind := range []string{"plain", "unborn", "committed"} {
+		t.Run(kind, func(t *testing.T) {
+			directory := t.TempDir()
+			git := func(args ...string) {
+				command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+				command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C")
+				if output, err := command.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, output)
+				}
+			}
+			switch kind {
+			case "unborn":
+				git("init", "-q")
+			case "committed":
+				git("init", "-q")
+				git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "first")
+			}
+			fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, true, nil, nil, setupDone, []string{"simple", directory})
+			output := fixture.takeOutput()
+			deadline := time.Now().Add(startupTimeout)
+			for {
+				answerTerminal(t, fixture.master, output)
+				screen := output.screen.contents()
+				if strings.Contains(screen, "Launch failed") {
+					t.Fatalf("simple mode refused the launch:\n%s", screen)
+				}
+				launched := strings.Contains(screen, "Conversation 1") && strings.Contains(screen, "Launching")
+				if launched && kind == "committed" {
+					if strings.Contains(screen, note) {
+						t.Fatalf("a committed repository lost its worktree:\n%s", screen)
+					}
+					break
+				}
+				if launched && strings.Contains(screen, note) {
+					break
+				}
+				if fixture.child.tryWait() != nil || time.Now().After(deadline) {
+					t.Fatalf("simple mode did not launch with the expected notice:\n%s", screen)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := fixture.master.WriteString("\x11"); err != nil {
+				t.Fatalf("send direct simple detach: %v", err)
+			}
+			if status := waitForExit(t, fixture.child.child, fixture.master, output, "simple Ctrl+Q"); !status.Success() {
+				t.Fatalf("PTY child exit: %s", status)
+			}
+		})
+	}
+}
+
 // Hard-won: 69ada9be4: a fresh daemon could miss the detach count deadline.
 func TestDashboardDetachRestoresTerminalThenExitsPromptlyWithFinalMessage(t *testing.T) {
 	const reattachMessage = "The Mjolnir daemon is still running with no active sessions. " +

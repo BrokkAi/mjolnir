@@ -226,10 +226,18 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			workspaceID, _ := c.dashboard.ActiveWorkspaceID()
 			retry := tui.DashboardAction(tui.DashboardActionGoLaunch{Recipe: action.Recipe})
 			recipe := action.Recipe
+			simple := mode.Simple
 			c.dashboard.SetNotice(l10n.T("Preparing session…"))
 			config := c.controller.Config
-			spawnCriticalIO(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
-				func() (core.GoRecipe, error) { return resolveGoRecipe(&config, directory, recipe) },
+			// Cancellable so quitting stops simple mode's project check.
+			spawnCancellableIOWithToken(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
+				func(cancelled *atomic.Bool) (core.GoRecipe, error) {
+					resolved, err := resolveGoRecipe(&config, directory, recipe)
+					if err != nil || !simple {
+						return resolved, err
+					}
+					return simpleCheckout(cancelled, resolved)
+				},
 				func(resolved core.GoRecipe, err error) dashboardIoUpdate {
 					return dashboardIoUpdateGoPrepared{workspaceID: workspaceID, retry: retry, recipe: resolved, err: err}
 				})

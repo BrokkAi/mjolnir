@@ -5,9 +5,11 @@ package cli
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -112,4 +114,28 @@ func simplePrepare(ctx context.Context, args simpleArgs) (tui.GoMode, error) {
 		}
 	}
 	return mode, nil
+}
+
+// simpleCheckout is the checkout of one simple-mode launch: the
+// conversation's own worktree when the folder can have one. The daemon
+// refuses a worktree for a folder in which it finds no Git commit (a plain
+// folder, a repository before its first commit, or a host without Git), so
+// such a conversation works in the folder directly and GoLaunchAction says
+// so. The daemon's project check, the one the New session wizard asks,
+// decides which folders those are. It runs at every launch, so the first
+// commit gives the next conversation its own worktree.
+func simpleCheckout(cancelled *atomic.Bool, recipe core.GoRecipe) (core.GoRecipe, error) {
+	if recipe.ProjectDirectory == nil {
+		return recipe, nil
+	}
+	directory := *recipe.ProjectDirectory
+	preflight, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.PreflightNew, error) {
+		return api.ValidateProjectDirectory(ctx, recipe.TargetID, directory)
+	})
+	if err != nil {
+		return core.GoRecipe{}, err
+	}
+	create := preflight.ManagedWorktree.Available
+	recipe.CreateManagedWorktree = &create
+	return recipe, nil
 }
