@@ -229,3 +229,11 @@ func TestMjolnirToolSummaryCapsLongIdentifiers(t *testing.T) {
 		t.Fatalf("leaked instructions: %q", got)
 	}
 }
+
+func TestImportedMjolnirPresentation(t *testing.T) {
+	input := prepareInput("spawn_worker", []byte(`{"server":"mj_agents","tool":"spawn_worker","arguments":{"task_name":"map-mcp","instructions":"private"}}`))
+	p := input.presentation
+	if !input.protected || input.title != "mj-agents.spawn_worker" || p.Summary != "mj_spawn_worker map-mcp" || p.Source.Len() != 0 || !p.DetailTrimmed || p.CommandPreview != nil || len(p.RetainedParams) == 0 {
+		t.Fatalf("imported %+v", input)
+	}
+}

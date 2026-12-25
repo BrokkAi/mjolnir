@@ -29,7 +29,7 @@ func TestFileSummarySources(t *testing.T) {
 		{"Read file", acp.ToolKindRead, "", "Read"},
 		{"Grep", acp.ToolKindOther, `{"pattern":"ab","path":"src/a"}`, "Grep"},
 		{"Glob", acp.ToolKindSearch, `{"pattern":"*","path":"src/a"}`, "Glob"},
-		{"Read", acp.ToolKindRead, `{"server":"mj_agents","tool":"spawn_worker","path":"src/a"}`, "Read"},
+		{"Read", acp.ToolKindRead, `{"server":"mj_agents","tool":"spawn_worker","path":"src/a"}`, "mj_spawn_worker"},
 		{"Which file? ", acp.ToolKindRead, `{"path":"src/a"}`, "Which file?"},
 		{"Read", acp.ToolKindRead, `{"path":"[redacted:secret]/a"}`, "Read"},
 		{"run_command", acp.ToolKindExecute, `{"CommandLine":"cat src/test.go > out.log","args":["ignored"]}`, "cat test.go > out.log"},
@@ -174,13 +174,13 @@ func TestFilePresentationLiveParity(t *testing.T) {
 			t.Fatalf("step %d live %+v materialized %+v want %q", step, entries[0].ToolPresentation, p, want)
 		}
 	}
-	check(0, "Read")
+	check(0, "mj_spawn_worker")
 	for i, tc := range []struct {
 		update  acp.ToolCallUpdate
 		changed bool
 		want    string
 	}{
-		{acp.ToolCallUpdate{Status: new(acp.ToolCallStatusInProgress)}, false, "Read"},
+		{acp.ToolCallUpdate{Status: new(acp.ToolCallStatusInProgress)}, false, "mj_spawn_worker"},
 		{acp.ToolCallUpdate{Name: new("read_file")}, true, "Read file.go"},
 		{acp.ToolCallUpdate{Title: new("Edit")}, true, "Edit file.go"},
 		{acp.ToolCallUpdate{Title: new("Read")}, true, "Read file.go"},
@@ -190,10 +190,10 @@ func TestFilePresentationLiveParity(t *testing.T) {
 		{acp.ToolCallUpdate{RawInput: json.RawMessage("{}"), Locations: []acp.ToolCallLocation{{Path: "dir/report:123"}}}, true, "Read report:123"},
 		{acp.ToolCallUpdate{Locations: []acp.ToolCallLocation{{Path: "dir/report:123", Line: new(uint32(9))}}}, false, "Read report:123"},
 		{acp.ToolCallUpdate{Locations: []acp.ToolCallLocation{{Path: "a/lib.rs"}, {Path: "b/lib.rs"}, {Path: "a/lib.rs"}}}, true, "Read lib.rs +1"},
-		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker")}, true, "Read"},
-		{acp.ToolCallUpdate{Kind: new(acp.ToolKindExecute), Title: new("Bash"), RawInput: json.RawMessage(`{"command":"cat src/script"}`)}, true, "Bash"},
+		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker")}, true, "mj_spawn_worker"},
+		{acp.ToolCallUpdate{Kind: new(acp.ToolKindExecute), Title: new("Bash"), RawInput: json.RawMessage(`{"command":"cat src/script"}`)}, true, "mj_spawn_worker"},
 		{acp.ToolCallUpdate{Name: new("bash")}, true, "cat script"},
-		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker"), RawInput: json.RawMessage("{}"), RawOutput: json.RawMessage(`{"command":"cat src/from_out.go"}`)}, true, "Bash"},
+		{acp.ToolCallUpdate{Name: new("mcp__mj_agents__spawn_worker"), RawInput: json.RawMessage("{}"), RawOutput: json.RawMessage(`{"command":"cat src/from_out.go"}`)}, true, "mj_spawn_worker"},
 		{acp.ToolCallUpdate{Name: new("bash")}, true, "cat from_out.go"},
 		{acp.ToolCallUpdate{RawOutput: json.RawMessage("{}")}, true, "Bash"},
 	} {
