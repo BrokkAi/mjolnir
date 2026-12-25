@@ -14244,6 +14244,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Push: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18546,7 +18551,7 @@
         "internal/controller/controller_move_session.go"
       ]
     },
-    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+    "The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -19064,7 +19069,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+    "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
       ]
