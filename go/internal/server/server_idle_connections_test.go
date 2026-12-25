@@ -148,6 +148,88 @@ func TestAPeerWithoutACredentialCannotKeepAnIdleConnection(t *testing.T) {
 	}
 }
 
+// The limit counts from the last byte, not from the start (#2606).
+func TestAPeerWithoutACredentialIsClosedAfterItsLastByte(t *testing.T) {
+	withPipeServer(t, nil, func(t *testing.T, connect func() peerConn) {
+		peer := connect()
+		defer peer.Close()
+		reader := bufio.NewReader(peer)
+		for i := range 5 {
+			if i > 0 {
+				time.Sleep(strangerTimeout - time.Second)
+			}
+			if _, err := io.WriteString(peer, "GET /icon.svg HTTP/1.1\r\nHost: mj\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, response.Body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		last := time.Now()
+		select {
+		case <-peer.ended:
+		case <-time.After(24 * time.Hour):
+			t.Fatal("the connection was still open after a day")
+		}
+		if held := time.Since(last); held != strangerTimeout {
+			t.Errorf("the connection stayed open for %v after its last byte, want %v", held, strangerTimeout)
+		}
+	})
+}
+
+// The timer's call can start just before a byte or a credential arrives and
+// take the lock just after, and it can come early. Calling expire directly
+// stands for that call.
+func TestALateOrEarlyTimerDoesNotDecideOnOldState(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		at    time.Duration
+		event func(*strangerConn)
+		// closes is when the connection must end, or zero for never.
+		closes time.Duration
+	}{
+		{name: "after a credential", at: strangerTimeout - 1, event: (*strangerConn).recognize},
+		{name: "after a byte", at: strangerTimeout - 1, event: func(c *strangerConn) { c.count(1) }, closes: 2*strangerTimeout - 1},
+		{name: "early", at: time.Second, event: func(*strangerConn) {}, closes: strangerTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				closed, closeListener := context.WithCancel(t.Context())
+				defer closeListener()
+				listener := &pipeListener{connections: make(chan net.Conn, 1), closed: closed, close: closeListener}
+				ours, theirs := net.Pipe()
+				defer ours.Close()
+				ended := make(chan struct{})
+				listener.connections <- servedConn{Conn: theirs, end: sync.OnceFunc(func() { close(ended) })}
+				accepted, err := strangerListener{listener}.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer accepted.Close()
+				began := time.Now()
+				time.Sleep(test.at)
+				guarded := accepted.(*strangerConn)
+				test.event(guarded)
+				guarded.expire()
+				select {
+				case <-ended:
+					if held := time.Since(began); held != test.closes {
+						t.Errorf("the connection closed after %v, want %v", held, test.closes)
+					}
+				case <-time.After(24 * time.Hour):
+					if test.closes != 0 {
+						t.Errorf("the connection was still open after a day, want it closed after %v", test.closes)
+					}
+				}
+			})
+		})
+	}
+}
+
 const http2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 func http2Frame(kind, flags, stream byte, payload string) string {

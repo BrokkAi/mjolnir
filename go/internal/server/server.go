@@ -344,32 +344,60 @@ func (l strangerListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	guarded := &strangerConn{Conn: connection}
-	guarded.silence = time.AfterFunc(strangerTimeout, func() { _ = connection.Close() })
+	guarded := &strangerConn{Conn: connection, moved: time.Now()}
+	guarded.mu.Lock() // expire reads the timer.
+	defer guarded.mu.Unlock()
+	guarded.silence = time.AfterFunc(strangerTimeout, guarded.expire)
 	return guarded, nil
 }
 
 // strangerConn is one such connection, until a request on it has a credential.
 type strangerConn struct {
 	net.Conn
-	// known is set under mu, together with stopping the timer, so that a byte
-	// counted at the same moment cannot start the timer again. Read and Write
-	// load it without mu, and then use the socket directly.
-	known   atomic.Bool
-	mu      sync.Mutex
+	// mu orders the events that decide what happens to the connection: a byte
+	// moves, a credential arrives, the timer fires.
+	mu sync.Mutex
+	// settled is set once the guard has nothing left to decide, because the peer
+	// is known or the connection is closed. Read and Write load it without mu,
+	// and then use the socket directly.
+	settled atomic.Bool
+	moved   time.Time // when a byte last went either way
 	silence *time.Timer
 }
 
-// moved records that n bytes went either way.
-func (c *strangerConn) moved(n int) {
+// expire runs when the timer fires, and closes the connection if it has been
+// silent for the whole limit. Otherwise it waits for the rest of the limit:
+// bytes do not reset the timer.
+func (c *strangerConn) expire() {
+	if c.silent() {
+		_ = c.Conn.Close()
+	}
+}
+
+// silent decides whether the connection must close now.
+func (c *strangerConn) silent() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Stopping the timer does not recall a call that has already started.
+	if c.settled.Load() {
+		return false
+	}
+	if remaining := strangerTimeout - time.Since(c.moved); remaining > 0 {
+		c.silence.Reset(remaining)
+		return false
+	}
+	c.settled.Store(true)
+	return true
+}
+
+// count records that n bytes went either way.
+func (c *strangerConn) count(n int) {
 	if n == 0 {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.known.Load() {
-		c.silence.Reset(strangerTimeout)
-	}
+	c.moved = time.Now()
 }
 
 // recognize ends the limit for good. Later requests are still authenticated one
@@ -377,29 +405,29 @@ func (c *strangerConn) moved(n int) {
 func (c *strangerConn) recognize() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.known.Store(true)
+	c.settled.Store(true)
 	c.silence.Stop()
 }
 
 func (c *strangerConn) Read(p []byte) (int, error) {
-	if c.known.Load() {
+	if c.settled.Load() {
 		return c.Conn.Read(p)
 	}
 	n, err := c.Conn.Read(p)
-	c.moved(n)
+	c.count(n)
 	return n, err
 }
 
 // Write goes in small pieces, so that a peer on a slow link shows progress.
 func (c *strangerConn) Write(p []byte) (int, error) {
-	if c.known.Load() {
+	if c.settled.Load() {
 		return c.Conn.Write(p)
 	}
 	written := 0
 	for {
 		n, err := c.Conn.Write(p[written:min(len(p), written+4<<10)])
 		written += n
-		c.moved(n)
+		c.count(n)
 		if err != nil || written == len(p) {
 			return written, err
 		}
