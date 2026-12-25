@@ -162,7 +162,7 @@ func missingProfileHelp(dashboard *DashboardState) []chat.Line {
 	missing := dashboard.missingProfileLines()
 	lines := make([]chat.Line, 0, len(missing))
 	for _, line := range missing {
-		lines = append(lines, chat.StyledLine(line, warning))
+		lines = append(lines, dialogsMessageLines(line, warning)...)
 	}
 	return lines
 }
@@ -290,6 +290,18 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 	return fmt.Sprintf("%d/%d", position-before, total-skipped)
 }
 
+// A step needs room for a control, a gap (or size option) and text.
+// Below that, trade both blank margins for scrolling space.
+const wizardStepRows = 3
+
+func wizardLayout(popup uv.Rectangle, minRows int) chat.DialogLayout {
+	layout := chat.DialogShellLayout(chat.DialogShellPaddedInner(popup), 1)
+	if layout.Body.Dy() < minRows {
+		return chat.DialogShellLayout(chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1}), 0)
+	}
+	return layout
+}
+
 // renderLaunching draws the step a submitted wizard waits on; err is the
 // failure that stopped the launch, nil while prerequisites are checked.
 func renderLaunching(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces, title string, err *string) {
@@ -299,12 +311,8 @@ func renderLaunching(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[Wiz
 		lines = dialogsMessageLines(*err, chat.Style{})
 	}
 	text := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	layout := chat.DialogShellLayout(chat.DialogShellPaddedInner(popup), 1)
-	rows := text.LineCount(max(layout.Body.Dx(), 1))
-	if rows > layout.Body.Dy() {
-		// Text that does not fit takes the blank rows around it.
-		layout = chat.DialogShellLayout(chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1}), 0)
-	}
+	rows := text.LineCount(max(chat.DialogShellPaddedInner(popup).Dx(), 1))
+	layout := wizardLayout(popup, rows)
 	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), true)
 	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), layout.Body, rows, nil)
 	renderViewportText(frame, viewport, text, 0, rows)
@@ -562,6 +570,7 @@ func renderNewWizardProjectDirectory(
 	_, local := config.Targets[targetID].(core.TargetTemplateLocalBare)
 	popup := wizardModal(frame, surfaces, area)
 	width := max(popup.Dx()-4, 0)
+	layout := wizardLayout(popup, wizardStepRows)
 	introText := l10n.T("Absolute project directory on the remote machine:")
 	if local {
 		introText = l10n.T("Absolute project directory on this machine:")
@@ -572,6 +581,10 @@ func renderNewWizardProjectDirectory(
 	// about it: a checkbox, and the repository's own rows while it is ticked.
 	ready := !wizard.creatingProject()
 	choiceRow := fieldRow + 2
+	// Avoid scrolling from one blank screen to another around an empty field.
+	if layout.Body.Dy() < wizardStepRows {
+		choiceRow = fieldRow + 1
+	}
 	nameRow := choiceRow + 3
 	existingRow := nameRow + newRepositoryRows + 1
 	detailsRow := choiceRow + 1
@@ -634,8 +647,6 @@ func renderNewWizardProjectDirectory(
 		details = details[:len(details)-1]
 	}
 	height := max(detailsRow+len(details), fieldRow+1+chat.PathFieldPopupRows(&wizard.projectDirectory))
-	inner := chat.DialogShellPaddedInner(popup)
-	layout := chat.DialogShellLayout(inner, 1)
 	focusedRow := &chat.RowRange{Start: fieldRow, End: fieldRow + 1}
 	if hasFocusBeforeFrame {
 		focusRow := func(row int) { focusedRow = &chat.RowRange{Start: row, End: row + 1} }
@@ -1139,9 +1150,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		queueHeight = 1 + len(view.queuedEntries) + len(view.preparedEntries)
 	}
 	totalHeight := summaryHeight + listHeight + queueHeight
-	inner := chat.DialogShellPaddedInner(popup)
+	layout := wizardLayout(popup, wizardStepRows)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(view.title), chat.Title(true), true)
-	body := chat.DialogShellLayout(inner, 1).Body
+	body := layout.Body
 	focusedRow, focusedHeight := -1, 1
 	if focused, ok := form.Focused(); ok {
 		switch focused {
@@ -1217,7 +1228,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			&form.Form,
 			WizardControlDiscardQueue,
 		)
-		entryWidth := max(inner.Dx()-4, 0)
+		entryWidth := max(body.Dx()-4, 0)
 		for index, entry := range view.queuedEntries {
 			text := l10n.T("[empty command]")
 			if strings.TrimSpace(entry.Text) != "" {
@@ -1284,7 +1295,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			(view.remoteRepositories != nil || !view.localChangesExcluded || view.remotePreflightError != nil) &&
 			(view.allocation != nil || !ec2),
 	})
-	form.RenderActions(frame, chat.DialogShellLayout(inner, 1).Actions, buttons)
+	form.RenderActions(frame, layout.Actions, buttons)
 }
 
 // accessMarker is the suffix that shows an attached directory's access mode
@@ -1405,9 +1416,9 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		historyHeight = 2 + min(len(history), 5)
 	}
 	totalHeight := infoHeight + 5 + historyHeight
-	inner := chat.DialogShellPaddedInner(popup)
+	layout := wizardLayout(popup, wizardStepRows)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), chat.Title(true), true)
-	body := chat.DialogShellLayout(inner, 1).Body
+	body := layout.Body
 	var focusedRow *chat.RowRange
 	if focused, ok := form.Focused(); ok {
 		row := -1
@@ -1432,7 +1443,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	}
 	// A completion popup may cover the rows below its field, but not the
 	// button row and not the dialog's frame.
-	popupBounds := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), body.Dy())
+	inner := body.Union(layout.Actions)
 	// The label column fits the widest label and a space, so no label is
 	// cut and every field starts in the same column.
 	sourceLabel, destinationLabel, accessLabel := l10n.Tc("attached directory", "Source:"), l10n.T("Destination:"), l10n.T("Access:")
@@ -1441,11 +1452,11 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		chat.RawLine(destinationLabel).Width(),
 		chat.RawLine(accessLabel).Width(),
 	)
-	fieldWidth := max(inner.Dx()-labelWidth-2, 0)
+	fieldWidth := max(body.Dx()-labelWidth-2, 0)
 	sourceRow := viewport.Row(infoHeight, 1)
 	frame.RenderWidget(dialogsTextParagraph(sourceLabel), uv.Rect(sourceRow.Min.X, sourceRow.Min.Y, min(labelWidth, sourceRow.Dx()), sourceRow.Dy()))
 	sourceField := uv.Rect(sourceRow.Min.X+labelWidth, sourceRow.Min.Y, fieldWidth, sourceRow.Dy())
-	chat.PathFieldRenderWithin(frame, popupBounds, sourceField, &mounts.source, &form.Form, WizardControlMountSource)
+	chat.PathFieldRenderWithin(frame, body, sourceField, &mounts.source, &form.Form, WizardControlMountSource)
 	destinationRow := viewport.Row(infoHeight+2, 1)
 	frame.RenderWidget(
 		dialogsTextParagraph(destinationLabel),
@@ -1453,7 +1464,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	)
 	chat.PathFieldRenderWithin(
 		frame,
-		popupBounds,
+		body,
 		uv.Rect(destinationRow.Min.X+labelWidth, destinationRow.Min.Y, fieldWidth, destinationRow.Dy()),
 		&mounts.destination,
 		&form.Form,
@@ -1474,7 +1485,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		list := viewport.Row(infoHeight+7, min(len(rows), 5))
 		chat.ChoiceListRender(frame, list, rows, min(mounts.historySelection, len(rows)-1), &form.Form, WizardControlMountHistory)
 	}
-	form.RenderActions(frame, chat.DialogShellLayout(inner, 1).Actions, []chat.ButtonSpec[WizardControl]{
+	form.RenderActions(frame, layout.Actions, []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
 		{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true},
 		{ID: WizardControlAdd, Label: l10n.T("Add directory"), Enabled: true},
@@ -1482,7 +1493,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	// The completion popup hangs over the rows below the source, so it is
 	// drawn again once those rows are on the screen.
 	if focused, ok := form.Focused(); ok && focused == WizardControlMountSource {
-		chat.PathFieldRenderWithin(frame, popupBounds, sourceField, &mounts.source, &form.Form, WizardControlMountSource)
+		chat.PathFieldRenderWithin(frame, body, sourceField, &mounts.source, &form.Form, WizardControlMountSource)
 	}
 	if mounts.accessCombo.IsOpen(WizardControlMountAccess) {
 		renderAccessCombo(frame, inner, accessField, mounts.access, choices, &mounts.accessCombo, true, &form.Form, WizardControlMountAccess)

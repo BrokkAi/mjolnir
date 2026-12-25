@@ -53,15 +53,7 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 		// Advice to sign in asks what `mj login` asks: every runtime the saved
 		// configuration would give a session, not only those offered here.
 		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
-		// The profile is judged where a new session can start now. When no
-		// runtime can take one, it is judged where sessions start once one
-		// can, as `mj login` judges it, not on this machine with no runtime
-		// (#2796).
-		sites := loginSites
-		for range offered.SessionTargets(profile.Kind) {
-			sites = offered.SessionSites(profile.Kind)
-			break
-		}
+		sites := cfg.ProfileSites(profile.Kind, *offered)
 		checks = append(checks, harnessProfileChecks(id, &profile, sites, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {

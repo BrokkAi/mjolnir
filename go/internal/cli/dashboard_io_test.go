@@ -52,13 +52,16 @@ func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 		}
 	}
 	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), nil)
-	showSuspensionFailure(dashboard, "session", "pass --interrupt", operation(consent))
+	showSuspensionFailure(dashboard, "session", "retry later or pass --interrupt", core.InterruptSuspendRefusalCode, operation(consent))
 	got := dashboard.HandleKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	want := tui.DashboardActionSuspend{SessionID: "session", Consent: consent}
 	if !reflect.DeepEqual(got, tui.DashboardAction(want)) {
 		t.Fatalf("after an interrupt refusal the key gave %#v, want %#v", got, want)
 	}
-	showSuspensionFailure(dashboard, "session", "other failure", operation(consent))
+	// A blocker refusal can name a file called --interrupt; interrupting
+	// does not clear it, so only the code offers the confirmation.
+	blocked := core.SuspendBlockedRefusal([]core.SuspendBlocker{{Kind: "untracked", Paths: []string{"--interrupt"}, Remedy: "commit or remove it"}})
+	showSuspensionFailure(dashboard, "session", blocked.Message(), "", operation(consent))
 	got = dashboard.HandleKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	want = tui.DashboardActionSuspend{SessionID: "session", Consent: core.SuspendConsent{}}
 	if !reflect.DeepEqual(got, tui.DashboardAction(want)) {

@@ -354,13 +354,14 @@ l'agent** conserve le conteneur existant et son système de fichiers.
 
 ```text
 mj recover scan [--json] [--all-instances]
-mj recover adopt --session <id> --target <id> [--profile <id>] [--bundle <id>] [--all-instances]
-mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
+mj recover adopt --session <id> --target <id> [--resource <name>] [--profile <id>] [--bundle <id>] [--all-instances]
+mj recover destroy --session <id> --target <id> [--resource <name>] --confirm <id> [--all-instances]
 ```
 
 - `scan` liste les workers gérés par Mjolnir qui existent sur une cible mais sont absents de l'état du contrôleur. Par défaut, il ne liste que les workers créés par cette instance de Mjolnir (le nom passé à `--instance`, ou une empreinte du répertoire de données). `--all-instances` liste aussi les workers créés par d'autres instances et ceux de builds plus anciens qui ne portent aucune marque d'instance ; la sortie simple indique quelle instance a créé chacun d'eux.
 - `adopt` sonde un worker et le réintègre dans l'état. `--profile` et `--bundle` ne sont nécessaires que pour les anciens workers current-v1 créés avant l'enregistrement des marqueurs de propriété. Adopter un worker d'une autre instance ou d'une instance inconnue nécessite `--all-instances`.
 - `destroy` supprime une ressource gérée non suivie. `--confirm` doit répéter l'ID exact de la session pour rendre une suppression accidentelle plus difficile, et un worker d'une autre instance ou d'une instance inconnue est refusé sans `--all-instances`.
+- `--resource` prend le nom indiqué dans la dernière colonne de `scan`. `destroy` a besoin de cette option pour supprimer un conteneur ou une instance EC2. Seul un worker exécuté sur un hôte SSH bare, sans conteneur ni instance EC2, est détruit sans cette option. Sans `--resource`, `destroy` ne change rien et affiche la commande complète pour chaque conteneur ou instance qu'il pourrait supprimer, ce qui empêche qu'une liste obsolète de `scan` entraîne la suppression d'une ressource que vous n'avez pas désignée. `adopt` a besoin de `--resource` lorsqu'une session a plusieurs conteneurs ou instances EC2 sur la cible, par exemple après un déplacement interrompu, ou lorsque la seule ressource a été ou a pu être créée via une autre cible. Dans ces cas, sans cette option, `adopt` s'arrête, liste les noms et ne change rien. `adopt` vérifie ce qui existe au moment de son exécution : si `scan` a listé deux ressources et que l'une a disparu depuis, `adopt` sans `--resource` agit sur l'autre, donc précisez celle que vous voulez. `--resource` vous permet aussi d'agir sur un worker via une cible autre que celle sous laquelle `scan` le liste.
 
 Examinez la sortie de `scan` avant d'adopter ou de détruire quoi que ce soit. Consultez [la récupération des sessions](/fr/sessions/#récupérer-un-worker-orphelin) et [la durabilité](/fr/durability/) pour les garanties qui l'entourent.
 
