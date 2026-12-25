@@ -3562,6 +3562,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "%s — the import uses %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "%s › %s": {
       "in": [
         "internal/core/profile_capabilities.go",
@@ -12731,6 +12736,12 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:": {
+      "in": [
+        "internal/cli/import.go",
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Only the harness and profile are replaced; the environment and workspace are kept.": {
       "in": [
         "internal/cli/main.go",
@@ -13836,7 +13847,7 @@
         "internal/cli/import.go"
       ]
     },
-    "Proceed after acknowledging edited non-Git or scratch directories will be omitted": {
+    "Proceed after acknowledging edited non-Git directories, scratch repositories and other checkouts of an imported repository will be omitted": {
       "in": [
         "internal/cli/import.go"
       ]

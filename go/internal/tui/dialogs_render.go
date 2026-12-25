@@ -336,8 +336,19 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 			lines = append(lines, chat.StyledLine(root, dialogsWarningStyle()))
 		}
 	}
+	if len(confirmation.leftOutCheckouts) > 0 {
+		if len(lines) > 0 {
+			lines = append(lines, chat.RawLine(""))
+		}
+		lines = append(lines, chat.RawLine(
+			l10n.T("Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:"),
+		))
+		for _, checkout := range confirmation.leftOutCheckouts {
+			lines = append(lines, chat.StyledLine(checkout, dialogsWarningStyle()))
+		}
+	}
 	lines = append(lines, chat.RawLine(""))
-	if len(confirmation.dirtyGitRoots) == 0 {
+	if len(confirmation.dirtyGitRoots) == 0 && len(confirmation.leftOutCheckouts) == 0 {
 		lines = append(lines, chat.RawLine(l10n.T("Git checkouts are clean.")))
 	}
 	if confirmation.managedWorktree.Available {
