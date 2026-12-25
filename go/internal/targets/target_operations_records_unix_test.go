@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"os"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -21,4 +22,32 @@ func TestSuspendRecordOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 			host.CheckRecorded(t, err, full)
 		})
 	}
+}
+
+// `tar` translates the full disk too (#2599).
+func TestContainerControlStateOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
+	for name, transfer := range map[string]func(*RetainedContainer, core.CommandExecutor) error{
+		"capture": (*RetainedContainer).CaptureControlState,
+		"restore": (*RetainedContainer).RestoreControlState,
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := NewFullDiskHost(t)
+			// macOS has no flock, which the container's image provides.
+			bin := t.TempDir()
+			core.InstallScriptOnlyFake(bin, "flock", "shift 2\nexec \"$@\"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			plan := ContainerUpgradeTestPlan(FullDiskSession)
+			plan.Locator = *host.Container()
+			plan.controlState = &controlState{Root: "/var/lib/hel/root", StagingDirectory: "/var/lib/hel/stage", Excludes: []string{}}
+			host.CheckRecorded(t, transfer(&plan, core.ProcessExecutor{}), WholeHost)
+		})
+	}
+}
+
+// `cp` translates the full disk too (#2599).
+func TestManagedCopyOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
+	host := NewFullDiskHost(t)
+	target := core.ManagedWorktreeTargetSsh{Destination: host.SSH.Destination}
+	err := CopyFileOnManagedTarget(core.ProcessExecutor{}, target, host.Home+"/from", host.Home+"/to", "copy a file")
+	host.CheckRecorded(t, err, host.Home)
 }

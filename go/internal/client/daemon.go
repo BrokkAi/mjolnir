@@ -2187,16 +2187,32 @@ func WriteEncodedFrame(w io.Writer, body []byte) error {
 	return err
 }
 
-// ReadFrame reads one length-prefixed JSON frame.
+// ReadFrame reads one length-prefixed JSON frame of up to MaxFrameBytes.
 func ReadFrame[T any](r io.Reader) (T, error) {
+	return ReadFrameLimited[T](r, MaxFrameBytes)
+}
+
+// MaxRequestFrameBytes is the largest request a daemon whose token is token
+// reads. A request is buffered before its token is checked, so the limit stays
+// near what a request needs. Apart from the token that is at most one nonce of
+// 64 characters and the envelope's names and numbers, well under 4 KiB. JSON
+// writes a byte of the token as at most six (\u0001). Only responses need
+// MaxFrameBytes.
+func MaxRequestFrameBytes(token string) uint32 {
+	return uint32(min(MaxFrameBytes, 4*1024+6*uint64(len(token))))
+}
+
+// ReadFrameLimited reads one length-prefixed JSON frame. It refuses a frame
+// that declares more than maxBytes before it allocates or reads the body.
+func ReadFrameLimited[T any](r io.Reader, maxBytes uint32) (T, error) {
 	var value T
 	var length [4]byte
 	if _, err := io.ReadFull(r, length[:]); err != nil {
 		return value, err
 	}
 	size := binary.BigEndian.Uint32(length[:])
-	if uint64(size) > MaxFrameBytes {
-		return value, fmt.Errorf("daemon frame exceeds %d bytes", MaxFrameBytes)
+	if size > maxBytes {
+		return value, fmt.Errorf("daemon frame exceeds %d bytes", maxBytes)
 	}
 	body := make([]byte, size)
 	if _, err := io.ReadFull(r, body); err != nil {
