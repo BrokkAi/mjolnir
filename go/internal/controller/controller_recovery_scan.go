@@ -1306,9 +1306,14 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 			if err := workerstaging.StopWorker(owner, executor, &backend, root); err != nil {
 				return core.RecoveryDestroyOutcome{}, err
 			}
-			return core.RecoveryDestroyOutcome{Retained: &core.RetainedRecoveryEnvironment{
+			kept := &core.RetainedRecoveryEnvironment{
 				WorkerRoot: root, ContainerID: backend.ContainerID, InstanceID: backend.InstanceID,
-			}}, nil
+			}
+			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok {
+				kept.Workspace = bare.Workspace
+				kept.WorkspaceGuessed = candidate.GuessedWorkspace != ""
+			}
+			return core.RecoveryDestroyOutcome{Retained: kept}, nil
 		}
 		for _, environment := range owned {
 			if _, _, err := retireOwnedEnvironment(ctx, environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {

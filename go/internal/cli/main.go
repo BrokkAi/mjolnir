@@ -3205,8 +3205,10 @@ func recoveryDestroyReport(session, target string, outcome core.RecoveryDestroyO
 		return l10n.F("Stopped the worker for session %s but kept EC2 instance %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it.", session, kept.InstanceID, target)
 	case kept.ContainerID != "":
 		return l10n.F("Stopped the worker for session %s but kept container %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it.", session, kept.ContainerID, target)
+	case kept.Workspace != "" && !kept.WorkspaceGuessed:
+		return l10n.F("Stopped the worker for session %s but kept its worker directory %s and its workspace %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.", session, kept.WorkerRoot, kept.Workspace, target)
 	default:
-		return l10n.F("Stopped the worker for session %s but kept its worker directory %s and its workspace on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.", session, kept.WorkerRoot, target)
+		return l10n.F("Stopped the worker for session %s but kept its worker directory %s on target %s because this Mjolnir instance cannot confirm that only this session uses it. The workspace was also kept, but its location is unconfirmed. Before removing the directory, look for the workspace path in it and check that no other session uses the directory.", session, kept.WorkerRoot, target)
 	}
 }
 

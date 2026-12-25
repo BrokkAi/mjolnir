@@ -1450,6 +1450,40 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	}
 }
 
+func TestDestroyingAnUnownedBareSSHOrphanReportsWhetherItsWorkspaceWasGuessed(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	controller := Controller{Config: config, State: state}
+	for _, tc := range []struct {
+		recorded, want string
+		guessed        bool
+	}{
+		{"/old/" + sessionID, "/old/" + sessionID, false},
+		{"", "/srv/" + sessionID, true},
+	} {
+		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, "box", identity.String(), tc.recorded)}, nil)
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err != nil {
+				return err
+			}
+			if kept := outcome.Retained; kept == nil || kept.Workspace != tc.want || kept.WorkspaceGuessed != tc.guessed {
+				t.Errorf("recorded %q: retained %+v, want workspace %q (guessed %t)", tc.recorded, kept, tc.want, tc.guessed)
+			}
+			return nil
+		}))
+	}
+}
+
 // The adopted record keeps the scan's locator, so the session's own close later
 // removes the directory the session used, not one below the current prefix.
 func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testing.T) {
