@@ -377,7 +377,8 @@ type dashboardIoUpdateConfigRename struct {
 }
 
 // dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
-// Refresh: it accepted the request, or it could not be reached.
+// Refresh: it accepted the request, refused it, or could not be reached
+// (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
 	err     error
@@ -1631,6 +1632,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyGitIdentitySave(update.identity, update.err)
 	case dashboardIoUpdateCapacityRefreshRequested:
 		if update.err != nil {
+			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateQuotaRefreshRequested:
@@ -1640,8 +1642,17 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// replaced this one. The answer to that one decides.
 			slog.Debug("ignored the answer to a replaced quota refresh request", "error", update.err)
 		case update.err != nil:
-			c.manualQuotaRefresh = nil
+			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
+			if daemonAnswered(update.err) {
+				c.manualQuotaRefresh = nil
+				break
+			}
+			// The daemon that was asked is gone or going. The failure takes
+			// the progress notice down, but the request stays: the daemon
+			// that takes over is asked again, also when it has already
+			// published.
+			c.advanceQuotaRefresh()
 		default:
 			c.manualQuotaRefresh.accepted = true
 			c.advanceQuotaRefresh()
