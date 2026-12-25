@@ -376,6 +376,12 @@ de `--profile` e `--bundle`. A adoção se reconecta ao worker existente e ao
 diário mais recente dele no destino; retomar apenas a partir de um arquivo pode
 levar a um estado mais antigo.
 
+Uma sessão pode ter mais de um contêiner em um destino, por exemplo quando uma movimentação foi interrompida. Nesse caso, o `scan` lista cada contêiner com o nome na última coluna. O `adopt` não escolhe entre eles: lista os nomes e não altera nada. Execute o comando novamente com o que você quer:
+
+```console
+mj recover adopt --session <session-id> --target <target-id> --resource <name>
+```
+
 Destrua um recurso não rastreado somente depois de confirmar que ele é o
 recurso certo e que nenhum trabalho mais recente precisa de recuperação:
 
@@ -383,10 +389,11 @@ recurso certo e que nenhum trabalho mais recente precisa de recuperação:
 mj recover destroy \
   --session <session-id> \
   --target <target-id> \
+  --resource <name> \
   --confirm <session-id>
 ```
 
-O valor de confirmação precisa repetir o ID completo da sessão. Para sessões
+O valor de confirmação precisa repetir o ID completo da sessão. `--resource` recebe o nome do contêiner ou o ID da instância EC2 da última coluna do `scan`, e somente um worker em um destino SSH bare, sem contêiner nem instância EC2, é destruído sem essa flag. Sem `--resource`, o `destroy` não altera nada e mostra o comando completo para cada contêiner ou instância que poderia remover. Para sessões
 paradas, perdidas ou que podem ser tentadas novamente e que já aparecem no
 dashboard, use as ações de retomada e de recuperação descritas em [Ciclo de
 vida das sessões](/pt-br/sessions/).

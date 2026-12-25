@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -336,6 +337,74 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 			}
 			if words := refusal.Words(); words.In(l10n.For("fr")) == words.English() {
 				t.Fatalf("missing French translation for %v", err)
+			}
+		})
+	}
+}
+
+// A Restart recovered after a daemon replacement that the fallback refuses
+// tells each reader why in their language: the refusal inside the notice too,
+// not only the sentence around it. An error that is not a refusal keeps its
+// whole English chain, and the log keeps the chain either way.
+func TestRestartRecoveryNoticeWordsTheRefusalInEachReadersLanguage(t *testing.T) {
+	isolateTestStore(t)
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	id := "session-1"
+	containerID, err := core.ResourceName(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"removal interrupted", core.ContainerExistsRemovalInterrupted},
+		{"engine unreachable", 125},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			projection := state.controllerProjection()
+			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session.TargetTemplateID = "podman"
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			session.Checkpoint = &core.CheckpointMetadata{ArchivePath: "session.tar"}
+			projection.State.Sessions.Insert(id, session)
+			refused := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status}, new(atomic.Bool))
+			// What the recovery's waiter reads back from the lifecycle result.
+			failure := lifecycleFailureOf(fmt.Errorf("restart session %s: %w", id, refused))
+			waited := lifecycleResultError(&failure)
+			chain := errorChainText(waited)
+
+			state.reportRestartRecoveryFailure(id, waited)
+			notices := state.notices.Lock()
+			notice := (*notices)[len(*notices)-1].notice
+			state.notices.Unlock()
+
+			if !strings.Contains(logs.String(), chain) {
+				t.Fatalf("log = %q, want the whole chain %q", logs.String(), chain)
+			}
+			refusal, isRefusal := core.RefusalOf(waited)
+			if !isRefusal {
+				if want := "Restart could not recover automatically: " + chain; notice.Text != want {
+					t.Fatalf("notice = %q, want %q", notice.Text, want)
+				}
+				return
+			}
+			for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
+				l := l10n.For(language)
+				want := l.F("Restart could not recover automatically: %s", refusal.Words().In(l))
+				if got := notice.In(l).Text; got != want {
+					t.Fatalf("%s notice = %q, want %q", language, got, want)
+				}
+				if strings.Contains(want, refusal.Message()) {
+					t.Fatalf("%s has no translation of the refusal %q", language, refusal.Message())
+				}
 			}
 		})
 	}

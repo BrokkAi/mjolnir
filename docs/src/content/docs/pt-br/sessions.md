@@ -720,7 +720,9 @@ Adote um recurso depois de verificar os IDs de sessão e de destino informados:
 mj recover adopt --session <session-id> --target <target-id>
 ```
 
-Somente os workers current-v1 mais antigos sem marcadores de propriedade precisam de `--profile` e `--bundle`. Para excluir um órfão em vez disso, `mj recover destroy` exige o ID exato da sessão duas vezes — uma vez como `--session` e outra como `--confirm`. Esse caminho destrói o recurso gerenciado e só deve ser usado depois de verificar que ele não pode ser recuperado.
+Se a sessão tiver mais de um contêiner ou instância EC2 nesse destino, o `adopt` para e lista esses recursos. Adicione `--resource <name>` com o nome da última coluna da varredura.
+
+Somente os workers current-v1 mais antigos sem marcadores de propriedade precisam de `--profile` e `--bundle`. Para excluir um órfão em vez disso, `mj recover destroy` exige o ID exato da sessão duas vezes — uma vez como `--session` e outra como `--confirm` — e, para um contêiner ou uma instância EC2, o nome dele em `--resource`. Sem `--resource`, o `destroy` não altera nada e mostra o comando completo para cada contêiner ou instância que poderia remover. Esse caminho destrói o recurso gerenciado e só deve ser usado depois de verificar que ele não pode ser recuperado.
 
 Depois de um upgrade do Mjolnir, os workers ativos são substituídos no próximo momento de inatividade, quando nenhum prompt, comando de shell ou trabalho na fila está ativo. Uma sessão continuamente ocupada mantém o worker original até ficar inativa ou ser suspensa.
 

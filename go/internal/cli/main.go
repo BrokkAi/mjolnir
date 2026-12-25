@@ -504,7 +504,7 @@ func (args *recoverArgs) bind(cmd *cobra.Command, run func() error) {
 	destroyClap := clapOf(destroyCmd)
 	destroyClap.option("session", "Session id of the worker, as `mj recover scan` lists it", storeString(&destroy.session), required())
 	destroyClap.option("target", "Target the worker runs on, as `mj recover scan` lists it", storeString(&destroy.target), required())
-	destroyClap.option("resource", "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target", storeOptional(&destroy.resource))
+	destroyClap.option("resource", "The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither", storeOptional(&destroy.resource))
 	destroyClap.option("confirm", "The session id again, to confirm the destruction", storeString(&destroy.confirm), required())
 	destroyClap.flag(&destroy.allInstances, "all_instances", "Allow destroying a worker another instance created, or one with no instance stamp")
 	leaf(destroyCmd, func() error {
@@ -561,8 +561,8 @@ type recoverCommandDestroy struct {
 	// target is the target the worker runs on, as `mj recover scan` lists
 	// it.
 	target string
-	// resource is the container or EC2 instance of the worker, nil when the
-	// session has only one on the target.
+	// resource is the container or EC2 instance of the worker, nil for a
+	// worker on a bare SSH host, which has neither.
 	resource *string
 	// confirm is the session id again, to confirm the destruction.
 	confirm string
