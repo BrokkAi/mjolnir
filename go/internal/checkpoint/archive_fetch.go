@@ -437,8 +437,9 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 // Containment is checked after symlinks are resolved, so neither a `..` nor
 // a link can reach the rest of the filesystem. The path is then opened below
 // its root through directory handles, so a link that a session process plants
-// there after the check is not followed either. A root that does not exist is
-// skipped: nothing can lie inside it. Inside a directory, symlinks are stored
+// there after the check is not followed either. The first of roots, if
+// there is one, is the session's workspace; see sharedDirectories for links in the names of roots. A
+// root that does not exist is skipped: nothing can lie inside it. Inside a directory, symlinks are stored
 // or listed as links and never followed. A refusal is a SessionExportError
 // refusal; any other failure is a SessionExportError failure. It takes
 // ownership of payload, closing it on failure.
@@ -476,9 +477,10 @@ var errFetchLink = errors.New("the path goes through a symbolic link")
 
 // openBelow opens path, which lies in root. Both have their links resolved.
 //
-// A shared root is whatever directory its name leads to when it is opened
-// here: a process that can replace the root itself can redirect a read
-// (#2652). Nothing below the root is read through a link. Each name is opened
+// The root is whatever directory its name leads to when it is opened here, so
+// a process that can replace it can redirect the read. sharedDirectories picks
+// one that is not inside another shared directory where it can. Nothing below
+// the root is read through a link. Each name is opened
 // from the directory before it, and one that is a link by now was planted
 // after path was resolved.
 func openBelow(root, path string) (_ *fetchTarget, err error) {
@@ -548,6 +550,108 @@ func openRegularFile(dir *os.Root, name string, info fs.FileInfo) (*os.File, fs.
 	return file, opened, nil
 }
 
+// sharedDirectory is a directory that a session shares, with its links
+// resolved. A read opens base by its name, and from there on, through path,
+// it follows no link.
+type sharedDirectory struct{ base, path string }
+
+// temporaryDirectory is a shared temporary directory and the directories its
+// name passes through, resolved.
+type temporaryDirectory struct {
+	sharedDirectory
+	parents []string
+}
+
+// inside reports whether the directory's name passes through other.
+func (d temporaryDirectory) inside(other sharedDirectory) bool {
+	return slices.ContainsFunc(d.parents, func(parent string) bool { return archivePathStartsWith(parent, other.path) })
+}
+
+// sharedDirectories resolves the directories that roots names. It leaves out
+// those that do not exist. A process in the session can replace a directory
+// that is inside another shared one, so a link there is not followed:
+//
+//   - A report root is opened from the directory that holds it. Mjolnir makes
+//     the names below that, and never as links.
+//   - A temporary directory whose name passes through another shared directory
+//     is left out. That directory covers it, unless it is a link that leads out.
+//
+// With hasWorkspace the first root is the session's workspace. The user chose
+// its name, which may be a link wherever it is.
+func sharedDirectories(roots []string, hasWorkspace bool) ([]sharedDirectory, error) {
+	var shared []sharedDirectory
+	var temporary []temporaryDirectory
+	for index, root := range roots {
+		workspace := hasWorkspace && index == 0
+		anchor, names := root, []string(nil)
+		if !workspace {
+			anchor, names = core.SubagentReportRootAnchor(root)
+		}
+		base, err := core.Canonicalize(anchor)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", anchor, err)
+		}
+		directory := sharedDirectory{base, filepath.Join(append([]string{base}, names...)...)}
+		if workspace || len(names) > 0 {
+			shared = append(shared, directory)
+			continue
+		}
+		parents, err := resolvedParents(root)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", root, err)
+		}
+		temporary = append(temporary, temporaryDirectory{directory, parents})
+	}
+	// The outermost temporary directories are settled first. One that is left
+	// out must not cover another by where its link leads.
+	for {
+		temporary = slices.DeleteFunc(temporary, func(directory temporaryDirectory) bool {
+			return slices.ContainsFunc(shared, directory.inside)
+		})
+		var outermost []sharedDirectory
+		var rest []temporaryDirectory
+		for index, directory := range temporary {
+			covered := false
+			for other := range temporary {
+				covered = covered || other != index && directory.inside(temporary[other].sharedDirectory)
+			}
+			if covered {
+				rest = append(rest, directory)
+			} else {
+				outermost = append(outermost, directory.sharedDirectory)
+			}
+		}
+		// Directories that all pass through each other do so by links, and none
+		// of them is shared.
+		if len(outermost) == 0 {
+			return shared, nil
+		}
+		shared, temporary = append(shared, outermost...), rest
+	}
+}
+
+// resolvedParents resolves each directory that the name of directory passes
+// through.
+func resolvedParents(directory string) ([]string, error) {
+	at, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, err
+	}
+	var parents []string
+	for at != filepath.Dir(at) {
+		at = filepath.Dir(at)
+		resolved, err := core.Canonicalize(at)
+		if err != nil {
+			return nil, err
+		}
+		parents = append(parents, resolved)
+	}
+	return parents, nil
+}
+
 // openFetchPath resolves path after symlinks and opens it only inside one of
 // roots or, when temp is set, inside this machine's temporary directory. With
 // keep, path must also be in a keep directory without going through a link.
@@ -570,16 +674,9 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 		seen[key] = struct{}{}
 		return false
 	})
-	var resolvedRoots []string
-	for _, root := range allowed {
-		resolved, err := core.Canonicalize(root)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
-		}
-		resolvedRoots = append(resolvedRoots, resolved)
+	shared, err := sharedDirectories(allowed, len(roots) > 0)
+	if err != nil {
+		return nil, SessionExportErrorFailed{err}
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -588,7 +685,7 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	within := slices.IndexFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) })
+	within := slices.IndexFunc(shared, func(directory sharedDirectory) bool { return archivePathStartsWith(resolved, directory.path) })
 	if within < 0 {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
 			path, strings.Join(allowed, ", ")))
@@ -600,14 +697,14 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
-		if !archivePathStartsWith(opened, resolvedRoots[within]) {
+		if !archivePathStartsWith(opened, shared[within].path) {
 			return nil, linked
 		}
 	}
 	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
-	target, err := openBelow(resolvedRoots[within], opened)
+	target, err := openBelow(shared[within].base, opened)
 	if keep && errors.Is(err, errFetchLink) {
 		return nil, linked
 	}

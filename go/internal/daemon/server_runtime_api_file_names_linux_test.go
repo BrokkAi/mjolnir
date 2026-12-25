@@ -192,6 +192,44 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// A project's report root is inside the project, where a process in the session
+// can replace it. No surface reads through the link it plants there.
+func TestReadsDoNotFollowAReportRootThatBecameALink(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const outside = "outside the directories a session shares"
+	api, session, checkout := fileNameSession(t)
+	reports := filepath.Join(checkout, filepath.FromSlash(core.ProjectReportRootDir))
+	requireNoError(t, os.MkdirAll(reports, 0700))
+	requireNoError(t, os.WriteFile(filepath.Join(reports, "passwd"), []byte("report"), 0600))
+	layout, err := exportLayout(t.Context(), session)
+	requireNoError(t, err)
+	reads := func(path string) map[string]error {
+		fetched, fetchErr := read(t.Context(), session, path, checkpoint.FetchMode{})
+		if fetchErr == nil {
+			requireNoError(t, fetched.Close())
+		}
+		arguments, err := readLinesArguments(&layout, path, &core.SubagentToolActionReadRemote{})
+		requireNoError(t, err)
+		_, linesErr := readLinesRemote(t.Context(), layout, session, arguments)
+		_, listErr := api.HTTP.ListSessionFiles(t.Context(), session, filepath.Dir(path), "newest", false, 0, 30)
+		return map[string]error{"fetch": fetchErr, "read-lines": linesErr, "list": listErr}
+	}
+	for name, err := range reads(filepath.Join(reports, "passwd")) {
+		if err != nil {
+			t.Errorf("%s of a report: %v", name, err)
+		}
+	}
+	requireNoError(t, os.RemoveAll(reports))
+	requireNoError(t, os.Symlink("/etc", reports))
+	for name, err := range reads(filepath.Join(reports, "passwd")) {
+		if err == nil || !strings.Contains(err.Error(), outside) {
+			t.Errorf("%s through a planted link: %v", name, err)
+		}
+	}
+}
+
 // A worker from before `--encoded` cannot say that a path it resolved is not
 // UTF-8. It answers the option with a usage failure, and the read is repeated
 // through a staged worker, also when the requested path is text.
