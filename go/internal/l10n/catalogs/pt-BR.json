@@ -4334,6 +4334,7 @@
     "This settings page no longer exists.": "Esta página de configurações não existe mais.",
     "This sub-agent has stopped; its conversation is read-only.": "Este subagente parou; a conversa dele é somente leitura.",
     "This sub-agent left no transcript.": "Este subagente não deixou nenhuma transcrição.",
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": "Este subagente trabalha na cópia de trabalho da sessão principal e não pode ser restaurado sozinho a partir de uma cópia de recuperação. A conversa dele continua legível; peça à sessão principal que inicie um novo subagente para continuar o trabalho dele.",
     "This target cannot attach directories. The session loses these: %s": "Este destino não pode anexar diretórios. A sessão perde estes: %s",
     "This target cannot attach directories. The session starts without these: %s": "Este destino não pode anexar diretórios. A sessão começa sem estes: %s",
     "This target kind cannot share a build cache.": "Este tipo de destino não pode compartilhar um cache de compilação.",

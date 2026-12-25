@@ -710,6 +710,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, err
 	}
 	source := selection.Source
+	// Repair of a retained worker reaches here without Resume's check.
+	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	_, noSource := source.(restoreSourceNone)
 	if noSource && len(selection.Failures) != 0 {
 		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
@@ -1356,6 +1360,10 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
 	}
 	source := selection.Source
+	// A container upgrade reaches here without Resume's check.
+	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	sourceIdentity := resumeRestoreSourceId(source)
 	if sourceIdentity == nil {
 		return core.MaterializedSession{}, errors.New("The parent history was kept but its checkout is missing and no recovery copy holds the files.")
