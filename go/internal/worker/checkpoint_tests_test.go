@@ -279,6 +279,126 @@ func TestCheckoutRecoveryPublishesOnlyTheStagedCheckoutAndPreservesANewCurrentDi
 	checkpointTestsExpectFile(t, filepath.Join(parentRelay, core.RelayStateFile), "current relay")
 }
 
+// Linked worktrees inside a recovered checkout are restored in staging and
+// must be registered at the published path, or `git worktree prune` deletes
+// their registrations (#2732). This covers clones, whose nested worktrees'
+// own `.git` files also name the staging clone, at two depths and under a
+// name that reads as an option.
+func TestCheckoutRecoveryRegistersNestedLinkedWorktreesAtThePublishedPath(t *testing.T) {
+	temp := t.TempDir()
+	source, archivePath := checkpointTestsFixture(t, temp)
+	app := filepath.Join(source.WorkspaceRoot, "app")
+	nested := []string{".mj/lanes/a", ".mj/lanes/a/.mj/lanes/-b c"}
+	testSupportGit(app, "worktree", "add", "--detach", "--", filepath.Join(app, nested[0]))
+	testSupportGit(app, "worktree", "add", "--detach", "--", filepath.Join(app, nested[1]))
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(app, nested[1], "work"), []byte("nested work"), 0o644))
+	_, err := checkpoint.ExportCheckpoint(&source)
+	checkpointTestsMust(t, err)
+	stage := filepath.Join(temp, ".mj-resume-stage")
+	checkpointTestsMust(t, os.Mkdir(stage, 0o755))
+	testSupportGit(stage, "clone", "--quiet", app, "app")
+	destination := filepath.Join(temp, "checkout-current", "app")
+	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
+	checkpointTestsMust(t, err)
+	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+		Version:             1,
+		CheckpointSha256:    verified.ArchiveSha256,
+		StagingRoot:         stage,
+		StagedCheckout:      filepath.Join(stage, "app"),
+		DestinationCheckout: destination,
+		Restore: checkpoint.CheckpointRestoreSpec{
+			ArchivePath:         archivePath,
+			WorkspaceRoot:       stage,
+			RelayRoot:           filepath.Join(temp, "current-relay"),
+			HarnessHome:         filepath.Join(temp, "current-native"),
+			RestoreRepositories: true,
+			QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+		},
+	})
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	checkpointTestsExpectFile(t, filepath.Join(destination, nested[1], "work"), "nested work")
+	checkpointTestsExpectNestedWorktreesSurvivePrune(t, destination, destination, nested)
+}
+
+// A Resume interrupted after publishing a managed linked worktree, but
+// before repairing it, is retried with its staging gone. The retry must
+// still register the checkout and the worktrees nested in it, which share
+// the source repository's registrations, at the published path (#2732).
+func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPublication(t *testing.T) {
+	temp := t.TempDir()
+	source := filepath.Join(temp, "source")
+	checkpointTestsMust(t, os.Mkdir(source, 0o755))
+	testSupportGit(source, "init", "--quiet")
+	testSupportGit(source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "base")
+	stage := filepath.Join(source, ".mj/worktrees", ".mj-resume-"+checkpointTestsSession+"-operation")
+	staged := filepath.Join(stage, checkpointTestsSession)
+	testSupportGit(source, "worktree", "add", "--quiet", "--detach", "--", staged)
+	nested := []string{".mj/lanes/a", ".mj/lanes/a/.mj/lanes/-b c"}
+	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, nested[0]))
+	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, nested[1]))
+	destination := filepath.Join(source, ".mj/worktrees", checkpointTestsSession)
+	checkpointTestsMust(t, os.Rename(staged, destination))
+	checkpointTestsMust(t, os.RemoveAll(stage))
+	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+		Version:             1,
+		CheckpointSha256:    strings.Repeat("a", 64),
+		StagingRoot:         stage,
+		StagedCheckout:      staged,
+		DestinationCheckout: destination,
+		Restore: checkpoint.CheckpointRestoreSpec{
+			ArchivePath:         filepath.Join(temp, "gone.hel.zip"),
+			WorkspaceRoot:       stage,
+			RelayRoot:           filepath.Join(temp, "relay"),
+			HarnessHome:         filepath.Join(temp, "native"),
+			RestoreRepositories: true,
+			QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+		},
+	})
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+	// A second retry finds nothing left to repair.
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+}
+
+// A published directory without its own `.git`, such as a project
+// subdirectory or a plain folder, has no registrations to repair, and the
+// repair must not fail or query a repository above it.
+func TestRepairRelocatedCheckoutLeavesADirectoryWithoutItsOwnGitAlone(t *testing.T) {
+	temp := t.TempDir()
+	plain := filepath.Join(temp, "plain")
+	checkpointTestsMust(t, os.Mkdir(plain, 0o755))
+	checkpointTestsMust(t, checkpoint.RepairRelocatedCheckout(checkpoint.SystemGit{}, filepath.Join(temp, "gone"), plain))
+}
+
+func checkpointTestsWriteRecoverySpec(t *testing.T, temp string, spec checkpoint.CheckoutRecoverySpec) string {
+	t.Helper()
+	path := filepath.Join(temp, "checkout-recovery.json")
+	encoded, err := json.Marshal(spec)
+	checkpointTestsMust(t, err)
+	checkpointTestsMust(t, os.WriteFile(path, encoded, 0o644))
+	return path
+}
+
+// checkpointTestsExpectNestedWorktreesSurvivePrune checks that repository
+// registers no worktree whose directory is gone, then prunes and checks
+// that each nested worktree of checkout is still a working Git checkout.
+func checkpointTestsExpectNestedWorktreesSurvivePrune(t *testing.T, repository string, checkout string, nested []string) {
+	t.Helper()
+	if listed := testSupportGit(repository, "worktree", "list", "--porcelain"); strings.Contains(listed, "prunable") {
+		t.Fatalf("stale worktree registrations:\n%s", listed)
+	}
+	testSupportGit(repository, "worktree", "prune")
+	for _, relative := range append([]string{""}, nested...) {
+		directory := filepath.Join(checkout, relative)
+		resolved, err := filepath.EvalSymlinks(directory)
+		checkpointTestsMust(t, err)
+		if top := testSupportGit(directory, "rev-parse", "--show-toplevel"); filepath.Clean(top) != resolved {
+			t.Fatalf("%s resolves to work tree %s", directory, top)
+		}
+	}
+}
+
 // checkpointTestsJSON is value's wire form, which compares values as Rust's
 // derived PartialEq does.
 func checkpointTestsJSON(t *testing.T, value any) string {

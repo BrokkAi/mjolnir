@@ -269,16 +269,10 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			}
 			published = published || renamed
 		}
-		if info, err := os.Stat(filepath.Join(publication.DestinationCheckout, ".git")); err == nil && info.Mode().IsRegular() {
-			output, err := checkpoint.SystemGit{}.Run(publication.DestinationCheckout, &checkpoint.GitCommand{
-				Arguments: []string{"worktree", "repair", publication.DestinationCheckout},
-			})
-			if err != nil {
-				return err
-			}
-			if output.Status != 0 {
-				return fmt.Errorf("repair published worktree: %s", fromUTF8Lossy(output.Stderr))
-			}
+		// Repair on every call, not only after this call's rename, so a retry
+		// after an interruption between the two still repairs.
+		if err := checkpoint.RepairRelocatedCheckout(checkpoint.SystemGit{}, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
+			return fmt.Errorf("repair published checkout: %w", err)
 		}
 	}
 	fmt.Printf("{\"published\":%t}\n", published)
