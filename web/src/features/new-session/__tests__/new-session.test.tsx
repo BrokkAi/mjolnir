@@ -799,20 +799,41 @@ describe('new session wizard', () => {
 
   describe('Git start point', () => {
     const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    // Full commit IDs: registration refuses a shorter At, and a shorter Diff
+    // base with the history limit.
+    const AT = '0123456789abcdef0123456789abcdef01234567';
+    const BASE = 'fedcba9876543210fedcba9876543210fedcba98';
     let bodies: Record<string, unknown>[];
-    const serve = (worktree: PreflightNew['managed_worktree']) => {
+    const serve = (
+      worktree: PreflightNew['managed_worktree'],
+      bundles: LaunchOptions['bundles'] = LAUNCH_OPTIONS.bundles,
+      repositories: (bundleId: string) => string[] = () => ['app'],
+    ) => {
       bodies = [];
       mockFetch({
         '/api/v1/options': () => jsonResponse({
           ...LAUNCH_OPTIONS,
+          bundles,
           targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
         }),
         '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
         '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
         '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
-        '/api/v1/preflight/new': (_url, init) => jsonResponse(
-          JSON.parse(String(init?.body)).project_directory ? preflight({ managed_worktree: worktree }) : preflight(),
-        ),
+        '/api/v1/preflight/new': (_url, init) => {
+          const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
+          return jsonResponse(
+            request.project_directory
+              ? preflight({ managed_worktree: worktree })
+              : preflight({
+                remote_repositories: repositories(request.bundle_id).map(id => ({
+                  id,
+                  fetch_url: `https://github.com/owner/${id}.git`,
+                  default_branch: 'main',
+                  push_urls: [`https://github.com/owner/${id}.git`],
+                })),
+              }),
+          );
+        },
         '/api/v1/actions': (_url, init) => {
           bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
           return new Response('', { status: 202 });
@@ -820,17 +841,23 @@ describe('new session wizard', () => {
       });
     };
     const typeStartPoint = () => {
-      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: 'abc1234' } });
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: AT } });
       fireEvent.click(screen.getByLabelText('Keep only commits reachable from At and Diff base'));
       fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'topic' } });
-      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: BASE } });
     };
     const hint = () => screen.queryByText('Branch and Diff base apply only with an isolated managed checkout.');
     const atHint = () =>
       screen.queryByText('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.');
+    const historyLimit = () => screen.getByLabelText('Keep only commits reachable from At and Diff base');
+    const singleRepositoryHint = () =>
+      screen.queryByText('Keep only commits reachable from At and Diff base applies only to a single-repository project.');
+    const atError = () => screen.queryByText('At (commit) must be a full commit ID.');
+    const baseError = () =>
+      screen.queryByText('With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.');
     const expectAtDisabledButKept = () => {
       expect(screen.getByLabelText('At (commit)')).toBeDisabled();
-      expect(screen.getByLabelText('At (commit)')).toHaveValue('abc1234');
+      expect(screen.getByLabelText('At (commit)')).toHaveValue(AT);
       expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeDisabled();
       expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeChecked();
       expect(atHint()).toBeInTheDocument();
@@ -858,10 +885,10 @@ describe('new session wizard', () => {
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toMatchObject({
         target_id: 't1',
-        at: 'abc1234',
+        at: AT,
         no_later_history: true,
         branch: 'topic',
-        base: 'HEAD~1',
+        base: BASE,
       });
       expect(bodies[0]).not.toHaveProperty('create_managed_worktree');
     });
@@ -938,11 +965,93 @@ describe('new session wizard', () => {
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toMatchObject({
         target_id: 't1',
-        at: 'abc1234',
+        at: AT,
         no_later_history: true,
         branch: 'topic',
-        base: 'HEAD~1',
+        base: BASE,
       });
+    });
+
+    it('blocks the launch until At, and Diff base with the history limit, are full commit IDs', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: 'abc1234' } });
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+      expect(atError()).toBeInTheDocument();
+      expect(baseError()).toBeInTheDocument();
+      expect(screen.getByLabelText('At (commit)')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText('Diff base')).toHaveAttribute('aria-invalid', 'true');
+      expect(launchButton()).toBeDisabled();
+      expect(screen.getByText('Correct the Git start point above.')).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: ` ${AT.toUpperCase()} ` } });
+      expect(atError()).not.toBeInTheDocument();
+      expect(baseError()).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+
+      // Without the history limit any revision names Diff base.
+      fireEvent.click(historyLimit());
+      expect(baseError()).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Diff base')).not.toHaveAttribute('aria-invalid');
+      expect(launchButton()).toBeEnabled();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't1', at: AT.toUpperCase(), branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+    });
+
+    it('disables the history limit for a multi-repository project and keeps it for a single-repository one', async () => {
+      serve(
+        { available: false, default_create: false },
+        [...LAUNCH_OPTIONS.bundles, {
+          id: 'b2',
+          primary_repository: 'app',
+          repositories: [
+            { id: 'app', github: 'owner/app', destination: 'app' },
+            { id: 'lib', github: 'owner/lib', destination: 'lib' },
+          ],
+        }],
+        bundleId => (bundleId === 'b2' ? ['app', 'lib'] : ['app']),
+      );
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+      expect(baseError()).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      await waitFor(() => expect(historyLimit()).toBeDisabled(), { timeout: 3000 });
+      expect(historyLimit()).toBeChecked();
+      expect(singleRepositoryHint()).toBeInTheDocument();
+      expect(atHint()).not.toBeInTheDocument();
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      // Without the history limit the short Diff base is fine.
+      expect(baseError()).not.toBeInTheDocument();
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ bundle_id: 'b2', at: AT, branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+
+      // A bare target says only why At is unavailable.
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(atHint()).toBeInTheDocument(), { timeout: 3000 });
+      expect(singleRepositoryHint()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(singleRepositoryHint()).toBeInTheDocument(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('option', { name: /^App/ }));
+      await waitFor(() => expect(historyLimit()).toBeEnabled(), { timeout: 3000 });
+      expect(historyLimit()).toBeChecked();
+      expect(singleRepositoryHint()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: BASE } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toMatchObject({ bundle_id: 'b1', at: AT, no_later_history: true, branch: 'topic', base: BASE });
     });
   });
 });
