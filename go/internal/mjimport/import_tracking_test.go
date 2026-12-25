@@ -139,6 +139,13 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/fork/main")
 			commit(t, app, "local")
 		}},
+		// The remote's HEAD, fetched directly, is the only tracking ref.
+		{name: "remote HEAD fetched by itself", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			commit(t, app, "local")
+		}},
 		{name: "unrelated history", refusal: "shares no history", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
 			commit(t, app, "local")
