@@ -26,6 +26,11 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 	onlyCopyInASubmoduleIsNotClean(t, SSHWorktreeTarget())
 }
 
+func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
+}
+
 // `git submodule add` creates the repository before it refuses such a name.
 func TestAnUnsavedCommitOnAnSSHHostIsFoundInASubmoduleWhoseNameHoldsNewlines(t *testing.T) {
 	runSSHOnThisComputer(t)

@@ -1033,6 +1033,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &pushBranch.root, "root", "Worker root containing the session's existing Git authentication")
 				path(flags, &pushBranch.repository, "repository", "")
 				text(flags, &pushBranch.branch, "branch", "")
+				flag(flags, &pushBranch.sessionGitEnvironment, "session-git-environment",
+					"Require a worker that runs Git with the session's Git setup on every system", false)
 			}, func() workerCommand { return pushBranch }),
 	)
 	return root
