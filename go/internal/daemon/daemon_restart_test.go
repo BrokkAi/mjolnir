@@ -409,3 +409,104 @@ func TestRestartRecoveryNoticeWordsTheRefusalInEachReadersLanguage(t *testing.T)
 		})
 	}
 }
+
+// A Restart that an older daemon left in its fallback phase can never finish
+// on a container session, because Restart never replaces a container. Once it
+// is refused with guidance that replaces a retry, it is retired: the refusal
+// stays on the session, and the next daemon start has nothing to replay. One
+// that could not inspect the container is kept for the next start.
+func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	// No engine can run, so the container of "session-unknown" cannot be inspected.
+	t.Setenv("PATH", t.TempDir())
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	// The older daemon's fallback suspended "session-gone" and removed its
+	// container, and nothing is left to resume from.
+	for _, id := range []string{"session-gone", "session-unknown"} {
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+		session.TargetTemplateID = "podman"
+		native := "native-" + id
+		session.NativeSessionID = &native
+		if id == "session-unknown" {
+			containerID, err := core.ResourceName(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.BeginSessionRestart(id, "legacy-"+id, new(atomic.Bool), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AdvanceSessionRestart(id, "legacy-"+id, store.SessionRestartPhaseFallback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// startDaemon runs the restart recovery of one daemon start and returns
+	// the error of each session it recovered.
+	startDaemon := func() map[string]error {
+		t.Helper()
+		loaded, err := store.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: loaded})
+		intents, err := store.LoadSessionRestarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned, err := state.recoverRestarts(t.Context(), intents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered := map[string]error{}
+		for id := range owned {
+			result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+				return owner.lifecycle[id].result.Clone()
+			})
+			_, recovered[id] = runtimeStateWaitLifecycleResult(t.Context(), result)
+			result.Close()
+		}
+		return recovered
+	}
+
+	first := startDaemon()
+	if len(first) != 2 {
+		t.Fatalf("the first start recovered %v, want both legacy intents", first)
+	}
+	refusal, ok := core.RefusalOf(first["session-gone"])
+	if !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "Start a new session") {
+		t.Fatalf("recovered Restart error = %v, want the final refusal for a missing container", first["session-gone"])
+	}
+	if intent, err := store.LoadSessionRestart("session-gone"); err != nil || intent != nil {
+		t.Fatalf("the refused intent was kept: %+v (%v)", intent, err)
+	}
+	refused, err := store.LoadSessionRecord("session-gone")
+	if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, refusal.Message()) {
+		t.Fatalf("saved record = %+v (%v), want the refusal in last_error", refused, err)
+	}
+	notices, err := store.LoadSessionNotices("session-gone")
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("notices = %+v (%v), want the one refusal", notices, err)
+	}
+	if _, refused := core.RefusalOf(first["session-unknown"]); refused || first["session-unknown"] == nil {
+		t.Fatalf("uninspected container error = %v, want a failure that is not a refusal", first["session-unknown"])
+	}
+
+	second := startDaemon()
+	if _, replayed := second["session-gone"]; replayed || second["session-unknown"] == nil {
+		t.Fatalf("the next start recovered %v, want only the uninspected container again", second)
+	}
+	again, err := store.LoadSessionRecord("session-gone")
+	if err != nil || !reflect.DeepEqual(again, refused) {
+		t.Fatalf("the next start changed the record\nbefore %+v\n after %+v (%v)", refused, again, err)
+	}
+	if after, err := store.LoadSessionNotices("session-gone"); err != nil || !reflect.DeepEqual(after, notices) {
+		t.Fatalf("notices after the next start = %+v (%v), want %+v", after, err, notices)
+	}
+}
