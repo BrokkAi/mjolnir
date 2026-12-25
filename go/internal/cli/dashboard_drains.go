@@ -29,7 +29,6 @@ import (
 // reported belong to one observation.
 type remoteLifecycleObservation struct {
 	operationID string
-	kind        tui.SessionOperationKind
 	// notice is nil when the daemon reported none.
 	notice *string
 }
@@ -49,7 +48,6 @@ func observeRemoteLifecycle(
 	}
 	operations[lifecycle.SessionID] = remoteLifecycleObservation{
 		operationID: lifecycle.OperationID,
-		kind:        lifecycleKind(lifecycle.Kind),
 		notice:      notice,
 	}
 	supersedes := hadPrevious && previous.operationID != lifecycle.OperationID
@@ -592,31 +590,28 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 }
 
 // syncChatRetirement tells every open chat whether its session is being retired
-// on purpose. It reads the records, the operation shown for each session and
-// the daemon's own operations, so it runs after a change to any of them is
-// complete.
+// on purpose. It reads the records and the session's transition, so it runs
+// after a change to either is complete, and when a chat is added.
 func (c *dashboardContext) syncChatRetirement() {
 	for sessionID, conversation := range c.chats {
 		record := c.controller.State.Sessions.GetShared(sessionID)
 		hasActor := record != nil && (sessionruntime.SessionTargetIsPollable(record) ||
 			(record.State == core.SessionStateParked && !c.controller.State.Subagents.ContainsKey(sessionID)))
-		shown, operating := c.dashboard.SessionOperationKind(sessionID)
-		// A local operation that waits for its answer hides a newer one of the
-		// daemon from the display.
-		remote, observed := c.remoteLifecycleOperations[sessionID]
 		conversation.SetSessionRetiring(!hasActor ||
 			c.dashboard.TransitionFailureKind(sessionID) != nil ||
-			(operating && operationRetiresActor(shown)) ||
-			(observed && operationRetiresActor(remote.kind)))
+			transitionRetiresActor(c.dashboard.TransitionKind(sessionID)))
 	}
 }
 
-// operationRetiresActor is whether an operation ends the session's actor on
-// purpose.
-func operationRetiresActor(kind tui.SessionOperationKind) bool {
-	switch kind {
-	case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
-		tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
+// transitionRetiresActor is whether a transition, nil for none, ends the
+// session's actor on purpose.
+func transitionRetiresActor(kind *core.SessionTransitionKind) bool {
+	if kind == nil {
+		return false
+	}
+	switch *kind {
+	case core.SessionTransitionKindSuspending, core.SessionTransitionKindDestroying,
+		core.SessionTransitionKindStopping, core.SessionTransitionKindMoving:
 		return true
 	default:
 		return false

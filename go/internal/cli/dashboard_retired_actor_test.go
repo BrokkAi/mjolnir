@@ -68,19 +68,53 @@ func TestAnOpenChatFollowsItsSessionToAnotherActor(t *testing.T) {
 	pumpUntil("the chat follows the replacement", func() bool { return open.SessionFeedOpen() && !open.IsInstance(instance) })
 }
 
+// retirementUpdate is the runtime state of one session, with the transition the
+// daemon reports for it, if any.
+func retirementUpdate(record core.SessionRecord, transition *core.SessionTransitionKind) daemonfeed.RuntimeStateUpdate {
+	update := daemonfeed.RuntimeStateUpdate{
+		Records:                core.NewSnapshotMap[string, core.SessionRecord](),
+		Subagents:              core.NewSnapshotMap[string, core.SubagentMetadata](),
+		Verdicts:               core.NewSnapshotMap[string, wiretypes.SessionVerdict](),
+		WorkspaceNames:         map[string]string{record.WorkspaceID: record.WorkspaceID},
+		DefaultWorkspaceExists: true,
+	}
+	update.Records.Insert(record.ID, record)
+	update.Verdicts.Insert(record.ID, wiretypes.SessionVerdict{Transition: transition})
+	return update
+}
+
+func retirementDashboard() *dashboardContext {
+	workspace := core.DefaultWorkspaceID
+	c := noticeOperations()
+	c.chats = map[string]*chat.ActiveChat{}
+	c.remoteLifecycleOperations = map[string]remoteLifecycleObservation{}
+	c.knownWorkspaceLayouts = map[string]struct{}{workspace: {}}
+	c.departedRecords = map[string]core.SessionRecord{}
+	c.dashboard.SetActiveWorkspace(&workspace)
+	return c
+}
+
+// pumpPastEveryWait runs the chat for longer than any of its waits. It must be
+// called in a synctest bubble.
+func pumpPastEveryWait(t *testing.T, open *chat.ActiveChat) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for ctx.Err() == nil {
+		chat.ActiveChatPump(ctx, open)
+	}
+	if notice, _ := open.Notice(); strings.Contains(notice, "connection lost") || strings.Contains(notice, "Could not reconnect") {
+		t.Fatalf("the chat shows %q", notice)
+	}
+}
+
 // While an operation ends the session's actor on purpose, its record can still
 // say that the session runs. Every runtime update then arrives with both facts,
 // and the open chat must not look for another actor until the operation is over.
 func TestAnOpenChatWaitsForTheEndOfAnOperationThatRetiresItsActor(t *testing.T) {
 	record := restLiveSession("session-1", "2026-08-14T00:00:00Z")
 	record.Target = core.TargetLocatorLocalBare{}
-	workspace := core.DefaultWorkspaceID
-	running := daemonfeed.RuntimeStateUpdate{
-		Records:                core.NewSnapshotMap[string, core.SessionRecord](),
-		WorkspaceNames:         map[string]string{workspace: workspace},
-		DefaultWorkspaceExists: true,
-	}
-	running.Records.Insert(record.ID, record)
+	running := retirementUpdate(record, nil)
 	failLocally := func(c *dashboardContext) {
 		ended := dashboardLifecycleUpdate{
 			sessionID: record.ID,
@@ -97,13 +131,14 @@ func TestAnOpenChatWaitsForTheEndOfAnOperationThatRetiresItsActor(t *testing.T) 
 			return running
 		}
 	}
-	remote := func(kind wiretypes.RuntimeLifecycleKind) func(*dashboardContext) daemonfeed.RuntimeStateUpdate {
+	remote := func(kind wiretypes.RuntimeLifecycleKind, transition core.SessionTransitionKind) func(*dashboardContext) daemonfeed.RuntimeStateUpdate {
 		return func(*dashboardContext) daemonfeed.RuntimeStateUpdate {
-			update := running
+			update := retirementUpdate(record, &transition)
 			update.Lifecycles = []wiretypes.RuntimeLifecycleView{{OperationID: "remote", SessionID: record.ID, Kind: kind}}
 			return update
 		}
 	}
+	remoteSuspend := remote(wiretypes.RuntimeLifecycleKindSuspend, core.SessionTransitionKindSuspending)
 	endRemotely := func(c *dashboardContext) { c.applyRuntimeState(running) }
 	for name, operation := range map[string]struct {
 		begin func(*dashboardContext) daemonfeed.RuntimeStateUpdate
@@ -111,58 +146,95 @@ func TestAnOpenChatWaitsForTheEndOfAnOperationThatRetiresItsActor(t *testing.T) 
 	}{
 		"local suspend":  {local(tui.SessionOperationKindSuspending), failLocally},
 		"local move":     {local(tui.SessionOperationKindMoving), failLocally},
-		"remote suspend": {remote(wiretypes.RuntimeLifecycleKindSuspend), endRemotely},
-		"remote move":    {remote(wiretypes.RuntimeLifecycleKindMove), endRemotely},
+		"remote suspend": {remoteSuspend, endRemotely},
+		"remote move":    {remote(wiretypes.RuntimeLifecycleKindMove, core.SessionTransitionKindMoving), endRemotely},
 		"remote suspend behind an unanswered local resume": {func(c *dashboardContext) daemonfeed.RuntimeStateUpdate {
 			c.beginLifecycleOperation(record.ID, tui.SessionOperationKindResuming)
-			return remote(wiretypes.RuntimeLifecycleKindSuspend)(c)
+			return remoteSuspend(c)
+		}, endRemotely},
+		"suspend that no operation reports": {func(*dashboardContext) daemonfeed.RuntimeStateUpdate {
+			closing, suspending := record, core.SessionTransitionKindSuspending
+			closing.State = core.SessionStateClosing
+			return retirementUpdate(closing, &suspending)
 		}, endRemotely},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := noticeOperations()
-				c.remoteLifecycleOperations = map[string]remoteLifecycleObservation{}
-				c.knownWorkspaceLayouts = map[string]struct{}{workspace: {}}
-				c.dashboard.SetActiveWorkspace(&workspace)
-				c.departedRecords = map[string]core.SessionRecord{}
+				c := retirementDashboard()
 				open := actionsOpenChat(record.ID)
 				defer open.Close()
-				c.chats = map[string]*chat.ActiveChat{record.ID: open}
+				c.chats[record.ID] = open
 				defer func() {
 					// A move parks the composer outside the chat.
 					if composer := c.dashboard.TakeStandbyComposer(record.ID); composer != nil {
 						open.AdoptLiveComposer(*composer)
 					}
 				}()
-				// pump gives the chat longer than any of its waits.
-				pump := func() {
-					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-					defer cancel()
-					for ctx.Err() == nil {
-						chat.ActiveChatPump(ctx, open)
-					}
-					if notice, _ := open.Notice(); strings.Contains(notice, "connection lost") || strings.Contains(notice, "Could not reconnect") {
-						t.Fatalf("the chat shows %q", notice)
-					}
-				}
 				c.applyRuntimeState(running)
 				if open.SessionRetiring() {
 					t.Fatal("a running session is being retired")
 				}
 				update := operation.begin(c)
 				c.applyRuntimeState(update)
-				pump()
+				pumpPastEveryWait(t, open)
 				c.applyRuntimeState(update)
-				pump()
+				pumpPastEveryWait(t, open)
 				if !open.SessionRetiring() || open.SessionFeedOpen() {
 					t.Fatalf("during the operation: retiring %v, feed open %v", open.SessionRetiring(), open.SessionFeedOpen())
 				}
 				operation.end(c)
-				pump()
+				pumpPastEveryWait(t, open)
 				if open.SessionRetiring() || !open.SessionFeedOpen() {
 					t.Fatalf("after the operation: retiring %v, feed open %v", open.SessionRetiring(), open.SessionFeedOpen())
 				}
 			})
 		})
 	}
+}
+
+// A sub-agent can be parked while its chat is still attaching. The operation is
+// over when the chat arrives, so nothing but the record says that the actor the
+// chat was prepared with is gone on purpose.
+func TestAChatThatArrivesAfterItsSubagentWasParkedLooksForNoActor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		record := restLiveSession("session-1", "2026-08-14T00:00:00Z")
+		record.Target = core.TargetLocatorLocalBare{}
+		c := retirementDashboard()
+		c.transcriptPositions = map[string]chat.TranscriptPosition{}
+		c.questionTargetsSeen = map[string]map[string]struct{}{}
+		update := func() {
+			state := retirementUpdate(record, nil)
+			state.Subagents.Insert(record.ID, core.SubagentMetadata{ChildSessionID: record.ID, ParentSessionID: "session-2"})
+			c.applyRuntimeState(state)
+		}
+		update()
+		pane := c.dashboard.FocusedPane()
+		c.dashboard.SetPaneSession(pane, &record.ID)
+		attachment := c.sessionAttachmentFor(record.ID)
+		attachment.bind(pane, requirePaneAssignment(t, c.dashboard, pane))
+		finish := make(chan struct{})
+		landed := make(chan pendingAttachResult, 1)
+		sessionAttachmentSpawn(attachment, record.ID, attachTimeout, gatedAttachWork(finish), reportAttachResult(landed))
+
+		record.State = core.SessionStateParked
+		update()
+		close(finish)
+		// The replacement fixture answers every lookup, so a chat that looks for
+		// another actor opens its feed again.
+		fixture := client.NewReplacementSessionTestFixture(record.ID, 1)
+		prepared := chat.ActiveChatPrepareWithPersistence(fixture.Stopped, "bundle-1", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", chat.NewNotices(), nil)
+		c.applyDashboardIoUpdate(dashboardIoUpdateChatOpened{generation: (<-landed).generation, sessionID: record.ID, prepared: &prepared})
+		open := c.chats[record.ID]
+		if open == nil {
+			t.Fatal("the chat was not installed")
+		}
+		defer open.Close()
+		if !open.SessionRetiring() {
+			t.Fatal("the new chat was not told that its session was parked")
+		}
+		pumpPastEveryWait(t, open)
+		if open.SessionFeedOpen() {
+			t.Fatal("the chat looked for another actor")
+		}
+	})
 }
