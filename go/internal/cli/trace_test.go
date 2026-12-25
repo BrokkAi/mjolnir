@@ -157,6 +157,7 @@ func TestWriteTraceWordsTranscriptPreviewsAndKeepsJSONEnglish(t *testing.T) {
 		{StableID: core.MessageItemID(peer.Key), Position: 2, CreatedAtMs: 2, LastChangedAtMs: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
 		{StableID: "system:3", Position: 3, CreatedAtMs: 3, LastChangedAtMs: 3, Body: core.TranscriptBodySystem{Text: "Settings"}},
 		{StableID: core.MessageItemID(decision.Key), Position: 4, CreatedAtMs: 4, LastChangedAtMs: 4, Body: core.TranscriptBodyMessage{Event: &decision}},
+		{StableID: "plan:5", Position: 5, CreatedAtMs: 5, LastChangedAtMs: 5, Body: core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[{"content":"one","priority":"medium","status":"completed"},{"content":"two","priority":"medium","status":"in_progress"},{"content":"three","priority":"medium","status":"pending"}]}`)}},
 	}
 	check(t, store.SaveMaterializedSessionTo(path, &projection))
 	previous := l10n.Active()
@@ -172,10 +173,10 @@ func TestWriteTraceWordsTranscriptPreviewsAndKeepsJSONEnglish(t *testing.T) {
 		t.Fatalf("JSON lacks the stored line: %s", english)
 	}
 	for language, want := range map[string][]string{
-		"en":    {"#1 system Review failed: the reviewer stopped", "#2 message Message from Peer peer text", "#3 system Settings", "#4 message Message from the user Decision "},
-		"fr":    {"#1 system Échec de la relecture : the reviewer stopped", "#2 message Message de Peer peer text", "#3 system Settings", "#4 message Message de l'utilisateur Decision "},
-		"es":    {"#1 system Revisión fallida: the reviewer stopped", "#2 message Mensaje de Peer peer text", "#3 system Settings", "#4 message Mensaje del usuario Decision "},
-		"pt-BR": {"#1 system Falha na revisão: the reviewer stopped", "#2 message Mensagem de Peer peer text", "#3 system Settings", "#4 message Mensagem do usuário Decision "},
+		"en":    {"#1 system Review failed: the reviewer stopped", "#2 message Message from Peer peer text", "#3 system Settings", "#4 message Message from the user Decision ", "#5 plan [completed] one [running] two [pending] three"},
+		"fr":    {"#1 system Échec de la relecture : the reviewer stopped", "#2 message Message de Peer peer text", "#3 system Settings", "#4 message Message de l'utilisateur Decision ", "#5 plan [terminée] one [en cours] two [en attente] three"},
+		"es":    {"#1 system Revisión fallida: the reviewer stopped", "#2 message Mensaje de Peer peer text", "#3 system Settings", "#4 message Mensaje del usuario Decision ", "#5 plan [completado] one [en curso] two [pendiente] three"},
+		"pt-BR": {"#1 system Falha na revisão: the reviewer stopped", "#2 message Mensagem de Peer peer text", "#3 system Settings", "#4 message Mensagem do usuário Decision ", "#5 plan [concluída] one [em andamento] two [pendente] three"},
 	} {
 		text := trace(language, false)
 		for _, preview := range want {

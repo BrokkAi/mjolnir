@@ -2961,14 +2961,21 @@ func TestHistorySearchDiagnostics(t *testing.T) {
 }
 
 // `mj transcript` and `mj review status` read in the person's language, from
-// the words beside the API's English text and from its fixed state words.
+// the bodies beside the API's English text and from its fixed state words.
+// `mj transcript --json` is the API's English answer.
 func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	l10n.Configure("fr")
 	t.Cleanup(func() { l10n.Configure("") })
 	words := l10n.Msg("Settings")
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	plan := core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[{"content":"one","priority":"medium","status":"in_progress"}]}`)}
 	page := server.TranscriptResponse{SessionID: "s1", Execution: core.MaterializedExecutionStateIdle{}, Items: []server.TranscriptItemView{
 		{StableID: "system:1", Seq: 1, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings", Words: &words}},
 		{StableID: "system:2", Seq: 2, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings"}},
+		{StableID: "message:peer-1", Seq: 3, Role: "message", Text: "Message from Peer\n\npeer text", Body: core.TranscriptBodyMessage{Event: &peer}},
+		{StableID: "plan:4", Seq: 4, Role: "plan", Text: "[running] one", Body: plan},
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sessions/s1/transcript", func(writer http.ResponseWriter, _ *http.Request) {
@@ -2984,8 +2991,20 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	printed := captureStdout(t, func() error {
 		return printTranscript(context.Background(), api, transcriptArgs{session: "s1"}, nil)
 	})
-	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n") {
+	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n\n[3] message\nMessage de Peer\n\npeer text\n\n[4] plan\n[en cours] one\n") {
 		t.Errorf("printed %q", printed)
+	}
+	asJSON := captureStdout(t, func() error {
+		return printTranscript(context.Background(), api, transcriptArgs{session: "s1", json: true}, nil)
+	})
+	var answered server.TranscriptResponse
+	if err := json.Unmarshal([]byte(asJSON), &answered); err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range page.Items {
+		if got := answered.Items[i].Text; got != item.Text {
+			t.Errorf("--json says %q, want the API's %q", got, item.Text)
+		}
 	}
 	lines := reviewLines(&server.ViewerTurnReview{
 		Status:  "codex-1",
