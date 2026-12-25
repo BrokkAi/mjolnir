@@ -485,6 +485,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 	}
 	var suspendPreflight *core.SuspendPreflight
+	var failure *core.SuspendPreflightFailure
 	var skipKeepSizes []core.SkipKeepSize
 	if captureSource {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
@@ -499,9 +500,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
 		}
 		if err != nil {
-			slog.Debug("Move prepare could not collect suspend preflight; continuing without it",
+			failure = &core.SuspendPreflightFailure{Detail: alternateErrorText(err)}
+			slog.Warn("Move preparation could not inventory the source; prepare again before moving",
 				"session_id", source.ID,
-				"error", err.Error())
+				"error", failure.Detail)
 		} else {
 			suspendPreflight = &preflight
 		}
@@ -512,14 +514,15 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		lockedQueue = &queue
 	}
 	return core.MovePreparation{
-		ContainerUpgrade:  containerUpgrade,
-		DestinationChecks: core.DestinationChecksChecked,
-		RoutePreview:      routePreview,
-		SuspendPreflight:  suspendPreflight,
-		SkipKeepSizes:     skipKeepSizes,
-		SourceUnavailable: false,
-		SourceRecovery:    nil,
-		InPlace:           inPlace,
+		ContainerUpgrade:        containerUpgrade,
+		DestinationChecks:       core.DestinationChecksChecked,
+		RoutePreview:            routePreview,
+		SuspendPreflight:        suspendPreflight,
+		SuspendPreflightFailure: failure,
+		SkipKeepSizes:           skipKeepSizes,
+		SourceUnavailable:       false,
+		SourceRecovery:          nil,
+		InPlace:                 inPlace,
 		// Recreating the environment can stop native children too; retain
 		// that warning even when no managed child is recorded yet.
 		StopsSubagents: !inPlace ||
@@ -668,6 +671,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
 			core.CrossTargetMoveCapturesSource(source.State) {
+			if failure := checked.SuspendPreflightFailure; failure != nil {
+				return none, fmt.Errorf("Move could not inventory the source checkout; restore access and prepare Move again: %s", failure.Detail)
+			}
 			if checked.SuspendPreflight == nil {
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}

@@ -666,3 +666,38 @@ func TestRestartMoveSourceMissingCheckoutKeepsCapture(t *testing.T) {
 		})
 	}
 }
+
+type offlineMoveSource struct{ core.ProcessExecutor }
+
+func (e offlineMoveSource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Program == "podman" {
+		return core.CommandOutput{}, errors.New("source offline")
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+func TestMoveReportsFailedSourceInventory(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_INVENTORY_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	dir := t.TempDir()
+	controller, session, prepare := bareMoveFixture(t, dir, offlineMoveSource{})
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	controller.State.Sessions.Insert(session.ID, session)
+	failed, err := prepare(nil)
+	requireNoError(t, err)
+	if failed.SuspendPreflight != nil || failed.SuspendPreflightFailure == nil || !strings.Contains(failed.SuspendPreflightFailure.Detail, "offline") {
+		t.Fatalf("missing source inventory failure: %+v", failed.SuspendPreflightFailure)
+	}
+	// A local checkout moving from a retired target can be inventoried.
+	session.TargetTemplateID = "retired"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", session.ID)}
+	session.ProjectDirectory = &dir
+	session.AdditionalMounts = nil
+	controller.State.Sessions.Insert(session.ID, session)
+	checked, err := prepare(nil)
+	requireNoError(t, err)
+	if checked.SuspendPreflight == nil || checked.SuspendPreflightFailure != nil {
+		t.Fatalf("local inventory failed: %+v", checked.SuspendPreflightFailure)
+	}
+}
