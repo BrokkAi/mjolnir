@@ -61,9 +61,9 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 
 // harnessProfileChecks checks one profile by the rules of each system its
 // sessions can run on among the targets cfg offers. One that passes on any of
-// them is ready, and one whose credentials nothing here can check comes before
-// one that fails. The targets whose name rules make a launch refuse it are
-// then named in a warning of their own.
+// them is ready. Otherwise a system it fails on comes before one whose
+// credentials nothing here can check. The targets whose name rules make a
+// launch refuse it are then named in a warning of their own.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	hosts := cfg.SessionHosts(profile.Kind)
 	main := harnessProfileCheck(id, profile, hosts[0], executor)
@@ -72,7 +72,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			break
 		}
 		check := harnessProfileCheck(id, profile, host, executor)
-		if check.Status == CheckStatusReady || check.Status == CheckStatusWarning && main.Status == CheckStatusFixable {
+		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
 			main = check
 		}
 	}

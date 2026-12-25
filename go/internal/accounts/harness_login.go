@@ -43,6 +43,12 @@ type LoginOptions struct {
 // a terminal-owning process, never directly on the daemon event loop. It
 // returns the login command's exit code.
 func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, error) {
+	// A profile that signs in some other way has no login to run, so none of
+	// its files are read. Vibe's sign-in is Mjolnir's own.
+	configuredProgram, arguments, err := core.LoginCommand(profile)
+	if err != nil && profile.Kind != core.HarnessKindVibe {
+		return 0, fmt.Errorf("profile %q: %w", profileID, err)
+	}
 	if options.SetupToken {
 		if err := storeClaudeSetupToken(ctx, profileID, profile); err != nil {
 			return 0, err
@@ -68,10 +74,6 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	}
 	defer plan.release()
 
-	configuredProgram, arguments, err := core.LoginCommand(profile)
-	if err != nil {
-		return 0, fmt.Errorf("profile %q: %w", profileID, err)
-	}
 	environment := plan.environment(profile)
 	arguments = plan.arguments(profile, arguments, environment)
 	program := plan.program(configuredProgram, environment)
@@ -254,11 +256,6 @@ func loginSpawnError(err error, program string, kind core.HarnessKind, profileID
 func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.HarnessProfile) error {
 	if profile.Kind != core.HarnessKindClaude {
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
-	}
-	// Claude Code ignores a setup token when the profile selects a cloud
-	// provider.
-	if _, _, err := core.LoginCommand(profile); err != nil {
-		return fmt.Errorf("profile %q: %w", profileID, err)
 	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 

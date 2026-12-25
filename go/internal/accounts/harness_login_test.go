@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 
@@ -55,7 +56,11 @@ func TestACloudClaudeProfileHasNoLoginToRun(t *testing.T) {
 	home := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "PATH": home})
-	for _, options := range []LoginOptions{{CLI: true}, {SetupToken: true}} {
+	// Not a login file: reading it fails, and the answer needs no file.
+	if err := os.Mkdir(profile.AuthenticationMarker(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range []LoginOptions{{}, {CLI: true}, {SetupToken: true}} {
 		_, err := Login(t.Context(), "cloud", &profile, options)
 		if err == nil || err.Error() != `profile "cloud": this profile authenticates with Google Vertex AI, so it has no interactive login` {
 			t.Fatalf("%+v: %v", options, err)

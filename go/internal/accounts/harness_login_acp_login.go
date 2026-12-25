@@ -60,14 +60,9 @@ type acpLoginOutcomeSignedIn struct{ Method string }
 // target. The caller may use the harness CLI's own login command instead.
 type acpLoginOutcomeUnavailable struct{ Value string }
 
-// acpLoginOutcomeNoLogin: this profile authenticates without an interactive
-// harness login.
-type acpLoginOutcomeNoLogin struct{ Value string }
-
 func (acpLoginOutcomeDeviceAuth) isAcpLoginOutcome()  {}
 func (acpLoginOutcomeSignedIn) isAcpLoginOutcome()    {}
 func (acpLoginOutcomeUnavailable) isAcpLoginOutcome() {}
-func (acpLoginOutcomeNoLogin) isAcpLoginOutcome()     {}
 
 // pinnedCLI is a pinned harness CLI and the environment prepared for it
 // (Rust's `PinnedCli`). A managed harness keeps the installation lease alive
@@ -89,10 +84,6 @@ func usesAmbientCLI(profile *core.HarnessProfile) bool {
 // acpLogin signs in profile through the pinned harness's ACP methods (Rust's
 // `acp_login::login`).
 func acpLogin(ctx context.Context, profile *core.HarnessProfile, requestedMethod *string) (acpLoginOutcome, error) {
-	scheme := profile.AuthScheme()
-	if !scheme.SyncsLogin() {
-		return acpLoginOutcomeNoLogin{Value: describeAuth(scheme)}, nil
-	}
 	name := profile.Kind.DisplayName()
 	// A person's own installation keeps its config in their own nested home
 	// (OpenCode/Muse). Pointing the pinned harness at it could migrate a
@@ -292,23 +283,6 @@ func signIn(ctx context.Context, kind core.HarnessKind, home string, command str
 		return nil, fmt.Errorf("complete the %s ACP sign-in method %s: %w", name, method.id, result)
 	}
 	return acpLoginOutcomeSignedIn{Method: method.id}, nil
-}
-
-func describeAuth(scheme core.AuthScheme) string {
-	switch scheme := scheme.(type) {
-	case core.AuthSchemeApiKey:
-		return fmt.Sprintf("this profile authenticates with %s, so it has no interactive login", scheme.EnvKey)
-	case core.AuthSchemeInlineApiKey:
-		return "this profile inlines its provider API key, so it has no interactive login"
-	case core.AuthSchemeAwsCredentialChain:
-		return "this profile authenticates with the AWS credential chain, so it has no interactive login"
-	case core.AuthSchemeCloudProvider:
-		return fmt.Sprintf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
-	case core.AuthSchemeNoAuthentication:
-		return "this profile's built-in provider does not require an interactive login"
-	default:
-		return "this profile has no ACP login method"
-	}
 }
 
 type authMethod struct {
