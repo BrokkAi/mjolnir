@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 	"os"
@@ -138,12 +139,21 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		for name, target := range hostConfig.Targets {
 			controller.Config.Targets[name] = target
 		}
-		for _, status := range []int{0, 255} {
+		// A host that answers, or that SSH reports unreachable, is a reason
+		// with a next step; a probe that could not run is not.
+		for status, want := range map[int]string{0: "is reachable", 255: "is unreachable and not confirmed gone"} {
 			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(status))
-			refusal, ok := core.RefusalOf(err)
-			if err == nil || ok != (status == 0) || (ok && !strings.Contains(refusal.Message(), "is reachable")) {
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), want) {
 				t.Fatalf("status %d: %v", status, err)
 			}
+		}
+		unrunnable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{}, errors.New("injected executor failure")
+		}}
+		if _, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, unrunnable); err == nil {
+			t.Fatal("a probe that could not run succeeded")
+		} else if _, refused := core.RefusalOf(err); refused || !strings.Contains(err.Error(), "could not be checked") {
+			t.Fatalf("a probe that could not run answered %v", err)
 		}
 		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
 		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))

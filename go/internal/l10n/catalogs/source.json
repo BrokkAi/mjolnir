@@ -8540,6 +8540,21 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the checkpoint archive taken at %s.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the live checkpoint taken at %s.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "EC2 host %s record %s could not be read: %s": {
       "in": [
         "internal/daemon/daemon_ec2_admission.go"
@@ -16105,6 +16120,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "SSH key file": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19265,9 +19285,19 @@
         "internal/core/local_git.go"
       ]
     },
+    "The recorded EC2 instance is not terminated. Restore access, or terminate it before retrying.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "The recorded SSH host %s is reachable. Resume this session there.": {
       "in": [
         "internal/controller/controller_resume.go"
+      ]
+    },
+    "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
+      "in": [
+        "internal/controller/controller_environment.go"
       ]
     },
     "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {

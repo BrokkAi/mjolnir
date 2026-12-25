@@ -1571,7 +1571,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 			return nil, nil
 		}
 		if _, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir()); !found {
-			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
+			return nil, unprovableEc2Loss(session.ID)
 		}
 		return nil, nil
 	}
@@ -1581,7 +1581,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
 	if !found {
 		if recOp != "" {
-			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
+			return nil, unprovableEc2Loss(session.ID)
 		}
 		return nil, nil
 	}
@@ -1590,10 +1590,17 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		return nil, err
 	}
 	if !gone {
-		return nil, errors.New("recorded EC2 instance is not terminated; restore access or terminate it before retrying")
+		return nil, core.RefusalPreconditionf("The recorded EC2 instance is not terminated. Restore access, or terminate it before retrying.").Final()
 	}
 	evidence.recordEc2Loss(session, &instance)
 	return evidence, nil
+}
+
+// unprovableEc2Loss is the refusal for a placement whose SSH identity no
+// longer matches the configured host while nothing proves its EC2 instance
+// is gone.
+func unprovableEc2Loss(sessionID string) error {
+	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.", sessionID).Final()
 }
 
 func (c *ConfirmedTargetLoss) recordEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
@@ -1674,16 +1681,18 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		default:
 		}
 	}
-	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
+	// The host answered as unreachable, a fact the person acts on; a probe
+	// that failed is the controller's own failure and stays unmarked.
+	unconfirmed := core.RefusalPreconditionf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again.", host).Final()
 	instance, found := RecordedEc2HostForSession(&effective, core.Ec2RecordsDir())
 	if _, recorded := recordedSSHIdentity(&effective); !recorded {
 		instance, found = core.LookupEc2HostForLocator(&backend)
 	}
 	if !found {
 		if availabilityErr != nil {
-			return nil, fmt.Errorf("%s: %w", unconfirmed, availabilityErr)
+			return nil, fmt.Errorf("SSH host %s could not be checked: %w", host, availabilityErr)
 		}
-		return nil, errors.New(unconfirmed)
+		return nil, unconfirmed
 	}
 	profile := "default"
 	if instance.AwsProfile != nil {
@@ -1695,15 +1704,15 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			host, instance.Region, profile, err)
 	}
 	if !gone {
-		recovery := ""
-		if source, err := ResumeMoveRecoverySource(controller, sessionID); err == nil {
-			kind := "checkpoint archive"
-			if source.Notice.LiveCheckpoint {
-				kind = "live checkpoint"
-			}
-			recovery = fmt.Sprintf(" to restore from the %s taken at %s", kind, source.Notice.CreatedAt)
+		source, err := ResumeMoveRecoverySource(controller, sessionID)
+		switch {
+		case err != nil:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again.", host).Final()
+		case source.Notice.LiveCheckpoint:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the live checkpoint taken at %s.", host, source.Notice.CreatedAt).Final()
+		default:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the checkpoint archive taken at %s.", host, source.Notice.CreatedAt).Final()
 		}
-		return nil, fmt.Errorf("EC2 host %s is not terminated but is unreachable. Restore access or terminate it in AWS if it is no longer needed, then run the command again%s", host, recovery)
 	}
 	evidence.recordEc2Loss(&effective, &instance)
 	return TargetLossClassificationLost{Value: &evidence}, nil

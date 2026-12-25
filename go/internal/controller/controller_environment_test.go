@@ -597,6 +597,16 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Fix AWS access") {
 		t.Fatalf("%v", err)
 	}
+	// A query AWS did not answer is the controller's failure, not a reason
+	// for the person; an answer that the instance still runs is one.
+	if _, refused := core.RefusalOf(err); refused {
+		t.Fatalf("a failed AWS query was a refusal: %v", err)
+	}
+	running := "running"
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
+		t.Fatalf("a running instance answered %v", err)
+	}
 	if state := durableState(); state != core.SessionStateRunning {
 		t.Fatalf("%v", state)
 	}
