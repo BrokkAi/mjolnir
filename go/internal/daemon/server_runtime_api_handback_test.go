@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func handbackBackend() (*ApiBackend, *parkingTestExports) {
@@ -383,6 +384,15 @@ func TestHandbackDisconnectedAndLegacyWorker(t *testing.T) {
 	if err != nil || stored.Handback != nil {
 		t.Fatalf("premature store: %#v, %v", stored, err)
 	}
+	// An outage of the daemon's store says nothing about the worker.
+	session.view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
+	request.RequestID = "during-outage"
+	refused, err = backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", request, core.PeerEvidenceFromMailbox(false), nil)
+	const outage = "Mjolnir cannot use its database: disk I/O error, so the report was not recorded; call handback again in a moment"
+	if err != nil || !refused.result.IsError || !strings.Contains(refused.result.Message, outage) {
+		t.Fatalf("store outage: %#v, %v", refused, err)
+	}
+	session.view.Error = nil
 	session.view.Connected = true
 	request.RequestID = "retried"
 	response, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", request, core.PeerEvidenceFromMailbox(false), nil)

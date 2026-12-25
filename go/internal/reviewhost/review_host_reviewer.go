@@ -198,6 +198,9 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// reflected here; anything after it was refused by the actor.
 	view := handle.CurrentView()
 	if !view.Connected {
+		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
+			return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
+		}
 		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
 	}
 	if view.Snapshot == nil {

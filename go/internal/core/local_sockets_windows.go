@@ -215,7 +215,7 @@ func (p *LocalPendingConn) finishWithin(timeout time.Duration) (net.Conn, error)
 // ConnectLocalStream connects to the local socket whose descriptor is at
 // path and authenticates the server.
 func ConnectLocalStream(path string) (net.Conn, error) {
-	return connectLocalStreamWithin(path, authHandshakeTimeout)
+	return connectLocalStreamWithin(path, AuthHandshakeTimeout)
 }
 
 func connectLocalStreamWithin(path string, timeout time.Duration) (net.Conn, error) {
@@ -224,7 +224,7 @@ func connectLocalStreamWithin(path string, timeout time.Duration) (net.Conn, err
 
 // ConnectLocalStreamDeadline bounds both connection and authentication.
 func ConnectLocalStreamDeadline(path string, deadline time.Time) (net.Conn, error) {
-	maximum := time.Now().Add(authHandshakeTimeout)
+	maximum := time.Now().Add(AuthHandshakeTimeout)
 	if deadline.IsZero() || maximum.Before(deadline) {
 		deadline = maximum
 	}

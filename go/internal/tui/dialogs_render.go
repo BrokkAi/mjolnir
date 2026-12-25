@@ -1460,14 +1460,16 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
 	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), text, total, nil)
 	renderViewportText(frame, viewport, bodyParagraph, 0, total)
+	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	fieldY := inner.Min.Y + text.Dy()
+	fieldRows := min(footer.Min.Y-fieldY, 1)
 	// The field starts one column after the label, however long the
 	// language makes it.
 	label := l10n.Tc("repository origin", "Source:")
 	labelCells := chat.RawLine(label).Width() + 1
 	labelWidth := min(labelCells, inner.Dx())
-	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
-	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), 1)
+	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, fieldRows))
+	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), fieldRows)
 	if controls == controlsHeight {
 		frame.RenderWidget(
 			dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
@@ -1475,7 +1477,6 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 			uv.Rect(inner.Min.X, inner.Max.Y-3, inner.Dx(), 1),
 		)
 	}
-	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},

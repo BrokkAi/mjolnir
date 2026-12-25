@@ -524,7 +524,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	narrow := area.Dx() < minimumTerminalWidth
 	dashboard.narrowLayout = narrow
 	if dialog, ok := dashboard.mode.(ModeResumeDialog); ok {
-		pane := resumeSessionsPane(area, dialog.hasPreview(dashboard.resumeRows()))
+		pane := resumeSessionsPane(area, dialog.ResumeDialog, dashboard.resumeRows())
 		dashboard.resumeSessionsArea = &pane
 	} else {
 		dashboard.resumeSessionsArea = nil

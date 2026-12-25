@@ -182,7 +182,18 @@ func newServerState(options ServerOptions) *serverState {
 //	/auth/login => GET create_session_from_query
 func routesRouter(options ServerOptions) http.Handler {
 	state := newServerState(options)
-	return routesRoutes(state).Serve(state)
+	return recognizeConnection(state, routesRoutes(state).Serve(state))
+}
+
+// recognizeConnection lifts the silence limit from the connection of a request
+// with a valid credential.
+func recognizeConnection(state *serverState, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if connection, ok := r.Context().Value(strangerConnKey{}).(*strangerConn); ok && hasCredential(state, r.Header) {
+			connection.recognize()
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // routesRoutes is the route table routesRouter serves, so a test can serve it

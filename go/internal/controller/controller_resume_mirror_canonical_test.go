@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // The caller holds the session sync slot and lifecycle admission throughout restore.
@@ -27,7 +28,7 @@ func prepareMirrorCanonical(sessionID string, sessionDir string, manifest *check
 	if err != nil {
 		return MirrorCanonical{}, err
 	}
-	return prepareMirrorCanonicalWithFields(sessionID, fields)
+	return prepareMirrorCanonicalWithFields(sessionID, fields, false)
 }
 
 func mirrorCanonicalApply(t *testing.T, projection *core.MaterializedSession, observation core.RelayObservation) {
@@ -370,7 +371,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			PendingPromptContext: &existingPending,
 		}
 
-		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
 		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
@@ -418,7 +419,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 
 		// Retry after a failed provisioning attempt must stay valid and identical.
-		retry, err := prepareMirrorCanonicalWithFields(id, fields)
+		retry, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, retry.Canonical.Validate())
 		if !mirrorMailboxEqual(retry.SeedMailbox, result.SeedMailbox) {
@@ -474,7 +475,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			},
 		}
 
-		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
 		if result.Canonical.Mailbox == nil || len(result.Canonical.Mailbox.PromptContexts) != 0 || len(result.Canonical.Mailbox.QuotaInput.Steered) != 0 {
@@ -487,7 +488,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			t.Fatalf("steered active turn PendingPromptContext = %v, want %q", result.Canonical.PendingPromptContext, "delivered to active")
 		}
 
-		retry, err := prepareMirrorCanonicalWithFields(id, fields)
+		retry, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, retry.Canonical.Validate())
 		if !mirrorMailboxEqual(retry.SeedMailbox, result.SeedMailbox) {
@@ -559,7 +560,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 
 		for attempt := 0; attempt < 2; attempt++ {
-			result, err := prepareMirrorCanonicalWithFields(id, fields)
+			result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 			requireNoError(t, err)
 			requireNoError(t, result.Canonical.Validate())
 			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
@@ -726,7 +727,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			},
 		}
 
-		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
 		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
@@ -833,7 +834,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 					WakePrompts: map[string][]json.RawMessage{wakeID: {rawBlock("wake-body")}},
 				},
 			}
-			resWake, err := prepareMirrorCanonicalWithFields(idWake, fieldsWake)
+			resWake, err := prepareMirrorCanonicalWithFields(idWake, fieldsWake, false)
 			requireNoError(t, err)
 			requireNoError(t, resWake.Canonical.Validate())
 			if len(resWake.Canonical.QueuedPrompts) != 1 {
@@ -980,7 +981,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			},
 		}
 		for attempt := 0; attempt < 2; attempt++ {
-			res, err := prepareMirrorCanonicalWithFields(idMid, fieldsMid)
+			res, err := prepareMirrorCanonicalWithFields(idMid, fieldsMid, false)
 			requireNoError(t, err)
 			requireNoError(t, res.Canonical.Validate())
 			if len(res.Canonical.QueuedPrompts) != 0 {
@@ -1028,7 +1029,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 					WakePrompts: map[string][]json.RawMessage{},
 				},
 			}
-			resAW, err := prepareMirrorCanonicalWithFields(idActiveWake, fieldsAW)
+			resAW, err := prepareMirrorCanonicalWithFields(idActiveWake, fieldsAW, false)
 			requireNoError(t, err)
 			requireNoError(t, resAW.Canonical.Validate())
 			wantWakeText := core.RenderMailboxEvents([]core.MailboxEvent{beforeS})
@@ -1076,7 +1077,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				WakePrompts: map[string][]json.RawMessage{},
 			},
 		}
-		resLegacy, err := prepareMirrorCanonicalWithFields(idLegacy, fieldsLegacy)
+		resLegacy, err := prepareMirrorCanonicalWithFields(idLegacy, fieldsLegacy, false)
 		requireNoError(t, err)
 		requireNoError(t, resLegacy.Canonical.Validate())
 		if resLegacy.Canonical.Mailbox != nil {
@@ -1127,7 +1128,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			},
 		}
 		for attempt := 1; attempt <= 2; attempt++ {
-			resLegacyInt, err := prepareMirrorCanonicalWithFields(idLegacyInt, fieldsLegacyInt)
+			resLegacyInt, err := prepareMirrorCanonicalWithFields(idLegacyInt, fieldsLegacyInt, false)
 			requireNoError(t, err)
 			requireNoError(t, resLegacyInt.Canonical.Validate())
 			wantCtx := "interrupted-mail\n\nint-frozen"
@@ -1184,7 +1185,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				WakePrompts: map[string][]json.RawMessage{},
 			},
 		}
-		resLegacyCont, err := prepareMirrorCanonicalWithFields(idLegacyCont, fieldsLegacyCont)
+		resLegacyCont, err := prepareMirrorCanonicalWithFields(idLegacyCont, fieldsLegacyCont, false)
 		requireNoError(t, err)
 		requireNoError(t, resLegacyCont.Canonical.Validate())
 		if resLegacyCont.Canonical.PendingPromptContext != nil {
@@ -1241,7 +1242,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			},
 		}
 		for attempt := 1; attempt <= 2; attempt++ {
-			resLegacyRunningCont, err := prepareMirrorCanonicalWithFields(idLegacyRunningCont, fieldsLegacyRunningCont)
+			resLegacyRunningCont, err := prepareMirrorCanonicalWithFields(idLegacyRunningCont, fieldsLegacyRunningCont, false)
 			requireNoError(t, err)
 			requireNoError(t, resLegacyRunningCont.Canonical.Validate())
 			wantCtx := "running-cont-mail\n\nrun-frozen"
@@ -1312,7 +1313,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 					Usage:           core.NativeSessionUseUnused,
 				},
 			}
-			result, err := prepareMirrorCanonicalWithFields(tc.id, fields)
+			result, err := prepareMirrorCanonicalWithFields(tc.id, fields, false)
 			requireNoError(t, err)
 			requireNoError(t, result.Canonical.Validate())
 			if result.Canonical.EventFrontier != frontier {
@@ -1369,7 +1370,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				},
 			}
 			for attempt := 0; attempt < 2; attempt++ {
-				result, err := prepareMirrorCanonicalWithFields(id, fields)
+				result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 				requireNoError(t, err)
 				requireNoError(t, result.Canonical.Validate())
 				if result.Canonical.EventFrontier != originalFrontier+1 {
@@ -1417,7 +1418,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 
 			for attempt := 0; attempt < 2; attempt++ {
-				result, err := prepareMirrorCanonicalWithFields(id, fields)
+				result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 				requireNoError(t, err)
 				requireNoError(t, result.Canonical.Validate())
 				if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != originalFrontier || len(result.Canonical.NotificationStack.Entries) != 0 {
@@ -1584,7 +1585,7 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	// SQLite's queue with the mirror's captured queue (dropping post-s-move and
 	// invalidating its pending acceptance receipt) so post-capture prompts do
 	// not linger after the destination drains its real queue.
-	moveCanonical, err := prepareMirrorCanonicalWithFields(id, fields)
+	moveCanonical, err := prepareMirrorCanonicalWithFields(id, fields, false)
 	requireNoError(t, err)
 	moveMirrorCut := struct {
 		V0 core.CanonicalMailbox
@@ -1706,5 +1707,228 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	requireNoError(t, err)
 	if _, accepted := archiveState.Command.(store.CommandSubmissionStateAccepted); !accepted {
 		t.Fatalf("explicitly discarded non-mirror receipt = %#v, want Accepted", archiveState.Command)
+	}
+}
+
+func TestMirrorCanonicalHostReplacement(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_MIRROR_REPLACEMENT_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	const user = "user-prompt-1"
+	const wake = "mailbox-wake-active123"
+	const restart = "auto-continue-restart-1-user-prompt-1"
+	for _, tc := range []struct {
+		name, id, atCut, want string
+		wantContext           bool
+	}{
+		{"active", user, user, restart, true},
+		{"slash", user, user, restart, true},
+		{"active-attachment", user, user, restart, true},
+		{"wake", wake, wake, "auto-continue-restart-1-" + wake, true},
+		{"reclaimed", restart, restart, "auto-continue-restart-2-" + user, true},
+		{"steered", user, user, restart, true},
+		{"legacy", user, "", restart, true},
+		{"idle", "", "", "", false},
+		{"autonomous", "", "", "", false},
+		{"park", "park-question-123", "park-question-123", "", false},
+		{"queued", user, "", "", true},
+		{"late-wake", wake, "", "", true},
+		{"late-user", user, "", "", true},
+		{"late-slash", user, "", "", true},
+		{"late-user-attachment", user, "", "", true},
+		{"other-turn", user, "another-prompt", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "replacement-" + tc.name
+			state := core.NewStateState()
+			state.Sessions.Insert(id, store.CheckpointTestSession(id))
+			requireNoError(t, store.SaveState(&state))
+			projection := core.MaterializedSessionEmpty(id)
+			queue := []core.CanonicalQueuedPrompt{}
+			fields := core.SyncWorkerFields{QueuedPrompts: &queue}
+			if tc.id != "" {
+				var command core.RelayCommand = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}}
+				switch tc.name {
+				case "slash", "late-slash":
+					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("/compact")}}
+				case "active-attachment", "late-user-attachment":
+					uri := (&core.AttachmentRef{Sha256: strings.Repeat("a", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}).URI()
+					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
+						mirrorCanonicalText("look"),
+						{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", URI: &uri}},
+					}}
+				}
+				if tc.id == wake {
+					command = core.RelayCommandMailboxWake{Events: []core.MailboxEvent{{Key: "mail", Source: "source", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyOperatorAway{Request: "away"}}}}
+				}
+				mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{CommandID: tc.id, Command: command, CreatedAtMs: 100})
+				if tc.name == "queued" {
+					cut, err := transcript.CanonicalSessionFromMaterializedOwned(projection)
+					requireNoError(t, err)
+					queue = cut.QueuedPrompts
+					fields.Ordinal = projection.AppliedEventOrdinal
+				}
+				mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: tc.id, StartedAtMs: 100})
+			} else if tc.name == "autonomous" {
+				mirrorCanonicalApply(t, &projection, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
+			}
+			if tc.atCut != "" {
+				fields.ActivePromptID = &tc.atCut
+				fields.Ordinal = projection.AppliedEventOrdinal
+			}
+			switch tc.name {
+			case "active":
+				block := func(text string) []json.RawMessage {
+					raw, err := json.Marshal(mirrorCanonicalText(text))
+					requireNoError(t, err)
+					return []json.RawMessage{raw}
+				}
+				fields.Mailbox.Mailbox = core.CanonicalMailbox{
+					PromptContexts: map[string]string{user: "mail"},
+					QuotaInput: core.CanonicalQuotaInput{
+						FrozenPromptContexts: map[string]string{user: "frozen"},
+						Claimed:              map[string][]json.RawMessage{user: block("claimed")},
+						Steered:              map[string][]json.RawMessage{user: block("steered")},
+					},
+				}
+			case "other-turn":
+				fields.Ordinal = 0
+			case "legacy":
+				fields.QueuedPrompts = nil
+			case "steered":
+				projection.ActiveTurn.CommandID = "steering-command"
+				projection.ActiveTurn.SteeredInto = &tc.id
+			case "reclaimed":
+				contextText := hostReplacementRecoveryContext
+				fields.PendingPromptContext = &contextText
+			case "wake":
+				for _, item := range projection.Transcript {
+					if item.StableID == "user:"+wake {
+						t.Fatal("wake fixture contains user content")
+					}
+				}
+			}
+			requireNoError(t, store.SaveMaterializedSession(&projection))
+			prepare := func(replacement bool) MirrorCanonical {
+				t.Helper()
+				result, err := prepareMirrorCanonicalWithFields(id, fields, replacement)
+				requireNoError(t, err)
+				requireNoError(t, result.Canonical.Validate())
+				return result
+			}
+			if tc.name == "active" || tc.name == "legacy" {
+				manual := prepare(false)
+				if len(manual.Canonical.QueuedPrompts) != 0 || (manual.Canonical.PendingPromptContext != nil && strings.Contains(*manual.Canonical.PendingPromptContext, hostReplacementRecoveryContext)) {
+					t.Fatal("manual restore continued interrupted work")
+				}
+			}
+			result := prepare(true)
+			canonical := &result.Canonical
+			if result.ContinuationID != tc.want {
+				t.Fatalf("continuation %q, want %q", result.ContinuationID, tc.want)
+			}
+			pending := canonical.PendingPromptContext
+			if !tc.wantContext {
+				if len(canonical.QueuedPrompts) != len(queue) || pending != nil {
+					t.Fatalf("unexpected recovery %+v", canonical)
+				}
+				return
+			}
+			if pending == nil || !strings.HasPrefix(*pending, hostReplacementRecoveryContext) ||
+				strings.Count(*pending, hostReplacementRecoveryContext) != 1 {
+				t.Fatalf("missing or duplicated recovery context %+v", canonical)
+			}
+			if tc.want == "" {
+				if len(canonical.QueuedPrompts) != len(queue) {
+					t.Fatalf("unexpected queued prompts %+v", canonical.QueuedPrompts)
+				}
+				return
+			}
+			if len(canonical.QueuedPrompts) != 1 || canonical.QueuedPrompts[0].CommandID != tc.want {
+				t.Fatalf("recovery queue %+v", canonical.QueuedPrompts)
+			}
+			content := canonical.QueuedPrompts[0].Content
+			if len(content) != 1 || core.MaterializedContentText(content) != core.RestartRecoveryNote {
+				t.Fatalf("content %s, want %q", content, core.RestartRecoveryNote)
+			}
+			// Every replacement continuation must accept PendingPromptContext so the Spot
+			// recovery warning attaches to that turn (not deferred past a slash command).
+			var firstBlock acpschema.ContentBlock
+			requireNoError(t, json.Unmarshal(content[0], &firstBlock))
+			if core.PromptIsSlashCommand([]acpschema.ContentBlock{firstBlock}) {
+				t.Fatalf("replacement prompt still routes as a slash command")
+			}
+			retry := prepare(true)
+			before, err := json.Marshal(canonical)
+			requireNoError(t, err)
+			after, err := json.Marshal(retry.Canonical)
+			requireNoError(t, err)
+			if string(before) != string(after) {
+				t.Fatalf("retry differed: %s vs %s", before, after)
+			}
+			if tc.name == "active" {
+				quota := result.SeedMailbox.QuotaInput.Pending
+				if !strings.Contains(*pending, "mail") || !strings.Contains(*pending, "frozen") ||
+					len(quota) != 2 || core.MaterializedContentText(quota[:1]) != "claimed" || core.MaterializedContentText(quota[1:]) != "steered" {
+					t.Fatal("lost mailbox or quota context")
+				}
+				// Install projection preserving LastTurnOutcome, roll back on failed
+				// resume, verify no continuation leaked, and verify a second host
+				// replacement attempt still recognizes priorMirrorSettlement and queues
+				// the identical continuation.
+				materialized, err := transcript.MaterializedSessionFromCanonical(id, canonical)
+				requireNoError(t, err)
+				materialized.LastTurnOutcome = result.LastTurnOutcome
+				requireNoError(t, store.SaveRestoredMaterializedSession(&materialized, false, &store.MirrorMailboxSeed{Mailbox: &result.SeedMailbox, Ordinal: fields.Ordinal}))
+				stripped := withoutHostReplacementContinuation(canonical, result.ContinuationID)
+				requireNoError(t, stripped.Validate())
+				restoreProjectionAfterFailedResumeWithOutcome(id, stripped, true, result.LastTurnOutcome)
+				restored, err := store.LoadMaterializedSession(id)
+				requireNoError(t, err)
+				if len(restored.QueuedPrompts) != 0 || len(canonical.QueuedPrompts) != 1 {
+					t.Fatal("failed resume leaked recovery prompt or mutated archive")
+				}
+				if restored.LastTurnOutcome == nil || restored.LastTurnOutcome.CommandID != user {
+					t.Fatalf("rollback lost settlement LastTurnOutcome: %+v", restored.LastTurnOutcome)
+				}
+				retryAfterRollback := prepare(true)
+				if retryAfterRollback.ContinuationID != tc.want || len(retryAfterRollback.Canonical.QueuedPrompts) != 1 {
+					t.Fatalf("retry after projection-install rollback lost continuation: %+v", retryAfterRollback)
+				}
+				// Fresh native session (!nativeContinuity) defers and replays the queue
+				// because replacement leaves DiscardQueue=false (ReplayQueue=true).
+				if got := restoreQueuePolicyBody(nil, false, true, true); got != checkpoint.QueueRestorePolicyDefer {
+					t.Fatalf("fresh-native policy = %v, want Defer", got)
+				}
+				deferredSeed, err := checkpoint.RelaySeedForRestore(canonical, false, checkpoint.QueueRestorePolicyDefer)
+				requireNoError(t, err)
+				requireNoError(t, deferredSeed.Validate())
+				if deferredSeed.PendingPromptContext == nil || !strings.Contains(*deferredSeed.PendingPromptContext, hostReplacementRecoveryContext) {
+					t.Fatalf("deferred seed dropped recovery context: %+v", deferredSeed.PendingPromptContext)
+				}
+			}
+			if tc.name == "wake" {
+				seed, err := checkpoint.RelaySeedForRestore(canonical, true, checkpoint.QueueRestorePolicyRestore)
+				requireNoError(t, err)
+				requireNoError(t, seed.Validate())
+				root := t.TempDir()
+				data, err := json.Marshal(seed)
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(core.RestoredRelaySeedPath(root), data, 0600))
+				relay, err := worker.DurableRelayOpen(root, id, "1.0.0")
+				requireNoError(t, err)
+				defer relay.Shutdown()
+				baseline, err := relay.LiveSessionBaseline()
+				requireNoError(t, err)
+				if len(baseline.Queue) != 1 || baseline.Queue[0].CommandID != tc.want {
+					t.Fatalf("baseline.Queue %+v", baseline.Queue)
+				}
+				blocks, ok := core.RelayCommandPromptBlocksForCommand(baseline.Queue[0].Command, baseline.Queue[0].CommandID)
+				if !ok || len(blocks) != 1 || blocks[0].Text == nil || blocks[0].Text.Text != core.RestartRecoveryNote {
+					t.Fatalf("wake restart blocks %+v", blocks)
+				}
+			}
+		})
 	}
 }

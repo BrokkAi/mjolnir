@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -314,12 +315,155 @@ func RunServer(ctx context.Context, options ServerOptions) error {
 	return RunServerOnListener(ctx, options, listener)
 }
 
+const (
+	// headerTimeout is how long a peer has for its TLS handshake and for the
+	// headers of a request it has started. It is what net/http gives a client
+	// to send its HTTP/2 preface.
+	headerTimeout = 10 * time.Second
+	// strangerTimeout is how long a connection that has shown no valid
+	// credential may go without a byte in either direction. It is twice the 90
+	// seconds after which Go's HTTP transport, and so `mj`, drops an idle
+	// connection itself: the client closes first, and never sends a request on
+	// a connection that the daemon is closing.
+	strangerTimeout = 2 * 90 * time.Second
+)
+
+// strangerListener closes connections that show no credential and fall silent.
+// The peer can be anything that reaches the port, such as another container on
+// the daemon's network, and silent ones would use up the daemon's file
+// descriptors (#2606).
+//
+// One guard on the socket covers every way to fall silent: a body that is never
+// sent, a response that is never read, an HTTP/2 window that is never opened,
+// and requests that net/http answers without calling the handler. net/http's own
+// timeouts cover some of them each, and also apply to authenticated requests.
+type strangerListener struct{ net.Listener }
+
+func (l strangerListener) Accept() (net.Conn, error) {
+	connection, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	guarded := &strangerConn{Conn: connection, moved: time.Now()}
+	guarded.mu.Lock() // expire reads the timer.
+	defer guarded.mu.Unlock()
+	guarded.silence = time.AfterFunc(strangerTimeout, guarded.expire)
+	return guarded, nil
+}
+
+// strangerConn is one such connection, until a request on it has a credential.
+type strangerConn struct {
+	net.Conn
+	// mu orders the events that decide what happens to the connection: a byte
+	// moves, a credential arrives, the timer fires.
+	mu sync.Mutex
+	// settled is set once the guard has nothing left to decide, because the peer
+	// is known or the connection is closed. Read and Write load it without mu,
+	// and then use the socket directly.
+	settled atomic.Bool
+	moved   time.Time // when a byte last went either way
+	silence *time.Timer
+}
+
+// expire runs when the timer fires, and closes the connection if it has been
+// silent for the whole limit. Otherwise it waits for the rest of the limit:
+// bytes do not reset the timer.
+func (c *strangerConn) expire() {
+	if c.silent() {
+		_ = c.Conn.Close()
+	}
+}
+
+// silent decides whether the connection must close now.
+func (c *strangerConn) silent() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Stopping the timer does not recall a call that has already started.
+	if c.settled.Load() {
+		return false
+	}
+	if remaining := strangerTimeout - time.Since(c.moved); remaining > 0 {
+		c.silence.Reset(remaining)
+		return false
+	}
+	c.settled.Store(true)
+	return true
+}
+
+// count records that n bytes went either way.
+func (c *strangerConn) count(n int) {
+	if n == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moved = time.Now()
+}
+
+// recognize ends the limit for good. Later requests are still authenticated one
+// by one; only the connection may now stay silent.
+func (c *strangerConn) recognize() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.settled.Store(true)
+	c.silence.Stop()
+}
+
+func (c *strangerConn) Read(p []byte) (int, error) {
+	if c.settled.Load() {
+		return c.Conn.Read(p)
+	}
+	n, err := c.Conn.Read(p)
+	c.count(n)
+	return n, err
+}
+
+// Write goes in small pieces, so that a peer on a slow link shows progress.
+func (c *strangerConn) Write(p []byte) (int, error) {
+	if c.settled.Load() {
+		return c.Conn.Write(p)
+	}
+	written := 0
+	for {
+		n, err := c.Conn.Write(p[written:min(len(p), written+4<<10)])
+		written += n
+		c.count(n)
+		if err != nil || written == len(p) {
+			return written, err
+		}
+	}
+}
+
+func (c *strangerConn) Close() error {
+	c.recognize()
+	return c.Conn.Close()
+}
+
+// CloseWrite is what net/http uses to let a refusal arrive before it closes.
+func (c *strangerConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+type strangerConnKey struct{}
+
+// strangerContext lets a handler reach its request's connection.
+func strangerContext(ctx context.Context, connection net.Conn) context.Context {
+	if secure, ok := connection.(*tls.Conn); ok {
+		connection = secure.NetConn()
+	}
+	return context.WithValue(ctx, strangerConnKey{}, connection)
+}
+
 // RunServerOnListener serves a reserved socket so readiness and advertised
 // ports reflect a real listener. On shutdown it stops accepting, gives
 // in-flight requests two seconds (axum_server's graceful shutdown), then
 // finishes the image builds unless they were delegated.
 func RunServerOnListener(ctx context.Context, options ServerOptions, listener net.Listener) error {
 	bind := listener.Addr().String()
+	listener = strangerListener{listener}
 	shutdown := options.Shutdown
 	if shutdown == nil {
 		shutdown = context.Background()
@@ -334,8 +478,11 @@ func RunServerOnListener(ctx context.Context, options ServerOptions, listener ne
 	core.DiagnosticStdout("Mjolnir viewer code: %s", viewerCode)
 
 	server := &http.Server{
-		Handler:  app,
-		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+		Handler: app,
+		// ReadTimeout and WriteTimeout would end uploads and event streams.
+		ReadHeaderTimeout: headerTimeout,
+		ConnContext:       strangerContext,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	if tlsConfig != nil {
 		server.TLSConfig = tlsConfig.Clone()
