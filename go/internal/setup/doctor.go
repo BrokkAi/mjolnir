@@ -229,7 +229,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, sshNitroChecks(runtimes, executor, options.Smoke)...)
 	results = append(results, remoteBuildCacheChecks(runtimes, executor)...)
 	results = append(results, machineRuntimeChecks(config, executor)...)
-	results = append(results, storageChecks(runtimes, executor)...)
+	results = append(results, storageChecks(offered, executor)...)
 	results = append(results, buildCacheChecks(offered, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)
@@ -1315,7 +1315,7 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 	return info.ModTime().After(started), nil
 }
 
-// The targets the profile, build-cache and worker-binary checks cover
+// The targets the profile, storage, build-cache and worker-binary checks cover
 // (core.Config.OfferedTargets): every enabled target the user configured, plus each
 // standard local target whose engine check in `engine_checks` passed (the
 // rule RuntimeProbe.Usable states). That is the set a new session can use.

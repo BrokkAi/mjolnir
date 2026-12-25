@@ -634,3 +634,27 @@ func TestTheLocalAppleSmokeTestRunsALocalRuntimesImage(t *testing.T) {
 		t.Fatalf("with no local runtime on: %s", got)
 	}
 }
+
+// This machine's free space is checked while a runtime on it can take a new
+// session: the built-in `localhost` keeps the check when the only saved
+// local runtime is switched off, and it stops once every local runtime is
+// off.
+func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
+	off := "[targets.docker]\nkind = \"docker\"\nimage = \"example.invalid/off\"\nenabled = false\n"
+	for _, c := range []struct {
+		blocks string
+		want   bool
+	}{
+		{off, true},
+		{off + "[targets.localhost]\nkind = \"bare\"\nenabled = false\n" +
+			"[targets.podman]\nkind = \"podman\"\nimage = \"example.invalid/off\"\nenabled = false\n" +
+			"[targets.apple-container]\nkind = \"apple-container\"\nimage = \"example.invalid/off\"\nenabled = false\n", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		f2ConfigAt(t, c.blocks, path)
+		checks := RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
+		if got := slices.Contains(f2CheckIDs(checks), "storage."+core.LocalCapacityHostID); got != c.want {
+			t.Errorf("storage.local checked = %v, want %v: %v", got, c.want, f2CheckIDs(checks))
+		}
+	}
+}
