@@ -166,29 +166,22 @@ func apiFailureFromApiError(err *apiError) *ApiFailure {
 	return failure
 }
 
-// ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
-// (or an *apiError) in err's chain is returned as it is (Rust's handlers
-// return the typed failure itself); a core.Refusal in the chain is a 409 for a
-// precondition and a 400 for an unusable request, with the refusal's message
-// and code, and the handoff refusal is the handoff failure; anything else is a
-// 500 carrying the whole chain (`{error:#}`), as Rust answers, and logged as it
-// is made (ApiFailureInternal) with the request context ctx carries. The error
-// that ends a request whose client went away is that request's own context
-// error: Rust drops the cancelled future before it makes the failure, so that
-// 500 is answered without a log entry.
-func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
+// requestFailure is the answer err already carries for its caller: an
+// *ApiFailure or *apiError in its chain, or a core.Refusal. ok is false for any
+// other error, which ApiFailureFromError answers as an internal failure.
+func requestFailure(err error) (*ApiFailure, bool) {
 	var failure *ApiFailure
 	if errors.As(err, &failure) {
-		return failure
+		return failure, true
 	}
 	var typed *apiError
 	if errors.As(err, &typed) {
-		return apiFailureFromApiError(typed)
+		return apiFailureFromApiError(typed), true
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
 		code, hasCode := refusal.Code()
 		if hasCode && code == core.HandoffRefusalCode {
-			return ApiFailureHandoff()
+			return ApiFailureHandoff(), true
 		}
 		var out *ApiFailure
 		if refusal.Kind() == core.RefusalKindPrecondition {
@@ -200,7 +193,30 @@ func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 		if hasCode {
 			out = out.WithCode(&code)
 		}
-		return out
+		return out, true
+	}
+	return nil, false
+}
+
+// IsCallerFailure reports whether the caller can correct a rejected request.
+func IsCallerFailure(err error) bool {
+	failure, ok := requestFailure(err)
+	return ok && failure.Status < http.StatusInternalServerError
+}
+
+// ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
+// (or an *apiError) in err's chain is returned as it is (Rust's handlers
+// return the typed failure itself); a core.Refusal in the chain is a 409 for a
+// precondition and a 400 for an unusable request, with the refusal's message
+// and code, and the handoff refusal is the handoff failure; anything else is a
+// 500 carrying the whole chain (`{error:#}`), as Rust answers, and logged as it
+// is made (ApiFailureInternal) with the request context ctx carries. The error
+// that ends a request whose client went away is that request's own context
+// error: Rust drops the cancelled future before it makes the failure, so that
+// 500 is answered without a log entry.
+func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
+	if failure, ok := requestFailure(err); ok {
+		return failure
 	}
 	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return NewApiFailure(http.StatusInternalServerError, err.Error())
