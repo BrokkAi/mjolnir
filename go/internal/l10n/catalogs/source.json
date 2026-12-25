@@ -2485,6 +2485,7 @@
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
+        "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
         "internal/worker/worker_runtime_harness_launch.go"
@@ -3804,6 +3805,11 @@
     "%s; it reported:\n%s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "%s; it was saved as a detached draft because %s": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "%s; it wrote nothing to %s": {
@@ -11940,6 +11946,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move failed: %s": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "Move for %s will continue after daemon upgrade. (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12068,6 +12079,11 @@
     "Move was cancelled before destination delivery": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
+    "Move was cancelled: %s": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -27930,6 +27946,11 @@
     "the daemon's view of this session is %s: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the destination was not ready": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "the destruction did not finish": {
