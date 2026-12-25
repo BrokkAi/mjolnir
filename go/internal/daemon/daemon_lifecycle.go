@@ -1676,16 +1676,18 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 				return lifecycleOutcome{err: err}
 			}
 			if intent != nil {
-				t.supersededRestartIntent = &intent.OperationID
 				if plan := intent.ContainerUpgrade; plan != nil {
-					if err := plan.RetireBackupForDestroy(sessionID, core.ProcessExecutor{}); err != nil {
-						if kind == lifecycleKindDestroyStopped {
+					if err := plan.RetireBackupForDestroy(sessionID, t.operationControl.executor()); err != nil {
+						// Only Destroy cleans up best effort. Any other failure
+						// keeps the record, the one name of the backup, for a retry.
+						if kind != lifecycleKindForceDestroy {
 							return lifecycleOutcome{err: err}
 						}
 						slog.Warn("Destroy could not remove retained container upgrade resources", "session_id", sessionID, "error", errorChainText(err))
 						state.pushPublicNoticef(sessionID, "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", sessionID)
 					}
 				}
+				t.supersededRestartIntent = &intent.OperationID
 			}
 		}
 		if t.supersededRestartIntent != nil {
