@@ -2095,6 +2095,12 @@ func startupCleanupPending(sessionID string) (bool, error) {
 	return session != nil && session.State == core.SessionStateStartupCleanup, nil
 }
 
+// retainedCleanupIsDue is whether a daemon may retry, unasked, the cleanup of
+// a stopped session's retained target.
+func retainedCleanupIsDue(loaded *controller.Controller, sessionID string) bool {
+	return !sessionruntime.MoveOwnsSession(sessionID) && !loaded.DeferredCleanupFailureUnchanged(sessionID)
+}
+
 func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 	sessionIDs, err := blocking(ctx, func() ([]string, error) {
 		config, err := core.ConfigLoad()
@@ -2108,7 +2114,7 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		loaded := controller.Controller{Config: config, State: snapshot.state}
 		var ids []string
 		for id := range snapshot.indexes.retainedCleanup.Keys() {
-			if !loaded.DeferredCleanupFailureUnchanged(id) {
+			if retainedCleanupIsDue(&loaded, id) {
 				ids = append(ids, id)
 			}
 		}
@@ -2121,9 +2127,6 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		return
 	}
 	for _, sessionID := range sessionIDs {
-		if sessionruntime.MoveOwnsSession(sessionID) {
-			continue
-		}
 		restarting := withOwner(r, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
 			return ok && (active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer) && active.isRunning()

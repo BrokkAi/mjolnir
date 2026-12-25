@@ -169,18 +169,9 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			slog.Info("cancelled an unstarted legacy automatic container recreation", "session_id", sessionID)
 			continue
 		}
-		if restartIntentWasSuperseded(currentState, intent.Phase) {
-			var cleanup *core.UpgradeWork
-			if intent.ContainerUpgrade != nil {
-				// Admitted before the row goes: the row is the only record of the tag.
-				var err error
-				if cleanup, err = core.UpgradeActivity("container upgrade image cleanup"); err != nil {
-					slog.Warn("kept a superseded container upgrade; the next daemon removes its temporary image reference", "session_id", sessionID, "error", errorChainText(err))
-					continue
-				}
-			}
+		superseded := restartIntentWasSuperseded(currentState, intent.Phase)
+		if superseded && intent.ContainerUpgrade == nil {
 			if err := store.CancelSessionRestart(sessionID); err != nil {
-				cleanup.Release()
 				return nil, err
 			}
 			stateText := "None"
@@ -188,14 +179,6 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 				stateText = "Some(" + sessionStateVariantName(*currentState) + ")"
 			}
 			slog.Info("discarded stale Restart intent superseded by a later lifecycle", "session_id", sessionID, "state", stateText)
-			if plan := intent.ContainerUpgrade; plan != nil {
-				// The session belongs to the later lifecycle, and startup waits for no
-				// host, so the tag gets its one try beside both.
-				goLogged("superseded container upgrade cleanup", func() {
-					defer cleanup.Release()
-					r.releaseUpgradeImagePin(sessionID, plan)
-				})
-			}
 			continue
 		}
 		key := "recovery:" + intent.OperationID
@@ -210,6 +193,8 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		}
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
 		switch {
+		case superseded:
+			phase, work = lifecyclePhaseCancellingRestart{}, retireSupersededUpgrade(intent.OperationID)
 		case cancelRequested:
 			phase, work = lifecyclePhaseCancellingRestart{}, retireCancelledUpgrade(intent.OperationID)
 		case intent.IsCommittedContainerUpgrade():
@@ -240,8 +225,12 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			if err != nil {
 				slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
 				state.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainText(err))
-			} else if _, done := outcome.(daemonLifecycleResultDone); !done {
-				panic("restart recovery returned another lifecycle result")
+			} else {
+				switch outcome.(type) {
+				case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
+				case daemonLifecycleResultMove, daemonLifecycleResultPark:
+					panic("restart recovery returned another lifecycle result")
+				}
 			}
 			state.removeCompletedLifecycle(channel)
 		})
@@ -270,6 +259,31 @@ func retireCancelledUpgrade(intentID string) lifecycleWork {
 		}
 		if err := store.RequestSessionRestartCancel(sessionID, intentID); err != nil {
 			return nil, err
+		}
+		return daemonLifecycleResultDone{}, nil
+	}
+}
+
+// retireSupersededUpgrade is the work that ends a recorded upgrade which a
+// later operation left behind. It removes the tag and the row alone: what else
+// is recorded, such as a suspend's saved generation, belongs to that later
+// operation. It does not bind the intent, whose ordinary release takes both.
+func retireSupersededUpgrade(intentID string) lifecycleWork {
+	return func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
+		if err := state.releaseRestartIntentWith(ctx, sessionID, intentID, func(sessionID, _ string) error {
+			return store.CancelSessionRestart(sessionID)
+		}); err != nil {
+			return nil, err
+		}
+		slog.Info("retired a container upgrade superseded by a later lifecycle", "session_id", sessionID, "operation_id", intentID)
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		// Startup passed over this session's retained target while this ran.
+		record := loaded.State.Sessions.GetShared(sessionID)
+		if record != nil && record.State == core.SessionStateStopped && record.Target != nil && retainedCleanupIsDue(&loaded, sessionID) {
+			return daemonLifecycleResultDeferredCleanup{}, nil
 		}
 		return daemonLifecycleResultDone{}, nil
 	}
@@ -340,7 +354,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	// retryable if the daemon stopped before it sealed a checkpoint.
 	if intent.Phase != store.SessionRestartPhaseStopping {
 		if record := loaded.State.Sessions.GetShared(sessionID); record != nil && record.State == core.SessionStateRunning {
-			if err := r.releaseRestartIntentWith(ctx, sessionID, intent.OperationID, true); err != nil {
+			if err := r.releaseRestartIntentWith(ctx, sessionID, intent.OperationID, store.CompleteSessionRestart); err != nil {
 				return nil, err
 			}
 			slog.Info("completed recovered Restart intent for an already running session", "session_id", sessionID)
@@ -434,7 +448,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	switch failure := restartErr.(type) {
 	case nil:
 		slog.Info("Restart restored the worker in the retained target", "session_id", sessionID)
-		if err := r.releaseRestartIntentWith(ctx, sessionID, intent.OperationID, true); err != nil {
+		if err := r.releaseRestartIntentWith(ctx, sessionID, intent.OperationID, store.CompleteSessionRestart); err != nil {
 			return nil, err
 		}
 		return daemonLifecycleResultDone{}, nil
@@ -450,7 +464,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 }
 
 func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID string, intentID string) error {
-	return r.releaseRestartIntentWith(ctx, sessionID, intentID, false)
+	return r.releaseRestartIntentWith(ctx, sessionID, intentID, store.FinishSessionRestart)
 }
 
 // releaseUpgradeImagePin tries once, for a bounded time, to remove the
@@ -465,8 +479,9 @@ func (r *RuntimeState) releaseUpgradeImagePin(sessionID string, plan *targets.Re
 
 // releaseRestartIntentWith ends a Restart or container upgrade. The intent is
 // the only record of the upgrade's image tag, so the tag goes first: a daemon
-// that stops in between leaves the intent, and the next one tries again.
-func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID string, intentID string, completed bool) error {
+// that stops in between leaves the intent, and the next one tries again. settle
+// deletes the row.
+func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID string, intentID string, settle func(sessionID, intentID string) error) error {
 	intent, err := store.LoadSessionRestart(sessionID)
 	if err != nil {
 		return err
@@ -474,13 +489,9 @@ func (r *RuntimeState) releaseRestartIntentWith(ctx context.Context, sessionID s
 	if intent != nil && intent.OperationID == intentID && intent.ContainerUpgrade != nil {
 		r.releaseUpgradeImagePin(sessionID, intent.ContainerUpgrade)
 	}
-	if completed {
-		if _, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.CompleteSessionRestart(sessionID, intentID)
-		}); err != nil {
-			return err
-		}
-	} else if err := finishRestartIntent(ctx, sessionID, intentID); err != nil {
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, settle(sessionID, intentID)
+	}); err != nil {
 		return err
 	}
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
@@ -927,13 +938,6 @@ func fallbackIsSafe(availability targets.TargetAvailability) bool {
 func advanceRestartPhase(ctx context.Context, sessionID string, operationID string, phase store.SessionRestartPhase) error {
 	_, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.AdvanceSessionRestart(sessionID, operationID, phase)
-	})
-	return err
-}
-
-func finishRestartIntent(ctx context.Context, sessionID string, operationID string) error {
-	_, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.FinishSessionRestart(sessionID, operationID)
 	})
 	return err
 }

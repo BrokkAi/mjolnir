@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -30,6 +31,7 @@ case "$*" in
         if [ ! -f pin ]; then echo "image not known" >&2; exit 125; fi
         echo sha256:target ;;
     "untag "*) rm pin ;;
+    "container ls "*|"volume ls "*|"rm --force "*|info*) ;;
     *) echo "no such container" >&2; exit 1 ;;
 esac
 `
@@ -39,7 +41,8 @@ esac
 // tag, so it stays until the tag was tried, and neither startup nor another
 // operation on the session gets ahead of that.
 func TestEveryEndOfAContainerUpgradeReleasesItsImageTag(t *testing.T) {
-	for _, mode := range []string{"cancelled", "cancelled-stalled", "cancelled-unreachable", "restarted", "restarted-stalled", "superseded", "destroyed"} {
+	for _, mode := range []string{"cancelled", "cancelled-stalled", "cancelled-unreachable", "restarted", "restarted-stalled",
+		"parked", "parked-stalled", "committed", "suspending", "stopped-stalled", "destroyed"} {
 		t.Run(mode, func(t *testing.T) { checkContainerUpgradeImageTag(t, mode) })
 	}
 }
@@ -74,10 +77,25 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	}
 
 	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
-	if how == "superseded" {
+	switch how {
+	case "parked", "committed":
 		session.State = core.SessionStateParked
+	case "suspending":
+		session.State = core.SessionStateDestroying
+	case "stopped":
+		// The suspend that ended the session left its container to a cleanup.
+		loaded := controller.StoppedPodmanCleanupController(id)
+		checkpoint := controller.WriteNetworkCheckpointArchive(dir, id, 7)
+		loaded.State.Sessions.GetMut(id).Checkpoint = &checkpoint
+		must(loaded.Config.Save())
+		session = *loaded.State.Sessions.GetShared(id)
 	}
 	must(store.SaveSession(&session))
+	if how == "suspending" {
+		_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
+		must(err)
+		must(store.RecordSuspendGeneration(id, 1, false))
+	}
 	plan := targets.ContainerUpgradeTestPlan(id)
 	plan.ImagePinReserved = true
 	state := testRuntimeState(t)
@@ -124,14 +142,25 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 		state.removeCompletedLifecycle(failed)
 		go func() { ended <- state.CancelContainerUpgrade(ctx, id) }()
-	case "restarted", "superseded":
-		// The last daemon stopped before it finished the cancel.
+	case "restarted", "parked", "committed", "suspending", "stopped":
+		// The last daemon stopped before it finished the cancel, or a later
+		// operation on the session left the upgrade behind.
 		begin()
-		must(store.RequestSessionRestartCancel(id, operation))
+		switch how {
+		case "restarted":
+			must(store.RequestSessionRestartCancel(id, operation))
+		case "committed":
+			outcome, err := store.TryCommitContainerUpgrade(id, operation, nil)
+			must(err)
+			if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+				t.Fatalf("commit = %#v", outcome)
+			}
+		}
 		intents, err := store.LoadSessionRestarts()
 		must(err)
 		_, err = state.recoverRestarts(ctx, intents)
 		must(err)
+		state.resumeRetainedCleanups(ctx)
 		ended <- nil
 	case "destroyed":
 		// No lifecycle of this daemon knows of the upgrade.
@@ -144,24 +173,42 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		if !recorded() {
 			t.Fatal("a daemon that stops now forgets the tag")
 		}
-		waiting := make(chan lifecycleWatch, 1)
-		go func() { waiting <- next(lifecycleKindSuspend) }()
-		select {
-		case <-waiting:
-			t.Fatal("another operation started over the stalled engine")
-		case <-time.After(100 * time.Millisecond):
+		if how == "stopped" {
+			must(os.Remove(path("stall")))
+		} else {
+			waiting := make(chan lifecycleWatch, 1)
+			go func() { waiting <- next(lifecycleKindSuspend) }()
+			select {
+			case <-waiting:
+				t.Fatal("another operation started over the stalled engine")
+			case <-time.After(100 * time.Millisecond):
+			}
+			must(os.Remove(path("stall")))
+			_, err := runtimeStateWaitLifecycleResult(ctx, <-waiting)
+			must(err)
 		}
-		must(os.Remove(path("stall")))
-		_, err := runtimeStateWaitLifecycleResult(ctx, <-waiting)
-		must(err)
 	}
 	must(<-ended)
 	unreachable := engine == "unreachable"
 	startupTestWaitUntil(t, daemonTestWait, "the end of the upgrade", func() bool {
 		return !recorded() && !fencedLifecycleRunning(state, id) && exists("pin") == unreachable
 	})
-	if notices := strings.Join(resumeNoticeTexts(state), "\n"); strings.Contains(notices, "temporary image reference") != unreachable {
-		t.Errorf("notices: %q", notices)
+	if how == "stopped" {
+		startupTestWaitUntil(t, daemonTestWait, "the cleanup that waited for the upgrade", func() bool {
+			record := resumeDurableRecord(t, id)
+			return record != nil && record.Target == nil && !fencedLifecycleRunning(state, id)
+		})
+	}
+	if how == "suspending" {
+		if generation, err := store.LoadSuspendGeneration(id); err != nil || generation == nil {
+			t.Errorf("the interrupted suspend lost its saved generation: %v, %v", generation, err)
+		}
+	}
+	notices := strings.Join(resumeNoticeTexts(state), "\n")
+	for _, failure := range []string{"temporary image reference", "could not"} {
+		if strings.Contains(notices, failure) != unreachable {
+			t.Errorf("notices: %q", notices)
+		}
 	}
 	if verdict := state.ActiveLifecycles(); len(verdict) != 0 {
 		t.Errorf("active lifecycles = %+v, want none", verdict)
