@@ -352,11 +352,16 @@ func TestHistoryOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
+	for name, directory := range plainDirectories(t) {
+		t.Run(name, func(t *testing.T) {
+			historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t, name, directory)
+		})
+	}
+}
+
+func historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T, name string, directory string) {
 	ctx := context.Background()
-	directory := t.TempDir()
-	resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
-	requireNoError(t, err)
-	project := mjimport.DirectorySnapshot(&resolved)
+	project := acceptPlainDirectory(t, name, directory)
 	session := RawSessionOn("local-bare", directory)
 	session.Project = &project
 	id := session.ID

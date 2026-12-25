@@ -206,8 +206,8 @@ func (s *ProjectBundleSnapshot) GithubRepositories() []GithubRepository {
 
 // RecordedSource is the network source the project recorded for
 // repository: its GitHub source, else its accepted network source. It is
-// false when it recorded neither, as for a plain local directory, and for
-// a nil project or repository.
+// false when it recorded neither, as for a committed directory project or a
+// plain directory without a remote, and for a nil project or repository.
 func (s *ProjectBundleSnapshot) RecordedSource(repository *ProjectRepository) (string, bool) {
 	if s == nil || repository == nil {
 		return "", false
@@ -504,6 +504,11 @@ type ResolvedDirectory struct {
 	// The directory has no committed Git checkout. Only a bare local target
 	// accepts one; see ResolveLocalDirectory.
 	PlainDirectory bool
+	// NetworkSource is the network repository a plain directory names: the
+	// remote of a repository that has not made its first commit, without
+	// credentials. Nil for every other directory; a committed checkout's
+	// remote is its Identity.
+	NetworkSource *NetworkGitSource
 }
 
 // RepositoryUnavailable is expected absence when discovering historical
@@ -728,7 +733,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	// It becomes a plain project at acceptance, before a later commit can
 	// change checkpoint semantics.
 	case head.Status == 0 || head.Status == 1:
-		return plainLocalDirectory(path)
+		return unbornLocalDirectory(path, executor)
 	default:
 		return ResolvedDirectory{}, fmt.Errorf("inspect local project commit failed with status %d: %s", head.Status, strings.TrimSpace(fromUTF8Lossy(head.Stderr)))
 	}
@@ -754,6 +759,34 @@ func plainLocalDirectory(path string) (ResolvedDirectory, error) {
 		Identity:       RepositoryIdentityLocal{Root: root},
 		PlainDirectory: true,
 	}, nil
+}
+
+// unbornLocalDirectory is a plain directory in a repository that has not
+// made its first commit, such as a clone of an empty repository. Nothing in
+// it can be captured or cloned, but its remote still names the repository
+// the session works on, which selects the session's GitHub App token
+// (#2815). An empty remote has no default branch to choose a remote by, so
+// the remote that identifies it is the initial one; remotes that name no
+// single repository leave the directory without a source, as before.
+func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
+	resolved, err := plainLocalDirectory(path)
+	if err != nil {
+		return ResolvedDirectory{}, err
+	}
+	_, _, url, err := initialIdentityRemote(path, executor)
+	if _, refused := RefusalOf(err); refused {
+		return resolved, nil
+	}
+	if err != nil {
+		return ResolvedDirectory{}, err
+	}
+	if url != nil {
+		// Recorded for reading only: Mjolnir never fetches or pushes a plain
+		// directory, so the source has no push URLs and keeps no
+		// credentials, not even in a query.
+		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(DisplayRepositoryURL(*url)), PushURLs: []string{}}
+	}
+	return resolved, nil
 }
 
 // commandNotFound is whether any cause of err is a missing file or
