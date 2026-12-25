@@ -20151,6 +20151,11 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20179,6 +20184,11 @@
     "This session's worker was started by an older Mjolnir, which has no terminal. It is replaced with the current build by itself the next time the session is idle; open the terminal again then.": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "This session's working directory is missing or is no longer a Git repository. Restore it": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This setting cannot be changed that way here.": {

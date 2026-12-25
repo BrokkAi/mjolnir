@@ -1323,6 +1323,10 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
+func rawRecoveryBundleRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
+}
+
 func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.RepositoryMetadata, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	originDeltaOnly := metadata.OriginDelta != nil && !metadata.OriginDelta.HistoryCutoff
 	historyOnly := metadata.OriginDelta == nil && metadata.ReviewRefsMetadataOnly
@@ -1366,7 +1370,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 			}
 		}
 		if len(bundle.Repositories) != 1 {
-			return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+			return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 		}
 		identity := core.RepositoryIdentityFromRemote(metadata.Origin)
 		if identity == nil {
@@ -1383,7 +1387,7 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("A directory project without a committed Git checkout cannot move to an isolated target.").Final()
 	}
 	if len(project.Bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 	}
 	if _, err := project.Key(); err != nil {
 		return rawToWorkspaceConversion{}, err
@@ -1478,7 +1482,7 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if len(bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
 	}
 	var repository *core.ProjectRepository
 	for i := range bundle.Repositories {
@@ -1497,8 +1501,17 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 	if !found {
 		return rawToWorkspaceConversion{}, lostCheckout
 	}
-	if checkpoint.OriginContainsCredentials(source.FetchURL) {
-		return rawToWorkspaceConversion{}, errors.New("recorded origin contains credentials")
+	source.FetchURL, err = checkpoint.RedactOriginCredentials(source.FetchURL)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
+	}
+	// Planning must leave the session's recorded URLs intact.
+	source.PushURLs = slices.Clone(source.PushURLs)
+	for i, url := range source.PushURLs {
+		source.PushURLs[i], err = checkpoint.RedactOriginCredentials(url)
+		if err != nil {
+			return rawToWorkspaceConversion{}, err
+		}
 	}
 	metadata := core.RepositoryMetadata{
 		ID:                     repository.ID,
@@ -1613,16 +1626,20 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		cloned := *worktree
 		retire = &cloned
 	case core.CheckoutAttached, core.CheckoutBorrowed:
+		repository, err := core.CanonicalRepository(projectDirectory)
+		if err != nil {
+			var unavailable core.RepositoryUnavailable
+			if errors.As(err, &unavailable) {
+				return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session's working directory is missing or is no longer a Git repository. Restore it").Wrap(err)
+			}
+			return rawToWorkspaceConversion{}, err
+		}
 		inspection, err := inspectRawProject(executor, core.ManagedWorktreeTargetLocal{}, projectDirectory)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
 		if !core.HostPathEqual(inspection.sourceProjectDirectory, inspection.sourceRepository) {
 			return rawToWorkspaceConversion{}, core.RefusalUnusablef(subdirectory).Final()
-		}
-		repository, err := core.CanonicalRepository(inspection.sourceRepository)
-		if err != nil {
-			return rawToWorkspaceConversion{}, err
 		}
 		checkoutPath = inspection.sourceProjectDirectory
 		sourceRepository = repository
