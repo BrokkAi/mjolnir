@@ -1460,9 +1460,8 @@ func spawnConfigRename(
 
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes
 // quota, to probe now. The request returns once the daemon has accepted it;
-// the reports arrive through the runtime feed. The answer names requested, so a
-// failure ends only the wait it was made for.
-func spawnQuotaRefreshRequest(requested *daemonfeed.QuotaCycles, updates *async.Unbounded[dashboardIoUpdate]) {
+// the reports arrive through the runtime feed. The answer names request.
+func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"asking the daemon to refresh quota",
 		updates,
@@ -1473,7 +1472,7 @@ func spawnQuotaRefreshRequest(requested *daemonfeed.QuotaCycles, updates *async.
 			})
 		},
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaRefreshRequested{requested: requested, err: err}
+			return dashboardIoUpdateQuotaRefreshRequested{request: request, err: err}
 		},
 	)
 }

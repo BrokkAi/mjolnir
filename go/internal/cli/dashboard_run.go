@@ -1258,8 +1258,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	// The source comes first: a snapshot published after it was created counts
 	// as unseen, so none falls between this read and the feed.
 	quotaSource := daemonfeed.NewWatchSource(remoteWorker.Quotas)
-	quotas := quotaSource.Borrow()
-	dashboard.SetQuotaSnapshot(quotas.Snapshot)
+	dashboard.SetQuotaSnapshot(quotaSource.Borrow().Snapshot)
 	runtimeLaunch := remoteWorker.Config.Borrow()
 	dashboard.SetRuntimeConfigWithKeys(runtimeLaunch.Config, runtimeLaunch.Availability, runtimeLaunch.ProfileCapabilityKeys)
 	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
@@ -1321,7 +1320,6 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		daemonBuild:                     daemonBuild,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
 		quota:                           daemonfeed.NewFeed[daemonfeed.QuotaPublication](quotaSource),
-		quotaCycles:                     quotas.Cycles(),
 		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),

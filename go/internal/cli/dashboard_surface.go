@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -486,16 +487,49 @@ func (c *dashboardContext) refreshControllerDerivedState() {
 	}
 }
 
-// requestQuotaRefresh asks the daemon to probe quota now. The daemon is the
-// only process that asks a provider; the reports and the refreshing marks
-// come back through the runtime feed, and a refusal or a missing daemon
-// comes back as a notice. Returns nothing to wait for: drainQuotaUpdates
-// completes the notice when that daemon finishes a later cycle, and asks again
-// when another daemon takes over first.
+// manualQuotaRequest is one request to a daemon for the person's refresh. Its
+// address identifies it.
+type manualQuotaRequest struct {
+	// asked is the finished-cycle count published last before the request.
+	asked daemonfeed.QuotaCycles
+	// accepted is whether the daemon accepted the request. Until then the
+	// request can still fail, whatever cycles end meanwhile.
+	accepted bool
+}
+
+// requestQuotaRefresh asks the daemon to probe quota now, in place of any
+// earlier request. The daemon is the only process that asks a provider; the
+// reports and the refreshing marks come back through the runtime feed, and a
+// refusal or a missing daemon comes back as a notice. Returns nothing to wait
+// for: advanceQuotaRefresh completes the notice.
 func (c *dashboardContext) requestQuotaRefresh() {
-	cycles := c.quotaCycles
-	c.manualQuotaRefresh = &cycles
+	c.manualQuotaRefresh = &manualQuotaRequest{asked: c.quota.Latest().Cycles()}
 	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
+}
+
+// advanceQuotaRefresh moves the person's refresh on after a new quota snapshot
+// or after the daemon accepted the request. It is the only place a refresh
+// completes.
+func (c *dashboardContext) advanceQuotaRefresh() {
+	request := c.manualQuotaRefresh
+	if request == nil {
+		return
+	}
+	cycles := c.quota.Latest().Cycles()
+	switch {
+	case cycles.Incarnation != request.asked.Incarnation:
+		// The refresh ended with the daemon that was asked. Its replacement
+		// finishes no cycle of its own while the stored reports are fresh, so
+		// ask it too: a requested refresh always is a cycle, which then ends
+		// the notice. A refresh only reads, so asking twice does no harm.
+		c.requestQuotaRefresh()
+	case request.accepted && cycles.Finished > request.asked.Finished:
+		// A cycle that began before the request can end first and complete the
+		// notice early. The report itself is what the row shows, so that is
+		// harmless.
+		c.manualQuotaRefresh = nil
+		c.dashboard.ReplaceNotice(c.quotaRefresh, l10n.T(quotaRefreshedNotice))
+	}
 }
 
 // dropWarmChatFor retires the chat and attachments captured when the

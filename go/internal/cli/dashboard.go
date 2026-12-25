@@ -448,7 +448,7 @@ type dashboardContext struct {
 	// tick can take it down again. Nothing else clears it on an idle dashboard.
 	daemonRunningAgain chat.NoticeID
 	// quotaRefresh is the progress notice of the refresh that
-	// manualQuotaRefresh waits for.
+	// manualQuotaRefresh serves.
 	quotaRefresh chat.NoticeID
 	// childWorkspaceLoading is the notice shown until the runtime state for a
 	// newly opened child workspace arrives.
@@ -541,14 +541,11 @@ type dashboardContext struct {
 	// prober; this process never asks a provider.
 	quota               *daemonfeed.Feed[daemonfeed.QuotaPublication]
 	profileCapabilities *daemonfeed.Feed[core.ProfileCapabilitiesSnapshot]
-	// manualQuotaRefresh is the finished-cycle count of the daemon asked for
-	// the person's refresh, as it was at the request, until a later cycle ends.
-	manualQuotaRefresh *daemonfeed.QuotaCycles
-	// quotaCycles is the finished-cycle count in the latest snapshot, starting
-	// with the one the dashboard opened on.
-	quotaCycles      daemonfeed.QuotaCycles
-	targetTestCancel *atomic.Bool
-	pathInputJob     *pathInputJob
+	// manualQuotaRefresh is the request that serves the person's refresh, until
+	// it fails or a later cycle ends (advanceQuotaRefresh).
+	manualQuotaRefresh *manualQuotaRequest
+	targetTestCancel   *atomic.Bool
+	pathInputJob       *pathInputJob
 	// completionJob is the completion request in flight, with the draft it
 	// was asked for. A newer request or a changed draft cancels it.
 	completionJob *pathInputJob

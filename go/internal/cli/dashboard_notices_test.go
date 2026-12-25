@@ -472,14 +472,23 @@ func TestTheWaitForTheRuntimeViewTakesItsNoticeDown(t *testing.T) {
 
 // quotaRefreshFeed gives c a quota feed and returns a function that publishes
 // one daemon's finished-cycle count on it and takes it in.
-func quotaRefreshFeed(t *testing.T, c *dashboardContext) func(daemon string, cycles uint64) {
-	publications := async.NewUnbounded[daemonfeed.QuotaPublication]()
-	c.quota = daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(publications))
+func quotaRefreshFeed(c *dashboardContext) func(daemon string, cycles uint64) {
+	quotas := async.NewWatchCell(daemonfeed.QuotaPublication{})
+	c.quota = daemonfeed.NewFeed(daemonfeed.NewWatchSource(quotas))
 	return func(daemon string, cycles uint64) {
-		t.Helper()
-		check(t, publications.Send(daemonfeed.QuotaPublication{Incarnation: daemon, Snapshot: wiretypes.QuotaSnapshot{Cycles: cycles}}))
+		quotas.SendReplace(quotaPublication(daemon, cycles))
 		c.drainQuotaUpdates()
 	}
+}
+
+func quotaPublication(daemon string, cycles uint64) daemonfeed.QuotaPublication {
+	return daemonfeed.QuotaPublication{Incarnation: daemon, Snapshot: wiretypes.QuotaSnapshot{Cycles: cycles}}
+}
+
+// accepted is answer as the daemon gives it when it accepts the request.
+func (answer dashboardIoUpdateQuotaRefreshRequested) accepted() dashboardIoUpdateQuotaRefreshRequested {
+	answer.err = nil
+	return answer
 }
 
 // requireQuotaRequest waits for the answer to a quota refresh request, which
@@ -516,16 +525,16 @@ func TestAQuotaRefreshNoticeEndsAcrossADaemonReplacement(t *testing.T) {
 	for _, replacementCount := range []uint64{0, asked, asked + 3} {
 		t.Logf("replacement starts at %d", replacementCount)
 		c := noticeOperations()
-		publish := quotaRefreshFeed(t, c)
+		publish := quotaRefreshFeed(c)
 
 		publish("first", asked)
 		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-		requireQuotaRequest(t, c)
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
 		publish("first", asked)
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
 
 		publish("second", replacementCount)
-		requireQuotaRequest(t, c)
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
 		publish("second", replacementCount)
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
@@ -537,50 +546,59 @@ func TestAQuotaRefreshNoticeEndsAcrossADaemonReplacement(t *testing.T) {
 	}
 }
 
-// The request to a replaced daemon can fail after its replacement was asked.
-// That failure ends neither the later wait nor its notice; only the failure of
-// the request being waited for does.
-func TestALateQuotaRequestFailureLeavesTheLaterRefreshAlone(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_LATE_QUOTA_REQUEST_FAILURE_CHILD") {
+// Quota cycles end and daemons are replaced while a request is unanswered.
+// Only the answer to the latest request says whether the refresh goes on: its
+// failure is always reported, and answers to replaced requests change nothing.
+func TestAQuotaRefreshFollowsTheAnswerToItsLatestRequest(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_ANSWER_CHILD") {
 		return
 	}
 	c := noticeOperations()
-	publish := quotaRefreshFeed(t, c)
-	askBoth := func(first, second string) (replaced, current dashboardIoUpdateQuotaRefreshRequested) {
+	publish := quotaRefreshFeed(c)
+	press := func() dashboardIoUpdateQuotaRefreshRequested {
 		t.Helper()
-		publish(first, 1)
 		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-		replaced = requireQuotaRequest(t, c)
-		publish(second, 1)
-		return replaced, requireQuotaRequest(t, c)
+		return requireQuotaRequest(t, c)
 	}
 
-	replaced, _ := askBoth("first", "second")
+	// The daemon is replaced before it answers, and its answer comes late.
+	publish("first", 1)
+	replaced := press()
+	publish("second", 1)
+	current := requireQuotaRequest(t, c)
+	c.applyDashboardIoUpdate(replaced.accepted())
+	publish("second", 2)
+	requireNotice(t, c.dashboard, quotaRefreshNotice)
 	c.applyDashboardIoUpdate(replaced)
 	requireNotice(t, c.dashboard, quotaRefreshNotice)
-	publish("second", 2)
+	// The later cycle has ended already, so the answer completes the refresh.
+	c.applyDashboardIoUpdate(current.accepted())
 	requireNotice(t, c.dashboard, quotaRefreshedNotice)
 	c.applyDashboardIoUpdate(replaced)
 	requireNotice(t, c.dashboard, quotaRefreshedNotice)
 
-	_, current := askBoth("third", "fourth")
+	// A second press replaces the first, also at the same count. A cycle that
+	// ends before the answer does not hide the failure.
+	replaced, current = press(), press()
+	c.applyDashboardIoUpdate(replaced)
+	publish("second", 3)
+	requireNotice(t, c.dashboard, quotaRefreshNotice)
 	c.applyDashboardIoUpdate(current)
-	requireNotice(t, c.dashboard, "Could not refresh quota: "+current.err.Error())
-	publish("fourth", 2)
-	requireNotice(t, c.dashboard, "Could not refresh quota: "+current.err.Error())
+	failure := "Could not refresh quota: " + current.err.Error()
+	requireNotice(t, c.dashboard, failure)
+	publish("second", 4)
+	requireNotice(t, c.dashboard, failure)
 }
 
 // The dashboard opens over a daemon that has already finished quota cycles.
-// Only a cycle after those completes a refresh asked for at once.
-func TestAQuotaRefreshRightAfterOpeningWaitsForALaterCycle(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_AFTER_OPENING_CHILD") {
+// Only a cycle published after a request completes it, not one that was
+// published before and not yet drawn.
+func TestAQuotaRefreshWaitsForACycleLaterThanThoseAlreadyPublished(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_PUBLISHED_CYCLES_CHILD") {
 		return
 	}
-	publication := func(cycles uint64) daemonfeed.QuotaPublication {
-		return daemonfeed.QuotaPublication{Incarnation: "daemon", Snapshot: wiretypes.QuotaSnapshot{Cycles: cycles}}
-	}
 	const opening = 4
-	quotas := async.NewWatchCell(publication(opening))
+	quotas := async.NewWatchCell(quotaPublication("daemon", opening))
 	loaded := loadedDashboard{
 		workspaceID: core.DefaultWorkspaceID,
 		controller:  controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
@@ -604,15 +622,14 @@ func TestAQuotaRefreshRightAfterOpeningWaitsForALaterCycle(t *testing.T) {
 	})
 	check(t, err)
 
-	check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-	asked := c.manualQuotaRefresh
-	quotas.SendReplace(publication(opening))
-	c.drainQuotaUpdates()
-	requireNotice(t, c.dashboard, quotaRefreshNotice)
-	if c.manualQuotaRefresh != asked {
-		t.Fatal("the daemon the dashboard opened over was asked twice")
+	for _, published := range []uint64{opening, opening + 2} {
+		quotas.SendReplace(quotaPublication("daemon", published))
+		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+		c.drainQuotaUpdates()
+		requireNotice(t, c.dashboard, quotaRefreshNotice)
+		quotas.SendReplace(quotaPublication("daemon", published+1))
+		c.drainQuotaUpdates()
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
 	}
-	quotas.SendReplace(publication(opening + 1))
-	c.drainQuotaUpdates()
-	requireNotice(t, c.dashboard, quotaRefreshedNotice)
 }
