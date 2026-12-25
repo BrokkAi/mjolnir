@@ -1148,6 +1148,7 @@ func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubag
 		{"owning sub-agent without ownership binding", &unbound, nil, false, false, core.RelayManagedWorktreeSyncProtocol},
 		{"top-level session with a Git operation", &topLevel, nil, false, true, core.RelayOperationEditsProtocol},
 		{"owning sub-agent with a Git operation", &owning, &captured, false, true, core.RelayOperationEditsProtocol},
+		{"sub-agent with only its parent's checkout and a Git operation", &borrowing, &borrowedOnly, false, true, core.RelayManagedWorktreeSyncProtocol},
 		{"history-only with a Git operation", &topLevel, nil, true, true, core.RelayManagedWorktreeSyncProtocol},
 	} {
 		got := tc.controller.finalCheckpointWorkerProtocol(childID, tc.repositories, tc.historyOnly, tc.operation)

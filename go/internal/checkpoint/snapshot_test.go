@@ -2320,6 +2320,44 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 	assertProjectedState(t, expected, snapshotState(restored, []string{""}), nil, baseline)
 }
 
+// Git's diff leaves out an edit that an index flag hides, and a capture cannot
+// keep `git add -N`. A Move whose checkout has one must stop and name the file
+// while a Git operation is in progress too, because the capture's notice says
+// that the edits were saved.
+func TestARawCheckoutsHiddenEditsBlockDuringAGitOperation(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	linked := filepath.Join(r.temp, "linked")
+	snapGit(r.checkout, "worktree", "add", "-q", "--detach", linked, "HEAD")
+	for _, checkout := range []string{r.checkout, linked} {
+		snapGit(checkout, "bisect", "start")
+		snapGit(checkout, "update-index", "--assume-unchanged", "--", "file")
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("hidden edit\n"), 0o644))
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "intended"), []byte("intended\n"), 0o644))
+		snapGit(checkout, "add", "-N", "intended")
+		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, checkout, CheckoutOwnershipRaw(nil)))
+		if inventory.Operation == nil {
+			t.Fatalf("%s: no operation in progress", checkout)
+		}
+		var named []string
+		for _, blocker := range snapMust(inventoryBlockers(&inventory)) {
+			for _, path := range blocker.Paths {
+				named = append(named, path.Value)
+			}
+		}
+		if !slices.Equal(named, []string{"intended", "file"}) {
+			t.Fatalf("%s: blockers name %q", checkout, named)
+		}
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{RawSnapshotInput("project", checkout, nil, nil, "")}))
+		if len(fixed.ClearedHiddenPaths) != 1 {
+			t.Fatalf("%s: %+v", checkout, fixed)
+		}
+		if status := snapGit(checkout, "status", "--porcelain", "--", "file"); status != " M file" {
+			t.Fatalf("%s: the edit is still hidden: %q", checkout, status)
+		}
+	}
+}
+
 func TestBoundaryPrerequisitesRecoverBySHAAndNameRewrittenHistory(t *testing.T) {
 	t.Parallel()
 	for _, discard := range []bool{false, true} {

@@ -2539,16 +2539,14 @@ func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error
 			}
 			reasons = append(reasons, SnapshotRefusedTrackedKeepFiles{KeepDir: *tree.KeepDir, Paths: slices.Clone(tree.TrackedKeepFiles)})
 		}
-		if !(tree.Raw && tree.Operation != nil) {
-			if len(tree.UntrackedSubmoduleRegistration) > 0 {
-				reasons = append(reasons, SnapshotRefusedUntrackedSubmoduleRegistration(slices.Clone(tree.UntrackedSubmoduleRegistration)))
-			}
-			if len(tree.IntentToAdd) > 0 {
-				reasons = append(reasons, SnapshotRefusedIntentToAdd(slices.Clone(tree.IntentToAdd)))
-			}
-			if len(tree.HiddenTrackedEdits) > 0 {
-				reasons = append(reasons, SnapshotRefusedHiddenTrackedEdits(slices.Clone(tree.HiddenTrackedEdits)))
-			}
+		if len(tree.UntrackedSubmoduleRegistration) > 0 {
+			reasons = append(reasons, SnapshotRefusedUntrackedSubmoduleRegistration(slices.Clone(tree.UntrackedSubmoduleRegistration)))
+		}
+		if len(tree.IntentToAdd) > 0 {
+			reasons = append(reasons, SnapshotRefusedIntentToAdd(slices.Clone(tree.IntentToAdd)))
+		}
+		if len(tree.HiddenTrackedEdits) > 0 {
+			reasons = append(reasons, SnapshotRefusedHiddenTrackedEdits(slices.Clone(tree.HiddenTrackedEdits)))
 		}
 		if !tree.Raw {
 			directories = append(directories, tree.Presence...)
@@ -6354,9 +6352,6 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
-			if checkout.inventory.Raw && checkout.inventory.Operation != nil {
-				continue
-			}
 			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
 			if err != nil {
 				return SafeBlockerResolution{}, err
