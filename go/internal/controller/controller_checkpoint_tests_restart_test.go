@@ -190,7 +190,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if !strings.Contains(suspendRefusal.Message(), "cannot upgrade older worker before suspend: worker is not idle") {
 			t.Fatalf("%s", suspendRefusal.Message())
 		}
-		wantLabels := []string{"prepare worker upgrade for suspend"}
+		wantLabels := []string{"prepare worker upgrade for suspend", "finish worker upgrade for suspend"}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, wantLabels) {
 			t.Fatalf("end resumable labels = %v, want %v", labels, wantLabels)
 		}
