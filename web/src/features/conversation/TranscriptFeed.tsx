@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, HistoryEntry } from '../../api/types';
@@ -12,7 +12,7 @@ import { pendingLocalPrompts } from './conversationData';
 import { roleLabel } from './format';
 import type { ConversationScroll } from './useConversationScroll';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { isApprovalTool, ToolCallList, ToolDetailBody, useToolDetail } from './ToolCard';
+import { isApprovalTool, ToolCallList, ToolCard, ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
 import { TranscriptDayProvider, TranscriptTimestamp } from './TranscriptTimestamp';
 import { t, tc, tf } from '../../l10n';
@@ -154,11 +154,31 @@ function EmptyFeed() {
 }
 
 export function TranscriptFeed(props: TranscriptFeedProps) {
-  return <TranscriptDayProvider><TranscriptFeedContent {...props} /></TranscriptDayProvider>;
+  return <TranscriptDayProvider><TranscriptFeedContent key={props.sessionId} {...props} /></TranscriptDayProvider>;
 }
 
 function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
   const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
+  const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTool = useCallback((key: string) => {
+    setExpandedTools(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+  const closeTools = useCallback((keys: ReadonlySet<string>) => {
+    setExpandedTools(prev => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (keys.has(key)) changed = true;
+        else next.add(key);
+      }
+      return changed ? next : prev;
+    });
+  }, []);
   const rows: (BrowserTranscriptEntry | BrowserTranscriptEntry[])[] = [];
   for (const id of cached.orderedIds) {
     const entry = cached.entriesById[id];
@@ -225,10 +245,25 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
                     items={entry}
                     sessionId={sessionId}
                     onBeforeExpand={scroll.releaseFollow}
+                    expandedTools={expandedTools}
+                    onToggleTool={toggleTool}
+                    onCloseTools={closeTools}
                   />
                 );
               }
               const key = entryKey(entry);
+              if (entry.role === 'tool') {
+                return (
+                  <ToolCard
+                    key={key}
+                    entry={entry}
+                    sessionId={sessionId}
+                    onBeforeExpand={scroll.releaseFollow}
+                    expanded={expandedTools.has(key)}
+                    onToggleExpanded={toggleTool}
+                  />
+                );
+              }
               const isStreaming = key === streamingKey;
               return (
                 <TranscriptRow

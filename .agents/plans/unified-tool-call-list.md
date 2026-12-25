@@ -51,6 +51,9 @@ After this change, every consecutive run of tool calls in grouped mode renders a
 - Decision: Render every non-approval tool run in Rich + Grouped mode (including a 1-tool run) with the same compact single-line-per-tool vertical list format.
   Rationale: Avoids a jarring layout morph when the second tool call arrives right after the first, and keeps visual chrome minimal and consistent from 1 tool through N tools.
   Date/Author: 2026-12-25 / Coordinator.
+- Decision: Lift Web/Desktop per-call open state (`expandedTools`) to `TranscriptFeedContent` (keyed by durable `entryKey`, reset per `sessionId`), making `ToolCard` strictly controlled and deleting its dual local/controlled state, and remap TUI scrolled `TranscriptAnchorRow`s when a hidden entry merges into an earlier `EntryCollapseSummary` head.
+  Rationale: Keeps open tool details mounted and visible across approval resolution, approval splits, list merges, and grouped↔inline toggles (matching TUI's `ChatState.expandedToolCalls` ownership), and prevents a scrolled TUI viewport from jumping past a group when an approval entry resolves into it. Approved via review check-in decision `dec_7045ba6ccb1d886e44396e7744fd0897`.
+  Date/Author: 2026-12-25 / Coordinator (user-approved).
 
 ## Outcomes & Retrospective
 

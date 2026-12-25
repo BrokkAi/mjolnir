@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ToolCallDetailResponse } from '../../../api/types';
+import type { BrowserTranscriptEntry, ToolCallDetailResponse } from '../../../api/types';
 import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -68,11 +69,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function ControlledToolCard({
+  entry: item,
+  sessionId,
+  onBeforeExpand,
+}: {
+  entry: BrowserTranscriptEntry;
+  sessionId: string;
+  onBeforeExpand: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <ToolCard
+      entry={item}
+      sessionId={sessionId}
+      onBeforeExpand={onBeforeExpand}
+      expanded={expanded}
+      onToggleExpanded={() => setExpanded(open => !open)}
+    />
+  );
+}
+
 describe('ToolCard', () => {
   it('loads trimmed detail only after expanding, then serves it from the cache', async () => {
     const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
     const onBeforeExpand = vi.fn();
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={onBeforeExpand} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={onBeforeExpand} />);
 
     expect(fetchMock.calls).toHaveLength(0);
     expect(screen.queryByTestId('tool-card-body')).not.toBeInTheDocument();
@@ -105,7 +127,7 @@ describe('ToolCard', () => {
     });
     // The app draws its whole tree again when the language changes.
     const open = () => {
-      const view = render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+      const view = render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
       fireEvent.click(view.container.querySelector('button')!);
       return view;
     };
@@ -138,7 +160,7 @@ describe('ToolCard', () => {
     const exact = (text: string) => text;
     mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           tool_detail_trimmed: false,
           stable_id: undefined,
@@ -157,7 +179,7 @@ describe('ToolCard', () => {
   it('shows structured disclosures and diffstat pills without fetching for an untrimmed row', () => {
     const fetchMock = mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           tool_detail_trimmed: false,
           stable_id: undefined,
@@ -188,7 +210,7 @@ describe('ToolCard', () => {
         return jsonResponse(detailPayload());
       },
     });
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
     fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
@@ -201,7 +223,7 @@ describe('ToolCard', () => {
     mockFetch({
       [DETAIL_PATH]: () => jsonResponse(detailPayload({ command: 'cargo test --workspace' })),
     });
-    render(<ToolCard entry={toolEntry({ tool_detail_trimmed: false })} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry({ tool_detail_trimmed: false })} sessionId="s1" onBeforeExpand={() => {}} />);
 
     fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
@@ -219,14 +241,14 @@ describe('ToolCard', () => {
       },
     });
     const { rerender } = render(
-      <ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />,
+      <ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />,
     );
     fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     await waitFor(() => expect(screen.getByText('first run')).toBeInTheDocument());
 
     output = 'second run';
     rerender(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({ updated_seq: 9, tool_status: 'done' })}
         sessionId="s1"
         onBeforeExpand={() => {}}
@@ -248,7 +270,7 @@ describe('ToolCard', () => {
             : detailPayload(),
         ),
     });
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
     fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByText('store offline')).toBeInTheDocument();
@@ -264,7 +286,7 @@ describe('ToolCard', () => {
     act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline', tool_output_lines: 5 }) }));
     const fetchMock = mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           stable_id: undefined,
           tool_status: 'done',
@@ -302,7 +324,7 @@ describe('grouped tools', () => {
     ['failed', 'bg-danger', 'text-danger'],
     ['ended after interrupt', 'bg-muted/70', 'text-muted'],
   ])('shows the summary and status for %s', (status, dot, text) => {
-    render(<ToolCard entry={toolEntry({ tool_status: status })} sessionId="s1" onBeforeExpand={vi.fn()} />);
+    render(<ControlledToolCard entry={toolEntry({ tool_status: status })} sessionId="s1" onBeforeExpand={vi.fn()} />);
     expect(screen.getByRole('img')).toHaveClass(dot);
     expect(screen.getByText('summary line')).toHaveClass(text);
     if (dot === 'bg-warn') expect(screen.getByRole('img')).toHaveClass('animate-pulse');
@@ -404,5 +426,62 @@ describe('grouped tools', () => {
     const label = screen.getByText('Read a  b.txt', { normalizer: exact });
     expect(label).toHaveClass('whitespace-pre', 'text-ellipsis');
     expect(label).not.toHaveClass('truncate');
+  });
+
+  it('preserves open tool details across approval resolution, list merges, splits, and inline switches', async () => {
+    mockFetch({
+      '/api/v1/sessions/s1/items/tool-2/detail': () => jsonResponse(detailPayload({ cmd: 'approval-cmd' })),
+      '/api/v1/sessions/s1/items/tool-3/detail': () => jsonResponse(detailPayload({ cmd: 'right-cmd' })),
+    });
+    const approval = toolEntry({
+      id: 2,
+      stable_id: 'tool-2',
+      tone: 'approval',
+      tool_status: 'waiting for approval',
+      lines: ['Read file2'],
+    });
+    const release = vi.fn();
+    const initial = [tools[0], approval, ...tools.slice(2, 8)];
+    const { rerender } = render(feed(initial, release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+
+    // Open both the standalone approval card and the first call of the right-hand list.
+    fireEvent.click(screen.getByRole('button', { name: /Read file2, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Read file3, expand/ }));
+    await waitFor(() => expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2));
+
+    // Resolving approval merges both lists into one (with 6 newer calls after tool-2) using fresh objects.
+    const resolved = [
+      { ...tools[0] },
+      { ...approval, tone: 'running', tool_status: 'running', updated_seq: 9 },
+      ...tools.slice(2, 8).map(item => ({ ...item })),
+    ];
+    rerender(feed(resolved, release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Read file2, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /Read file3, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('1 earlier tool call');
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Switching grouped -> inline -> grouped keeps both calls open.
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline' }) }));
+    expect(screen.queryByTestId('tool-call-list')).toBeNull();
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'grouped' }) }));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Splitting back around approval keeps both calls open across the split.
+    rerender(feed(initial.map(item => ({ ...item })), release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Closing tool-2 after re-merge restores the newest-6 fold while keeping tool-3 open.
+    rerender(feed(resolved, release));
+    fireEvent.click(screen.getByRole('button', { name: /Read file2, collapse/ }));
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
+    expect(screen.queryByRole('button', { name: /Read file2/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Read file3, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(1);
   });
 });

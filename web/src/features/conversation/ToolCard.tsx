@@ -116,9 +116,9 @@ export interface ToolCardProps {
   sessionId: string;
   /** Runs just before the card expands, so follow is released first. */
   onBeforeExpand: () => void;
+  expanded: boolean;
+  onToggleExpanded: (key: string) => void;
   compact?: boolean;
-  expanded?: boolean;
-  onToggleExpanded?: () => void;
 }
 
 /** Whether a tool entry is waiting for approval and must stay outside collapsed lists. */
@@ -319,9 +319,7 @@ function ToolPreview({ preview }: { preview: BrowserToolPreview }) {
   );
 }
 
-export function ToolCard({ entry, sessionId, onBeforeExpand, compact, expanded: controlledExpanded, onToggleExpanded }: ToolCardProps) {
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const expanded = controlledExpanded ?? localExpanded;
+function ToolCardImpl({ entry, sessionId, onBeforeExpand, compact, expanded, onToggleExpanded }: ToolCardProps) {
   const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
   const displayLabel = inlineTools
     ? (entry.tool_title || entry.lines[0] || entry.label)
@@ -337,17 +335,8 @@ export function ToolCard({ entry, sessionId, onBeforeExpand, compact, expanded: 
   );
 
   const onToggle = () => {
-    if (onToggleExpanded) {
-      if (!expanded) onBeforeExpand();
-      onToggleExpanded();
-      return;
-    }
-    if (expanded) {
-      setLocalExpanded(false);
-      return;
-    }
-    onBeforeExpand();
-    setLocalExpanded(true);
+    if (!expanded) onBeforeExpand();
+    onToggleExpanded(entryKey(entry));
   };
 
   const duration =
@@ -453,22 +442,43 @@ export function ToolCard({ entry, sessionId, onBeforeExpand, compact, expanded: 
   );
 }
 
+export const ToolCard = memo(
+  ToolCardImpl,
+  (prev, next) =>
+    prev.entry === next.entry &&
+    prev.sessionId === next.sessionId &&
+    prev.onBeforeExpand === next.onBeforeExpand &&
+    prev.expanded === next.expanded &&
+    prev.onToggleExpanded === next.onToggleExpanded &&
+    prev.compact === next.compact,
+);
+ToolCard.displayName = 'ToolCard';
+
 export const DEFAULT_VISIBLE_TOOL_GROUP_SIZE = 6;
 
-interface ToolCallListProps {
+export interface ToolCallListProps {
   items: BrowserTranscriptEntry[];
   sessionId: string;
   onBeforeExpand: () => void;
+  expandedTools: ReadonlySet<string>;
+  onToggleTool: (key: string) => void;
+  onCloseTools: (keys: ReadonlySet<string>) => void;
 }
 
-export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBeforeExpand }: ToolCallListProps) {
+export const ToolCallList = memo(function ToolCallList({
+  items,
+  sessionId,
+  onBeforeExpand,
+  expandedTools,
+  onToggleTool,
+  onCloseTools,
+}: ToolCallListProps) {
   const [showAll, setShowAll] = useState(false);
-  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const cutoff = Math.max(0, items.length - DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
   let visibleStart = showAll ? 0 : cutoff;
   if (!showAll) {
     for (let i = 0; i < cutoff; i++) {
-      if (expandedKeys.has(entryKey(items[i]))) {
+      if (expandedTools.has(entryKey(items[i]))) {
         visibleStart = i;
         break;
       }
@@ -479,15 +489,6 @@ export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBef
   const visible = items.slice(visibleStart);
   const Chevron = showAll ? ChevronDown : ChevronRight;
 
-  const toggleItem = (key: string) => {
-    setExpandedKeys(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const toggleGroup = () => {
     if (!showAll) {
       onBeforeExpand();
@@ -495,17 +496,8 @@ export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBef
       return;
     }
     setShowAll(false);
-    if (cutoff > 0 && expandedKeys.size > 0) {
-      const earlier = new Set(items.slice(0, cutoff).map(entryKey));
-      setExpandedKeys(prev => {
-        let changed = false;
-        const next = new Set<string>();
-        for (const key of prev) {
-          if (earlier.has(key)) changed = true;
-          else next.add(key);
-        }
-        return changed ? next : prev;
-      });
+    if (cutoff > 0) {
+      onCloseTools(new Set(items.slice(0, cutoff).map(entryKey)));
     }
   };
 
@@ -535,16 +527,27 @@ export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBef
             entry={entry}
             sessionId={sessionId}
             onBeforeExpand={onBeforeExpand}
-            expanded={expandedKeys.has(key)}
-            onToggleExpanded={() => toggleItem(key)}
+            expanded={expandedTools.has(key)}
+            onToggleExpanded={onToggleTool}
           />
         );
       })}
     </div>
   );
-}, (prev, next) =>
-  prev.sessionId === next.sessionId &&
-  prev.onBeforeExpand === next.onBeforeExpand &&
-  prev.items.length === next.items.length &&
-  prev.items.every((item, index) => item === next.items[index]),
-);
+}, (prev, next) => {
+  if (
+    prev.sessionId !== next.sessionId ||
+    prev.onBeforeExpand !== next.onBeforeExpand ||
+    prev.onToggleTool !== next.onToggleTool ||
+    prev.onCloseTools !== next.onCloseTools ||
+    prev.items.length !== next.items.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.items.length; i++) {
+    if (prev.items[i] !== next.items[i]) return false;
+    const key = entryKey(prev.items[i]);
+    if (prev.expandedTools.has(key) !== next.expandedTools.has(key)) return false;
+  }
+  return true;
+});

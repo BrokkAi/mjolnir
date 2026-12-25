@@ -1714,6 +1714,25 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 		}
 	}
 	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < s.entries.Len() {
+		if anchor.Entry < len(s.renderCache.collapse) && s.renderCache.collapse[anchor.Entry].Kind == client.EntryCollapseHidden {
+			head := s.renderCache.collapse[anchor.Entry].Head
+			if head < anchor.Entry && head < len(s.renderCache.collapse) &&
+				s.renderCache.collapse[head].Kind == client.EntryCollapseSummary &&
+				anchor.Entry < s.renderCache.collapse[head].End {
+				resolved := TranscriptAnchorRow{Entry: head, Row: 0}
+				cachedEntryLines(s.entries, &s.renderCache, head)
+				if cached := s.renderCache.entries[head]; cached != nil {
+					targetSeq := s.entries.At(anchor.Entry).StartSeq
+					for _, item := range cached.tools {
+						if !item.toggle && item.startSeq == targetSeq {
+							resolved = TranscriptAnchorRow{Entry: head, Row: min(item.start+anchor.Row, max(item.end-1, item.start))}
+							break
+						}
+					}
+				}
+				anchor = resolved
+			}
+		}
 		rows := make([]Line, 0, height)
 		skip := anchor.Row
 		for index := anchor.Entry; index < s.entries.Len(); index++ {

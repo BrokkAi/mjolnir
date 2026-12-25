@@ -2377,3 +2377,29 @@ func TestToolListPreservesSignificantSpacesAndSanitizesEscapes(t *testing.T) {
 	chat.entries.Append(first, second)
 	assertStrings(t, transcriptText(chat, 80), "✓ Read a  b.txt", "✓ Read a b.txt", "")
 }
+
+func TestScrolledApprovalAnchorStaysOnToolAfterResolution(t *testing.T) {
+	chat := newTranscriptChat()
+	first := completedTool(1, "first-call")
+	approval := core.ChatEntryTool(2, "approval-call", nil, core.ToolStatusRunning)
+	approval.AwaitingApproval = true
+	approval.ToolContent = []core.ToolDetail{{Text: "approval detail body"}}
+	chat.entries.Append(first, approval, core.ChatEntryPlain(3, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.expandedToolCalls = map[uint64]struct{}{2: {}}
+	chat.anchor = TranscriptAnchorRow{Entry: 1, Row: 0}
+
+	before := drawnTranscript(chat, 60, 10)
+	if !shows(before, "approval detail body") {
+		t.Fatalf("expected expanded approval visible before resolve: %#v", before)
+	}
+
+	// Resolving approval merges entry 1 into the group headed by entry 0.
+	chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+		entries[1].AwaitingApproval = false
+		return entries
+	})
+	after := drawnTranscript(chat, 60, 10)
+	if !shows(after, "approval-call") || !shows(after, "approval detail body") {
+		t.Fatalf("expected resolved approval to remain visible at scrolled anchor: %#v", after)
+	}
+}
