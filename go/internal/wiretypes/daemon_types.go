@@ -227,6 +227,11 @@ const (
 	// sent failed the daemon's digest-chain verification. The worker is
 	// alive; its history is not verifiable here.
 	ViewErrorKindUnverifiedEvents ViewErrorKind = "unverified_events"
+	// ViewErrorKindStoreFailed: the daemon could not use its own store, so the
+	// view is not current and, like every view with an error, not connected.
+	// That says nothing about the worker, which the daemon may still be
+	// attached to.
+	ViewErrorKindStoreFailed ViewErrorKind = "store_failed"
 )
 
 // ViewError is why a session view is not live. Rust's enum (Unreachable,
@@ -255,7 +260,7 @@ func (e *ViewError) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch kind := ViewErrorKind(name); kind {
-	case ViewErrorKindUnreachable, ViewErrorKindTargetMissing, ViewErrorKindProjectionIntegrity, ViewErrorKindUnverifiedEvents:
+	case ViewErrorKindUnreachable, ViewErrorKindTargetMissing, ViewErrorKindProjectionIntegrity, ViewErrorKindUnverifiedEvents, ViewErrorKindStoreFailed:
 		var message string
 		if err := DaemonDecodeRequired(body, "detail", &message); err != nil {
 			return err
@@ -263,5 +268,5 @@ func (e *ViewError) UnmarshalJSON(data []byte) error {
 		*e = ViewError{Kind: kind, Message: message}
 		return nil
 	}
-	return DaemonUnknownVariant(name, []string{"unreachable", "target_missing", "projection_integrity", "unverified_events"})
+	return DaemonUnknownVariant(name, []string{"unreachable", "target_missing", "projection_integrity", "unverified_events", "store_failed"})
 }
