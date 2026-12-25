@@ -248,13 +248,17 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 	controller := wakingTopLevelController(t, t.TempDir())
 	parked := *controller.State.Sessions.Index(core.LatchRelaySession)
 	admission := store.SessionAdmission(core.LatchRelaySession)
+	checkpoint := &core.CheckpointMetadata{ArchivePath: "/archive", Sha256: strings.Repeat("a", 64), CreatedAt: parked.CreatedAt}
 	for _, test := range []struct {
+		container  string
 		checkpoint *core.CheckpointMetadata
 		state      core.SessionState
 		advice     string
 	}{
-		{nil, core.SessionStateLost, "Start a new session"},
-		{&core.CheckpointMetadata{ArchivePath: "/archive", Sha256: strings.Repeat("a", 64), CreatedAt: parked.CreatedAt}, core.SessionStateError, "Resume the session"},
+		{"missing", nil, core.SessionStateLost, "Start a new session"},
+		{"missing", checkpoint, core.SessionStateError, "Resume the session"},
+		{"removing", nil, core.SessionStateLost, "Start a new session"},
+		{"removing", checkpoint, core.SessionStateError, "Resume the session"},
 	} {
 		record := parked
 		record.Checkpoint = test.checkpoint
@@ -262,10 +266,17 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		controller.State.Sessions.Insert(record.ID, record)
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
-		executor.container.setStatus("missing")
+		executor.container.setStatus(test.container)
+		if test.container == "removing" {
+			// Suspend stops at the same container, with the same advice.
+			err := controller.ensureSuspendTargetRunning(context.Background(), &admission, record.ID, executor)
+			if !errors.Is(err, targets.ErrContainerRemovalInterrupted) || !strings.Contains(err.Error(), test.advice) {
+				t.Fatalf("suspend with a recovery copy %v: %v, want advice %q", test.checkpoint != nil, err, test.advice)
+			}
+		}
 		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
-		if err == nil || !strings.Contains(err.Error(), test.advice) {
-			t.Fatalf("wake: %v, want advice %q", err, test.advice)
+		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
+			t.Fatalf("wake of a %s container: %v, want advice %q", test.container, err, test.advice)
 		}
 		stored, err := store.ReadDurableSessionRecord(record.ID)
 		requireNoError(t, err)
