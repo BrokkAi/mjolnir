@@ -30,6 +30,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -50,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
 // acpEventChannelCapacity is the ACP runtime's event channel capacity.
@@ -3508,8 +3510,8 @@ type harnessPreparationReads struct {
 	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
-	// reviewGit runs the review gate's Git commands until ctx ends.
-	reviewGit func(ctx context.Context) checkpoint.GitCommandRunner
+	// git runs the Git commands of a step until ctx ends.
+	git func(ctx context.Context) checkpoint.GitCommandRunner
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3522,10 +3524,48 @@ func launchPreparationReads() harnessPreparationReads {
 		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
-		reviewGit: func(ctx context.Context) checkpoint.GitCommandRunner {
+		git: func(ctx context.Context) checkpoint.GitCommandRunner {
 			return checkpoint.SystemGit{Context: ctx}
 		},
 	}
+}
+
+// recordRawLaunchBase records the state of the user's own checkout that the
+// session starts from. Git ends with the step, so that a checkout that answers
+// after the step has failed is not recorded.
+func recordRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) error {
+	budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
+	if err != nil {
+		return err
+	}
+	cwd, sessionID := config.Cwd, config.SessionID
+	_, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+		if stepCtx.Err() != nil {
+			return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
+		}
+		git := reads.git(stepCtx)
+		_, repository, err := workerreview.RepositoryRoot(git, cwd)
+		if (err == nil && !repository) || errors.Is(err, exec.ErrNotFound) {
+			// The session works in an ordinary folder.
+			return struct{}{}, nil
+		}
+		if err == nil {
+			err = checkpoint.RecordLaunchIfAbsent(git, cwd, sessionID)
+		}
+		if err != nil && stepCtx.Err() != nil {
+			return struct{}{}, err
+		}
+		if err != nil {
+			// Capture falls back to keeping all local refs and stashes when
+			// the launch record is absent, and a diff refuses for want of a
+			// base, so a read-only Git directory must not block starting the
+			// session.
+			slog.Warn("could not record raw launch baseline; continuing without baseline",
+				"session_id", sessionID, "cwd", cwd, "error", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // prepareHarnessPrivateWith is prepareHarnessPrivate with reads supplied.
@@ -3817,24 +3857,7 @@ func prepareHarnessPrivateWith(
 	}
 
 	if recordRawLaunch && recordLaunchBaseline {
-		budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		cwd, sessionID := config.Cwd, config.SessionID
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
-			}
-			if err := checkpoint.RecordLaunchIfAbsent(checkpoint.SystemGit{}, cwd, sessionID); err != nil {
-				// Capture falls back to keeping all local refs and stashes
-				// when the launch record is absent, so a read-only Git
-				// directory must not block starting the session.
-				slog.Warn("could not record raw launch baseline; continuing without baseline",
-					"session_id", sessionID, "cwd", cwd, "error", err)
-			}
-			return struct{}{}, nil
-		}); err != nil {
+		if err := recordRawLaunchBase(ctx, root, config, status, reads); err != nil {
 			return nil, err
 		}
 	}

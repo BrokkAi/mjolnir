@@ -463,6 +463,43 @@ action: None
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 action: TestTarget { target_id: "podman" }
 
+=== target test running (120x34) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty                                                                                                        │
+│  Idle  podman                                                                                                        │
+│  │ No message  ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
+│  │             │podman                   local Podman                                               │                │
+│                │                                                                                    │                │
+│                │? Testing podman… ctrl+b shift+c cancels test                                       │                │
+│                │                                                                                    │                │
+│                │                                                                                    │                │
+│                │                                                                                    │                │
+│                │                                                                                    │                │
+│                │                                                                                    │  ──────────────╯
+│                │Up/Down selects target · Tab selects action · Esc closes                            │  ──────────────╮
+│                │  Rename     Test     Settings                                                      │                │
+│                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
+│                                                                                                        ──────────────╯
+│                                                                                                        ─────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
+action: None
+
 === target test result (120x34) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │

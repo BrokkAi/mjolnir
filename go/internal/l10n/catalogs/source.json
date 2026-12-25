@@ -18670,6 +18670,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -19251,6 +19261,16 @@
     "The workspace was renamed, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Theme": {

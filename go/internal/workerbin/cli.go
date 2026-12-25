@@ -955,6 +955,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &diff.repository, "repository", "")
 				optionalText(flags, &diff.base, "base", "The commit the session started from, when the controller recorded one")
 				optionalText(flags, &diff.branch, "branch", "The session branch, whose reflog names the commit it was created at")
+				optionalText(flags, &diff.sessionID, "session_id", "The session whose launch record in the checkout names the commit it started from")
 				repeated(flags, &diff.paths, "paths", "path", "Tracked checkout-relative paths to diff", false)
 				addClapArg(flags, clapTrueValue{&diff.patch}, clapArgSpec{
 					id: "patch", long: "patch", help: "Export the unified patch of all tracked changes", action: clapSetTrue,
@@ -1032,6 +1033,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &pushBranch.root, "root", "Worker root containing the session's existing Git authentication")
 				path(flags, &pushBranch.repository, "repository", "")
 				text(flags, &pushBranch.branch, "branch", "")
+				flag(flags, &pushBranch.sessionGitEnvironment, "session-git-environment",
+					"Require a worker that runs Git with the session's Git setup on every system", false)
 			}, func() workerCommand { return pushBranch }),
 	)
 	return root
