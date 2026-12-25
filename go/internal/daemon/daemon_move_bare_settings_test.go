@@ -71,7 +71,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	executor := moveSessionRecordingExecutor()
 	bare := "local-bare"
-	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, SkipKeepPaths: []string{}}, executor, nil)
+	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, ClearResourceAllocation: true, SkipKeepPaths: []string{}}, executor, nil)
 	moveSessionMust(t, err)
 	wire, err := json.Marshal(preparation)
 	moveSessionMust(t, err)

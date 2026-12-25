@@ -536,7 +536,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		Fingerprint:               fingerprint,
 		OperationID:               operationID,
 	}
-	if notice, ok := dropped.movePreviewNotice(); ok {
+	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), source).movePreviewNotice(); ok {
 		preparation.DroppedSettings = notice.English()
 		preparation.DroppedSettingsMessage = &notice
 	}

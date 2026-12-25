@@ -7933,11 +7933,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination uses fixed/default resources; inherited sizing will be removed.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9305,11 +9300,6 @@
     "Fix:": {
       "in": [
         "internal/tui/setup_report.go"
-      ]
-    },
-    "Fixed/default destination resources will replace the source sizing.": {
-      "in": [
-        "internal/tui/wizards_render.go"
       ]
     },
     "Fixing safe blockers…": {
@@ -19861,11 +19851,6 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
-      ]
-    },
-    "This target cannot attach directories. The session loses these: %s": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

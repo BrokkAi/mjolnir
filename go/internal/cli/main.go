@@ -2145,9 +2145,6 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.T("Active work will be interrupted and restored into a fresh environment."))
 		}
 	}
-	if preparation.Selection.ClearResourceAllocation && preparation.DroppedSettings == "" {
-		fmt.Fprintln(os.Stderr, l10n.T("Destination uses fixed/default resources; inherited sizing will be removed."))
-	}
 	if queue != nil {
 		queued := preparation.QueuedCommands
 		if len(queued) > 0 {

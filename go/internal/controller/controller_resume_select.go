@@ -824,14 +824,20 @@ func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID 
 	return ensureMirrorCheckoutOwned(source, checkout)
 }
 
+// Preview and completion report what the destination removes from the
+// saved session, even if the request already cleared those settings.
+func moveDroppedSettings(bare bool, source *core.SessionRecord) droppedSettings {
+	if !bare || source == nil {
+		return droppedSettings{}
+	}
+	return containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts)
+}
+
 // moveDestinationNotice words the settings a Move of source removes when its
 // destination is bare. source is the record from before the Move removes them.
 // It is nil when the Move removes nothing.
 func moveDestinationNotice(bare bool, source *core.SessionRecord) *l10n.Message {
-	if !bare || source == nil {
-		return nil
-	}
-	if notice, ok := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts).moveNotice(); ok {
+	if notice, ok := moveDroppedSettings(bare, source).moveNotice(); ok {
 		return &notice
 	}
 	return nil

@@ -182,3 +182,6 @@ submitted: discard false, abort false
 === in place ===
 submitted: discard false, abort false
 
+=== bare destination without saved settings ===
+Move session session-1 from source/podman to source/bare.
+Continue? [y/N] n

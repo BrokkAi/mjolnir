@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -148,5 +149,23 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)
 		}
 	}
+	// A bare destination requests a clear even when there is no size to lose.
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	saved := os.Stdin
+	os.Stdin = null
+	defer func() { os.Stdin = saved }()
+	golden.WriteString("=== bare destination without saved settings ===\n")
+	golden.WriteString(capture(t, &os.Stderr, func() error {
+		bare := "bare"
+		_, err := promptMoveConfirmation(t.Context(), &core.MovePreparation{
+			SourceProfileID: "source", SourceTargetTemplateID: "podman",
+			Selection: core.MoveSelection{SessionID: "session-1", TargetTemplateID: &bare, ClearResourceAllocation: true},
+		}, nil)
+		return err
+	}) + "n\n")
 	core.AssertGolden(t, "testdata", "move-consent", golden.String())
 }

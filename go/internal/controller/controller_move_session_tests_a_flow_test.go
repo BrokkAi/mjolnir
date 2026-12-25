@@ -473,13 +473,35 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 					}
 					return preparation
 				}
+				want := map[string]string{
+					"nothing":     "",
+					"size":        "This Move drops this session's container size, which doesn't apply on a bare target.",
+					"directories": "This Move drops this session's attached directories " + dir + ", which don't apply on a bare target.",
+					"both":        "This Move drops this session's container size and attached directories " + dir + ", which don't apply on a bare target.",
+				}[name]
 				for _, selection := range []core.MoveSelection{
 					{},
 					{TargetTemplateID: &bare, ClearResourceAllocation: true},
+					{AdditionalMounts: &[]core.AdditionalMount{}},
 				} {
-					if !prepare(selection).InPlace {
+					first := prepare(selection)
+					if first.DroppedSettings != want {
+						t.Fatalf("preview for %+v = %q, want %q", selection, first.DroppedSettings, want)
+					}
+					if !first.InPlace {
 						t.Fatalf("a Move with %+v leaves the target", selection)
 					}
+				}
+				first := prepare(core.MoveSelection{})
+				retained := core.MoveOperation{
+					OperationID: first.OperationID, Selection: first.Selection, AcceptedPreparation: &first,
+					SourceTarget: session.Target, SourceProfileID: session.LastProfile, SourceTargetTemplateID: session.TargetTemplateID,
+					InPlace: true, Phase: core.MovePhaseFailed, Queue: core.ResumeQueueDispositionDiscard,
+					InPlaceState: core.InPlaceMoveState{Kind: core.InPlaceMoveStateHoldingDispatch, ExpectedStoreID: "source"},
+				}
+				requireNoError(t, store.SaveMoveOperation(&retained))
+				if retry := prepare(first.Selection); retry.DroppedSettings != first.DroppedSettings {
+					t.Fatalf("sealed preview changed to %q", retry.DroppedSettings)
 				}
 				if child {
 					return
