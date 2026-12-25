@@ -215,7 +215,7 @@ func (r LifecycleFailureReason) Error() string { return r.String() }
 // UnsealedMoveSourceRemedy is how to proceed after
 // LifecycleFailureReasonUnsealedMoveSource, for the refusal and for the
 // suspend preflight that predicts it.
-const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session."
+const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session."
 
 type RegisterSubagentRequest struct {
 	ReplacesOracle      string            `json:"replaces_oracle,omitempty"`
