@@ -435,9 +435,9 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 // temporary directory.
 //
 // Containment is checked after symlinks are resolved, so neither a `..` nor
-// a link can reach the rest of the filesystem. The path is then opened below
-// its root through directory handles, so a link that a session process plants
-// after the check is not followed either. A root that does not exist is
+// a link can reach the rest of the filesystem. The roots are opened before
+// that and the path is opened below its root through directory handles, so a
+// link that a session process plants meanwhile is not followed either. A root that does not exist is
 // skipped: nothing can lie inside it. Inside a directory, symlinks are stored
 // or listed as links and never followed. A refusal is a SessionExportError
 // refusal; any other failure is a SessionExportError failure. It takes
@@ -471,22 +471,53 @@ func (t *fetchTarget) close() {
 // display is path as text.
 func (t *fetchTarget) display() string { return strings.ToValidUTF8(t.path, "�") }
 
-// errFetchLink reports a link in a path that openBelow must not follow.
+// errFetchLink reports a link in a path that must be opened without one.
 var errFetchLink = errors.New("the path goes through a symbolic link")
 
-// openBelow opens path, which lies in root, one name at a time and without
-// following a link. A resolved path has no links, so one that is there now was
-// planted after it was resolved. Root itself is opened by name: it is whatever
-// directory has the name that the session shares.
-func openBelow(root, path string) (_ *fetchTarget, err error) {
-	relative, err := filepath.Rel(root, path)
+// sharedRoot is a directory a session shares. It is opened before anything is
+// resolved, so what is read is below this directory even when a link takes its
+// place meanwhile.
+type sharedRoot struct {
+	// path is the root after symlinks were resolved.
+	path string
+	// dir is nil when the root could not be opened, which openErr explains,
+	// and once open has taken it over.
+	dir     *os.Root
+	openErr error
+}
+
+// openSharedRoot fails only when root cannot be resolved. A root that cannot
+// be opened matters only to a path that lies in it.
+func openSharedRoot(root string) (*sharedRoot, error) {
+	dir, openErr := os.OpenRoot(root)
+	shared := &sharedRoot{dir: dir, openErr: openErr}
+	var err error
+	if shared.path, err = core.Canonicalize(root); err != nil {
+		shared.close()
+		return nil, err
+	}
+	return shared, nil
+}
+
+func (r *sharedRoot) close() {
+	if r.dir != nil {
+		r.dir.Close() //nolint:errcheck // read-only directory handle
+	}
+}
+
+// open opens path, which lies in r, one name at a time and without following
+// a link. A resolved path has no links, so one that is there now was planted
+// after it was resolved.
+func (r *sharedRoot) open(path string) (_ *fetchTarget, err error) {
+	if r.dir == nil {
+		return nil, r.openErr
+	}
+	relative, err := filepath.Rel(r.path, path)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, err
-	}
+	dir := r.dir
+	r.dir = nil // The target closes it.
 	target := &fetchTarget{path: path, dir: dir}
 	defer func() {
 		if err != nil {
@@ -521,23 +552,23 @@ func openBelow(root, path string) (_ *fetchTarget, err error) {
 	return target, nil
 }
 
-// openRegularFile opens the regular file name in dir. The file is checked once
-// it is open. A link that took its place cannot lead out of dir, and a FIFO is
-// opened without waiting for its writer.
-func openRegularFile(dir *os.Root, name string) (*os.File, fs.FileInfo, error) {
+// openRegularFile opens the regular file name in dir that info, from an
+// earlier Lstat, describes. It refuses any other object that took the file's
+// place since. A FIFO is opened without waiting for its writer.
+func openRegularFile(dir *os.Root, name string, info fs.FileInfo) (*os.File, fs.FileInfo, error) {
 	file, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	info, err := file.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is no longer a regular file", strings.ToValidUTF8(name, "�"))
+	opened, err := file.Stat()
+	if err == nil && !os.SameFile(info, opened) {
+		err = fmt.Errorf("%s was replaced while it was opened", strings.ToValidUTF8(name, "�"))
 	}
 	if err != nil {
 		file.Close() //nolint:errcheck // read-only handle
 		return nil, nil, err
 	}
-	return file, info, nil
+	return file, opened, nil
 }
 
 // openFetchPath resolves path after symlinks and opens it only inside one of
@@ -562,16 +593,21 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 		seen[key] = struct{}{}
 		return false
 	})
-	var resolvedRoots []string
+	var shared []*sharedRoot
+	defer func() {
+		for _, root := range shared {
+			root.close()
+		}
+	}()
 	for _, root := range allowed {
-		resolved, err := core.Canonicalize(root)
+		opened, err := openSharedRoot(root)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
 		}
-		resolvedRoots = append(resolvedRoots, resolved)
+		shared = append(shared, opened)
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -580,7 +616,7 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	within := slices.IndexFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) })
+	within := slices.IndexFunc(shared, func(root *sharedRoot) bool { return archivePathStartsWith(resolved, root.path) })
 	if within < 0 {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
 			path, strings.Join(allowed, ", ")))
@@ -592,14 +628,14 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
-		if !archivePathStartsWith(opened, resolvedRoots[within]) {
+		if !archivePathStartsWith(opened, shared[within].path) {
 			return nil, linked
 		}
 	}
 	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
-	target, err := openBelow(resolvedRoots[within], opened)
+	target, err := shared[within].open(opened)
 	if keep && errors.Is(err, errFetchLink) {
 		return nil, linked
 	}
@@ -612,8 +648,8 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 
 // keepPath is path with the links above its first `.mj/keep` resolved, and
 // refuses a path that has none. Links above `.mj` lead to the same keep
-// directory. A link from `.mj` down stays in the result, for openBelow to
-// refuse: Suspend deletes such a link and not what it leads to, so its
+// directory. A link from `.mj` down stays in the result, for
+// sharedRoot.open to refuse: Suspend deletes such a link and not what it leads to, so its
 // contents are not a preview of what is lost.
 func keepPath(path string) (string, error) {
 	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
@@ -663,7 +699,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 		}
 		kind = FetchedKindListing
 	case target.info.Mode().IsRegular():
-		file, _, err := openRegularFile(target.dir, target.name)
+		file, _, err := openRegularFile(target.dir, target.name, target.info)
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 		}
@@ -750,7 +786,7 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 	if !target.info.Mode().IsRegular() {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
 	}
-	file, _, err := openRegularFile(target.dir, target.name)
+	file, _, err := openRegularFile(target.dir, target.name, target.info)
 	if err != nil {
 		return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 	}
@@ -1140,7 +1176,7 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 		defer child.Close() //nolint:errcheck // read-only directory handle
 		return zipEntries(writer, child, path, zipName)
 	case mode.IsRegular():
-		file, info, err := openRegularFile(dir, name)
+		file, info, err := openRegularFile(dir, name, info)
 		if err != nil {
 			return fmt.Errorf("open %s: %w", path, err)
 		}

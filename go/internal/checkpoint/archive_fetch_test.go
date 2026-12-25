@@ -312,42 +312,40 @@ func replaceWithLinkTo(t testing.TB, target, path string) {
 	}
 }
 
-// Every read of a session's files opens the path that was checked. A link that
-// takes the place of part of it in between is not followed.
-func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.T) {
-	core.EnableTestHooks()
-	t.Setenv("MJ_CHAOS_ISOLATED", "1")
-	fetch := func(t *testing.T, path string, roots []string, mode FetchMode) (string, error) {
+// sessionRead is one way to read a session's files below root, and the part of
+// what it reads that a test replaces.
+type sessionRead struct {
+	name, replaced string
+	read           func(t *testing.T, root string) (string, error)
+}
+
+func sessionReads() []sessionRead {
+	fetch := func(t *testing.T, root, path string, mode FetchMode) (string, error) {
 		payload := fetchTestFile(t)
-		if _, err := FetchSessionPath(path, roots, false, mode, payload); err != nil {
+		if _, err := FetchSessionPath(filepath.Join(root, path), []string{root}, false, mode, payload); err != nil {
 			return "", err
 		}
 		content, err := os.ReadFile(payload.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(content), nil
+		return string(content), err
 	}
-	file := filepath.Join("work", "deep", "file.txt")
+	directory := filepath.Join("work", "deep")
+	file := filepath.Join(directory, "file.txt")
 	keep := filepath.Join(".mj", "keep", "s1")
-	for _, test := range []struct {
-		name, replaced string
-		read           func(t *testing.T, root string) (string, error)
-	}{
+	return []sessionRead{
 		{"file", "work", func(t *testing.T, root string) (string, error) {
-			return fetch(t, filepath.Join(root, file), []string{root}, FetchMode{})
+			return fetch(t, root, file, FetchMode{})
 		}},
 		{"file itself", file, func(t *testing.T, root string) (string, error) {
-			return fetch(t, filepath.Join(root, file), []string{root}, FetchMode{})
+			return fetch(t, root, file, FetchMode{})
 		}},
 		{"zip", "work", func(t *testing.T, root string) (string, error) {
-			return fetch(t, filepath.Join(root, "work", "deep"), []string{root}, FetchMode{})
+			return fetch(t, root, directory, FetchMode{})
 		}},
 		{"listing", "work", func(t *testing.T, root string) (string, error) {
-			return fetch(t, filepath.Join(root, "work", "deep"), []string{root}, FetchMode{List: true})
+			return fetch(t, root, directory, FetchMode{List: true})
 		}},
 		{"keep listing", keep, func(t *testing.T, root string) (string, error) {
-			return fetch(t, filepath.Join(root, keep, "deep"), []string{root}, FetchMode{List: true, Keep: true})
+			return fetch(t, root, filepath.Join(keep, "deep"), FetchMode{List: true, Keep: true})
 		}},
 		{"lines", "work", func(t *testing.T, root string) (string, error) {
 			result, err := ReadSessionLines(filepath.Join(root, file), []string{root}, false, nil, nil, 0)
@@ -357,41 +355,63 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 			content, err := ReadSessionFile(root, filepath.ToSlash(file))
 			return string(content), err
 		}},
-	} {
+	}
+}
+
+// readWhileReplacing is what read answers when a link to a directory outside
+// the session takes the place of replaced after the path was checked.
+func readWhileReplacing(t *testing.T, replaced string, read func(t *testing.T, root string) (string, error)) (string, error) {
+	t.Helper()
+	root, outside, hooks := filepath.Join(t.TempDir(), "root"), t.TempDir(), t.TempDir()
+	keep := filepath.Join(".mj", "keep", "s1")
+	for _, directory := range []string{filepath.Join(root, "work"), filepath.Join(root, keep),
+		outside, filepath.Join(outside, "work"), filepath.Join(outside, keep)} {
+		content := "shared\n"
+		if err := os.MkdirAll(filepath.Join(directory, "deep"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(directory, outside) {
+			content = "private\n"
+			archiveWriteFile(t, filepath.Join(directory, "deep", "private.txt"), nil)
+		}
+		archiveWriteFile(t, filepath.Join(directory, "deep", "file.txt"), []byte(content))
+	}
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "fetch_path_resolved")
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	type answer struct {
+		content string
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		content, err := read(t, root)
+		answered <- answer{content, err}
+	}()
+	reached := filepath.Join(hooks, "fetch_path_resolved.reached")
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(reached); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the read never reached its hook")
+		}
+	}
+	replaceWithLinkTo(t, outside, filepath.Join(root, replaced))
+	archiveWriteFile(t, filepath.Join(hooks, "fetch_path_resolved.continue"), nil)
+	got := <-answered
+	return got.content, got.err
+}
+
+// Every read of a session's files opens the path that was checked. A link that
+// takes the place of part of it in between is not followed.
+func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.T) {
+	for _, test := range sessionReads() {
 		t.Run(test.name, func(t *testing.T) {
-			root, outside, hooks := t.TempDir(), t.TempDir(), t.TempDir()
-			for _, directory := range []string{filepath.Join(root, "work"), filepath.Join(root, keep), outside} {
-				if err := os.MkdirAll(filepath.Join(directory, "deep"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				archiveWriteFile(t, filepath.Join(directory, "deep", "file.txt"), []byte("shared\n"))
-			}
-			archiveWriteFile(t, filepath.Join(outside, "deep", "file.txt"), []byte("private\n"))
-			archiveWriteFile(t, filepath.Join(outside, "deep", "private.txt"), nil)
-			t.Setenv("MJ_TEST_HOOK", "fetch_path_resolved")
-			t.Setenv("MJ_TEST_HOOK_DIR", hooks)
-			type answer struct {
-				content string
-				err     error
-			}
-			answered := make(chan answer, 1)
-			go func() {
-				content, err := test.read(t, root)
-				answered <- answer{content, err}
-			}()
-			reached := filepath.Join(hooks, "fetch_path_resolved.reached")
-			for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
-				if _, err := os.Stat(reached); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the read never reached its hook")
-				}
-			}
-			replaceWithLinkTo(t, outside, filepath.Join(root, test.replaced))
-			archiveWriteFile(t, filepath.Join(hooks, "fetch_path_resolved.continue"), nil)
-			if got := <-answered; got.err == nil || !strings.Contains(got.err.Error(), "goes through a symbolic link") {
-				t.Fatalf("read %q, %v", got.content, got.err)
+			content, err := readWhileReplacing(t, test.replaced, test.read)
+			if err == nil || !strings.Contains(err.Error(), "goes through a symbolic link") {
+				t.Fatalf("read %q, %v", content, err)
 			}
 		})
 	}
