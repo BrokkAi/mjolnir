@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -139,18 +140,25 @@ func TestABrowserPreflightThatCannotReachTheHostIsNotBlamedOnTheProject(t *testi
 	}
 }
 
-// A missing attached directory is still the person's to fix.
+// A missing attached directory is still the person's to fix, including a
+// path that runs through a file (ENOTDIR on Unix).
 func TestABrowserPreflightNamesAMissingAttachedDirectory(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
-	mounts := []core.AdditionalMount{{Source: filepath.Join(t.TempDir(), "missing")}}
-	err := validateNewMounts(&config, "podman", mounts, nil)
-	if err == nil {
-		t.Fatal("expected missing mount to fail")
+	root := t.TempDir()
+	file := filepath.Join(root, "README.md")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	wrapped := &errorContext{message: (&invalidNewMount{}).Error(), cause: err, value: &invalidNewMount{}}
-	if failure := newPreflightFailure(wrapped, false, false); failure != (server.PreflightFailureInvalidMount{}) {
-		t.Fatalf("unexpected failure %T for %v", failure, err)
+	for _, source := range []string{filepath.Join(root, "missing"), filepath.Join(file, "subdir")} {
+		err := validateNewMounts(&config, "podman", []core.AdditionalMount{{Source: source}}, nil)
+		if err == nil {
+			t.Fatalf("%s: expected missing mount to fail", source)
+		}
+		wrapped := &errorContext{message: (&invalidNewMount{}).Error(), cause: err, value: &invalidNewMount{}}
+		if failure := newPreflightFailure(wrapped, false, false); failure != (server.PreflightFailureInvalidMount{}) {
+			t.Errorf("%s: unexpected failure %T for %v", source, failure, err)
+		}
 	}
 }
 

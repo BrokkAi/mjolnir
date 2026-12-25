@@ -253,7 +253,9 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
 	var repair core.LocalRemoteRepair
 	if errors.As(err, &repair) {
-		return core.RefusalPreconditionf("Git tracking needs repair").Wrap(err)
+		// A bare target offers no repair step, so the sentence says what to change.
+		return core.RefusalPreconditionf("Branch %s tracks missing remote %s. Set its tracking remote to %s.",
+			repair.Branch, repair.MissingRemote, repair.ReplacementRemote).Wrap(err)
 	}
 	return err
 }

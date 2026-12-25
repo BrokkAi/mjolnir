@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
@@ -1186,7 +1187,7 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		switch {
 		case err == nil:
 			exists = info.IsDir()
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			exists = false
 		default:
 			return "", false, fmt.Errorf("inspect resource source %s: %w", source, err)

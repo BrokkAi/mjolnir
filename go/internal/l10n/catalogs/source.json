@@ -5345,6 +5345,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Branch %s tracks missing remote %s. Set its tracking remote to %s.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Branch to push, required by `--kind branch`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9614,8 +9619,7 @@
     },
     "Git tracking needs repair": {
       "in": [
-        "internal/cli/dashboard_io.go",
-        "internal/controller/controller_worktree.go"
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Git tracking repaired.": {

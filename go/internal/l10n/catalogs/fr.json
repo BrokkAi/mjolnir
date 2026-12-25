@@ -1375,6 +1375,7 @@
     "Blockers:": "Blocages :",
     "Branch": "Branche",
     "Branch %s tracks missing remote %s.": "La branche %s suit le dépôt distant manquant %s.",
+    "Branch %s tracks missing remote %s. Set its tracking remote to %s.": "La branche %s suit le dépôt distant manquant %s. Définissez son dépôt distant de suivi sur %s.",
     "Branch to push, required by `--kind branch`": "Branche dont faire le push, requise par `--kind branch`",
     "Brief writer": "Rédacteur de note",
     "Bringing your conversation into focus": "Ouverture de votre conversation",
