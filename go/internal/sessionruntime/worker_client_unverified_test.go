@@ -109,12 +109,13 @@ func TestDecodeAttachmentWrapsVerificationFailures(t *testing.T) {
 
 // unverifiedTestActor is a session actor that is not running: the test
 // drives one handler at a time, as the pending-plan test does.
-func unverifiedTestActor(t *testing.T, target sessiontypes.RelaySessionTarget) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView], *async.Unbounded[ReturnedConnection]) {
+func unverifiedTestActor(t *testing.T, target sessiontypes.RelaySessionTarget) (*sessionActor, *async.WatchCellReader[client.ManagedSessionView], *async.Unbounded[ReturnedConnection]) {
 	t.Helper()
 	_, commandsRx := async.NewMpsc[ActorCommand](1)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)
@@ -917,7 +918,8 @@ func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)
@@ -1048,7 +1050,8 @@ func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)

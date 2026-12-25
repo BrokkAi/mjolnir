@@ -1,6 +1,9 @@
 package async
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // WatchCell is tokio's watch channel: one current value whose readers are told
 // when it changes.
@@ -158,4 +161,113 @@ func (w *WatchCell[T]) Close() {
 		close(subscriber)
 	}
 	w.subscribers = nil
+}
+
+// WatchCellReader is one reader's place in a WatchCell: which value it last
+// saw. The cell does not know its readers, so a reader has nothing to release
+// and can be dropped anywhere.
+type WatchCellReader[T any] struct {
+	cell *WatchCell[T]
+	// seen is guarded by the cell's lock.
+	seen uint64
+}
+
+// Reader is a new reader that has seen the current value.
+func (w *WatchCell[T]) Reader() *WatchCellReader[T] {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return &WatchCellReader[T]{cell: w, seen: w.version}
+}
+
+// Clone is another reader at the same place.
+func (r *WatchCellReader[T]) Clone() *WatchCellReader[T] {
+	r.cell.mu.Lock()
+	defer r.cell.mu.Unlock()
+	return &WatchCellReader[T]{cell: r.cell, seen: r.seen}
+}
+
+// Borrow is the current value, without marking it seen.
+func (r *WatchCellReader[T]) Borrow() T { return r.cell.Borrow() }
+
+// BorrowAndUpdate is the current value, marked as seen.
+func (r *WatchCellReader[T]) BorrowAndUpdate() T {
+	r.cell.mu.Lock()
+	defer r.cell.mu.Unlock()
+	r.seen = r.cell.version
+	return r.cell.value
+}
+
+// MarkChanged makes the current value count as unseen.
+func (r *WatchCellReader[T]) MarkChanged() {
+	r.cell.mu.Lock()
+	defer r.cell.mu.Unlock()
+	if r.seen == r.cell.version {
+		r.seen = r.cell.version - 1
+	}
+}
+
+// HasChanged reports whether a value arrived since this reader last saw one;
+// it fails with ErrChannelClosed when the sending side is gone and nothing is
+// unseen.
+func (r *WatchCellReader[T]) HasChanged() (bool, error) {
+	r.cell.mu.Lock()
+	defer r.cell.mu.Unlock()
+	return r.hasChangedLocked()
+}
+
+func (r *WatchCellReader[T]) hasChangedLocked() (bool, error) {
+	if r.seen != r.cell.version {
+		return true, nil
+	}
+	if r.cell.closed {
+		return false, ErrChannelClosed
+	}
+	return false, nil
+}
+
+// Changed waits for a value this reader has not seen and marks it seen. It
+// fails with ErrChannelClosed when the sending side is gone, and with ctx's
+// error when ctx ends first; a value that is already unseen wins over both.
+func (r *WatchCellReader[T]) Changed(ctx context.Context) error {
+	w := r.cell
+	for {
+		w.mu.Lock()
+		if changed, err := r.hasChangedLocked(); changed || err != nil {
+			r.seen = w.version
+			w.mu.Unlock()
+			return err
+		}
+		// The look and the subscription are one step, so no send falls
+		// between them.
+		sent := make(chan struct{})
+		if w.subscribers == nil {
+			w.subscribers = map[chan struct{}]struct{}{}
+		}
+		w.subscribers[sent] = struct{}{}
+		w.mu.Unlock()
+		select {
+		case <-sent:
+			// Whoever closed sent also dropped it from the subscribers.
+		case <-ctx.Done():
+			w.mu.Lock()
+			delete(w.subscribers, sent)
+			w.mu.Unlock()
+			return ctx.Err()
+		}
+	}
+}
+
+// WaitFor waits until the current value satisfies keep and returns it. The
+// current value counts at once, and every value looked at is marked seen. It
+// fails as Changed does.
+func (r *WatchCellReader[T]) WaitFor(ctx context.Context, keep func(T) bool) (T, error) {
+	for {
+		if value := r.BorrowAndUpdate(); keep(value) {
+			return value, nil
+		}
+		if err := r.Changed(ctx); err != nil {
+			var zero T
+			return zero, err
+		}
+	}
 }

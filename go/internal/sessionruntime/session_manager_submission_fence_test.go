@@ -79,7 +79,8 @@ type smSubmissionActor struct {
 func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, gate *core.RecoveryGate) *smSubmissionActor {
 	t.Helper()
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
-	viewTx, view := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	view := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	updates.SessionGate = gate
 	handle := &ManagedSessionHandle{
@@ -157,7 +158,8 @@ func TestInstallPromptContextIsFencedWithoutDroppingConnection(t *testing.T) {
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, view := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	view := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	gate := core.NewRecoveryGate()
 	updates.SessionGate = gate
