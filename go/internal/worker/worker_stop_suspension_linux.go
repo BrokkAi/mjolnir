@@ -69,7 +69,9 @@ func checkoutHolders(checkout string) ([]string, error) {
 		return nil, err
 	}
 	// holds is whether directory shows a working directory, root or open
-	// file inside the checkout, and whether a link could not be read.
+	// file inside the checkout, and whether a link could not be read or the
+	// open files listed none (a leader that exits drops its file table, and
+	// its listing then reads empty without an error).
 	holds := func(directory string) (held, incomplete bool) {
 		inside := func(path string) bool {
 			target, err := os.Readlink(path)
@@ -80,7 +82,7 @@ func checkoutHolders(checkout string) ([]string, error) {
 			return true, false
 		}
 		entries, err := os.ReadDir(filepath.Join(directory, "fd"))
-		if err != nil {
+		if err != nil || len(entries) == 0 {
 			return false, true
 		}
 		held = slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
@@ -96,7 +98,7 @@ func checkoutHolders(checkout string) ([]string, error) {
 		}
 		holdsFiles, incomplete := holds(fmt.Sprintf("/proc/%d", process.pid))
 		if !holdsFiles && incomplete {
-			threads, err := process.threadDirectories()
+			threads, err := threadDirectories(process.pid)
 			if err != nil {
 				return nil, err
 			}
@@ -128,6 +130,6 @@ func suspensionPathStartsWith(path, base string) bool {
 	return path == base || strings.HasPrefix(path, strings.TrimSuffix(base, "/")+"/")
 }
 
-func markedProcess(process *processEntry, sessionID string) bool {
-	return sessionMarker(process, []byte("MJ_SESSION_ID="+sessionID)) == WorkFactsMarkerPresent
+func markedProcess(pid uint32, sessionID string) bool {
+	return sessionMarker(pid, []byte("MJ_SESSION_ID="+sessionID)) == WorkFactsMarkerPresent
 }

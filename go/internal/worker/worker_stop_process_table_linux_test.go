@@ -72,10 +72,10 @@ func TestADeadProcessReadsAsGone(t *testing.T) {
 	}
 }
 
-// spawnLeaderExited starts the test binary as a process whose leader thread
-// has exited while another thread runs on, in directory and with extra
-// environment entries, and returns once the leader reads `Z`.
-func spawnLeaderExited(t *testing.T, directory string, environment ...string) *exec.Cmd {
+// spawnLeaderExited starts the test binary, as prepare adjusts its command,
+// as a process whose leader thread has exited while another thread runs on,
+// and returns once the leader reads `Z`.
+func spawnLeaderExited(t *testing.T, prepare func(*exec.Cmd)) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -83,8 +83,11 @@ func spawnLeaderExited(t *testing.T, directory string, environment ...string) *e
 	}
 	ready := filepath.Join(t.TempDir(), "ready")
 	child := exec.Command(executable)
-	child.Dir = directory
-	child.Env = append(append(os.Environ(), environment...), leaderExitsReady+"="+ready)
+	child.Env = os.Environ()
+	if prepare != nil {
+		prepare(child)
+	}
+	child.Env = append(child.Env, leaderExitsReady+"="+ready)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +119,7 @@ func spawnLeaderExited(t *testing.T, directory string, environment ...string) *e
 // files, as every thread but the last does for a while after SIGKILL. A
 // drain that took that `Z` for a finished exit returned early (#2662).
 func TestAProcessIsNotAZombieWhileAThreadOutlivesItsLeader(t *testing.T) {
-	child := spawnLeaderExited(t, t.TempDir())
+	child := spawnLeaderExited(t, nil)
 	pid := uint32(child.Process.Pid)
 	entry, found, err := processTableLookup(pid)
 	if err != nil || !found || entry.zombie {
@@ -143,11 +146,11 @@ func TestAProcessIsNotAZombieWhileAThreadOutlivesItsLeader(t *testing.T) {
 // Once the leader has exited, the process's environment and open files no
 // longer show under its own /proc directory, only under its threads'. The
 // checkpoint drain must still find the session's marker there and stop the
-// process, and must still refuse an unmarked process that works in the
-// checkout (#2855).
+// process, and must still refuse an unmarked process that holds a file in
+// the checkout open (#2855).
 func TestTheCheckpointDrainSeesAProcessWhoseLeaderExited(t *testing.T) {
 	// drain starts a checkpoint drain of a fresh checkout with the process
-	// spawn starts there.
+	// spawn starts.
 	drain := func(t *testing.T, spawn func(checkout, id string) *exec.Cmd) (*exec.Cmd, error) {
 		root := t.TempDir()
 		checkout := t.TempDir()
@@ -164,7 +167,10 @@ func TestTheCheckpointDrainSeesAProcessWhoseLeaderExited(t *testing.T) {
 	}
 	t.Run("marked", func(t *testing.T) {
 		child, err := drain(t, func(checkout, id string) *exec.Cmd {
-			return spawnLeaderExited(t, checkout, "MJ_SESSION_ID="+id)
+			return spawnLeaderExited(t, func(child *exec.Cmd) {
+				child.Dir = checkout
+				child.Env = append(child.Env, "MJ_SESSION_ID="+id)
+			})
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -173,32 +179,28 @@ func TestTheCheckpointDrainSeesAProcessWhoseLeaderExited(t *testing.T) {
 			t.Fatalf("the marked process survived the drain: found=%v, err=%v", found, err)
 		}
 	})
-	// A table read from before the leader exited still finds the marker:
-	// the read of the leader's environment fails, and a fresh stat shows why.
-	t.Run("read before the leader exited", func(t *testing.T) {
-		id, err := core.NewSessionID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		child := spawnLeaderExited(t, t.TempDir(), "MJ_SESSION_ID="+id)
-		entry, found, err := processTableLookup(uint32(child.Process.Pid))
-		if err != nil || !found || !entry.leaderExited {
-			t.Fatalf("found=%v, leaderExited=%v, err=%v", found, entry.leaderExited, err)
-		}
-		entry.leaderExited = false
-		if !markedProcess(&entry, id) {
-			t.Fatal("the marker was not found through a fresh stat")
-		}
-	})
+	// Only an inherited descriptor ties this process to the checkout; its
+	// working directory is elsewhere.
 	t.Run("unmarked", func(t *testing.T) {
-		child, err := drain(t, func(checkout, _ string) *exec.Cmd { return spawnLeaderExited(t, checkout) })
+		child, err := drain(t, func(checkout, _ string) *exec.Cmd {
+			held, err := os.Create(filepath.Join(checkout, "held"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// This test process must not hold the file itself during the drain.
+			defer held.Close() //nolint:errcheck // read-only use: nothing was written
+			return spawnLeaderExited(t, func(child *exec.Cmd) {
+				child.Dir = t.TempDir()
+				child.ExtraFiles = []*os.File{held}
+			})
+		})
 		comm, readErr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child.Process.Pid), "comm"))
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
 		named := fmt.Sprintf("%d %s", child.Process.Pid, strings.TrimSpace(string(comm)))
 		if err == nil || !strings.Contains(err.Error(), named) {
-			t.Fatalf("the drain did not name %q, the process that works in the checkout: %v", named, err)
+			t.Fatalf("the drain did not name %q, the process that holds a file in the checkout: %v", named, err)
 		}
 	})
 }

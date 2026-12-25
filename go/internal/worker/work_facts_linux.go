@@ -62,11 +62,11 @@ func uptimeMs() (int64, error) {
 	return int64(float64(seconds * 1000.0)), nil
 }
 
-// sessionMarker is whether the process's environment carries wanted. A
-// refused read is not the same as an absent marker: for a process of this
-// user it means the marker cannot be checked, which the scan reports instead
-// of treating the process as foreign.
-func sessionMarker(process *processEntry, wanted []byte) WorkFactsMarker {
+// sessionMarker is whether pid's environment carries wanted. A refused read
+// is not the same as an absent marker: for a process of this user it means
+// the marker cannot be checked, which the scan reports instead of treating
+// the process as foreign.
+func sessionMarker(pid uint32, wanted []byte) WorkFactsMarker {
 	// read is the marker in directory's environment, and false when the read
 	// is refused, missing or empty: a thread that exits while it is read
 	// shows an empty environment, and an empty one carries no marker either.
@@ -84,11 +84,11 @@ func sessionMarker(process *processEntry, wanted []byte) WorkFactsMarker {
 		}
 		return WorkFactsMarkerAbsent, true
 	}
-	if marker, ok := read(fmt.Sprintf("/proc/%d", process.pid)); ok {
+	if marker, ok := read(fmt.Sprintf("/proc/%d", pid)); ok {
 		return marker
 	}
-	threads, err := process.threadDirectories()
-	// A stat that cannot be read leaves the marker unchecked.
+	threads, err := threadDirectories(pid)
+	// A thread listing that fails leaves the marker unchecked.
 	refused = refused || err != nil
 	for _, thread := range threads {
 		if marker, ok := read(thread); ok {
@@ -96,7 +96,7 @@ func sessionMarker(process *processEntry, wanted []byte) WorkFactsMarker {
 		}
 	}
 	if refused {
-		info, err := os.Stat(fmt.Sprintf("/proc/%d", process.pid))
+		info, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
 		if err == nil {
 			if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == uint32(os.Geteuid()) {
 				return WorkFactsMarkerUnreadable
@@ -159,7 +159,7 @@ func readTable(sessionID string) (ProcessTable, error) {
 			Pgid:   stat.pgid,
 			AgeMs:  max(core.SaturatingSubInt64(uptime, startMs), 0),
 			Zombie: stat.zombie,
-			Marker: sessionMarker(&stat, wanted),
+			Marker: sessionMarker(uint32(pid), wanted),
 		})
 	}
 	// The start tick is read again for survivors only, so the identity

@@ -277,13 +277,13 @@ func TestTheLinuxReaderTellsUnreadableFromAbsent(t *testing.T) {
 	wanted := []byte("MJ_SESSION_ID=unreadable-test")
 	seen := WorkFactsMarkerAbsent
 	for range 100 {
-		seen = sessionMarker(&processEntry{pid: uint32(child.Process.Pid)}, wanted)
+		seen = sessionMarker(uint32(child.Process.Pid), wanted)
 		if seen == WorkFactsMarkerUnreadable {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	own := sessionMarker(&processEntry{pid: uint32(os.Getpid())}, []byte("MJ_NO_SUCH_VARIABLE=1"))
+	own := sessionMarker(uint32(os.Getpid()), []byte("MJ_NO_SUCH_VARIABLE=1"))
 	if err := child.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}

@@ -14,9 +14,6 @@ type processEntry struct {
 	pgid   uint32
 	start  uint64
 	zombie bool
-	// leaderExited (Linux): the leader thread has exited while other
-	// threads run on; see processEntry.threadDirectories.
-	leaderExited bool
 }
 
 // isLiveInstanceOf reports whether e is the process earlier described, still
