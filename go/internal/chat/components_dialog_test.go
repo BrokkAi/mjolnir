@@ -281,4 +281,22 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			}
 		}
 	}
+
+	// Enter in a field submits through its button only while the frame shows
+	// the button.
+	const submitting = uint8(4)
+	for width, clipped := range map[int]bool{6: true, 20: false} {
+		dialog = NewDialog[uint8]()
+		dialog.SetSubmit(submitting, 2)
+		dialog.BeginFrame()
+		dialog.Register(submitting, ControlKindTextField{}, row, true)
+		ButtonRowRender(frame, uv.Rect(0, 1, width, 1), buttons, &dialog.Form)
+		dialog.EndFrame(submitting)
+		if area, _ := dialog.ControlArea(2); area.Empty() != clipped {
+			t.Fatalf("the submit button in a row %d wide was drawn at %v", width, area)
+		}
+		if got := drops(&dialog, key(tea.KeyEnter)); got != clipped {
+			t.Fatalf("Enter in a field whose submit button is clipped %t: dropped %t", clipped, got)
+		}
+	}
 }

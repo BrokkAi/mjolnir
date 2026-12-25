@@ -268,7 +268,7 @@ func (d *dialogCore) handle(form *formCore, event tea.Msg, now time.Time) formRe
 		index := slices.IndexFunc(d.submit, func(entry dialogSubmit) bool { return entry.field == result.action.id })
 		if index >= 0 {
 			target := d.submit[index].action
-			if form.IsEnabled(target) {
+			if form.IsEnabled(target) && form.Shows(target) {
 				result.action = formAction{kind: actionActivate, id: target}
 			} else {
 				result.action = formAction{}
