@@ -3,10 +3,12 @@
 package chat
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 func dialogEditor() Dialog[uint8] {
@@ -105,4 +107,101 @@ func TestDiscardActionsRemainVisibleOnASmallTerminal(t *testing.T) {
 // PartialEq does.
 func interactionsEqual[K comparable](a, b Interaction[K]) bool {
 	return formActionsEqual(actionOf(a), actionOf(b))
+}
+
+// #2633: the owner drops input that a form withholds, so the form must not
+// withhold it from a control because an earlier frame, page or list was drawn.
+func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing.T) {
+	const field, button, path = uint8(1), uint8(2), uint8(3)
+	dialog := NewDialog[uint8]()
+	want := func(when string, withheld bool) {
+		t.Helper()
+		if got := dialog.WithholdsInput(key('x')); got != withheld {
+			t.Fatalf("%s: withheld %t, want %t", when, got, withheld)
+		}
+	}
+	declare := func(id uint8, kind ControlKind) {
+		dialog.BeginUpdate()
+		dialog.Declare(id, kind)
+		dialog.Declare(button, ControlKindButton{})
+		dialog.EndFrame(id)
+	}
+	draw := func(id uint8, kind ControlKind, area uv.Rectangle) {
+		dialog.ResetGeometry()
+		dialog.BeginFrame()
+		dialog.Register(id, kind, area, true)
+		dialog.Register(button, ControlKindButton{}, uv.Rect(0, 9, 5, 1), true)
+		dialog.EndFrame(id)
+	}
+	row, noRow := uv.Rect(0, 0, 5, 1), uv.Rectangle{}
+
+	declare(field, ControlKindTextField{})
+	want("before the first frame", false)
+	draw(field, ControlKindTextField{}, noRow)
+	want("no row", true)
+	declare(field, ControlKindTextField{})
+	want("no row, declared again for the next event", true)
+	if clone := dialog.Clone(); !clone.WithholdsInput(key('x')) {
+		t.Fatal("a copy of the dialog takes the input")
+	}
+	declare(path, ControlKindPathField{})
+	want("another page in the same form", false)
+	declare(field, ControlKindTextField{})
+	want("the first page again", false)
+	draw(field, ControlKindTextField{}, row)
+	want("a row", false)
+	dialog.ResetGeometry()
+	want("nothing drawn", true)
+	declare(path, ControlKindPathField{})
+	want("another page after nothing was drawn", false)
+	draw(path, ControlKindPathField{}, row)
+	declare(path, ControlKindPathField{Len: 4, Expanded: true})
+	want("a list that grew since the frame", false)
+
+	body := uv.Rect(0, 0, 5, 2)
+	scroll := func(area uv.Rectangle, place func(FormViewport) uv.Rectangle) {
+		dialog.ResetGeometry()
+		dialog.BeginFrame()
+		viewport := dialog.Viewport(area, 8, nil)
+		dialog.Register(path, ControlKindPathField{}, place(viewport), true)
+		dialog.Register(button, ControlKindButton{}, uv.Rect(0, 9, 5, 1), true)
+		dialog.EndFrame(path)
+	}
+	lastRow := func(viewport FormViewport) uv.Rectangle { return viewport.Row(7, 1) }
+	scroll(body, lastRow)
+	want("scrolled out of a body with rows", false)
+	scroll(uv.Rect(0, 0, 5, 0), lastRow)
+	want("a body without rows", true)
+	scroll(body, func(viewport FormViewport) uv.Rectangle {
+		visible := viewport.Row(0, 1)
+		return uv.Rect(visible.Max.X, visible.Min.Y, 0, 1)
+	})
+	want("a label that leaves its field no cells in the body", true)
+	for name, outside := range map[string]uv.Rectangle{
+		"no rows below the body":   uv.Rect(0, 2, 5, 0),
+		"no cells below the body":  uv.Rect(5, 2, 0, 1),
+		"no rows beside the body":  uv.Rect(5, 0, 5, 0),
+		"nothing drawn at its row": noRow,
+	} {
+		scroll(body, func(FormViewport) uv.Rectangle { return outside })
+		want(name, true)
+	}
+
+	// A row of buttons scrolls to the focused one, so Tab and Enter work
+	// without a frame between them.
+	buttons := []ButtonSpec[uint8]{{ID: 1, Label: "First", Enabled: true}, {ID: 2, Label: "Second", Enabled: true}}
+	frame := NewFrame(uv.NewBuffer(20, 4))
+	for name, render := range map[string]func(uv.Rectangle){
+		"row":    func(area uv.Rectangle) { ButtonRowRender(frame, area, buttons, &dialog.Form) },
+		"column": func(area uv.Rectangle) { ButtonColumnRender(frame, area, buttons, &dialog.Form) },
+	} {
+		for _, area := range []uv.Rectangle{uv.Rect(0, 0, 6, 1), uv.Rect(0, 0, 6, 0)} {
+			dialog = NewDialog[uint8]()
+			dialog.BeginFrame()
+			render(area)
+			dialog.EndFrame(1)
+			dialog.Handle(key(tea.KeyTab))
+			want(fmt.Sprintf("Tab to a button in a %s of height %d", name, area.Dy()), area.Dy() == 0)
+		}
+	}
 }

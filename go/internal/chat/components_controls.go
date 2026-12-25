@@ -139,7 +139,7 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, uv.Rectangle{}, button.Enabled)
+			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
 		}
 		return
 	}
@@ -177,6 +177,8 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 			rect = uv.Rect(area.Min.X+(visibleStart-scroll), area.Min.Y, visibleEnd-visibleStart, area.Dy())
 		}
 		buttonRender(frame, rect, button.Label, button.Enabled, form, button.ID)
+		// The row scrolls to the focused button.
+		form.controlMut(button.ID).hidden = false
 		start = end + 1
 	}
 }
@@ -308,7 +310,7 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, uv.Rectangle{}, button.Enabled)
+			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
 		}
 		return
 	}
@@ -334,6 +336,8 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 		// Every row shares one width, so labels line up on the left the way
 		// the rows of a table align.
 		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft)
+		// The column scrolls to the focused button.
+		form.controlMut(button.ID).hidden = false
 	}
 }
 

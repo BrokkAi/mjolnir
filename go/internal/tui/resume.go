@@ -3061,16 +3061,27 @@ func shareControlsRow(row, first, second int) (int, int) {
 // not.
 func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 	preview = preview && previewFits(inner)
+	// A short terminal gives the rows the list can spare to the other bands in
+	// this order, so the search and the buttons are the last to go.
+	spare := max(inner.Dy()-listPanelFloor, 0)
+	take := func(rows int) int {
+		rows = min(rows, spare)
+		spare -= rows
+		return rows
+	}
+	search, footer, tabs, controls := take(1), take(1), take(1), take(1)
+	listGap, footerGap, tabsGap := take(1), take(1), take(1)
+	footer += take(3)
 	constraints := []chat.Constraint{
-		chat.ConstraintLength(1), chat.ConstraintLength(1), // tabs, gap
-		chat.ConstraintLength(1), chat.ConstraintLength(0), // search, directly above
-		chat.ConstraintLength(1), chat.ConstraintLength(1), // search controls, gap
-		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(1), // list, gap
+		chat.ConstraintLength(tabs), chat.ConstraintLength(tabsGap),
+		chat.ConstraintLength(search), chat.ConstraintLength(0), // directly above its controls
+		chat.ConstraintLength(controls), chat.ConstraintLength(listGap),
+		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(footerGap),
 	}
 	if preview {
 		constraints = append(constraints, chat.ConstraintLength(previewHeight(inner)), chat.ConstraintLength(1))
 	}
-	constraints = append(constraints, chat.ConstraintLength(4))
+	constraints = append(constraints, chat.ConstraintLength(footer))
 	bands := chat.VerticalLayout(constraints...).Split(inner)
 	var stepped []uv.Rectangle
 	for index := 0; index < len(bands); index += 2 {

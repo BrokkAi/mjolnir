@@ -106,6 +106,18 @@ func setupNoticeIndicator(above, below int) string {
 	}
 }
 
+// setupEditorRows is the prompt and the field that name a new entry.
+const setupEditorRows = 2
+
+// setupHeaderRows is how many of the want rows of text above a Settings body
+// are drawn, and of the blank rows after them, when room rows are left above
+// the buttons. The body keeps bodyRows of them, or all when there are fewer.
+func setupHeaderRows(room, want, bodyRows int) (rows, gap int) {
+	spare := max(room-bodyRows, 0)
+	rows = min(want, spare)
+	return rows, min(spare-rows, 1)
+}
+
 // renderSetup draws the Settings dialog.
 func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SetupDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModalFixed(frame, surfaces, dialog.preferredWidth, dialog.preferredHeight, area)
@@ -134,21 +146,30 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		chat.Modal().WithTitle(title).WithTitleBottom(chat.RawLine(l10n.T(" ↑/↓ move · Enter apply/open · Tab moves · Esc back "))),
 		popup,
 	)
-	top := inner.Min.Y
-	if len(dialog.path) > 0 {
-		frame.RenderWidget(
-			chat.StyledLine(client.Breadcrumb(dialog.path, dialog.draft), chat.Title(true)),
-			uv.Rect(inner.Min.X, top, inner.Dx(), 1),
-		)
-		top++
-	}
+	footerRow := chat.DialogShellLayout(inner, 0).Actions
 	help := chat.NewParagraph(chat.RawText(client.PageHelp(dialog.path, dialog.draft))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
 	helpRows := min(max(min(help.LineCount(inner.Dx()), math.MaxUint16), 2), max(inner.Dy()/3, 2))
-	frame.RenderWidget(help, uv.Rect(inner.Min.X, top, inner.Dx(), helpRows))
-	top += helpRows + 1
-	footerRow := chat.DialogShellLayout(inner, 0).Actions
+	breadcrumbRows := min(len(dialog.path), 1)
+	// The rows the page keeps under its header.
+	pageRows := 1
+	if dialog.editor != nil {
+		pageRows = setupEditorRows
+	}
+	if dialog.notice != nil {
+		pageRows++
+	}
+	headerRows, headerGap := setupHeaderRows(footerRow.Min.Y-inner.Min.Y, breadcrumbRows+helpRows, pageRows)
+	breadcrumbRows = min(breadcrumbRows, headerRows)
+	if breadcrumbRows > 0 {
+		frame.RenderWidget(
+			chat.StyledLine(client.Breadcrumb(dialog.path, dialog.draft), chat.Title(true)),
+			uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), breadcrumbRows),
+		)
+	}
+	frame.RenderWidget(help, uv.Rect(inner.Min.X, inner.Min.Y+breadcrumbRows, inner.Dx(), headerRows-breadcrumbRows))
+	top := inner.Min.Y + headerRows + headerGap
 	noticeRows := 0
 	noticeTextRows := 0
 	if dialog.notice != nil {
@@ -167,6 +188,8 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 				noticeTextRows = 1
 			}
 		}
+		noticeRows = min(noticeRows, footerRow.Min.Y-top)
+		noticeTextRows = min(noticeTextRows, noticeRows)
 		dialog.noticeMaxScroll = max(count-noticeTextRows, 0)
 		dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
 	} else {
@@ -181,12 +204,9 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	var pathPopup *setupPathPopup
 	var initial SetupControl
 	if editor := dialog.editor; editor != nil {
-		frame.RenderWidget(chat.RawLine(client.AddPrompt(editor.path)), uv.Rect(body.Min.X, body.Min.Y, body.Dx(), 1))
-		fieldHeight := 0
-		if body.Dy() > 1 {
-			fieldHeight = 1
-		}
-		chat.TextFieldRender(frame, uv.Rect(body.Min.X, body.Min.Y+1, body.Dx(), fieldHeight), editor.input.text(), &form.Form, SetupControlField)
+		viewport := form.Viewport(body, setupEditorRows, &chat.RowRange{Start: 1, End: setupEditorRows})
+		frame.RenderWidget(chat.RawLine(client.AddPrompt(editor.path)), viewport.Row(0, 1))
+		chat.TextFieldRender(frame, viewport.Row(1, 1), editor.input.text(), &form.Form, SetupControlField)
 		initial = SetupControlField
 	} else {
 		bounds := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(footerRow.Min.Y-inner.Min.Y, 0))
@@ -220,7 +240,7 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 			indicate := setupNoticeIndicator(dialog.noticeScroll, dialog.noticeMaxScroll-dialog.noticeScroll)
 			frame.RenderWidget(
 				chat.StyledLine(indicate, chat.Muted()),
-				uv.Rect(noticeRect.Min.X, footerRow.Min.Y-1, noticeRect.Dx(), 1),
+				uv.Rect(noticeRect.Min.X, noticeRect.Min.Y+noticeTextRows, noticeRect.Dx(), noticeRows-noticeTextRows),
 			)
 		}
 	}
@@ -880,20 +900,23 @@ func renderSetupSearch(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle
 		),
 		popup,
 	)
+	footerRow := chat.DialogShellLayout(inner, 0).Actions
+	room := footerRow.Min.Y - inner.Min.Y
+	// The body is the query and one result.
+	introRows, gap := setupHeaderRows(room, 2, 2)
 	frame.RenderWidget(
 		chat.NewParagraph(chat.RawText(l10n.T("Search every setting by name, by what it does, or by its value. Esc returns to the list."))).
 			WithWrap(chat.Wrap{Trim: false}).
 			WithStyle(chat.Muted()),
-		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 2),
+		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introRows),
 	)
-	query := uv.Rect(inner.Min.X, inner.Min.Y+2, inner.Dx(), 1)
+	query := uv.Rect(inner.Min.X, inner.Min.Y+introRows, inner.Dx(), min(room, 1))
 	chat.TextFieldRender(frame, query, &search.input, &form.Form, SetupControlSearch)
 	if search.input.IsEmpty() {
 		frame.RenderWidget(chat.StyledLine(l10n.T("Type to filter…"), chat.Muted().Add(chat.ModifierItalic)), query)
 	}
-	footerRow := chat.DialogShellLayout(inner, 0).Actions
-	top := inner.Min.Y + 4
-	results := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-top, 1))
+	top := query.Max.Y + gap
+	results := uv.Rect(inner.Min.X, top, inner.Dx(), footerRow.Min.Y-top)
 	if len(search.matches) == 0 {
 		frame.RenderWidget(chat.RawLine(l10n.T("No matching setting")), results)
 		form.Register(SetupControlResults, chat.ControlKindChoiceList{Len: 0, Selected: 0}, results, false)
@@ -941,17 +964,22 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	intro := chat.NewParagraph(chat.RawText(l10n.T("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
-	introHeight := intro.LineCount(inner.Dx())
-	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
 	footer := chat.DialogShellLayout(inner, 0).Actions
 	guidance := chat.NewParagraph(chat.RawText(l10n.T("Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
-	guidanceHeight := guidance.LineCount(inner.Dx())
-	guidanceY := max(footer.Min.Y-(guidanceHeight+1), 0)
-	frame.RenderWidget(guidance, uv.Rect(inner.Min.X, guidanceY, inner.Dx(), guidanceHeight))
-	top := inner.Min.Y + introHeight + 1
-	body := uv.Rect(inner.Min.X, top, inner.Dx(), max(guidanceY-top, 0))
+	room := footer.Min.Y - inner.Min.Y
+	// The body is one agent and its description. The guidance is drawn whole
+	// or not at all.
+	introHeight, gap := setupHeaderRows(room, intro.LineCount(inner.Dx()), 2)
+	guidanceY := footer.Min.Y
+	if height := guidance.LineCount(inner.Dx()); introHeight+gap+2+height+1 <= room {
+		guidanceY -= height + 1
+		frame.RenderWidget(guidance, uv.Rect(inner.Min.X, guidanceY, inner.Dx(), height))
+	}
+	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
+	top := inner.Min.Y + introHeight + gap
+	body := uv.Rect(inner.Min.X, top, inner.Dx(), guidanceY-top)
 	// The entries register below, after the viewport is laid out, so
 	// IsFocused would still report none of them here. Focused reads the
 	// focus owner directly, which keeps a keyboard-focused entry in view.

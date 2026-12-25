@@ -427,6 +427,10 @@ type scopeControl struct {
 	contents    []string
 	identity    string
 	revision    uint64
+	// hidden is set while the last frame had no room for the control. It is
+	// clear until a frame is drawn with the control in the form, and for a
+	// control that is only scrolled out of view, which input brings back.
+	hidden bool
 }
 
 type pointerOwnerKind uint8
@@ -724,9 +728,6 @@ type formCore struct {
 	viewportReveal    viewportReveal
 	viewportActive    bool
 	viewportPaged     bool
-	// undrawn is set while the owner has cleared the geometry and drawn
-	// nothing since, as it does in a terminal too short for the form.
-	undrawn bool
 }
 
 // viewportReveal is what the next layout of the scrolling body brings into
@@ -798,7 +799,6 @@ func (f *formCore) BeginUpdate() {
 //go:noinline
 func (f *formCore) BeginFrame() {
 	f.BeginUpdate()
-	f.undrawn = false
 	f.viewportActive = false
 	f.viewportPaged = false
 	for i := range f.controls {
@@ -901,8 +901,7 @@ func (f *formCore) keepsPageKeys(id any) bool {
 }
 
 // withholdsInput reports whether event would act on a focused control that the
-// last frame had no room for: it drew nothing, or its scrolling body had no
-// rows. Tab and Escape still work. Before the first frame nothing is withheld.
+// last frame had no room for. Tab and Escape still work.
 func (f *formCore) withholdsInput(event tea.Msg) bool {
 	switch event := event.(type) {
 	case tea.PasteMsg:
@@ -913,16 +912,12 @@ func (f *formCore) withholdsInput(event tea.Msg) bool {
 	default:
 		return false
 	}
-	noRows := f.viewportActive && f.viewport.viewport.areaRect().Dy() == 0
-	if !f.undrawn && !noRows {
-		return false
-	}
 	id, ok := f.Focused()
 	if !ok {
 		return false
 	}
 	control := f.control(id)
-	return control != nil && control.area.Empty()
+	return control != nil && control.hidden
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus
@@ -1049,12 +1044,19 @@ func (f *formCore) RegisterDismiss(area uv.Rectangle, enabled bool) {
 	f.dismissActive = true
 }
 
+// scrolledOut reports whether area is where [FormViewport.Row] puts a row that
+// the scrolling body has scrolled out of view.
+func (f *formCore) scrolledOut(area uv.Rectangle) bool {
+	return f.viewportActive && area.Dx() > 0 && area.Dy() == 0 && area.Min.In(f.viewport.viewport.areaRect())
+}
+
 // registerControl writes a full registration: what every register_* method
 // sets, with the maps and popup each one supplies.
 func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, enabled bool, apply func(control *scopeControl)) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
 	control.area = area
+	control.hidden = area.Empty() && !f.scrolledOut(area)
 	control.enabled = enabled
 	control.active = true
 	control.kind = kind
@@ -1214,7 +1216,6 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 //go:noinline
 func (f *formCore) Clear() {
 	f.viewport = nil
-	f.undrawn = false
 	f.viewportActive = false
 	f.viewportPaged = false
 	f.viewportFocus = nil
@@ -1231,6 +1232,7 @@ func (f *formCore) Clear() {
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.active = false
+		control.hidden = false
 		control.flag.clear()
 		control.popupArea = uv.Rectangle{}
 		control.popupRowMap = nil
@@ -1253,12 +1255,12 @@ func (f *formCore) SetRowEnabled(id any, enabled []bool) {
 //
 //go:noinline
 func (f *formCore) ResetGeometry() {
-	f.undrawn = true
 	f.viewportActive = false
 	f.viewportPaged = false
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.area = uv.Rectangle{}
+		control.hidden = control.active
 		control.cursorMap = nil
 		control.multilineCursorMap = nil
 		control.editorArea = uv.Rectangle{}
@@ -1289,6 +1291,12 @@ func (f *formCore) EndFrame(initial any) {
 	// left the form never is.
 	if f.blockedActivation != nil && f.activeControl(*f.blockedActivation) == nil {
 		f.blockedActivation = nil
+	}
+	for i := range f.controls {
+		// A control that returns to the form starts before its first frame.
+		if control := &f.controls[i]; !control.active {
+			control.hidden = false
+		}
 	}
 	previousFocus := f.focusedKey()
 	if candidate := optionalKey(f.pendingFocus); candidate != nil || previousFocus != nil {
@@ -2408,7 +2416,6 @@ func (f *formCore) Clone() formCore {
 	clone.viewportReveal = f.viewportReveal
 	clone.viewportActive = f.viewportActive
 	clone.viewportPaged = f.viewportPaged
-	clone.undrawn = f.undrawn
 	// A physical pointer gesture belongs to the original view, never a draft
 	// copy.
 	clone.pointerOwner = nil
@@ -2421,6 +2428,7 @@ func (f *formCore) Clone() formCore {
 		cloned.keepsPageKeys = control.keepsPageKeys
 		cloned.enabled = control.enabled
 		cloned.active = control.active
+		cloned.hidden = control.hidden
 		cloned.cursorMap = slices.Clone(control.cursorMap)
 		cloned.multilineCursorMap = slices.Clone(control.multilineCursorMap)
 		cloned.editorArea = control.editorArea

@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #2554: five dialogs cut off warnings and errors that did not fit,
@@ -371,6 +372,29 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	apiKey.HandlePaste("sk-test")
 	state("managed key: one row shows what is typed", apiKey, 60, 8)
 
+	settings := setupAt(t, "bundles")
+	state("settings: a page keeps a row under its header", settings, 60, 9)
+	setupDialog(t, settings).form.Focus(SetupControlAdd)
+	settings.HandleKey(key(tea.KeyEnter))
+	state("settings: naming a new entry", settings, 60, 12)
+	state("settings: the field without its prompt", settings, 60, 8)
+	state("settings: no row for the field", settings, 60, 7)
+	search := setupAt(t)
+	search.HandleKey(key('/'))
+	state("settings: search", search, 60, 10)
+	state("settings: search without a result", search, 60, 8)
+	managed := dashboardWithSession(stoppedSession())
+	managed.beginSettingsSection("profiles", nil)
+	setupClick(managed, "Set up managed")
+	state("settings: one managed agent", managed, 60, 10)
+	detected := setupAt(t)
+	report := setupDialog(t, detected)
+	report.detectionRejected = []wiretypes.RejectedRuntime{{Kind: "podman", Label: "Podman on nas", Detail: "Podman is not installed."}}
+	report.report = &ReportState{}
+	state("settings: detection results", detected, 60, 10)
+	state("sessions: the bands on a short terminal", openedSessions(t), 60, 16)
+	state("sessions: the search and the list", openedSessions(t), 60, 13)
+
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
 }
 
@@ -699,4 +723,82 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	menu.FocusSessions()
 	menu.DispatchCommand(CommandIdSessionActions)
 	shows(menu, "Sub-agents", palette.Muted)
+}
+
+// #2633: these dialogs took text on a terminal with no row for the field.
+func TestDialogsTakeTextOnlyWhileTheirFieldIsOnScreen(t *testing.T) {
+	const text = "qzj"
+	cases := map[string]struct {
+		open  func() *DashboardState
+		value func(*DashboardState) string
+		// rows is the shortest terminal that shows the field.
+		rows int
+	}{
+		"settings: new entry": {func() *DashboardState {
+			dashboard := setupAt(t, "bundles")
+			setupDialog(t, dashboard).form.Focus(SetupControlAdd)
+			dashboard.HandleKey(key(tea.KeyEnter))
+			return dashboard
+		}, func(d *DashboardState) string { return setupDialog(t, d).editor.input.String() }, 8},
+		"settings: search": {func() *DashboardState {
+			dashboard := setupAt(t)
+			dashboard.HandleKey(key('/'))
+			return dashboard
+		}, func(d *DashboardState) string { return setupDialog(t, d).search.input.Value() }, 8},
+		"sessions": {func() *DashboardState {
+			dashboard := openedSessions(t)
+			dashboard.mode.(ModeResumeDialog).form.Focus(ResumeFocusSearch)
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModeResumeDialog).search.Value() }, 13},
+		"palette": {func() *DashboardState {
+			dashboard := dashboardWithSession(runningSession())
+			dashboard.beginPalette()
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModePalette).query.Value() }, 8},
+		"repository history": {func() *DashboardState {
+			dashboard := dashboardWithSession(stoppedSession())
+			dashboard.ShowRepositoryOriginDialog("session-1", "repo", "b41dc78", "/work/archived", "/work/configured", DashboardActionNone{})
+			return dashboard
+		}, func(d *DashboardState) string { return d.mode.(ModeRepositoryOrigin).replacement.Value() }, 8},
+		"new session: container size": {func() *DashboardState {
+			configuration := config()
+			configuration.Targets = map[string]core.TargetTemplate{"podman": containerTarget("", "image"), "spare": containerTarget("", "image")}
+			dashboard := wzNewDashboard(configuration, core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			readyKey(dashboard, key(tea.KeyEnter))
+			wizard := newWizard(dashboard)
+			wizard.form.Focus(WizardControlResourceCpu)
+			return dashboard
+		}, func(d *DashboardState) string { return newWizard(d).resourceEditor.cpu.Value() }, 10},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			dashboard := test.open()
+			dashboard.HandlePaste(text)
+			before, typed := strings.CutSuffix(test.value(dashboard), text)
+			if !typed {
+				t.Fatalf("before the first frame: %q does not end in %q", before, text)
+			}
+			for range text {
+				dashboard.HandleKey(key(tea.KeyBackspace))
+			}
+			for rows := 24; rows >= 5; rows-- {
+				drawn(dashboard, 60, rows)
+				dashboard.HandlePaste(text)
+				taken := test.value(dashboard) == before+text
+				shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), text)
+				if want := rows >= test.rows; taken != want || shown != want {
+					t.Fatalf("at 60x%d: taken %t, shown %t, want %t", rows, taken, shown, want)
+				}
+				if taken {
+					for range text {
+						dashboard.HandleKey(key(tea.KeyBackspace))
+					}
+				}
+				if got := test.value(dashboard); got != before {
+					t.Fatalf("at 60x%d: %q, want %q", rows, got, before)
+				}
+			}
+		})
+	}
 }
