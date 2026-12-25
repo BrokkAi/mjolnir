@@ -244,7 +244,10 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := barePreflightConfigS2()
-	config.Profiles["agent"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	// A disabled profile can be named explicitly but cannot be auto-selected.
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	profile.Enabled = false
+	config.Profiles["agent"] = profile
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -294,22 +297,26 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != project {
 		t.Fatalf("preflight project directory = %v, want %q", preflight.ProjectDirectory, project)
 	}
-	// The isolated HTTP client sends the active language as Accept-Language.
-	language := l10n.Active()
-	l10n.Configure("fr")
-	for path, message := range map[string]string{
-		"relative":            "Saisissez un chemin absolu ou un chemin commençant par ~/.",
-		"/private/../project": "Le chemin ne doit pas contenir '..'.",
-	} {
-		_, err := http.PreflightNewSession(ctx, &client.NewSessionPreflightRequest{
-			ProfileID: "agent", TargetID: "raw", ProjectDirectory: &path,
-		})
-		var failure *client.HttpApiError
-		if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != message {
-			t.Fatalf("%s: localized preflight refusal = %v", path, err)
+	t.Run("localized preflight failures", func(t *testing.T) {
+		// The isolated HTTP client sends the active language as Accept-Language.
+		language := l10n.Active()
+		t.Cleanup(func() { l10n.Configure(string(language)) })
+		l10n.Configure("fr")
+		for _, test := range []struct{ profile, target, path, message string }{
+			{"agent", "raw", "relative", "Saisissez un chemin absolu ou un chemin commençant par ~/."},
+			{"agent", "raw", "/private/../project", "Le chemin ne doit pas contenir '..'."},
+			{"", "raw", project, "aucun profil activé n’est configuré"},
+			{"agent", "missing", project, "cible inconnue"},
+		} {
+			_, err := http.PreflightNewSession(ctx, &client.NewSessionPreflightRequest{
+				ProfileID: test.profile, TargetID: test.target, ProjectDirectory: &test.path,
+			})
+			var failure *client.HttpApiError
+			if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != test.message {
+				t.Errorf("expected HTTP 400 %q, got %v", test.message, err)
+			}
 		}
-	}
-	l10n.Configure(string(language))
+	})
 	discovered, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: root, Filter: "project"})
 	if err != nil {
 		t.Fatal(err)

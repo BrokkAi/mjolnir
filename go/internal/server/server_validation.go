@@ -859,19 +859,20 @@ func invalidReviewText(value string) bool {
 	return strings.TrimSpace(value) == "" || len(value) > 256 || strings.ContainsFunc(value, unicode.IsControl)
 }
 
-// Keep path refusals intact for daemon preflight. Only the HTTP handlers
-// choose the validation status and wording.
+// New actions and preflight share validation errors. Keep their wording
+// until the HTTP response can use the request's language.
 func newActionHTTPError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var failure *apiError
+	if errors.As(err, &failure) {
+		return failure
+	}
 	if refusal, ok := core.RefusalOf(err); ok {
 		return apiErrorFromRefusal(http.StatusBadRequest, refusal)
 	}
-	if _, ok := err.(*apiError); ok {
-		return err
-	}
-	return apiErrorBadRequest(err.Error())
+	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
 }
 
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {

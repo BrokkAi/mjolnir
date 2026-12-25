@@ -75,9 +75,9 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 	if !strings.Contains(err.Error(), "project directory does not exist or is not a directory") {
 		t.Fatalf("error = %q, want one naming the missing project directory", err)
 	}
-	wrapped := fmt.Errorf("private host diagnostic: %w", err)
-	if refused, ok := newPreflightFailure(wrapped, true, true).(server.PreflightFailureRefused); !ok || refused.Refusal.Message() != err.Error() {
-		t.Fatalf("expected only the project refusal, got %#v", refused)
+	wrapped := fmt.Errorf("host diagnostic: %w", core.RefusalUnusable("cannot use /private/project on host").Wrap(err))
+	if terminal, ok := newPreflightFailure(wrapped, true, true).(server.PreflightFailureTerminal); !ok || terminal.Err != wrapped {
+		t.Fatalf("expected original project refusal, got %#v", terminal)
 	}
 	if failure := newPreflightFailure(wrapped, false, true); failure != (server.PreflightFailureValidation{}) {
 		t.Fatalf("browser received private project details: %#v", failure)

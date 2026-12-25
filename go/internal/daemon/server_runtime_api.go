@@ -5182,10 +5182,7 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 
 func newPreflightFailure(err error, direct, projectValidation bool) server.PreflightFailure {
 	if direct {
-		if refusal, ok := core.RefusalOf(err); ok {
-			return server.PreflightFailureRefused{Refusal: refusal}
-		}
-		return server.PreflightFailureTerminal{Message: errorChainText(err)}
+		return server.PreflightFailureTerminal{Err: err}
 	}
 	var invalidMount *invalidNewMount
 	switch {
@@ -5194,7 +5191,7 @@ func newPreflightFailure(err error, direct, projectValidation bool) server.Prefl
 	case projectValidation:
 		return server.PreflightFailureValidation{}
 	}
-	return server.PreflightFailureInvalidRepository{Detail: errorChainText(err)}
+	return server.PreflightFailureInvalidRepository{}
 }
 
 // Rust: `SubagentBackend::preflight_new`.
