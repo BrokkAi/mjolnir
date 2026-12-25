@@ -453,8 +453,8 @@ func (s *daemonStorage) close() {
 	}
 	if stopped {
 		if err := s.stopLocalWorkers(); err != nil {
-			stopped = false
-			s.t.Errorf("Could not stop a fixture worker: clean up fixture %s: %v; retained %s", s.root, err, s.root)
+			s.t.Errorf("Could not stop a fixture worker: clean up fixture %s: %v", s.root, err)
+			s.retainRoot(fmt.Sprintf("a worker could not be stopped: %v", err))
 		}
 	}
 	if stopped && s.afterStop != nil {
