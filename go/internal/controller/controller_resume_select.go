@@ -709,7 +709,7 @@ func validateMirrorRestoreLocationOf(session *core.SessionRecord, config *core.C
 
 func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	if retained, ok := origin.(snapshotOriginRetained); ok {
-		noRemote := fmt.Errorf("this repository has no remote; resume on %s", retained.ownerName)
+		noRemote := core.RefusalPreconditionf("This repository has no remote. Resume on %s with the retained checkout.", retained.ownerName).Final()
 		if retained.owner == nil {
 			return noRemote
 		}
@@ -725,7 +725,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 			return fmt.Errorf("retained checkout host is unreachable: %w", err)
 		}
 		if output.Status != 0 {
-			return fmt.Errorf("this repository has no remote; resume on %s with its retained checkout", retained.ownerName)
+			return noRemote
 		}
 		return nil
 	}
@@ -733,7 +733,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	if core.ValidateNetworkURL(configured) == nil {
 		return nil
 	}
-	noNetworkRemote := errors.New("this project has no network remote; resume on the target that holds it")
+	noNetworkRemote := core.RefusalPreconditionf("This project has no network remote. Resume on the target that holds it.").Final()
 	if worktree == nil {
 		return noNetworkRemote
 	}

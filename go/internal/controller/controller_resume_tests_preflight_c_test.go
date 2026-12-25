@@ -140,13 +140,14 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		}
 		for _, status := range []int{0, 255} {
 			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(status))
-			if err == nil || !strings.Contains(alternateErrorText(err), "on an SSH host") {
+			refusal, ok := core.RefusalOf(err)
+			if err == nil || ok != (status == 0) || (ok && !strings.Contains(refusal.Message(), "is reachable")) {
 				t.Fatalf("status %d: %v", status, err)
 			}
 		}
 		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
 		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
-		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
+		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "differs from recorded kind") {
 			t.Fatalf("%v", err)
 		}
 		source := *controller.State.Sessions.GetShared(id)

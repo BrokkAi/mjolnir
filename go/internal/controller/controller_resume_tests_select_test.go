@@ -112,7 +112,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	if err == nil {
 		t.Fatal("a retained checkout without a destination was accepted")
 	}
-	if !strings.Contains(alternateErrorText(err), "this repository has no remote; resume on local-mirror") {
+	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "This repository has no remote. Resume on local-mirror") {
 		t.Fatalf("error = %s", alternateErrorText(err))
 	}
 	restored := filepath.Join(source, "restored")

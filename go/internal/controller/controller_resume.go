@@ -331,7 +331,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return nil, err
 	}
 	if _, none := source.(restoreSourceNone); none {
-		return nil, errors.New("session has no checkpoint")
+		return nil, core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
@@ -361,25 +361,16 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return core.NewContainerWorkspace(session.ID)
 	}
 	if describeConversion && plan == client.ResumePlanNeedsDaemonDecision {
-		var reason *string
 		classification, err := ClassifyTargetLoss(c, sessionID, executor)
-		switch {
-		case err != nil:
-			text := "the host is not confirmed lost; restore access and resume it there"
-			reason = &text
-		default:
-			switch classification.(type) {
-			case TargetLossClassificationLost:
-			case TargetLossClassificationReachable:
-				text := "the recorded host is reachable; resume it there"
-				reason = &text
-			default:
-				text := "the host is not confirmed lost; restore access and resume it there"
-				reason = &text
-			}
+		if err != nil {
+			return nil, fmt.Errorf("check recorded target loss: %w", err)
 		}
-		if reason != nil {
-			return nil, errors.New(remoteRawRecoveryRefusal(session, checkout, *reason))
+		switch classification.(type) {
+		case TargetLossClassificationLost:
+		case TargetLossClassificationReachable:
+			return nil, core.RefusalPreconditionf("The recorded SSH host %s is reachable. Resume this session there.", remoteRawHost(session)).Final()
+		default:
+			return nil, remoteRawRecoveryRefusal(session)
 		}
 	}
 	if mirrorSource, isMirror := source.(restoreSourceMirror); isMirror {
@@ -604,7 +595,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			}
 			repository := &manifest.Repositories[0]
 			if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
-				return nil, errors.New("this older raw checkpoint cannot restore a lost checkout")
+				return nil, core.RefusalPreconditionf("This older checkpoint cannot restore a lost checkout.").Final()
 			}
 			conversion, err := planRawToWorkspaceFromMetadata(session, &repository.Metadata, &c.Config, executor)
 			if err != nil {
