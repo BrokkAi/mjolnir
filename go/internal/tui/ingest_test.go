@@ -745,7 +745,7 @@ func TestProjectionCacheKeepsTerminalDiffstatsAcrossUnrelatedUpdates(t *testing.
 		t.Fatalf("tool diffstats = %d, want 1", got)
 	}
 	lines := second.transcript.BrowserTranscript(nil).Entries[0].Lines
-	if want := []string{"Edit", "/workspace/src/lib.rs  +1 −0"}; !slices.Equal(lines, want) {
+	if want := []string{"Edit lib.rs", "/workspace/src/lib.rs  +1 −0"}; !slices.Equal(lines, want) {
 		t.Fatalf("lines = %q, want %q", lines, want)
 	}
 }
