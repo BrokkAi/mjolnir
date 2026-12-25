@@ -325,7 +325,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentReconcileSources{})
-	if started := quotaSourceScanStart(&scan, old, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
+	if started := quotaSourceScanStart(&scan, old, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
 		t.Fatalf("start = %#v, want ReconcileSources", started)
 	}
 	const taskID = 1
@@ -342,7 +342,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, current, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, current, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 }
@@ -351,7 +351,7 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	config := core.DefaultConfig()
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentForce{})
-	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 	const taskID = 1
@@ -367,7 +367,7 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, nil, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 }
@@ -388,7 +388,7 @@ func TestAFailedQuotaSourceScanRunsAgainAfterABackoff(t *testing.T) {
 	var scan quotaSourceScan
 	start := func(config core.Config, at time.Time, want quotaRefreshIntent) {
 		t.Helper()
-		started := quotaSourceScanStart(&scan, config, at)
+		started := quotaSourceScanStart(&scan, config, nil, at)
 		if !reflect.DeepEqual(started, want) {
 			t.Fatalf("start = %#v, want %#v", started, want)
 		}
@@ -979,6 +979,13 @@ func quotaExtraTestPolicy(t *testing.T) (*policy, func(home string, enabled bool
 // loop's job does.
 func quotaExtraScan(t *testing.T, p *policy) {
 	t.Helper()
+	quotaExtraStartScan(t, p)()
+}
+
+// quotaExtraStartScan starts the source scan the policy owes and returns
+// what finishes it.
+func quotaExtraStartScan(t *testing.T, p *policy) func() {
+	t.Helper()
 	config, probed, started := p.StartQuotaSourceScan()
 	if !started {
 		t.Fatal("no source scan is owed")
@@ -986,10 +993,10 @@ func quotaExtraScan(t *testing.T, p *policy) {
 	held := controller.Controller{Config: config, State: core.NewStateState()}
 	task := p.nextForcedProbe + 1000
 	p.QuotaSourceTaskStarted(task)
-	p.QuotaSourcesFinished(task, async.Result[quotaSources]{Value: quotaSources{
-		profiles: QuotaRefreshProfiles(&held),
-		extra:    QuotaProbeRequests(&config, probed),
-	}})
+	sources := quotaSources{profiles: QuotaRefreshProfiles(&held), extra: QuotaProbeRequests(&config, probed)}
+	return func() {
+		p.QuotaSourcesFinished(task, async.Result[quotaSources]{Value: sources})
+	}
 }
 
 func quotaExtraPublished(p *policy) (string, bool) {
@@ -1143,6 +1150,53 @@ func TestAOneOffProbeLastsOnlyWhileItsIdentityHolds(t *testing.T) {
 	}
 	if _, found := quotaExtraPublished(p); found {
 		t.Fatal("the deleted profile is still published")
+	}
+}
+
+// A forced refresh of a profile that was disabled before the scan that
+// drops it from the schedule reaches the profile as a one-off probe.
+func TestAForcedRefreshOfAProfileBeingDisabledProbesItsDisabledRequest(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	home := t.TempDir()
+	setProfile(home, true, false)
+	quotaExtraScan(t, p)
+	disabled := setProfile(home, false, false)
+	p.probeProfiles(map[string]bool{"x": true})
+	before := p.batch.ForcedProbes["x"]
+	quotaExtraScan(t, p)
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != disabled.CacheIdentity() {
+		t.Fatal("the refreshed profile is not probed once disabled")
+	}
+	if p.batch.ForcedProbes["x"] <= before {
+		t.Fatal("the disabled profile is not probed")
+	}
+}
+
+// Asks for a profile the running scan already reads do not discard that
+// scan: it admits the profile.
+func TestARunningScanAnswersTheAsksItCovers(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	request := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	finish := quotaExtraStartScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	p.probeProfiles(map[string]bool{"x": true})
+	finish()
+	if _, idle := p.quotaSources.(quotaSourceScanIdle); !idle {
+		t.Fatalf("the scan was not applied: %T", p.quotaSources)
+	}
+	if held, found := quotaExtraHeld(p); !found || held.CacheIdentity() != request.CacheIdentity() {
+		t.Fatal("the asked profile is not probed")
+	}
+	if p.batch.ForcedProbes["x"] == 0 {
+		t.Fatal("the asked profile has no probe sequence")
 	}
 }
 
