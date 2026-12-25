@@ -17,18 +17,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ManagedSession is one managed session ID in a container listing, with the
-// instance label that created it when the container carries one (Rust: the
-// tuple (String, Option<String>)).
+// ManagedSession is one managed container in a listing: the session it is
+// labelled for, the name the engine lists it under, and the instance label that
+// created it when the container carries one. A session can have more than one
+// container, because a Move creates its destination under a name of its own
+// (core.MoveResourceName).
 type ManagedSession struct {
 	SessionID string
+	Container string
 	Instance  *string
 }
 
-// compareManagedSessions orders as Rust's tuples do: by session, then with
-// no instance before any instance.
+// compareManagedSessions orders by session, then container, then with no
+// instance before any instance.
 func compareManagedSessions(left, right ManagedSession) int {
-	if order := strings.Compare(left.SessionID, right.SessionID); order != 0 {
+	if order := cmp.Or(strings.Compare(left.SessionID, right.SessionID), strings.Compare(left.Container, right.Container)); order != 0 {
 		return order
 	}
 	switch {
@@ -42,10 +45,8 @@ func compareManagedSessions(left, right ManagedSession) int {
 	return cmp.Compare(*left.Instance, *right.Instance)
 }
 
-// ManagedSessionsFromContainerJSON is the managed session IDs in a container
-// listing, each with the instance label that created it when the container
-// carries one, sorted and without duplicates. stdout is a stream of JSON
-// values.
+// ManagedSessionsFromContainerJSON is the managed containers in a listing,
+// sorted and without duplicates. stdout is a stream of JSON values.
 func ManagedSessionsFromContainerJSON(stdout []byte) ([]ManagedSession, error) {
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	var values []any
@@ -88,7 +89,7 @@ func collectManagedSessions(value any, sessions *[]ManagedSession) {
 				continue
 			}
 			if session, ok := labelValue(labels, core.SessionLabel); ok {
-				entry := ManagedSession{SessionID: session}
+				entry := ManagedSession{SessionID: session, Container: containerListedName(value)}
 				if instance, ok := labelValue(labels, core.InstanceLabel); ok {
 					entry.Instance = &instance
 				}
@@ -99,6 +100,32 @@ func collectManagedSessions(value any, sessions *[]ManagedSession) {
 			collectManagedSessions(item, sessions)
 		}
 	}
+}
+
+// containerListedName is the name in a listing's object that holds a
+// container's labels. Podman and the Nitro engine list `Names`, and Docker one
+// string of them, which also has the container's links ("other/alias"). Docker's
+// own API writes each name with a leading slash. Apple has no names: a
+// container's `id` is the name it was created with.
+func containerListedName(container map[string]any) string {
+	var names []string
+	switch listed := container["Names"].(type) {
+	case []any:
+		for _, value := range listed {
+			if name, ok := value.(string); ok {
+				names = append(names, name)
+			}
+		}
+	case string:
+		names = strings.Split(listed, ",")
+	}
+	for _, name := range names {
+		if name = strings.TrimPrefix(strings.TrimSpace(name), "/"); name != "" && !strings.Contains(name, "/") {
+			return name
+		}
+	}
+	name, _ := container["id"].(string)
+	return name
 }
 
 func labelValue(labels any, key string) (string, bool) {
