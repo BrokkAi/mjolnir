@@ -1717,6 +1717,23 @@ Enter ope                                                             ? palette
 
 
 
+=== sessions: import scan failure keeps its tabs (60x15) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │  Live   Suspended   Import   Archived          │
+     │ Search:                                        │
+     │ ☐ User messages only    Sort: Best match       │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │No importable sessions                      │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │ Scan failed for codex-1: line-00: denied       │
+     │   Cancel     Import                            │
+     ╰ PgUp/PgDn scroll ──────────────────────────────╯
+
+
+
 === sessions: the bands on a short terminal (60x16) ===
 
 

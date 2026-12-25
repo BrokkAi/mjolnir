@@ -3071,9 +3071,10 @@ func resumeBands(popup uv.Rectangle, preview bool, actionRows, failureRows int) 
 	floor := listPanelFloor
 	if failureRows > 0 {
 		// On a short screen reclaim the top padding and the second session
-		// row before dropping the search field or buttons. The unpadded
+		// row before dropping the tabs, the search field or the buttons;
+		// the failure band takes one row of its own. The unpadded
 		// inner area never reaches the border, however short the popup.
-		if inner.Dy() < listPanelFloor+2+actionRows {
+		if inner.Dy()-1 < listPanelFloor+2+actionRows {
 			inner = chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1})
 			floor--
 		}

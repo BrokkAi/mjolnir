@@ -454,6 +454,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	report.report = &ReportState{}
 	state("settings: detection results", detected, 60, 10)
 	state("sessions: import scan failure", longErrorDialogs["sessions: import scan failure"](t, failure), 60, 12)
+	state("sessions: import scan failure keeps its tabs", longErrorDialogs["sessions: import scan failure"](t, failure), 60, 15)
 	state("sessions: the bands on a short terminal", openedSessions(t), 60, 16)
 	state("sessions: the search and the list", openedSessions(t), 60, 13)
 	unavailable := unavailableImport(t)
