@@ -45,20 +45,6 @@ func QuotaRefreshProfiles(controllerArg *controller.Controller) []accounts.Quota
 	return requests
 }
 
-// QuotaProbeRequests builds the requests of the profiles named for one-off
-// probes that are configured and disabled, in id order. An enabled one is
-// in QuotaRefreshProfiles, and a deleted one has nothing to probe.
-func QuotaProbeRequests(config *core.Config, profileIDs []string) []accounts.QuotaRefreshRequest {
-	cwd := currentDirectory()
-	requests := []accounts.QuotaRefreshRequest{}
-	for _, id := range profileIDs {
-		if profile, found := config.Profiles[id]; found && !profile.Enabled {
-			requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
-		}
-	}
-	return requests
-}
-
 // The enabled profiles whose harness kind can need a managed quota harness
 // (not OpenCode and the rest), copied cheaply under the controller lock. Building
 // requests from them reads credential and provider files, so that happens off
@@ -144,26 +130,34 @@ func SpawnQuotaHarnessPrewarm(profiles []struct {
 	})
 }
 
-// The disabled Claude profiles whose sessions are live, from the credential
-// sync's published targets (the one owner of which sessions hold which
-// profile's copy). A session copy holds no refresh token, so the profile's
-// grant must stay renewed while any such session runs, enabled or not.
-func ClaudeGrantOnlyRequests(config *core.Config, liveProfileIDs map[string]struct{}) []accounts.QuotaRefreshRequest {
+// scanQuotaSources builds every request the poller and the grant refresher
+// follow from one configuration, so a profile never has two requests. A
+// disabled profile's request is built once and serves as its one-off probe
+// when it is named in probed (a deleted or enabled one has nothing to probe
+// there) and as its grant request when its session copies hold no refresh
+// token (#1490); the policy renews the grants whose sessions are live.
+func scanQuotaSources(held controller.Controller, reader quotaSourceReader, probed []string) quotaSources {
+	sources := quotaSources{profiles: reader(held), grants: []accounts.QuotaRefreshRequest{}, extra: []accounts.QuotaRefreshRequest{}}
 	cwd := currentDirectory()
-	ids := make([]string, 0, len(config.Profiles))
-	for id := range config.Profiles {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	requests := []accounts.QuotaRefreshRequest{}
-	for _, id := range ids {
-		profile := config.Profiles[id]
-		_, live := liveProfileIDs[id]
-		if !profile.Enabled && core.NeedsGrantTask(profile.Kind, profile.Enabled, live) {
-			requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
+	for _, id := range slices.Sorted(maps.Keys(held.Config.Profiles)) {
+		profile := held.Config.Profiles[id]
+		if profile.Enabled {
+			continue
+		}
+		probe := slices.Contains(probed, id)
+		grant := profile.Kind.CopiesOmitRefreshToken()
+		if !probe && !grant {
+			continue
+		}
+		request := accounts.QuotaRefreshRequestForProfile(id, &profile, cwd)
+		if probe {
+			sources.extra = append(sources.extra, request)
+		}
+		if grant {
+			sources.grants = append(sources.grants, request)
 		}
 	}
-	return requests
+	return sources
 }
 
 // Reads a profile's stored report, the rebuildable copy the daemon keeps in

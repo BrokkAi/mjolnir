@@ -890,6 +890,9 @@ type WorkspaceInventory struct {
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
 	uninitializedOrigins []uninitializedOrigin
+	// submoduleUninspected, not serialized, is whether a folder that cannot
+	// be searched hid a registered submodule.
+	submoduleUninspected bool
 	Blockers             []InventoryBlocker `json:"blockers"`
 	InPlaceOnly          bool               `json:"in_place_only"`
 	OriginMissing        bool               `json:"origin_missing"`
@@ -5509,6 +5512,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		InitializedSubmodules:          initialized,
 		IndexGitlinks:                  gitlinkEntries,
 		uninitializedOrigins:           submodules.uninitializedOrigins,
+		submoduleUninspected:           submodules.submoduleUninspected,
 		OriginMissing:                  originMissing,
 		ObservedOrigin:                 observedOrigin,
 		IntentToAdd:                    intent,
@@ -5618,12 +5622,14 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	for _, module := range result.InitializedSubmodules {
 		modules = append(modules, gitJoin(checkout, module.Value.Path))
 	}
+	uninspected := result.submoduleUninspected
 	for _, nested := range result.Worktrees {
 		root := nested.Inventory.sourceDirectory
 		roots = append(roots, root)
 		for _, module := range nested.Inventory.InitializedSubmodules {
 			modules = append(modules, gitJoin(root, module.Value.Path))
 		}
+		uninspected = uninspected || nested.Inventory.submoduleUninspected
 	}
 	if !raw && !historyCutoff {
 		teardown, err := teardownRoots(runner, checkout)
@@ -5637,7 +5643,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if raw {
 		result.Notices = append(result.Notices, rawNotice)
 	} else {
-		structure, err := inspectSnapshotGitStructure(runner, checkout, roots, modules)
+		structure, err := inspectSnapshotGitStructure(runner, checkout, roots, modules, uninspected)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
