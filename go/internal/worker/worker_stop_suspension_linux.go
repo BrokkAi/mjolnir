@@ -68,9 +68,25 @@ func checkoutHolders(checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	inside := func(path string) bool {
-		target, err := os.Readlink(path)
-		return err == nil && suspensionPathStartsWith(target, checkout)
+	// holds is whether directory shows a working directory, root or open
+	// file inside the checkout, and whether a link could not be read.
+	holds := func(directory string) (held, incomplete bool) {
+		inside := func(path string) bool {
+			target, err := os.Readlink(path)
+			incomplete = incomplete || err != nil
+			return err == nil && suspensionPathStartsWith(target, checkout)
+		}
+		if inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root")) {
+			return true, false
+		}
+		entries, err := os.ReadDir(filepath.Join(directory, "fd"))
+		if err != nil {
+			return false, true
+		}
+		held = slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return inside(filepath.Join(directory, "fd", entry.Name()))
+		})
+		return held, incomplete
 	}
 	var holders []string
 	for i := range table {
@@ -78,15 +94,17 @@ func checkoutHolders(checkout string) ([]string, error) {
 		if process.zombie {
 			continue
 		}
-		holdsFiles := slices.ContainsFunc(process.directories(), func(directory string) bool {
-			if inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root")) {
-				return true
+		holdsFiles, incomplete := holds(fmt.Sprintf("/proc/%d", process.pid))
+		if !holdsFiles && incomplete {
+			threads, err := process.threadDirectories()
+			if err != nil {
+				return nil, err
 			}
-			entries, _ := os.ReadDir(filepath.Join(directory, "fd"))
-			return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-				return inside(filepath.Join(directory, "fd", entry.Name()))
+			holdsFiles = slices.ContainsFunc(threads, func(thread string) bool {
+				held, _ := holds(thread)
+				return held
 			})
-		})
+		}
 		if !holdsFiles {
 			continue
 		}

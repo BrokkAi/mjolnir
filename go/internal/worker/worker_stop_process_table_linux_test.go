@@ -173,6 +173,23 @@ func TestTheCheckpointDrainSeesAProcessWhoseLeaderExited(t *testing.T) {
 			t.Fatalf("the marked process survived the drain: found=%v, err=%v", found, err)
 		}
 	})
+	// A table read from before the leader exited still finds the marker:
+	// the read of the leader's environment fails, and a fresh stat shows why.
+	t.Run("read before the leader exited", func(t *testing.T) {
+		id, err := core.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := spawnLeaderExited(t, t.TempDir(), "MJ_SESSION_ID="+id)
+		entry, found, err := processTableLookup(uint32(child.Process.Pid))
+		if err != nil || !found || !entry.leaderExited {
+			t.Fatalf("found=%v, leaderExited=%v, err=%v", found, entry.leaderExited, err)
+		}
+		entry.leaderExited = false
+		if !markedProcess(&entry, id) {
+			t.Fatal("the marker was not found through a fresh stat")
+		}
+	})
 	t.Run("unmarked", func(t *testing.T) {
 		child, err := drain(t, func(checkout, _ string) *exec.Cmd { return spawnLeaderExited(t, checkout) })
 		comm, readErr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child.Process.Pid), "comm"))

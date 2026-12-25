@@ -134,24 +134,35 @@ func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 	}, true, nil
 }
 
-// directories are the /proc directories that show the process's memory,
-// open files and working directory, its own first. They are the leader
-// thread's, so once the leader has exited they read as refused or empty;
-// then the process's other threads follow, which share its memory and, unless
-// they unshared them, its files. Any of those threads can exit while it is read.
-func (e *processEntry) directories() []string {
-	own := fmt.Sprintf("/proc/%d", e.pid)
-	directories := []string{own}
+// threadDirectories are the /proc directories of the process's threads other
+// than its leader, for a caller whose read of the process's own directory
+// was refused, missing or empty. Those files are the leader thread's: once
+// it has exited they read that way, while the other threads still share the
+// process's memory and, unless they unshared them, its files.
+//
+// Whether the leader has exited is decided by a stat read taken after that
+// failed read, never by an earlier one alone: a leader that exited before
+// the failed read shows as exited in any later read, so no ordering of the
+// exit and the reads leaves a running thread unread. A later stat that shows
+// a different process (its start changed) or none has nothing to add.
+func (e *processEntry) threadDirectories() ([]string, error) {
 	if !e.leaderExited {
-		return directories
+		fresh, found, err := processTableLookup(e.pid)
+		if err != nil {
+			return nil, err
+		}
+		if !found || fresh.start != e.start || !fresh.leaderExited {
+			return nil, nil
+		}
 	}
-	// A listing that fails finds the process gone, and its own directory
-	// reports that.
+	own := fmt.Sprintf("/proc/%d", e.pid)
+	// A listing that fails finds the process gone.
 	threads, _ := os.ReadDir(own + "/task")
+	var directories []string
 	for _, thread := range threads {
 		if thread.Name() != strconv.FormatUint(uint64(e.pid), 10) {
 			directories = append(directories, own+"/task/"+thread.Name())
 		}
 	}
-	return directories
+	return directories, nil
 }

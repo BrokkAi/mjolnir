@@ -67,20 +67,33 @@ func uptimeMs() (int64, error) {
 // user it means the marker cannot be checked, which the scan reports instead
 // of treating the process as foreign.
 func sessionMarker(process *processEntry, wanted []byte) WorkFactsMarker {
+	// read is the marker in directory's environment, and false when the read
+	// is refused, missing or empty: a thread that exits while it is read
+	// shows an empty environment, and an empty one carries no marker either.
 	refused := false
-	for _, directory := range process.directories() {
+	read := func(directory string) (WorkFactsMarker, bool) {
 		environ, err := os.ReadFile(directory + "/environ")
-		// A thread that exits while it is read shows an empty environment,
-		// and an empty one carries no marker either.
-		if err == nil && len(environ) != 0 {
-			for _, entry := range bytes.Split(environ, []byte{0}) {
-				if bytes.Equal(entry, wanted) {
-					return WorkFactsMarkerPresent
-				}
-			}
-			return WorkFactsMarkerAbsent
+		if err != nil || len(environ) == 0 {
+			refused = refused || errors.Is(err, fs.ErrPermission)
+			return WorkFactsMarkerAbsent, false
 		}
-		refused = refused || errors.Is(err, fs.ErrPermission)
+		for _, entry := range bytes.Split(environ, []byte{0}) {
+			if bytes.Equal(entry, wanted) {
+				return WorkFactsMarkerPresent, true
+			}
+		}
+		return WorkFactsMarkerAbsent, true
+	}
+	if marker, ok := read(fmt.Sprintf("/proc/%d", process.pid)); ok {
+		return marker
+	}
+	threads, err := process.threadDirectories()
+	// A stat that cannot be read leaves the marker unchecked.
+	refused = refused || err != nil
+	for _, thread := range threads {
+		if marker, ok := read(thread); ok {
+			return marker
+		}
 	}
 	if refused {
 		info, err := os.Stat(fmt.Sprintf("/proc/%d", process.pid))
