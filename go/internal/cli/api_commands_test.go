@@ -316,8 +316,11 @@ func capture(t *testing.T, stream **os.File, print func() error) string {
 // whose execution state and item bodies are sealed types that plain
 // encoding/json cannot fill. The responses were recorded from the Rust daemon
 // at 3dde0c11b (an OpenCode session that wrote one file) for the queries the
-// Rust mj sends, and each expected output is the Rust mj's for the same page.
-// The session's checkout path reads /tmp/go-port-merge2a/repo in every file.
+// Rust mj sends, and each expected output started as the Rust mj's for the
+// same page. The tool page's cached summary is from older parser rules, so mj
+// rebuilds it under the current ones: it names the file the call wrote, which
+// the Rust mj did not. The session's checkout path reads
+// /tmp/go-port-merge2a/repo in every file.
 func TestTranscriptPrintsRecordedRustDaemonPagesAsTheRustMjDoes(t *testing.T) {
 	const session = "f18d6fd12a430498505115c5c0270be6"
 	const defaultQuery = "role=user&role=agent&role=message&role=thought&role=plan&role=plan_proposal&role=system"
@@ -372,7 +375,7 @@ func TestTranscriptPrintsRecordedRustDaemonPagesAsTheRustMjDoes(t *testing.T) {
 		})
 		daemon.Close()
 		if want := string(read(check.output)); printed != want {
-			t.Errorf("mj %s printed\n%s\nthe Rust mj printed\n%s", strings.Join(check.argv, " "), printed, want)
+			t.Errorf("mj %s printed\n%s\nwant\n%s", strings.Join(check.argv, " "), printed, want)
 		}
 	}
 }
