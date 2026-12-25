@@ -7,10 +7,8 @@ package accounts
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -267,96 +264,6 @@ func TestTheSetupTokenLoginChecksTheTokenPathBeforeSignIn(t *testing.T) {
 				t.Fatalf("stored %q, %t, %v", stored, ok, err)
 			}
 		})
-	}
-}
-
-// A profile directory that refuses new files fails the write's first step,
-// so the login stops before sign-in there too. Root creates files anyway, so
-// as root the test runs again as nobody.
-func TestTheSetupTokenLoginChecksTheTokenDirectoryAcceptsFilesBeforeSignIn(t *testing.T) {
-	if os.Geteuid() == 0 && os.Getenv("MJ_TEST_UNPRIVILEGED") == "" {
-		rerunAsNobody(t)
-		return
-	}
-	profile, used := setupTokenFixture(t, "sk-ant-oat01-minted", `{"loggedIn":true,"authMethod":"%s"}`)
-	path := core.ClaudeOauthTokenPath("claude")
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(directory, 0o700) })
-
-	err := storeClaudeSetupToken(t.Context(), io.Discard, "claude", profile, nil)
-
-	if ran, err := os.ReadFile(filepath.Join(filepath.Dir(used), "ran")); err == nil || !os.IsNotExist(err) {
-		t.Errorf("claude ran %q before the directory was checked (%v)", ran, err)
-	}
-	if err == nil || !strings.Contains(err.Error(), directory+" does not accept new files") || !errors.Is(err, fs.ErrPermission) {
-		t.Errorf("the login said %v, not that %s does not accept new files", err, directory)
-	}
-	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
-		t.Errorf("the directory holds %v (%v)", entries, err)
-	}
-}
-
-// rerunAsNobody runs the calling test in a copy of this test binary as user
-// 65534, with a home and a temporary directory that user can write. That user
-// must be able to read the checkout.
-func rerunAsNobody(t *testing.T) {
-	t.Helper()
-	directory, err := os.MkdirTemp("", "accounts-nobody-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(directory) })
-	if err := os.Chmod(directory, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(executable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binary := filepath.Join(directory, "test")
-	if err := os.WriteFile(binary, body, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// The process umask may strip the modes WriteFile was given.
-	if err := os.Chmod(binary, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	home, temporary := filepath.Join(directory, "home"), filepath.Join(directory, "tmp")
-	for _, path := range []string{home, temporary} {
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chown(path, 65534, 65534); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The fake commands find their checked-in dispatcher from the working
-	// directory, so nobody has to be able to read this checkout.
-	checkout, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
-	command.Dir = checkout
-	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-	command.Env = append(os.Environ(), "MJ_TEST_UNPRIVILEGED=1", "HOME="+home, "TMPDIR="+temporary)
-	output, err := core.RunWithInput(command, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%s%s", output.Stdout, output.Stderr)
-	if !output.Status.Success() || !strings.Contains(string(output.Stdout), "--- PASS: "+t.Name()) {
-		t.Fatalf("as nobody: %v", output.Status)
 	}
 }
 

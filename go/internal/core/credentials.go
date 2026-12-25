@@ -427,10 +427,11 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 	return writeTokenFile(claudeOauthTokenLabel, path, token)
 }
 
-// PrepareClaudeOauthTokenPath does what WriteClaudeOauthToken does before it
-// writes, and creates and removes a scratch file where the write stages its
-// replacement, so a sign-in that mints the token can stop before it starts
-// when the write would fail.
+// PrepareClaudeOauthTokenPath runs every step of WriteClaudeOauthToken that
+// needs no token: it creates the directory, checks what is at the path, and
+// stages and removes a file beside it. A sign-in that mints the token runs it
+// first, so it stops before it starts when one of those steps fails. Only the
+// final rename over the path is left to the write.
 func PrepareClaudeOauthTokenPath(path string) error {
 	if err := prepareTokenFile(claudeOauthTokenLabel, path); err != nil {
 		return err
@@ -439,7 +440,9 @@ func PrepareClaudeOauthTokenPath(path string) error {
 	if err != nil {
 		return fmt.Errorf("%s directory %s does not accept new files: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
 	}
-	RemoveLeftover(scratch, LeftoverScratch)
+	if err := os.Remove(scratch); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s directory %s does not let files be removed: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+	}
 	return nil
 }
 

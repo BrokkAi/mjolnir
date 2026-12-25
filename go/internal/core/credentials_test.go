@@ -646,6 +646,24 @@ func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing
 	}
 }
 
+// The check before a setup-token sign-in stages a file beside the token
+// path, as the write does, so a directory that cannot take that file stops
+// the sign-in (#2892). A name too long for the staged file refuses it for
+// every user, root included, which a read-only directory does not.
+func TestClaudeSetupTokenPreparationStagesBesideThePath(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "profiles", "claude")
+	path := filepath.Join(directory, strings.Repeat("t", 240))
+
+	err := PrepareClaudeOauthTokenPath(path)
+
+	if err == nil || !strings.Contains(err.Error(), directory+" does not accept new files") {
+		t.Fatalf("preparation said %v", err)
+	}
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
+		t.Fatalf("the directory holds %v (%v)", entries, err)
+	}
+}
+
 func TestClaudeSetupTokenReadsAndWritesRefuseSymlinkDestinations(t *testing.T) {
 	root := t.TempDir()
 	elsewhere := filepath.Join(root, "elsewhere")
