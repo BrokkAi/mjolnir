@@ -45,6 +45,19 @@ func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (stri
 	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
+// wantsManagedClone says whether a session in a committed checkout, on a
+// target that can have a managed clone, runs in one rather than in the
+// selected checkout. An explicit choice decides. Without one, `branch` or
+// `base` asks for a clone, since only a clone can start there, and so does a
+// primary checkout or a folder inside one; a linked worktree otherwise runs
+// as it is. Registration reports what this decides and launch follows it.
+func wantsManagedClone(create *bool, branch *string, base *string, primaryCheckout bool) bool {
+	if create != nil {
+		return *create
+	}
+	return branch != nil || base != nil || primaryCheckout
+}
+
 // plainDirectoryCheckoutRefusal refuses a managed worktree, branch, or base
 // for a folder with no checked-out commit, or nil when none was asked for.
 // A branch or base asks for the same worktree an explicit request does, so
@@ -552,9 +565,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	if !inspection.primaryCheckout &&
-		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
-		session.LaunchBase == nil {
+	if !wantsManagedClone(session.CreateManagedWorktree, session.LaunchBranch, session.LaunchBase, inspection.primaryCheckout) {
 		return preparedManagedCheckout{}, false, nil
 	}
 	if !core.PathStartsWith(inspection.sourceProjectDirectory, inspection.sourceRepository) {

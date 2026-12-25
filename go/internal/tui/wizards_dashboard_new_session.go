@@ -186,7 +186,8 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		picker.profileSelectionRequest = nil
 
-		if generation != d.SessionPreflightGeneration() || wizard.step != WizardStepProfile || picker.effectiveFocusedProvider(d) != stamp.Request.Provider || !picker.providerOffered(d, stamp.Request.Provider) {
+		// Only a draft that still asks the same question takes the answer.
+		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -198,7 +199,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			d.notices.Set(l10n.F("Could not select profile: %s", err))
 			return DashboardActionNone{}
 		}
-		picker.setProfileChoice(ProfileChoice{ID: profileID, ExpectedProvider: stamp.Request.Provider})
+		picker.setProfileChoice(ProfileChoice{
+			ID: profileID, ExpectedProvider: stamp.Request.Provider,
+			Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+		})
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks
@@ -351,8 +355,10 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		_, lone := d.loneTarget(mode.NewWizard)
 		skipTarget = mode.step == WizardStepTarget && lone
 	case ModeResume:
+		// A Move that still draws its account waits for Next instead, so a
+		// failed draw is not asked again on every event.
 		_, lone := d.loneTarget(mode.ResumeWizard)
-		skipTarget = mode.step == WizardStepTarget && lone
+		skipTarget = mode.step == WizardStepTarget && lone && d.moveDraw(mode.ResumeWizard) == nil
 	default:
 	}
 	if skipTarget {

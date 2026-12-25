@@ -21740,6 +21740,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "`bundle_id` is required for container targets": {
       "in": [
         "internal/server/server_validation.go"
