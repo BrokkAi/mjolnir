@@ -5945,6 +5945,7 @@
     "the prefix key cannot also be a direct binding": "la touche de préfixe ne peut pas aussi être un raccourci direct",
     "the prefix must use ctrl, alt or super, or be a function key": "le préfixe doit utiliser ctrl, alt ou super, ou être une touche de fonction",
     "the probe could not run: the preflight output did not include it": "la vérification n'a pas pu s'exécuter : la sortie du contrôle préalable ne la contenait pas",
+    "the process listing lacks the listing shell or PID 1": "il manque à la liste des processus le shell qui la produit ou le PID 1",
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": "le dépôt Git du projet n'a pas de dépôt distant ; les cibles SSH et de conteneur clonent le projet depuis un dépôt distant réseau. Ajoutez-en un, par exemple `git remote add origin https://github.com/owner/repository.git`",
     "the provider could not stop this background task": "le fournisseur n'a pas pu arrêter cette tâche en arrière-plan",
     "the release's update manifest has no checksum for %s": "le manifeste de mise à jour de la version n'a pas de somme de contrôle pour %s",

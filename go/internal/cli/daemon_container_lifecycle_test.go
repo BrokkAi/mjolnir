@@ -81,18 +81,18 @@ case "$1" in
     esac ;;
   top)
     [ "$2" = "$id" ] || exit 64
-    [ "$3 $4 $5" = 'pid state args' ] || exit 64
-    echo 'PID STATE COMMAND'
+    [ "$3 $4" = 'pid args' ] || exit 64
+    echo 'PID COMMAND'
     case "$state" in
-      legacy-*) printf '1 S sleep infinity\n3 Z [git]\n' ;;
+      legacy-*) printf '1 sleep infinity\n3 [git]\n' ;;
       *)
-        echo "1 S /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
-        echo '2 S sleep infinity' ;;
+        echo "1 /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
+        echo '2 sleep infinity' ;;
     esac
     case "$state" in
-      daemon) echo '4 S /opt/mjolnir/mj daemon-run' ;;
+      daemon) echo '4 /opt/mjolnir/mj daemon-run' ;;
       legacy-idle) ;;
-      *) printf '4 S hel worker\n5 S codex app-server\n' ;;
+      *) printf '4 hel worker\n5 codex app-server\n' ;;
     esac ;;
   start)
     [ "$2" = 'test-container-id' ] || exit 64
@@ -121,6 +121,20 @@ case "$1" in
     touch "$MJ_DATA_DIR/engine.recreated"
     echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
+    if [ "$2 $3 $4" = "$id sh -c" ]; then
+      stat_row() { printf '%s (%s) %s 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n' "$1" "$2" "$3"; }
+      echo 99; stat_row 99 sh R
+      case "$state" in
+        legacy-*) stat_row 1 sleep S; stat_row 3 git Z ;;
+        *) stat_row 1 podman-init S; stat_row 2 sleep S ;;
+      esac
+      case "$state" in
+        daemon) stat_row 4 mj S ;;
+        legacy-idle) ;;
+        *) stat_row 4 hel S; stat_row 5 codex S ;;
+      esac
+      exit
+    fi
     [ "$state" != exec-hang ] || exec sleep 300
     [ "$2" = '--detach' ] || exit 64
     [ -s "$MJ_DATA_DIR/daemon-container.json" ] || exit 65
@@ -445,8 +459,8 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		// The launch reads the ports, and then asks what runs in the container
 		// unless a pending launch settles that it stays.
 		_, launch, _ := strings.Cut(calls, "\nport ")
-		launch, _, _ = strings.Cut(launch, "\nexec ")
-		if strings.Contains(launch, "top test-container-id pid state args") == step.pending {
+		launch, _, _ = strings.Cut(launch, "\nexec --detach ")
+		if strings.Contains(launch, "exec test-container-id sh -c ") == step.pending {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
@@ -1170,7 +1184,7 @@ func TestLegacyContainerStopRefusesSilenceAndSeedsAnAnsweringOwner(t *testing.T)
 		listener.Close()
 		// The endpoint goes away before the daemon process, as in real
 		// teardown. Wait until the client observes that process.
-		for !strings.Contains(engineCalls(), "top test-container-id pid state args") {
+		for !strings.Contains(engineCalls(), "top test-container-id pid args") {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if !pathExists(client.MetadataPath()) || !pathExists(client.ContainerOwnerPath()) {

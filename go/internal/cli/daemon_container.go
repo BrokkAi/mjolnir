@@ -509,15 +509,15 @@ func containerPhaseOf(ctx context.Context, program, id string) (containerPhase, 
 	}
 }
 
-// containerCommands is the command line of every live process in the
-// container. A process that has ended but was never reaped is not live; one
-// whose row cannot be read is.
+// containerCommands is the command line of every process in the container.
+// A process that has ended is listed too, but a command line the daemon
+// matcher reads is never left on it: the engines list it by its name alone.
 func containerCommands(ctx context.Context, program, id string) ([]string, error) {
 	// Podman takes field names. Docker hands its arguments to ps(1), and
 	// refuses a listing without the PID column.
-	args := []string{"top", id, "pid", "state", "args"}
+	args := []string{"top", id, "pid", "args"}
 	if program == "docker" {
-		args = []string{"top", id, "-o", "pid,stat,args"}
+		args = []string{"top", id, "-o", "pid,args"}
 	}
 	output, err := containerEngine(ctx, program, args)
 	if err != nil {
@@ -527,11 +527,11 @@ func containerCommands(ctx context.Context, program, id string) ([]string, error
 		exit, stderr := engineExit(&output)
 		return nil, l10n.Errorf("%s could not list processes in container %s (%s): %s", program, id, exit, stderr)
 	}
-	return liveCommands(core.LossyUTF8(output.Stdout)), nil
+	return listedCommands(core.LossyUTF8(output.Stdout)), nil
 }
 
-// liveCommands reads a listing of PID, state and command line.
-func liveCommands(listing string) []string {
+// listedCommands reads a listing of PID and command line.
+func listedCommands(listing string) []string {
 	lines := rustLines(listing)
 	if len(lines) > 0 {
 		lines = lines[1:]
@@ -539,12 +539,81 @@ func liveCommands(listing string) []string {
 	var commands []string
 	for _, line := range lines {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || len(fields) > 1 && strings.HasPrefix(fields[1], "Z") {
+		if len(fields) == 0 {
 			continue
 		}
-		commands = append(commands, strings.Join(fields[min(2, len(fields)):], " "))
+		commands = append(commands, strings.Join(fields[1:], " "))
 	}
 	return commands
+}
+
+// liveProcessesScript prints its own PID, then the stat text of every
+// process in the container. It uses shell builtins only, so it adds no
+// process but itself. A process that leaves between the listing and the
+// read is skipped; a stat text that cannot be read prints as `?`. printf,
+// because the echo of some shells reads escapes in a command name.
+const liveProcessesScript = `printf '%s\n' "$$"
+for f in /proc/[0-9]*/stat; do
+	l=
+	if IFS= read -r l <"$f" || [ -n "$l" ]; then printf '%s\n' "$l"
+	elif [ -e "$f" ]; then printf '?\n'
+	fi
+done 2>/dev/null`
+
+// containerLiveProcesses is how many processes run in the container, the
+// listing shell excluded. The engines' process listings show the state of
+// a process's leader thread only, without the thread count, so the stat
+// texts are read in the container instead, where core.ProcStat.Zombie
+// decides.
+func containerLiveProcesses(ctx context.Context, program, id string) (int, error) {
+	output, err := containerEngine(ctx, program, []string{"exec", id, "sh", "-c", liveProcessesScript})
+	if err != nil {
+		return 0, l10n.Errorf("list processes in container %s: %w", id, err)
+	}
+	if !output.Status.Success() {
+		exit, stderr := engineExit(&output)
+		return 0, l10n.Errorf("%s could not list processes in container %s (%s): %s", program, id, exit, stderr)
+	}
+	live, err := liveProcesses(core.LossyUTF8(output.Stdout))
+	if err != nil {
+		return 0, l10n.Errorf("list processes in container %s: %w", id, err)
+	}
+	return live, nil
+}
+
+// liveProcesses counts the live processes in the output of
+// liveProcessesScript. A process that has ended but was never reaped is not
+// live; one whose stat text cannot be read is. A listing without the
+// shell's own process or the container's first process is incomplete, and
+// an incomplete listing is no answer.
+func liveProcesses(listing string) (int, error) {
+	lines := rustLines(listing)
+	own := ""
+	if len(lines) > 0 {
+		own, lines = strings.TrimSpace(lines[0]), lines[1:]
+	}
+	live, sawOwn, sawFirst := 0, false, false
+	for _, line := range lines {
+		pidText, _, _ := strings.Cut(line, " ")
+		pid, err := strconv.ParseUint(pidText, 10, 32)
+		if err != nil {
+			live++
+			continue
+		}
+		if pidText == own {
+			sawOwn = true
+			continue
+		}
+		sawFirst = sawFirst || pid == 1
+		stat, running, err := core.ParseProcStat(uint32(pid), line)
+		if err != nil || running && !stat.Zombie() {
+			live++
+		}
+	}
+	if !sawOwn || !sawFirst {
+		return 0, l10n.Errorf("the process listing lacks the listing shell or PID 1")
+	}
+	return live, nil
 }
 
 func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, containerID string) containerDaemonStatus {
@@ -1109,7 +1178,7 @@ func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	commands, err := containerCommands(ctx, program, id)
+	live, err := containerLiveProcesses(ctx, program, id)
 	if err != nil {
 		return false, err
 	}
@@ -1118,7 +1187,7 @@ func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 		// The init and its one child. The container stops when that child ends.
 		placeholder = 2
 	}
-	return len(commands) > placeholder, nil
+	return live > placeholder, nil
 }
 
 // ensureContainerRunning is Rust's `ensure_running`. The caller holds the

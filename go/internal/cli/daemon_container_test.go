@@ -16,60 +16,63 @@ import (
 )
 
 func TestDockerAndPodmanTopDistinguishDaemonsFromWorkers(t *testing.T) {
-	docker := "PID STAT COMMAND\n1 S sleep infinity\n9 S /opt/mjolnir/mj daemon-run\n"
-	podman := "PID STAT COMMAND\n1 S sleep infinity\n9 S mj daemon-run\n"
+	docker := "PID COMMAND\n1 sleep infinity\n9 /opt/mjolnir/mj daemon-run\n"
+	podman := "PID COMMAND\n1 sleep infinity\n9 mj daemon-run\n"
 	for _, output := range []string{
 		docker,
 		podman,
-		"PID STAT COMMAND\n9 S /usr/local/bin/mj daemon-run\n",
-		"PID STAT COMMAND\n9 S mj daemon-wait-exit -- /opt/mjolnir/mj daemon-run\n",
-		"PID STAT COMMAND\n9 S sh -c exec /opt/mjolnir/mj daemon-run >>\"$MJ_DAEMON_LOG\" 2>&1\n",
-		"PID STAT COMMAND\n9 S /bin/sh -c exec /opt/mjolnir/mj daemon-wait-exit -- mj daemon-run\n",
+		"PID COMMAND\n9 /usr/local/bin/mj daemon-run\n",
+		"PID COMMAND\n9 mj daemon-wait-exit -- /opt/mjolnir/mj daemon-run\n",
+		"PID COMMAND\n9 sh -c exec /opt/mjolnir/mj daemon-run >>\"$MJ_DAEMON_LOG\" 2>&1\n",
+		"PID COMMAND\n9 /bin/sh -c exec /opt/mjolnir/mj daemon-wait-exit -- mj daemon-run\n",
 	} {
-		if !commandsHaveDaemonRun(liveCommands(output)) {
+		if !commandsHaveDaemonRun(listedCommands(output)) {
 			t.Errorf("%s", output)
 		}
 	}
-	workers := "PID STAT COMMAND\n1 S sleep infinity\n9 S /usr/local/bin/hel worker\n9 S /usr/bin/codex app-server\n9 S /bin/sh -c echo daemon-run\n9 S grep daemon-run\n"
-	if commandsHaveDaemonRun(liveCommands(workers)) {
+	workers := "PID COMMAND\n1 sleep infinity\n9 /usr/local/bin/hel worker\n9 /usr/bin/codex app-server\n9 /bin/sh -c echo daemon-run\n9 grep daemon-run\n9 [mj] <defunct>\n"
+	if commandsHaveDaemonRun(listedCommands(workers)) {
 		t.Fatalf("workers read as a daemon: %s", workers)
 	}
 }
 
-// Each engine has its own arguments for a process listing, and Docker refuses
-// one without the PID column. A container is idle when only its placeholder and
-// processes that have ended are left. What a session runs counts as work even
-// when it looks like the placeholder.
+// fakeStatRow is a shell function for fake engines: `stat_row PID NAME STATE
+// [THREADS]` prints a /proc/<pid>/stat text as liveProcessesScript reads it.
+const fakeStatRow = `stat_row() { printf '%s (%s) %s 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 %s 0 100\n' "$1" "$2" "$3" "${4:-1}"; }
+`
+
+// A container is idle when only its placeholder and processes that have
+// ended are left. A process whose leader thread exited while its other
+// threads run has not ended. What a session runs counts as work even when it
+// looks like the placeholder, and a listing that lacks the listing shell or
+// PID 1 is no answer.
 func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
 	ctx := context.Background()
-	const shell = "sh -c " + targets.KeepaliveScript
-	for program, engine := range map[string]struct{ arguments, init, withoutInit string }{
-		"podman": {"top id pid state args", "/run/podman-init -- ", "false"},
-		"docker": {"top id -o pid,stat,args", "/sbin/docker-init -- ", "<nil>"},
-	} {
+	for program, withoutInit := range map[string]string{"podman": "false", "docker": "<nil>"} {
 		tools := t.TempDir()
 		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-		core.InstallFakeCommand(tools, program, `
+		core.InstallFakeCommand(tools, program, fakeStatRow+`
 case "$*" in
   'ps --all --no-trunc --filter id=id --format {{.State}}'*) echo running ;;
   'inspect --format={{.HostConfig.Init}} id') printf '%s\n' "$MJ_TEST_INIT" ;;
-  '`+engine.arguments+`') echo 'PID STAT COMMAND'; printf '%s\n' "$MJ_TEST_PROCESSES" ;;
+  'exec id sh -c '*) eval "$MJ_TEST_PROCESSES" ;;
   *) echo "unexpected arguments: $*" >&2; exit 64 ;;
 esac
 `)
+		const listing = "echo 99; stat_row 99 sh R; "
 		for init, idle := range map[string]string{
-			engine.withoutInit: "1 Ss sleep infinity",
-			"true":             "1 Ss " + engine.init + shell + "\n7 S sleep infinity",
+			withoutInit: listing + "stat_row 1 sleep S",
+			"true":      listing + "stat_row 1 init S; stat_row 7 sleep S",
 		} {
 			t.Setenv("MJ_TEST_INIT", init)
 			for added, busy := range map[string]bool{
-				"":                             false,
-				"\n9 Z [git]\n12 Z+ [sh]":      false,
-				"\n9 S mj-worker":              true,
-				"\n9 S sleep infinity":         true,
-				"\n9 S " + shell:               true,
-				"\n9 S " + engine.init + shell: true,
-				"\n?":                          true,
+				"":                                     false,
+				"; stat_row 9 git Z; stat_row 12 sh Z": false,
+				"; stat_row 9 node Z 3":                true,
+				"; stat_row 9 mj-worker S 12":          true,
+				"; stat_row 9 sleep S":                 true,
+				"; echo '?'":                           true,
+				"; echo '9 (cut'":                      true,
 			} {
 				t.Setenv("MJ_TEST_PROCESSES", idle+added)
 				got, err := containerHoldsWork(ctx, program, "id")
@@ -77,6 +80,13 @@ esac
 				if got != busy {
 					t.Errorf("%s, init %s: busy = %t, want %t with\n%s", program, init, got, busy, idle+added)
 				}
+			}
+		}
+		for _, incomplete := range []string{"", "echo 99; stat_row 1 sleep S", "echo 99; stat_row 99 sh R"} {
+			t.Setenv("MJ_TEST_INIT", withoutInit)
+			t.Setenv("MJ_TEST_PROCESSES", incomplete)
+			if _, err := containerHoldsWork(ctx, program, "id"); err == nil {
+				t.Errorf("%s: an incomplete listing read as an answer:\n%s", program, incomplete)
 			}
 		}
 	}
@@ -396,7 +406,7 @@ func TestAnIdleDockerContainerLeavesTheDefaultNetworkOnceItCan(t *testing.T) {
 			for file, content := range map[string]string{"status": engine.status, "joined": engine.joined} {
 				check(t, os.WriteFile(filepath.Join(root, file), []byte(content), 0o600))
 			}
-			core.InstallFakeCommand(root, spec.program(), `
+			core.InstallFakeCommand(root, spec.program(), fakeStatRow+`
 cd "$MJ_TEST_ENGINE_ROOT" || exit 64
 case "$1 $2" in
   'ps '*)
@@ -408,11 +418,9 @@ case "$1 $2" in
   'port '*) printf '8787/tcp -> 127.0.0.1:41000\n8788/tcp -> 127.0.0.1:41001\n' ;;
   'inspect --format={{.HostConfig.NetworkMode}}') [ "$MJ_TEST_PROGRAM" = docker ] || exit 64; cat joined ;;
   'inspect --format={{.HostConfig.Init}}') echo true ;;
-  'top '*)
-    echo 'PID STAT COMMAND'
-    echo '1 S /sbin/docker-init -- sh -c sleep'
-    echo '2 S sleep infinity'
-    [ -z "$MJ_TEST_WORK" ] || echo '3 S hel worker' ;;
+  'exec id')
+    echo 99; stat_row 99 sh R; stat_row 1 docker-init S; stat_row 2 sleep S
+    [ -z "$MJ_TEST_WORK" ] || stat_row 3 hel S ;;
   'network inspect') [ -s network ] && cat network ;;
   'network create')
     echo "$1 $2" >> calls

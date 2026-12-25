@@ -27893,6 +27893,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "the process listing lacks the listing shell or PID 1": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
