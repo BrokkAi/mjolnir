@@ -17,7 +17,7 @@ type RepositoriesOperations interface {
 	NewSessionRemoteRepairs(ctx context.Context, request client.NewSessionRemoteRepairsRequest) ([]core.LocalRemoteRepair, error)
 	RepairRepositoryRemotes(ctx context.Context, request client.RepairRepositoryRemotesRequest) error
 	SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error)
-	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.RecoveryScan, error)
+	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error)
 	PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
 	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error)
 	ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error)
@@ -108,7 +108,8 @@ func scanRecovery(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	return runTerminalRead(ctx, state, func(ctx context.Context) (core.RecoveryScan, error) {
-		return backend.ScanRecovery(ctx, request)
+		scan, err := backend.ScanRecovery(ctx, request)
+		return scan.In(requestLocalizer(ctx)), err
 	})
 }
 

@@ -5,6 +5,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -638,6 +639,32 @@ func TestABarePreflightValidationFailureIsActionableWithoutItsDetails(t *testing
 		want := map[string]any{"error": message}
 		if response.Code != http.StatusBadRequest || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
 			t.Fatalf("%s: localized refusal = %d %s", path, response.Code, response.Body)
+		}
+	}
+}
+
+// A terminal's preflight answers a failure the daemon could not check with
+// 500, and a refusal with the status of its kind.
+func TestALoopbackPreflightAnswersAnInfrastructureFailureAsAServerError(t *testing.T) {
+	app := newPlainViewerApp(t)
+	app.server.options.SetLoopbackToken("terminal-token")
+	handler := serve(app.server.options)
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{errors.New("ssh: connect to host build.example port 22: Connection refused"), http.StatusInternalServerError},
+		{core.RefusalPrecondition("host key changed"), http.StatusConflict},
+		{core.RefusalUnusable("missing directory"), http.StatusBadRequest},
+	} {
+		done := startViewerRequest(handler, http.MethodPost, "/api/v1/preflight/new",
+			map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"},
+			`{"profile_id":"codex-1","bundle_id":"hel","target_id":"podman"}`)
+		call := newPreflight(t, receiveCall(t, app.preflights, "the controller to be asked"))
+		call.reply.Send(InnerErr[client.PreflightNew, PreflightFailure](PreflightFailureTerminal{Err: tc.err}))
+		response := awaitResponse(t, done)
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.err.Error()) {
+			t.Errorf("got %d %s, want %d with %q", response.Code, response.Body, tc.status, tc.err)
 		}
 	}
 }

@@ -480,6 +480,32 @@ func TestInterruptAllOfferAndExecutionCoverTheOnlyCancellableNativeChild(t *test
 	}
 }
 
+func TestBorrowedRecoveryCopyDoesNotOfferResume(t *testing.T) {
+	var capture wiretypes.RuntimeProjection
+	for _, id := range []string{"parent", "child"} {
+		record := runtimeTestSession(id, "default", core.SessionStateStopped)
+		record.Checkpoint = &core.CheckpointMetadata{}
+		capture.Records.Insert(id, record)
+		capture.EnvironmentOwners.Insert(id, "parent")
+	}
+	verdInsertSubagentLink(&capture, "parent", "child")
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if got := verdictOf(t, &capture, "child"); got.Resume != wiretypes.SessionOfferNoRecoveryCopy || got.RecoveryAvailable {
+		t.Errorf("borrowed resume = %v, recovery available = %v", got.Resume, got.RecoveryAvailable)
+	}
+	if got := verdictOf(t, &capture, "parent"); got.Resume != wiretypes.SessionOfferReady || !got.RecoveryAvailable {
+		t.Errorf("owner resume = %v, recovery available = %v", got.Resume, got.RecoveryAvailable)
+	}
+	before := capture
+	child := capture.Records.GetMut("child")
+	child.State = core.SessionStateError
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: t.TempDir()}
+	verdProject(&capture, &before, nil, nil)
+	if got := verdictOf(t, &capture, "child"); got.Resume != wiretypes.SessionOfferReady || !got.RecoveryAvailable {
+		t.Errorf("repair resume = %v, recovery available = %v", got.Resume, got.RecoveryAvailable)
+	}
+}
+
 // Hard-won: #2378: Restart was offered in states whose worker it cannot reach.
 func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	var capture wiretypes.RuntimeProjection

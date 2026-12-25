@@ -282,7 +282,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 		if err := startDesktop(installed, nil, thisMj); err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("Opened Mjolnir Desktop (%s).", installed))
+		printReportLine(l10n.F("Opened Mjolnir Desktop (%s).", installed))
 		return nil
 	}
 
@@ -313,7 +313,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 		return err
 	}
 
-	fmt.Println(l10n.F("Downloading %s …", installer.asset))
+	printReportLine(l10n.F("Downloading %s …", installer.asset))
 	assetURL := release + "/" + installer.asset
 	assetResponse, err := desktopGet(ctx, assetURL)
 	if err != nil {
@@ -333,7 +333,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 		if err := startDesktop(destination, nil, thisMj); err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("Installed and opened Mjolnir Desktop (%s).", destination))
+		printReportLine(l10n.F("Installed and opened Mjolnir Desktop (%s).", destination))
 		return nil
 	}
 	// The disk image and the Windows installer are opened for the person to
@@ -350,6 +350,6 @@ func runApp(ctx context.Context, _ appArgs) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(l10n.F("Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.", destination))
+	printReportLine(l10n.F("Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.", destination))
 	return nil
 }

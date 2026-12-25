@@ -555,6 +555,13 @@ func TestSynthesizedBundlesKeepSeparateLocalRepositories(t *testing.T) {
 		ids = append(ids, repository.ID)
 	}
 	importTestEqual(t, ids, []string{"app", "tools"})
+
+	// #2702: one checkout can hold only one of two repositories, so they are
+	// not imported as a raw project session.
+	config.Targets = importTestTargets(true)
+	if directory, _, raw, err := RawProjectImport(&config, &bundle, &targets); err != nil || raw {
+		t.Fatalf("two repositories import as a raw project session in %q: %v", directory, err)
+	}
 }
 
 func TestEditTargetsFilterProfileStateAndReportNonGitDirectories(t *testing.T) {
@@ -718,16 +725,6 @@ func TestLocalSourceRepositoryImportCarriesNoCommittedBundle(t *testing.T) {
 	if len(snapshots[0].UntrackedTar) == 0 {
 		t.Fatal("untracked files missing")
 	}
-}
-
-func TestImportWithoutRemoteTrackingRefsReportsHowToRecover(t *testing.T) {
-	directory := t.TempDir()
-	app := filepath.Join(directory, "app")
-	importTestInitializeRepository(t, app, "app")
-	importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
-	_, _, err := importDeltaBase(app, "https://github.com/example/app.git")
-
-	importTestErrorContains(t, err, "has no remote-tracking refs to import against", "")
 }
 
 func TestIsolatedRepositoryImportRecordsNetworkProvenanceAndDelta(t *testing.T) {

@@ -197,7 +197,7 @@ esac
 			dropProfile()
 		case "restart-lost", "restart-recovered-lost":
 			record.State = core.SessionStateLost
-			lostMessage = core.RestartRefusal(id, record.State, record.HasResumeSource()).Message()
+			lostMessage = core.RestartRefusal(id, record.State, record.HasResumeSource(ctl.State.EnvironmentOwners.GetShared(id))).Message()
 			must(store.SaveSession(record))
 		case "restart-taken":
 			claim()

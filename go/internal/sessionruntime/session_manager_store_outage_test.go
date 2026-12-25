@@ -4,7 +4,9 @@ package sessionruntime
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type smLockedLog struct {
@@ -626,4 +629,217 @@ func TestAStoreOutageThatEndsASuspendIsShownAtOnce(t *testing.T) {
 	}
 	repair()
 	smEventually(t, 30*time.Second, "a live view after the repair", live)
+}
+
+// A wakeup that frees a held-back worker recovery (the owner of a refused
+// recovery leaves, the disk has room again, a new recovery plan) brings the
+// next sync forward, except while the store's outage owns it: a sync then would
+// only find the store failing again. The wakeup still clears what held the
+// recovery back, so the first sync after the outage recovers at once.
+func TestRecoveryWakeupsKeepTheStoreOutageBackoff(t *testing.T) {
+	const child = "MJ_TEST_STORE_OUTAGE_RECOVERY_WAKEUPS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRecoveryWakeupsKeepTheStoreOutageBackoff")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	type wakeup struct {
+		name string
+		// hold sets what a failed recovery leaves behind; held reports
+		// whether it is still set.
+		hold func(a *sessionActor)
+		held func(a *sessionActor) bool
+		wake func(a *sessionActor, recovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan])
+	}
+	wakeups := []wakeup{
+		{
+			name: "owner of a refused recovery releases it",
+			hold: func(a *sessionActor) {
+				cause := core.RefusalCauseSessionHeld
+				a.recoveryWaiting = &cause
+			},
+			held: func(a *sessionActor) bool { return a.recoveryWaiting != nil },
+			wake: func(a *sessionActor, _ *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) {
+				if a.handle(evOwnerChanged{ready: true}) {
+					t.Fatal("the actor stopped")
+				}
+			},
+		},
+		{
+			name: "disk has room again",
+			hold: func(a *sessionActor) {
+				host := "host"
+				a.storageWait = &host
+			},
+			held: func(a *sessionActor) bool { return a.storageWait != nil },
+			wake: func(a *sessionActor, _ *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) { a.handleStorage() },
+		},
+		{
+			name: "new recovery plan after a probe",
+			hold: func(a *sessionActor) { a.lastRecoveryProbe = time.Now() },
+			held: func(a *sessionActor) bool { return !a.lastRecoveryProbe.IsZero() },
+			wake: func(a *sessionActor, recovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) {
+				plan := smRecoveryPlan()
+				plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{a.lastRecoveryProbe.String()}))
+				recovery.SendReplace(plan)
+				a.applyRecoveryUpdate()
+			},
+		},
+	}
+	for _, wakeup := range wakeups {
+		t.Run(wakeup.name, func(t *testing.T) {
+			target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: core.NewCommandSpec("sh", []string{"-c", "exit 1"})}
+			recovery, recoveryRx := async.NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
+			_, commandsRx := async.NewMpsc[ActorCommand](1)
+			_, retirementRx := async.NewWatch(false)
+			viewTx := async.NewWatchCell(client.ManagedSessionView{})
+			updates, _ := CoalescedUpdateChannel()
+			a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+			defer a.stopStorage()
+			// Every backoff is at its 30 second ceiling, far from a sync now.
+			a.reconnectInterval = time.Hour
+			// The worker was already unreachable before the store failed.
+			a.failures = unreachableFailureThreshold
+			a.unreachable, a.unreachableWarned = true, true
+
+			wakeup.hold(a)
+			if a.tickFailed(&store.LocalFailure{Cause: errors.New("disk I/O error")}) {
+				t.Fatal("the actor stopped")
+			}
+			outage := a.schedule.deadline
+			wakeup.wake(a, recovery)
+			if a.schedule.deadline.Before(outage) {
+				t.Errorf("the wakeup brought the next sync forward by %v during the store's outage", outage.Sub(a.schedule.deadline))
+			}
+			if wakeup.held(a) {
+				t.Error("the wakeup did not clear what held the recovery back")
+			}
+
+			// The store works again, but the worker still does not answer: its
+			// own backoff owns the next sync, and a wakeup brings it forward.
+			if a.tickFailed(errors.New("relay connect failed")) {
+				t.Fatal("the actor stopped")
+			}
+			if a.storeFailures == 0 {
+				t.Fatal("a failure of the worker ended the store's outage")
+			}
+			wakeup.hold(a)
+			wakeup.wake(a, recovery)
+			if wait := time.Until(a.schedule.deadline); wait > time.Second {
+				t.Errorf("after the store's failure the wakeup left the next sync %v away", wait)
+			}
+		})
+	}
+}
+
+func TestHarnessFailureRetriesWarnOnlyWhenTheErrorChanges(t *testing.T) {
+	const child = "MJ_TEST_HARNESS_FAILURE_RETRIES"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestHarnessFailureRetriesWarnOnlyWhenTheErrorChanges")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	a := sessionActor{
+		ctx:    t.Context(),
+		target: sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession},
+		connection: &StandaloneSession{
+			Client: &RelayClient{protocolVersion: core.RelayProtocolVersion},
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{
+				HarnessPreparation: core.HarnessPreparationFailed{Step: "install", Error: "unavailable"},
+			}),
+		},
+		updates: CoalescedUpdateSender{HarnessFailure: &async.OnceLock[HarnessFailureHandler]{}},
+	}
+	var calls int
+	var applied bool
+	var writeErr error
+	a.updates.HarnessFailure.Set(func(context.Context, string, HarnessStartupFailure) (bool, error) {
+		calls++
+		return applied, writeErr
+	})
+	tick := func(err error, accept bool, wantCalls, wantWarnings, wantDebug int) {
+		t.Helper()
+		writeErr, applied = err, accept
+		a.tickSucceeded(tickSync{})
+		warnings := logs.count("WARN", `msg="could not record harness failure; retrying after a later successful sync"`)
+		debug := logs.count("DEBUG", `msg="harness failure write still fails; retrying after a later successful sync"`)
+		if calls != wantCalls || warnings != wantWarnings || debug != wantDebug {
+			t.Errorf("writes, warnings, debug retries = %d, %d, %d; want %d, %d, %d", calls, warnings, debug, wantCalls, wantWarnings, wantDebug)
+		}
+	}
+	tick(errors.New("read only"), false, 1, 1, 0)
+	tick(errors.New("read only"), false, 2, 1, 1)
+	tick(errors.New("read only"), false, 3, 1, 2)
+	tick(errors.New("disk full"), false, 4, 2, 2)
+	tick(nil, false, 5, 2, 2) // Rejected, still watching.
+	tick(errors.New("disk full"), false, 6, 3, 2)
+	tick(nil, true, 7, 3, 2)
+	tick(nil, true, 7, 3, 2) // Applied, no further writes.
+	a.harnessReadiness.LostContact()
+	tick(errors.New("disk full"), false, 8, 4, 2)
+	// A handoff refusal is expected: DEBUG, and the next real error warns.
+	tick(core.UpgradeHandoffWaitingRefusal(), false, 9, 4, 2)
+	tick(errors.New("disk full"), false, 10, 5, 2)
+	if n := logs.count("DEBUG", `msg="harness failure write stopped by shutdown or handoff; retrying after a later successful sync"`); n != 1 {
+		t.Errorf("stopped writes logged at DEBUG = %d, want 1", n)
+	}
+}
+
+func TestFullDiskWarnsOncePerWait(t *testing.T) {
+	const child = "MJ_TEST_FULL_DISK_LOG"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFullDiskWarnsOncePerWait")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	plan := smRecoveryPlan()
+	paths := core.SessionStoragePathsOf(plan.SourceTarget, core.LeasedRelaySession, nil)
+	targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	const warning = `msg="relay worker is unreachable on a full disk; waiting for space before recovery"`
+	// waitThreeTicks runs three failing ticks on a fresh actor, after
+	// prepare, and returns the full-disk WARNs they logged and the host waited on.
+	waitThreeTicks := func(prepare func(*sessionActor)) (int, string) {
+		t.Helper()
+		target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, WorkerRecovery: plan, Spec: core.NewCommandSpec("sh", []string{"-c", "exit 1"})}
+		_, recoveryRx := async.NewWatch(plan)
+		_, commandsRx := async.NewMpsc[ActorCommand](1)
+		_, retirementRx := async.NewWatch(false)
+		viewTx := async.NewWatchCell(client.ManagedSessionView{})
+		updates, _ := CoalescedUpdateChannel()
+		a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+		defer a.stopStorage()
+		a.failures = unreachableFailureThreshold - 1
+		prepare(a)
+		before := logs.count("WARN", warning)
+		for i := 0; i < 3; i++ {
+			if !a.tickWanted() || a.targetMissing() || a.handleTick() || a.storageWait == nil {
+				t.Fatalf("tick %d did not wait on storage: %s", i, logs.text.String())
+			}
+		}
+		return logs.count("WARN", warning) - before, *a.storageWait
+	}
+	n, host := waitThreeTicks(func(*sessionActor) {})
+	if n != 1 {
+		t.Fatalf("got %d warnings during one storage wait, want 1:\n%s", n, logs.text.String())
+	}
+	// A recovery that found the disk full has already warned and left the
+	// wait set; the reconnects that follow must not warn again.
+	if n, _ := waitThreeTicks(func(a *sessionActor) { a.storageWait = &host }); n != 0 {
+		t.Fatalf("got %d warnings after recovery started the storage wait, want 0:\n%s", n, logs.text.String())
+	}
 }

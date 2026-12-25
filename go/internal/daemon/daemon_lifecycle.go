@@ -359,6 +359,11 @@ type lifecycleHolder struct {
 	kind        lifecycleKind
 }
 
+// lifecycleAdmissionPassStarted, when a test sets it, runs at the start of
+// each admission pass, before the pass takes the owner lock. It lets a test
+// order a cancel and the predecessor's completion against that decision.
+var lifecycleAdmissionPassStarted func(sessionID string)
+
 // Arrival order lives with the lifecycle registry (`lifecycle_intents`): a
 // request queues its ticket, the first ticket may be admitted, and a
 // destroy goes ahead of ordinary first-come requests.
@@ -422,13 +427,20 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 	previous := ""
 	waited := false
 	for {
-		if start.control != nil && start.control.Cancelled.Load() {
-			return startedLifecycle{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
-		}
-		if err := ctx.Err(); err != nil {
-			return startedLifecycle{}, err
+		if lifecycleAdmissionPassStarted != nil {
+			lifecycleAdmissionPassStarted(sessionID)
 		}
 		decide := func(owner *runtimeStateOwner) (admissionStep, error) {
+			// Whether the caller withdrew is read under the lock that admits,
+			// so a cancel accepted before the running lifecycle released the
+			// session always refuses this request. A cancel accepted after
+			// this read finds the admitted lifecycle and cancels it instead.
+			if start.control != nil && start.control.Cancelled.Load() {
+				return admissionStep{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
+			}
+			if err := ctx.Err(); err != nil {
+				return admissionStep{}, err
+			}
 			if err := owner.ensureAvailable(); err != nil {
 				return admissionStep{}, err
 			}
@@ -936,6 +948,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		origin:                origin,
 		moveOperationID:       moveOperationID,
 		restartIntent:         nil,
+		retireRefusedRestart:  false,
 		upgradeWork:           upgradeWork,
 		phase:                 phase,
 		operationID:           operationReference,
@@ -1374,10 +1387,11 @@ func (t *lifecycleTask) run() {
 		failure.localStore = unsavedWake
 	}
 	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
+	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
-			state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
+			failureRecorded = state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 		default:
 		}
 	}
@@ -1539,6 +1553,23 @@ func (t *lifecycleTask) run() {
 			pendingNotice = &notice
 		} else {
 			slog.Warn("could not persist failed session action notice", "session_id", sessionID, "error", errorChainText(err))
+		}
+	}
+	// A Restart refused for good retires its intent only after its refusal
+	// is saved. Until then the intent stays, and the next daemon start
+	// replays it and tells the person again.
+	if failureRecorded && pendingNotice != nil {
+		refused := withOwner(state, func(owner *runtimeStateOwner) *string {
+			if active, ok := owner.lifecycle[sessionID]; ok && active.retireRefusedRestart && active.restartIntent != nil {
+				intent := *active.restartIntent
+				return &intent
+			}
+			return nil
+		})
+		if refused != nil {
+			if err := state.releaseRestartIntent(ctx, sessionID, *refused); err != nil {
+				slog.Warn("could not retire a refused Restart; the next daemon start replays it", "session_id", sessionID, "error", errorChainText(err))
+			}
 		}
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {

@@ -86,15 +86,15 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 	}
 	var discoveryError error
 	if slices.Equal(args, []string{"daemon", "status"}) {
-		fmt.Println(l10n.F("Daemon host: %s", host))
+		printReportLine(l10n.F("Daemon host: %s", host))
 		if hasInstance {
-			fmt.Println(l10n.F("Daemon instance: %s", instance))
+			printReportLine(l10n.F("Daemon instance: %s", instance))
 		} else {
 			fmt.Println(l10n.T("Daemon instance: the remote's own"))
 		}
-		fmt.Println(l10n.F("Client config: %s", core.ConfigPath()))
+		printReportLine(l10n.F("Client config: %s", core.ConfigPath()))
 		this := client.ThisBuild()
-		fmt.Println(l10n.F("Client build: %s", this.Published()))
+		printReportLine(l10n.F("Client build: %s", this.Published()))
 		endpoint, err := client.Discover(ctx, placement, instancePointer, client.DiscoveryIntentExisting)
 		if err != nil {
 			discoveryError = err
@@ -103,7 +103,7 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 			if err != nil {
 				return false, err
 			}
-			fmt.Println(l10n.F("Daemon build: %s", remote.Published()))
+			printReportLine(l10n.F("Daemon build: %s", remote.Published()))
 			fmt.Println(l10n.F("Daemon protocol: %d", endpoint.ProtocolVersion))
 			fmt.Println(l10n.F("Client protocol: %d", client.ProtocolVersion))
 			fmt.Printf("same_source: %t\n", this.SameSource(remote)) //l10n:ignore a field name that scripts read

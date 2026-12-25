@@ -151,7 +151,7 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 			return client.PreflightNew{}, errors.New("unknown target")
 		}
 		if core.IsBareProjectTarget(target) || request.ProjectDirectory != nil {
-			return client.PreflightNew{}, errors.New("remote repair requires an isolated target")
+			return client.PreflightNew{}, core.RefusalUnusablef("remote repair requires an isolated target")
 		}
 		bundle, found := config.Bundles[request.BundleID]
 		if !found {

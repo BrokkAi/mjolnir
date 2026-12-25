@@ -434,7 +434,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	for _, source := range []restoreSource{restoreSourceMirror{value: chosen}, legacyCopy} {
 		err := controller.ensureRecoveryCopyOwned(source, session.ID)
 		refusal, ok := core.RefusalOf(err)
-		if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() || err.Error() != borrowedRecoveryRefusal().Error() {
+		if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() || err.Error() != core.BorrowedRecoveryRefusal().Error() {
 			t.Fatalf("%T: error = %v", source, err)
 		}
 	}

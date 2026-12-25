@@ -903,7 +903,11 @@ func ManagedBaseIsAvailable(runner GitCommandRunner, repository string, base str
 	}
 }
 
-func mergeBase(runner GitCommandRunner, repository string, baseRevision string) (*string, error) {
+// MergeBase is the commit a GitHistoryModeDeltaFrom capture of baseRevision
+// bundles from when HEAD has a commit: the merge base of HEAD and
+// baseRevision. Nil when baseRevision does not resolve or shares no history
+// with HEAD, which capture refuses as unresolvable.
+func MergeBase(runner GitCommandRunner, repository string, baseRevision string) (*string, error) {
 	base, err := runGit(runner, repository, []string{"rev-parse", "--verify", baseRevision}, nil)
 	if err != nil {
 		return nil, err
@@ -1828,7 +1832,7 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 			}
 			return gitHistorySelection{baseCommit: base}, nil
 		}
-		baseCommit, err := mergeBase(runner, repository, string(mode))
+		baseCommit, err := MergeBase(runner, repository, string(mode))
 		if err != nil {
 			return gitHistorySelection{}, err
 		}

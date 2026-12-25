@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -1095,7 +1096,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 		full := controller.ScanOrphanWorkers(executor, true)
 		one, err := controller.ScanOrphanWorkersOnTarget("local", executor, true)
 		requireNoError(t, err)
-		for _, scan := range []core.RecoveryScan{full, one} {
+		for _, scan := range []OrphanScan{full, one} {
 			var rows []string
 			for _, candidate := range scan.Candidates {
 				rows = append(rows, candidate.Resource())
@@ -1103,7 +1104,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 			if !slices.Equal(rows, want) {
 				t.Errorf("%s: offered %q, want %q", what, rows, want)
 			}
-			warnings := strings.Join(scan.Warnings, "\n")
+			warnings := strings.Join(scan.In(l10n.Localizer{}).Warnings, "\n")
 			for _, note := range notes {
 				if !strings.Contains(warnings, note) {
 					t.Errorf("%s: the scan does not say %q: %q", what, note, warnings)
@@ -1663,7 +1664,7 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			continue
 		}
 		for index, want := range test.warnings {
-			if !strings.Contains(scan.Warnings[index], want) {
+			if !strings.Contains(scan.Warnings[index].English(), want) {
 				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
 			}
 		}
@@ -2011,7 +2012,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		if len(hosts.lists) != test.listings || len(hosts.reads) != reads {
 			t.Errorf("%s: listings %q, marker reads %q", name, hosts.lists, hosts.reads)
 		}
-		if !slices.Equal(rows, test.rows) || scan.HiddenOtherInstances != test.hidden || !slices.Equal(scan.Warnings, test.warnings) {
+		if !slices.Equal(rows, test.rows) || scan.HiddenOtherInstances != test.hidden || !slices.Equal(scan.In(l10n.Localizer{}).Warnings, test.warnings) {
 			t.Errorf("%s: rows %q, hidden %d, warnings %q", name, rows, scan.HiddenOtherInstances, scan.Warnings)
 		}
 		if test.hidden != 0 {
@@ -2160,7 +2161,7 @@ aws_secret_access_key = fixture
 				marker = "b"
 			}
 			hosts := &recoveryHosts{markers: map[string]string{sessionID: bareMarker(sessionID, marker, identity.String(), "-")}, failLogin: test.failLogin}
-			var scan core.RecoveryScan
+			var scan OrphanScan
 			if test.namedScan {
 				var err error
 				scan, err = controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
@@ -2185,7 +2186,7 @@ aws_secret_access_key = fixture
 				t.Fatalf("rows %q, %d describes, marker reads %q, warnings %q", rows, described.Load(), hosts.reads, scan.Warnings)
 			}
 			if test.denyDescribe != "" {
-				if len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0], "UnauthorizedOperation") {
+				if len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "UnauthorizedOperation") {
 					t.Errorf("expected permission warning, got %q", scan.Warnings)
 				}
 				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
@@ -2251,7 +2252,7 @@ func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandid
 
 // Hard-won: 18de1bb4: default orphan scan exposed resources belonging to other or unstamped instances
 func TestDefaultScanScopeHidesOtherAndUnknownInstances(t *testing.T) {
-	scan := core.RecoveryScan{
+	scan := OrphanScan{
 		Candidates: []core.RecoveryCandidate{
 			recoveryCandidate("mine", ctlStr("qa")),
 			recoveryCandidate("theirs", ctlStr("prod")),
@@ -2395,5 +2396,22 @@ func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
 	ec2, ok := candidates[0].Locator.(core.TargetLocatorAwsEc2)
 	if !ok || ec2.InstanceID != "i-exact" || ec2.Address == nil || *ec2.Address != "10.0.0.7" {
 		t.Fatalf("locator = %+v", candidates[0].Locator)
+	}
+}
+
+func TestRecoveryWarningsAndMissingOrphanInFrench(t *testing.T) {
+	fr := l10n.For("fr")
+	warning := moveHeldNote(&core.RecoveryCandidate{TargetTemplateID: "host", Locator: core.TargetLocatorLocalBare{}}, &store.MoveHeldEnvironment{SessionID: "abc"})
+	scan := OrphanScan{Warnings: []l10n.Message{warning}}
+	const want = "cible host : le worker a été écarté car un déplacement inachevé de la session abc en a encore besoin. Attendez la fin du déplacement ou réessayez."
+	if got := scan.In(fr).Warnings[0]; got != want {
+		t.Errorf("French warning = %q", got)
+	}
+	err := noManagedOrphan(&scan, "abc", "host", nil)
+	if _, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+	if got := fr.Reason(err); got != "aucun orphelin géré abc trouvé sur la cible \"host\" ; "+want {
+		t.Errorf("French refusal = %q", got)
 	}
 }
