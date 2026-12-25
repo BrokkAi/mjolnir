@@ -681,7 +681,7 @@ func TestLocalRepositoryCollectionPreservesBundleOrder(t *testing.T) {
 		},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app, "worker": filepath.Join(workspace, "worker")}, true, nil)
+	snapshots, _, err := collectLocalRepositories(&bundle, map[string]string{"app": app, "worker": filepath.Join(workspace, "worker")}, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +703,7 @@ func TestLocalSourceRepositoryImportCarriesNoCommittedBundle(t *testing.T) {
 		Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, false, nil)
+	snapshots, _, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +743,7 @@ func TestIsolatedRepositoryImportRecordsNetworkProvenanceAndDelta(t *testing.T) 
 		Repositories: []core.ProjectRepository{{ID: "app", Github: &source, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil)
+	snapshots, _, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +765,7 @@ func TestIsolatedLocalSourceImportResolvesTheCheckoutNetworkRemote(t *testing.T)
 		Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil)
+	snapshots, _, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

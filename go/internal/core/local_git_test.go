@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -725,4 +726,181 @@ func TestGitStatusReadsTheBranchHeaderRealGitWrites(t *testing.T) {
 	expect("diverged", "⎇ main ↑2 ↓1", true)
 	runTestGit(t, path, "checkout", "-q", "--detach")
 	expect("detached", "⎇ detached HEAD", false)
+}
+
+func TestLocalGitRepositoryAbsence(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("LC_ALL", "C")
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, dir string, want GitRepositoryAbsence, bad string) {
+		t.Helper()
+		out, err := RunWithInput(exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := out.Status.ExitCode()
+		got, err := ReadLocalGitRepositoryAbsence(context.Background(), dir, status, out.Stderr)
+		if got != want || (bad == "") != (err == nil) {
+			t.Fatalf("%s: git %d %s: got %v, %v, want %v, damaged path %q", dir, status, out.Stderr, got, err, want, bad)
+		}
+		if bad != "" {
+			var unusable *UnusableGitDirectoryError
+			if !errors.As(err, &unusable) || unusable.Path != bad || !strings.Contains(err.Error(), bad) {
+				t.Fatalf("want error naming %s, got %v", bad, err)
+			}
+		} else if want == GitRepositoryNotAbsent && !strings.Contains(string(out.Stderr), "must be run in a work tree") {
+			t.Fatalf("expected work tree error, got %s", out.Stderr)
+		}
+	}
+	check(t, root, GitRepositoryNone, "")
+	for _, tc := range []struct {
+		name    string
+		want    GitRepositoryAbsence
+		damaged bool
+	}{
+		{"plain", GitRepositoryNone, false},
+		{"empty", GitRepositoryNotAbsent, true},
+		{"junk HEAD", GitRepositoryNotAbsent, true},
+		{"missing objects", GitRepositoryNotAbsent, true},
+		{"symlink", GitRepositoryNotAbsent, true},
+		{"ancestor", GitRepositoryNotAbsent, true},
+		{"dangling", GitRepositoryNone, false},
+		{"ceiling", GitRepositoryNone, false},
+		{"empty at ceiling", GitRepositoryNone, false},
+		{"empty in starting ceiling", GitRepositoryNotAbsent, true},
+		{"bare", GitRepositoryNotAbsent, false},
+		{"git directory", GitRepositoryNotAbsent, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(root, tc.name)
+			must(os.Mkdir(dir, 0755))
+			entry := filepath.Join(dir, ".git")
+			switch tc.name {
+			case "empty", "ancestor", "empty at ceiling", "empty in starting ceiling":
+				must(os.Mkdir(entry, 0755))
+				if tc.name != "empty" {
+					if tc.name != "ancestor" {
+						// Git checks the directory it starts in even when
+						// that is a ceiling, and no parent that is one.
+						t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+					}
+					if tc.name != "empty in starting ceiling" {
+						dir = filepath.Join(dir, "sub")
+						must(os.Mkdir(dir, 0755))
+					}
+				}
+			case "junk HEAD", "missing objects", "ceiling", "git directory":
+				runTestGit(t, dir, "init")
+				switch tc.name {
+				case "junk HEAD":
+					must(os.WriteFile(filepath.Join(entry, "HEAD"), []byte("junk\n"), 0644))
+				case "missing objects":
+					must(os.RemoveAll(filepath.Join(entry, "objects")))
+				case "ceiling":
+					t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+					dir = filepath.Join(dir, "sub")
+					must(os.Mkdir(dir, 0755))
+				case "git directory":
+					dir = entry
+				}
+			case "symlink", "dangling":
+				target := filepath.Join(dir, "target")
+				must(os.Mkdir(target, 0755))
+				must(os.Symlink(target, entry))
+				if tc.name == "dangling" {
+					must(os.Remove(target))
+				}
+			case "bare":
+				runTestGit(t, dir, "init", "--bare")
+			}
+			bad := ""
+			if tc.damaged {
+				bad = entry
+			}
+			check(t, dir, tc.want, bad)
+		})
+	}
+	// Git stops before the first directory on another file system and names
+	// it, so a damaged .git there is not one Git skipped.
+	parent := filepath.Join(root, "mount parent")
+	mounted := filepath.Join(parent, "mounted")
+	if err := os.MkdirAll(filepath.Join(parent, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mounted, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stderr := "fatal: not a git repository (or any parent up to mount point " + parent + ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
+	if got, err := ReadLocalGitRepositoryAbsence(context.Background(), mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
+		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
+	}
+}
+
+// The file system can stop answering after Git did. The caller then stops
+// waiting for the search when its context ends, and starts no Git command to
+// check the entry the search finds late.
+func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
+	stderr := []byte("fatal: not a git repository (or any of the parent directories): .git\n")
+	damaged := filepath.Join(t.TempDir(), ".git")
+	if err := os.Mkdir(damaged, 0755); err != nil {
+		t.Fatal(err)
+	}
+	original := nearestGitEntry
+	t.Cleanup(func() { nearestGitEntry = original })
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	nearestGitEntry = func(string, string) (string, error) {
+		started <- struct{}{}
+		<-release
+		defer close(finished)
+		return damaged, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		absence GitRepositoryAbsence
+		err     error
+	}
+	returned := make(chan result, 1)
+	go func() {
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, filepath.Dir(damaged), 128, stderr)
+		returned <- result{absence, err}
+	}()
+	<-started
+	cancel()
+	got := <-returned
+	var unusable *UnusableGitDirectoryError
+	if got.absence != GitRepositoryNotAbsent || !errors.Is(got.err, context.Canceled) || errors.As(got.err, &unusable) {
+		t.Fatalf("canceled during the search: got %v, %v, want the cancellation", got.absence, got.err)
+	}
+	close(release)
+	<-finished
+
+	// A caller already canceled starts no search.
+	absence, err := ReadLocalGitRepositoryAbsence(ctx, filepath.Dir(damaged), 128, stderr)
+	if absence != GitRepositoryNotAbsent || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled before the search: got %v, %v, want the cancellation", absence, err)
+	}
+	select {
+	case <-started:
+		t.Fatal("a canceled caller started the search")
+	default:
+	}
 }

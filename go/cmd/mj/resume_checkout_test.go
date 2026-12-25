@@ -84,7 +84,13 @@ func importKimiConversation(t *testing.T, local localSession, id, directory stri
 func TestAnImportedConversationResumesInAManagedClone(t *testing.T) {
 	t.Parallel()
 	local := newLocalSession(t, nil)
-	project := filepath.Join(local.root, "imported")
+	// The session records its clone with symlinks resolved, and macOS's
+	// temporary directory is below one.
+	root, err := core.Canonicalize(local.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "imported")
 	nested := filepath.Join(project, "nested")
 	mustMkdirAll(t, nested)
 	resumeCheckoutGit(t, project, "init", "-q", "-b", "main")

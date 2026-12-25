@@ -5657,6 +5657,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -7402,6 +7407,11 @@
     "Could not use the daemon on %s: %s": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Coverage": {
@@ -10171,7 +10181,7 @@
     },
     "Imported %s session %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -15400,6 +15410,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16752,6 +16767,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -17978,11 +17998,6 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
-      "in": [
-        "internal/sessiontypes/lib.go"
-      ]
-    },
     "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -19047,6 +19062,11 @@
     "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {

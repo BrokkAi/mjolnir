@@ -739,6 +739,93 @@ func TestDestroyingAnUnownedOrphanStopsOnlyItsWorkerAndReportsTheContainer(t *te
 	}
 }
 
+// Retirement keeps a reclaimed environment record as a tombstone. It does not
+// own a live container that reuses its name, so destroy stops only the worker
+// and reports the container it kept. A live record for the same container
+// still owns it, and destroy retires that record (#2777).
+func TestDestroyingAnOrphanCountsOnlyUnreclaimedEnvironmentsAsOwners(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	for _, test := range []struct {
+		sessionID string
+		live      bool
+	}{
+		{"0123456789abcdef0123456789abcdef", false},
+		{"fedcba9876543210fedcba9876543210", true},
+	} {
+		sessionID, live := test.sessionID, test.live
+		session := erroredPodmanSession(t, sessionID)
+		container := resourceName(sessionID)
+		placed := session
+		placed.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		requireNoError(t, store.SaveSession(&placed))
+		retired, err := store.SessionEnvironment(sessionID)
+		requireNoError(t, err)
+		_, _, err = store.BeginEnvironmentRetirement(retired.ID)
+		requireNoError(t, err)
+		requireNoError(t, store.FinishEnvironmentRetirement(retired.ID))
+		if live {
+			// A resume of the reclaimed environment records a new one for
+			// the same container name.
+			placed.State = core.SessionStateProvisioning
+			requireNoError(t, store.SaveSession(&placed))
+		}
+		phases := func() []store.EnvironmentPhase {
+			environments, err := store.WorkerEnvironments(sessionID)
+			requireNoError(t, err)
+			var phases []store.EnvironmentPhase
+			for _, environment := range environments {
+				phases = append(phases, environment.Phase)
+			}
+			return phases
+		}
+		want := []store.EnvironmentPhase{store.EnvironmentPhaseReclaimed}
+		if live {
+			want = append(want, store.EnvironmentPhaseActive)
+		}
+		if got := phases(); !slices.Equal(got, want) {
+			t.Fatalf("%s: environment phases = %q, want %q", sessionID, got, want)
+		}
+
+		controller, listing := podmanScanController(session)
+		listing.teardown = &recoveryContainerTeardown{allowRemove: true}
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, listing.executor(t))
+			if err != nil {
+				return err
+			}
+			switch {
+			case live && outcome.Retained != nil:
+				t.Errorf("%s: unexpected retention: %+v", sessionID, outcome.Retained)
+			case !live && (outcome.Retained == nil || outcome.Retained.ContainerID != container):
+				t.Errorf("%s: expected retained container %s, got %+v", sessionID, container, outcome.Retained)
+			}
+			return nil
+		}))
+
+		if live {
+			if !listing.teardown.removed.Load() {
+				t.Errorf("%s: the live environment's container was not removed", sessionID)
+			}
+			want = []store.EnvironmentPhase{store.EnvironmentPhaseReclaimed, store.EnvironmentPhaseReclaimed}
+		} else {
+			if !listing.teardown.stopped.Load() {
+				t.Errorf("%s: worker was not stopped", sessionID)
+			}
+			if listing.teardown.removed.Load() {
+				t.Errorf("%s: a container that no live record owns was removed", sessionID)
+			}
+		}
+		if got := phases(); !slices.Equal(got, want) {
+			t.Errorf("%s: environment phases after destroy = %q, want %q", sessionID, got, want)
+		}
+	}
+}
+
 func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
 	if !isolatedScan(t) {
 		return
