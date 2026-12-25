@@ -931,7 +931,7 @@ func ExtractGithubToolActions(call *acp.ToolCall, terminalOutputs []core.Termina
 	if hasOutput {
 		rawOutput = call.RawOutput
 	}
-	texts := ToolContentDetails(call.Content, terminalOutputs, rawOutput, core.ToolStatusOf(toolCallStatus(call)))
+	texts := EnglishDetails(ToolContentDetails(call.Content, terminalOutputs, rawOutput, core.ToolStatusOf(toolCallStatus(call))))
 	if hasOutput {
 		if text, ok := output.(string); ok {
 			texts = append(texts, text)
