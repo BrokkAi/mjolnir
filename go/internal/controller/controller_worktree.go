@@ -1516,8 +1516,9 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 // Plan the fresh workspace that a history-only recovery copy of a raw
 // checkout resumes into: an attached or borrowed directory, or a managed
 // clone or worktree. The copy holds no Git, so only the network source
-// matters. On this machine the checkout supplies it; after a confirmed host
-// loss (the plan still needs the daemon's decision) the record does.
+// matters. On this machine an attached directory supplies it, and a managed
+// checkout's source repository does; after a confirmed host loss (the plan
+// still needs the daemon's decision) the record does.
 // Preview and Resume both plan here.
 func planHistoryOnlyRawConversion(session *core.SessionRecord, checkout core.Checkout, plan client.ResumePlan, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	switch plan {
@@ -1555,9 +1556,10 @@ func acceptedProjectSnapshot(session *core.SessionRecord, config *core.Config, e
 	return mjimport.Snapshot(bundle, executor, false)
 }
 
-// historyOnly plans for a recovery copy without Git. Suspend removed a
-// managed checkout before writing one, so its network source is the origin
-// remote of the repository it was cloned from, which gave the clone its own.
+// historyOnly plans for a recovery copy without Git. Such a copy keeps no
+// Git, remote settings included, so a managed checkout resumes as a fresh
+// checkout from the origin of the repository it was cloned from, as Git
+// resolves it now. An in-place resume re-clones from the same origin.
 func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.ProjectBundleSnapshot, historyOnly bool, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	projectDirectory, ok := checkout.ProjectDirectory()
 	if !ok {

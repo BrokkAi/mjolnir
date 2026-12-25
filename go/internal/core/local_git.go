@@ -920,10 +920,9 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	return remoteNetworkSource(path, fetchRemote, pushRemote, executor)
 }
 
-// ResolveRepositoryOrigin reads the network source that a managed clone of
-// the repository at path takes: the fetch and push URLs of its origin remote,
-// which creating the clone copies. The current branch's remote and push
-// settings do not apply.
+// ResolveRepositoryOrigin reads the fetch and push URLs of the origin remote
+// of the repository at path, as Git resolves them now. The current branch's
+// remote and push settings do not apply.
 func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitSource, error) {
 	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
 	if err != nil {
