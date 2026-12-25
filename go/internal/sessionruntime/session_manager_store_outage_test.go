@@ -4,6 +4,7 @@ package sessionruntime
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type smLockedLog struct {
@@ -729,5 +731,115 @@ func TestRecoveryWakeupsKeepTheStoreOutageBackoff(t *testing.T) {
 				t.Errorf("after the store's failure the wakeup left the next sync %v away", wait)
 			}
 		})
+	}
+}
+
+func TestHarnessFailureRetriesWarnOnlyWhenTheErrorChanges(t *testing.T) {
+	const child = "MJ_TEST_HARNESS_FAILURE_RETRIES"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestHarnessFailureRetriesWarnOnlyWhenTheErrorChanges")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	a := sessionActor{
+		ctx:    t.Context(),
+		target: sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession},
+		connection: &StandaloneSession{
+			Client: &RelayClient{protocolVersion: core.RelayProtocolVersion},
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{
+				HarnessPreparation: core.HarnessPreparationFailed{Step: "install", Error: "unavailable"},
+			}),
+		},
+		updates: CoalescedUpdateSender{HarnessFailure: &async.OnceLock[HarnessFailureHandler]{}},
+	}
+	var calls int
+	var applied bool
+	var writeErr error
+	a.updates.HarnessFailure.Set(func(context.Context, string, HarnessStartupFailure) (bool, error) {
+		calls++
+		return applied, writeErr
+	})
+	tick := func(err error, accept bool, wantCalls, wantWarnings, wantDebug int) {
+		t.Helper()
+		writeErr, applied = err, accept
+		a.tickSucceeded(tickSync{})
+		warnings := logs.count("WARN", `msg="could not record harness failure; retrying after a later successful sync"`)
+		debug := logs.count("DEBUG", `msg="harness failure write still fails; retrying after a later successful sync"`)
+		if calls != wantCalls || warnings != wantWarnings || debug != wantDebug {
+			t.Errorf("writes, warnings, debug retries = %d, %d, %d; want %d, %d, %d", calls, warnings, debug, wantCalls, wantWarnings, wantDebug)
+		}
+	}
+	tick(errors.New("read only"), false, 1, 1, 0)
+	tick(errors.New("read only"), false, 2, 1, 1)
+	tick(errors.New("read only"), false, 3, 1, 2)
+	tick(errors.New("disk full"), false, 4, 2, 2)
+	tick(nil, false, 5, 2, 2) // Rejected, still watching.
+	tick(errors.New("disk full"), false, 6, 3, 2)
+	tick(nil, true, 7, 3, 2)
+	tick(nil, true, 7, 3, 2) // Applied, no further writes.
+	a.harnessReadiness.LostContact()
+	tick(errors.New("disk full"), false, 8, 4, 2)
+	// A handoff refusal is expected: DEBUG, and the next real error warns.
+	tick(core.UpgradeHandoffWaitingRefusal(), false, 9, 4, 2)
+	tick(errors.New("disk full"), false, 10, 5, 2)
+	if n := logs.count("DEBUG", `msg="harness failure write stopped by shutdown or handoff; retrying after a later successful sync"`); n != 1 {
+		t.Errorf("stopped writes logged at DEBUG = %d, want 1", n)
+	}
+}
+
+func TestFullDiskWarnsOncePerWait(t *testing.T) {
+	const child = "MJ_TEST_FULL_DISK_LOG"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFullDiskWarnsOncePerWait")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	plan := smRecoveryPlan()
+	paths := core.SessionStoragePathsOf(plan.SourceTarget, core.LeasedRelaySession, nil)
+	targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	const warning = `msg="relay worker is unreachable on a full disk; waiting for space before recovery"`
+	// waitThreeTicks runs three failing ticks on a fresh actor, after
+	// prepare, and returns the full-disk WARNs they logged and the host waited on.
+	waitThreeTicks := func(prepare func(*sessionActor)) (int, string) {
+		t.Helper()
+		target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, WorkerRecovery: plan, Spec: core.NewCommandSpec("sh", []string{"-c", "exit 1"})}
+		_, recoveryRx := async.NewWatch(plan)
+		_, commandsRx := async.NewMpsc[ActorCommand](1)
+		_, retirementRx := async.NewWatch(false)
+		viewTx := async.NewWatchCell(client.ManagedSessionView{})
+		updates, _ := CoalescedUpdateChannel()
+		a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+		defer a.stopStorage()
+		a.failures = unreachableFailureThreshold - 1
+		prepare(a)
+		before := logs.count("WARN", warning)
+		for i := 0; i < 3; i++ {
+			if !a.tickWanted() || a.targetMissing() || a.handleTick() || a.storageWait == nil {
+				t.Fatalf("tick %d did not wait on storage: %s", i, logs.text.String())
+			}
+		}
+		return logs.count("WARN", warning) - before, *a.storageWait
+	}
+	n, host := waitThreeTicks(func(*sessionActor) {})
+	if n != 1 {
+		t.Fatalf("got %d warnings during one storage wait, want 1:\n%s", n, logs.text.String())
+	}
+	// A recovery that found the disk full has already warned and left the
+	// wait set; the reconnects that follow must not warn again.
+	if n, _ := waitThreeTicks(func(a *sessionActor) { a.storageWait = &host }); n != 0 {
+		t.Fatalf("got %d warnings after recovery started the storage wait, want 0:\n%s", n, logs.text.String())
 	}
 }

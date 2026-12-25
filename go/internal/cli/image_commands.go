@@ -358,5 +358,5 @@ func renderImageStatus(status []client.ImageStatus) string {
 		}
 		fmt.Fprintf(&out, "%s  %s  %s\n", entry.Platform, entry.Image, freshness)
 	}
-	return out.String()
+	return core.VisibleReport(out.String())
 }

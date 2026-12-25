@@ -555,6 +555,13 @@ func TestSynthesizedBundlesKeepSeparateLocalRepositories(t *testing.T) {
 		ids = append(ids, repository.ID)
 	}
 	importTestEqual(t, ids, []string{"app", "tools"})
+
+	// #2702: one checkout can hold only one of two repositories, so they are
+	// not imported as a raw project session.
+	config.Targets = importTestTargets(true)
+	if directory, _, raw, err := RawProjectImport(&config, &bundle, &targets); err != nil || raw {
+		t.Fatalf("two repositories import as a raw project session in %q: %v", directory, err)
+	}
 }
 
 func TestEditTargetsFilterProfileStateAndReportNonGitDirectories(t *testing.T) {

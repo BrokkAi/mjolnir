@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
@@ -1177,7 +1178,7 @@ func (c *Controller) ResolveInputPath(targetID string, path string, executor cor
 func (c *Controller) ValidateMountSource(targetID string, source string, executor core.CommandExecutor) (string, bool, error) {
 	target, ok := c.Config.Targets[targetID]
 	if !ok {
-		return "", false, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+		return "", false, core.RefusalUnusablef("unknown target template %q", targetID)
 	}
 	var exists bool
 	switch target := target.(type) {
@@ -1186,7 +1187,7 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		switch {
 		case err == nil:
 			exists = info.IsDir()
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			exists = false
 		default:
 			return "", false, fmt.Errorf("inspect resource source %s: %w", source, err)
@@ -1204,10 +1205,10 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		// says so (dropNitroHostDirectories), so none has to exist.
 		return "", false, nil
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-		return "", false, errors.New("resource attachments are unsupported for bare targets")
+		return "", false, core.RefusalUnusablef("resource attachments are unsupported for bare targets")
 	}
 	if !exists {
-		return "", false, fmt.Errorf("source path %s does not exist or is not a directory", source)
+		return "", false, core.RefusalUnusablef("source path %s does not exist or is not a directory", source)
 	}
 	reason, found := c.forcedReadOnlyReason(target, source, executor)
 	return reason, found, nil

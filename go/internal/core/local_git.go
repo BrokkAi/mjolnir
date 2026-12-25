@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -891,16 +892,10 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 		if repository.Local == nil {
 			continue
 		}
-		path := *repository.Local
-		if info, err := os.Stat(path); err != nil || !info.IsDir() {
-			return nil, RefusalPreconditionf(
-				"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
-			)
-		}
-		if _, err := ResolveLocalRepository(path, executor); err != nil {
+		if err := checkRepairRepository(repository, executor); err != nil {
 			var repair LocalRemoteRepair
 			if !errors.As(err, &repair) {
-				return nil, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+				return nil, err
 			}
 			repairs = append(repairs, repair)
 		}
@@ -908,25 +903,58 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 	return repairs, nil
 }
 
+// checkRepairRepository inspects a bundle's local checkout for remote repair.
+// A checkout that is missing, moved or not a directory, or not a repository,
+// is the person's to fix; a filesystem or Git failure is not. Every error but
+// a repair proposal names the repository.
+func checkRepairRepository(repository ProjectRepository, executor CommandExecutor) error {
+	path := *repository.Local
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	if err != nil || !info.IsDir() {
+		return RefusalPreconditionf(
+			"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
+		)
+	}
+	_, err = ResolveLocalRepository(path, executor)
+	var repair LocalRemoteRepair
+	var absent RepositoryUnavailableNotRepository
+	switch {
+	case err == nil, errors.As(err, &repair):
+		return err
+	case errors.As(err, &absent):
+		return RefusalPreconditionf(
+			"Project %s is not a Git repository. Restore the checkout or choose another directory.", debugString(repository.ID),
+		).Wrap(err)
+	}
+	return fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+}
+
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to
 // this bundle, after rechecking their branch, stale setting, and destination
 // against the current checkout.
 func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRepair, executor CommandExecutor) error {
 	for _, repair := range repairs {
-		belongs := false
+		var selected *ProjectRepository
 		for _, repository := range bundle.Repositories {
 			if repository.Local != nil && comparePaths(*repository.Local, repair.Path) == 0 {
-				belongs = true
+				selected = &repository
 				break
 			}
 		}
-		if !belongs {
-			return errors.New("remote repair repository is not part of the selected bundle")
+		if selected == nil {
+			return RefusalUnusablef("remote repair repository is not part of the selected bundle")
 		}
-		_, err := ResolveLocalRepository(repair.Path, executor)
+		// A recheck that could not run is not a changed configuration.
+		err := checkRepairRepository(*selected, executor)
 		var current LocalRemoteRepair
-		if err == nil || !errors.As(err, &current) || !current.Equal(repair) {
-			return errors.New("repository configuration changed; check the repository again before repairing tracking")
+		if err != nil && !errors.As(err, &current) {
+			return err
+		}
+		if err == nil || !current.Equal(repair) {
+			return RefusalPreconditionf("repository configuration changed; check the repository again before repairing tracking")
 		}
 		if _, err := gitOutput(repair.Path, []string{
 			"config",
@@ -1142,6 +1170,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 func gitCommand(path string, args []string) CommandSpec {
 	command := NewCommandSpec("git", append([]string{"-C", path}, args...))
 	UnattendedGitEnvironment(&command)
+	command.Env["LC_ALL"] = "C"
 	return command
 }
 
@@ -1229,6 +1258,9 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if output.Status != 0 {
+		if ReadGitRepositoryAbsence(output.Status, output.Stderr) == GitRepositoryNone {
+			return CommandOutput{}, RepositoryUnavailableNotRepository{Path: path}
+		}
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
 			return CommandOutput{}, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)

@@ -436,15 +436,19 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 		config.ReplaceBundle(resolved.ID, resolved.Bundle)
 		bundleID = resolved.ID
 	}
+	bundle := config.Bundles[bundleID]
 	managedWorktree := core.ManagedWorktreeOptions{}
-	if directory, target, ok := mjimport.RawProjectImport(config, &targets); ok {
+	directory, target, raw, err := mjimport.RawProjectImport(config, &bundle, &targets)
+	if err != nil {
+		return backgroundBundleResolution{}, err
+	}
+	if raw {
 		scratch := controller.Controller{Config: *config, State: core.NewStateState()}
 		managedWorktree, err = scratch.ManagedWorktreeOptions(target, directory, core.CancellableProcessExecutorWithTimeout(30*time.Second))
 		if err != nil {
 			return backgroundBundleResolution{}, err
 		}
 	}
-	bundle := config.Bundles[bundleID]
 	issues, err := mjimport.ImportSafetyIssuesFor(&targets, &bundle)
 	if err != nil {
 		return backgroundBundleResolution{}, err
