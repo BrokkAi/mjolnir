@@ -477,12 +477,18 @@ describe('move session', () => {
         untracked: [file('notes  draft.txt')],
         nested_repositories: [{ checkout: { ...checkout, checkout_path: ' wt' }, path: 'abc\u202Efdp.exe' }],
         untracked_stashes: [{ checkout: { ...checkout, checkout_path: 'wt\n2' }, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
-        blockers: [{ kind: 'unsupported_path', paths: [' lead', 'a, b', 'two  spaces'], remedy: 'rename\nit' }],
+        operations: [{ checkout: { ...checkout, checkout_path: 'work  tree' }, kind: 'Merge' }],
+        blockers: [{
+          kind: 'unsupported_path',
+          paths: [' lead', 'a, b', 'two  spaces', ...Array.from({ length: 21 }, (_, index) => `more-${index}`)],
+          remedy: 'rename\nit',
+        }],
       }), { skip_keep_sizes: [['cache  big\t.bin', 2048]] });
       await openPrepared();
       for (const shown of [
         'notes  draft.txt', '" wt/abc\\u202efdp.exe" (nested repository)', '"wt\\n2": stash 01234567 (WIP\\x1b[2J)',
-        '" lead"', 'a, b', 'two  spaces', 'Fix: rename\\nit', '"cache  big\\t.bin"',
+        '" lead"', 'a, b', 'two  spaces', 'more-20', 'Fix: rename\\nit', '"cache  big\\t.bin"',
+        'In-flight Merge in work  tree: main.',
       ]) {
         expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
       }

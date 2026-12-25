@@ -318,7 +318,7 @@ export function SuspendDialog({
               </p>
             )}
 
-            {leftBehind && <p className="rounded-lg bg-warn/10 p-2 text-xs text-warn">{leftBehind}</p>}
+            {leftBehind && <p className="whitespace-pre-wrap break-words rounded-lg bg-warn/10 p-2 text-xs text-warn">{leftBehind}</p>}
 
             {preflight.interrupting && (
               <p className="text-xs text-warn">
@@ -382,7 +382,7 @@ export function SuspendDialog({
 
             {operations.length > 0 && (
               <Section title={t('In-progress Git operations will not be kept')} tone="danger">
-                <p className="text-xs text-fg">
+                <p className="whitespace-pre-wrap break-words text-xs text-fg">
                   {tf(
                     '%s: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
                     operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
@@ -411,7 +411,7 @@ export function SuspendDialog({
                     preflight.children_not_handed_back.length,
                   )}
                 </p>
-                {pathList(preflight.children_not_handed_back, tc('file list', 'None'))}
+                {pathList(preflight.children_not_handed_back, tc('file list', 'None'), 20)}
               </Section>
             )}
 

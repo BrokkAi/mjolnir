@@ -324,7 +324,12 @@ describe('Session lifecycle dialogs', () => {
         nested_repositories: [{ checkout, path: 'abc\u202Efdp.exe' }],
         untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
         keep_dirs: [{ checkout, session_id: 's1', path: '/repo/.mj/keep/s1', title: 'This session' }],
-        blockers: [{ kind: 'unsupported_path', paths: [' lead', 'tab\there', 'two  spaces'], remedy: 'rename\nit' }],
+        operations: [{ checkout: { ...checkout, checkout_path: 'work  tree' }, kind: 'Merge' }],
+        blockers: [{
+          kind: 'unsupported_path',
+          paths: [' lead', 'tab\there', 'two  spaces', ...Array.from({ length: 21 }, (_, index) => `more-${index}`)],
+          remedy: 'rename\nit',
+        }],
       }),
       '/api/v1/sessions/s1/files': () => jsonResponse({ total: 2, entries: [
         file('a  b'), { name: 'x\ny', kind: 'directory', modified: null, size: 1 },
@@ -335,7 +340,8 @@ describe('Session lifecycle dialogs', () => {
     await screen.findByText('a  b', { normalizer: exact });
     for (const shown of [
       '/repo/notes  draft.txt', '"/repo/abc\\u202efdp.exe" (nested repository)', '/repo: stash 01234567 (WIP\\x1b[2J)',
-      '" lead"', '"tab\\there"', 'two  spaces', 'Fix: rename\\nit', 'a  b', '"x\\ny"/',
+      '" lead"', '"tab\\there"', 'two  spaces', 'more-20', 'Fix: rename\\nit', 'a  b', '"x\\ny"/',
+      'work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
     ]) {
       expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
     }

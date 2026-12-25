@@ -17,10 +17,13 @@ export function operationsLeftBehind({ raw, operations }: SuspendPreflight): str
   );
 }
 
-/** `paths` are already drawn with `visiblePath`; the list keeps their spaces. */
-export function pathList(paths: string[], empty: string) {
+/**
+ * `paths` are already drawn with `visiblePath`; the list keeps their spaces.
+ * Without `limit` every path is listed.
+ */
+export function pathList(paths: string[], empty: string, limit = Infinity) {
   if (paths.length === 0) return <p className="text-xs text-muted">{empty}</p>;
-  const shown = paths.slice(0, 20);
+  const shown = paths.slice(0, limit);
   return (
     <div className="flex flex-col gap-1">
       <ul className="ml-4 list-disc whitespace-pre-wrap break-all text-xs text-fg">
@@ -47,6 +50,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
           {pathList(
             preflight.untracked.map(entry => visiblePath(checkoutPath(entry))),
             tc('file list', 'None'),
+            20,
           )}
         </div>
       )}
@@ -56,6 +60,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
           {pathList(
             preflight.nested_repositories.map(entry => tf('%s (nested repository)', visiblePath(checkoutPath(entry)))),
             tc('file list', 'None'),
+            20,
           )}
         </div>
       )}
@@ -67,6 +72,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
               checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), visibleText(entry.message))),
             ),
             tc('file list', 'None'),
+            20,
           )}
         </div>
       )}

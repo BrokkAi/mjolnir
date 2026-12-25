@@ -874,9 +874,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       )}
                     </p>
                   )}
-                  {leftBehind && <p className="text-sm text-warn">{leftBehind}</p>}
+                  {leftBehind && <p className="whitespace-pre-wrap break-words text-sm text-warn">{leftBehind}</p>}
                   {!suspend.raw && suspend.operations.map((operation, index) => (
-                    <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
+                    <p key={`${operation.kind}:${index}`} className="whitespace-pre-wrap break-words text-sm text-warn">
                       {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
                   ))}
