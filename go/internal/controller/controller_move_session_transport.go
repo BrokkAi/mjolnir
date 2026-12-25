@@ -365,7 +365,8 @@ func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, dest
 	hostLocator := hostShellLocator(source)
 	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
 		[]string{"bash", "-c", script, "mj-same-host-transfer"}).
-		WithPurpose("same-host archive pipe transfer")
+		WithPurpose("same-host archive pipe transfer").
+		WithWriterAt(destination)
 	output, err := executor.ExecuteWithoutDeadline(&spec)
 	if err != nil {
 		return err
@@ -395,7 +396,8 @@ func transferSameHostStreamConfig(source *core.TargetsTargetLocator, sourcePath 
 	hostLocator := hostShellLocator(source)
 	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
 		[]string{"bash", "-c", script, "mj-same-host-stream-transfer"}).
-		WithPurpose("same-host framed archive + keep pipe transfer")
+		WithPurpose("same-host framed archive + keep pipe transfer").
+		WithWriterAt(destination)
 	output, err := executor.ExecuteWithoutDeadline(&spec)
 	if err != nil {
 		return 0, err
@@ -1005,7 +1007,7 @@ func tryDirectPush(source *core.TargetsTargetLocator, sourcePath string, destina
 	pushSpec := core.LocatorCommand(core.SshTrafficClassBulk, &sourceHost,
 		[]string{"bash", "-c", script, "mj-direct-push"}).
 		WithPurpose("direct push Move stream").
-		WithStderrPeer(locatorSSH(destination).Destination)
+		WithStderrPeer(destination)
 	pushOut, err := executor.ExecuteWithoutDeadline(&pushSpec)
 	if err != nil {
 		return 0, false, err
@@ -1101,7 +1103,8 @@ func tryDirectPull(source *core.TargetsTargetLocator, sourcePath string, destina
 	pullSpec := core.LocatorCommand(core.SshTrafficClassBulk, &destHost,
 		[]string{"bash", "-c", script, "mj-direct-pull"}).
 		WithPurpose("direct pull Move stream").
-		WithStderrPeer(locatorSSH(source).Destination)
+		WithWriterAt(destination).
+		WithStderrPeer(source)
 	pullOut, err := executor.ExecuteWithoutDeadline(&pullSpec)
 	if err != nil {
 		return 0, false, err
@@ -1300,7 +1303,7 @@ func moveStreamCommand(end *core.TargetsTargetLocator, name string, format func(
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	return core.LocatorCommand(core.SshTrafficClassBulk, &runAt, []string{"bash", "-c", script, name}), nil
+	return core.LocatorCommand(core.SshTrafficClassBulk, &runAt, []string{"bash", "-c", script, name}).WithWriterAt(end), nil
 }
 
 func hostSideReadCommand(locator *core.TargetsTargetLocator, path string) string {

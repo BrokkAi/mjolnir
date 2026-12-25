@@ -369,13 +369,14 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 // ReportIfNoSpace reports detail to the installed owner when it says the
 // disk on host is full. path is where the command writes; when it is empty, the
 // path detail names is used, which is cut short at a space unless it is quoted.
-// Returns whether detail says so.
-func ReportIfNoSpace(host, path, detail string) bool {
+// foreignPaths says that detail names paths of a container and not of host, so
+// they are not used. Returns whether detail says so.
+func ReportIfNoSpace(host, path, detail string, foreignPaths bool) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
 	if observer := noSpaceObserver; observer != nil {
-		if path == "" {
+		if path == "" && !foreignPaths {
 			path, _ = NoSpacePath(detail)
 		}
 		var known *string
@@ -397,8 +398,7 @@ func (c CommandSpec) WithWritesPath(path string) CommandSpec {
 
 // WithWritesPathAt is WithWritesPath for a command that writes path on
 // locator's target. A path inside a container is not a path of the host the
-// failure is recorded against, so there, as with no locator, no path is stated
-// and the error is read as any container command's is (#2589).
+// failure is recorded against, so there, as with no locator, no path is stated.
 func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string) CommandSpec {
 	if locator == nil {
 		return c
@@ -407,6 +407,28 @@ func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string
 		return c
 	}
 	return c.WithWritesPath(path)
+}
+
+// containerHostFailure is the status of a command in a container that failed on
+// the host: `podman exec` and `microvm exec` end with it when the engine itself
+// failed. Docker and Apple's `container` have no status of their own for that.
+const containerHostFailure = 125
+
+// InContainer records that this command, or the last program of its pipeline,
+// writes inside a container, so the paths in its errors are not the host's. A
+// script that also writes on the host ends with containerHostFailure when that
+// part failed.
+func (c CommandSpec) InContainer() CommandSpec {
+	c.writesInContainer = true
+	return c
+}
+
+// WithWriterAt is InContainer when locator's target is a container.
+func (c CommandSpec) WithWriterAt(locator *TargetsTargetLocator) CommandSpec {
+	if _, container := locator.ContainerEngine(); container {
+		return c.InContainer()
+	}
+	return c
 }
 
 // peerStderrTag starts each error line that came from the second host of a
@@ -424,10 +446,11 @@ func TagPeerStderr(script string) string {
 }
 
 // WithStderrPeer records that the error lines TagPeerStderr marked in this
-// command's script are about destination rather than the host the command
+// command's script are about peer's SSH host rather than the host the command
 // runs on.
-func (c CommandSpec) WithStderrPeer(destination string) CommandSpec {
-	c.stderrPeer = destination
+func (c CommandSpec) WithStderrPeer(peer *TargetsTargetLocator) CommandSpec {
+	c.stderrPeer = peer.SSH.Destination
+	_, c.peerWritesInContainer = peer.ContainerEngine()
 	return c
 }
 
@@ -447,7 +470,9 @@ func splitPeerStderr(stderr string) (own, peer string) {
 
 // observeCommandOutput is called by every process executor once a command
 // has finished. It alone decides which host a failed command's errors are
-// about.
+// about, and whether the paths they name are that host's. The engine's errors
+// share the stream of the command it runs in a container, but the status tells
+// which of them failed.
 func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	if output.Status == 0 {
 		return
@@ -457,16 +482,17 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	if command.writesLocally {
 		host = LocalStorageHost
 	}
+	hostFailed := output.Status == containerHostFailure
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer)
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer, command.peerWritesInContainer && !hostFailed)
 		stderr = own
 	}
-	observeHostStderr(command, host, command.writesPath, stderr)
+	observeHostStderr(command, host, command.writesPath, stderr, command.writesInContainer && !hostFailed)
 }
 
-func observeHostStderr(command *CommandSpec, host, path, stderr string) {
-	if ReportIfNoSpace(host, path, stderr) {
+func observeHostStderr(command *CommandSpec, host, path, stderr string, foreignPaths bool) {
+	if ReportIfNoSpace(host, path, stderr, foreignPaths) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)
 	}

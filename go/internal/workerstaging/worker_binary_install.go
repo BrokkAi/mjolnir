@@ -626,13 +626,13 @@ func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetL
 	return err
 }
 
-// mbxCommand runs args on this machine, or on ssh's host when the container
-// is remote.
+// mbxCommand runs args, an engine's `exec`, on this machine, or on ssh's host
+// when the container is remote.
 func mbxCommand(ssh *core.SshTarget, args []string) core.CommandSpec {
 	if ssh == nil {
-		return core.NewCommandSpec(args[0], args[1:])
+		return core.NewCommandSpec(args[0], args[1:]).InContainer()
 	}
-	return core.SSHCommand(core.SshTrafficClassControl, ssh, args)
+	return core.SSHCommand(core.SshTrafficClassControl, ssh, args).InContainer()
 }
 
 // RemoveGeneratedMbxShims removes the marked mbx shims after cache
@@ -928,6 +928,7 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx in the container").
+		InContainer().
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := executor.Execute(&command)
 	if err != nil {

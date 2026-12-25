@@ -737,12 +737,12 @@ mkdir -p -- "$transport"
 if ! ln -- "$1/$2/hel" "$transport/hel" 2>/dev/null; then
     if ! cp -- "$1/$2/hel" "$transport/hel"; then
         [ -f "$1/$2/hel" ] || exit 75
-        exit 1
+        exit 125 # The host failed and not the container (core.CommandSpec.WithWriterAt).
     fi
 fi
 need_upload_cleanup=1
 ` + mkdir + `
-` + copyCommand + `
+` + copyCommand + ` || exit 1
 ` + ownership + `
 ` + exec + ` publish
 need_upload_cleanup=0
@@ -757,7 +757,8 @@ if [ "$5" = 1 ]; then collect_worker_store "$1" "$2" || echo 'worker binary stor
 				allowCollect = "1"
 			}
 			command := script(core.SshTrafficClassControl, &host, body,
-				[]string{hostStore, digest, transport, canUpload, allowCollect}, "install shared container worker")
+				[]string{hostStore, digest, transport, canUpload, allowCollect}, "install shared container worker").
+				WithWriterAt(locator)
 			output, err := executor.Execute(&command)
 			return output, command, err
 		}()

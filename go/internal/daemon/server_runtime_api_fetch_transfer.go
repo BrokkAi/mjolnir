@@ -413,7 +413,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 			core.SshTrafficClassBulk,
 			&host,
 			[]string{"sh", "-c", script, "mj-same-host-fetch"},
-		).WithPurpose("session same-host file fetch")
+		).WithPurpose("session same-host file fetch").WithWriterAt(&destination.Backend)
 		output, err := executor.Execute(&command)
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
@@ -519,8 +519,10 @@ func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
 }
 
 // sameHostFetchTemplate is the script of `same_host_fetch_script` with its
-// `format!` arguments left as `{name}`.
-const sameHostFetchTemplate = `perl -MJSON::PP -e 1 >/dev/null 2>&1 || { printf '{no_perl}\n' >&2; exit {no_perl_exit}; }
+// `format!` arguments left as `{name}`. It answers in English, for
+// core.ReportsNoSpace.
+const sameHostFetchTemplate = `export LC_ALL=C
+perl -MJSON::PP -e 1 >/dev/null 2>&1 || { printf '{no_perl}\n' >&2; exit {no_perl_exit}; }
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mj-fetch-XXXXXX") || exit 70
 trap 'rm -rf -- "$tmp"' EXIT

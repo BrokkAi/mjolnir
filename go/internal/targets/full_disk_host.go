@@ -49,6 +49,7 @@ var fullDiskPrograms = []struct{ name, writes, english, german string }{
 	{"cat", "[ -f /dev/stdout ]", "write error", "Schreibfehler"},
 	{"head", "[ -f /dev/stdout ]", "error writing 'standard output'", "Fehler beim Schreiben von 'standard output'"},
 	{"cp", ":", "error writing '$last'", "Fehler beim Schreiben von '$last'"},
+	{"mktemp", ":", "failed to create file via template '/tmp/tmp.XXXXXXXXXX'", "Datei kann nicht über die Vorlage '/tmp/tmp.XXXXXXXXXX' angelegt werden"},
 	{"tar", ":", "./file: Cannot write", "./file: Funktion write fehlgeschlagen"},
 	{"git", `case " $* " in *" clone "* | *" fetch "* | *" index-pack "* | *" checkout "* | *" switch "* | *" worktree add "*) ;; *) false ;; esac`,
 		"write error", "Schreibfehler"},
@@ -56,7 +57,8 @@ var fullDiskPrograms = []struct{ name, writes, english, german string }{
 
 // NewFullDiskHost puts the host's `ssh`, `podman` and fullDiskPrograms on PATH
 // and records a measurement of healthy file systems. As in a real one, each lists
-// the directories measured on it, and none of them contains `/var/lib/hel`.
+// the directories measured on it. One, a build cache in `/var`, contains the paths
+// that a container's errors name.
 func NewFullDiskHost(t testing.TB) *FullDiskHost {
 	t.Helper()
 	host := &FullDiskHost{
@@ -99,7 +101,7 @@ exit 1
 	}
 	RecordSamples([]core.HostStorageSample{{
 		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{
-			space("/", core.TemporaryDirectory),
+			space("/", core.TemporaryDirectory, "/var"),
 			space(EngineStorageMount, core.Join(host.Home, core.ContainerStoragePodman.Path())),
 			space(host.Home, host.Home),
 		},
