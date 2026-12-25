@@ -242,7 +242,7 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 // ApplyGitIdentitySave takes the result of saving the identity. A failure
 // keeps the dialog and what was typed, with the reason above the fields.
 func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err error) {
-	open, isOpen := d.mode.(ModeGitIdentity)
+	open, isOpen := openMode[ModeGitIdentity](d.mode)
 	saving := isOpen && open.saving
 	if err == nil {
 		var name, email string
@@ -254,8 +254,10 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 		}
 		d.SetNotice(l10n.F("Git identity saved: %s <%s>", name, email))
 		if saving {
-			d.mode = ModeDashboard{}
-			d.settleGitIdentity(open.resume)
+			d.inMode(isMode[ModeGitIdentity], func() {
+				d.mode = ModeDashboard{}
+				d.settleGitIdentity(open.resume)
+			})
 		} else {
 			d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateSettled}
 		}

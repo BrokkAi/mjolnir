@@ -1860,18 +1860,28 @@ func (d *DashboardState) invalidateSessionPreflight() {
 	d.sessionPreflightGeneration++
 }
 
-func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.SuspendPreflight) DashboardAction {
-	confirm, ok := d.mode.(ModeConfirm)
-	if !ok {
-		return DashboardActionNone{}
+func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.SuspendPreflight) (action DashboardAction) {
+	action = DashboardActionNone{}
+	d.inMode(suspendChecking(preflight.SessionID, requestID), func() { action = d.applySuspendPreflight(preflight) })
+	return action
+}
+
+// suspendChecking matches the suspend confirmation that still waits for the
+// check requestID of sessionID.
+func suspendChecking(sessionID string, requestID uint64) func(Mode) bool {
+	return func(mode Mode) bool {
+		confirm, ok := mode.(ModeConfirm)
+		if !ok {
+			return false
+		}
+		suspend, ok := confirm.confirmation.(ConfirmationSuspendSession)
+		return ok && suspend.Preflight == nil && suspend.SessionID == sessionID && suspend.RequestID == requestID
 	}
-	suspend, ok := confirm.confirmation.(ConfirmationSuspendSession)
-	if !ok || suspend.Preflight != nil {
-		return DashboardActionNone{}
-	}
-	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
-		return DashboardActionNone{}
-	}
+}
+
+func (d *DashboardState) applySuspendPreflight(preflight core.SuspendPreflight) DashboardAction {
+	confirm := d.mode.(ModeConfirm)
+	suspend := confirm.confirmation.(ConfirmationSuspendSession)
 	if !suspend.ResolvingBlockers && !preflight.RequiresConfirmation() {
 		d.CancelModal()
 		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
@@ -1905,16 +1915,7 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 // DismissSuspendPreflight closes the suspend confirmation dialog if it is
 // still waiting on this request.
 func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uint64) bool {
-	matches := false
-	if confirm, ok := d.mode.(ModeConfirm); ok {
-		if suspend, ok := confirm.confirmation.(ConfirmationSuspendSession); ok {
-			matches = suspend.Preflight == nil && suspend.SessionID == sessionID && suspend.RequestID == requestID
-		}
-	}
-	if matches {
-		d.CancelModal()
-	}
-	return matches
+	return d.inMode(suspendChecking(sessionID, requestID), d.CancelModal)
 }
 
 func (d *DashboardState) CancelModal() {

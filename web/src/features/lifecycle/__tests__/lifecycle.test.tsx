@@ -314,6 +314,45 @@ describe('Session lifecycle dialogs', () => {
     expect(offsets).toEqual(['0', '1', '3']);
   });
 
+  it('opens keep directories whose names are not UTF-8', async () => {
+    const directory = (name: string, encoded_path?: string) => ({ name, encoded_path, kind: 'directory', modified: null, size: 1 });
+    const keep_dirs = [{ checkout: preflight.untracked[0].checkout, session_id: 's1', path: '/r/.mj/keep/s1', title: 'This session' }];
+    const asked: string[] = [];
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...keep, keep_dirs }),
+      '/api/v1/sessions/s1/files': url => {
+        asked.push(url.split('path=')[1].split('&')[0]);
+        return jsonResponse({ total: 3, entries: asked.length > 1 ? [] : [
+          directory('bad\uFFFD', '/r/.mj/keep/s1/bad%FF'), directory('bad\uFFFD', '/r/.mj/keep/s1/bad%FE'), directory('a&b+%FF'),
+        ] });
+      },
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    const rows = await screen.findAllByRole('button', { name: /bad\uFFFD/ });
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[0]);
+    await waitFor(() => expect(asked).toHaveLength(2));
+    fireEvent.click(rows[1]);
+    await waitFor(() => expect(asked).toHaveLength(3));
+    fireEvent.click(screen.getByRole('button', { name: /a&b/ }));
+    await waitFor(() => expect(asked).toHaveLength(4));
+    expect(asked.slice(1, 3)).toEqual(['/r/.mj/keep/s1/bad%FF', '/r/.mj/keep/s1/bad%FE']);
+    expect(decodeURIComponent(asked[3])).toBe('/r/.mj/keep/s1/a&b+%FF');
+  });
+
+  it('keeps directories apart when one name is the other percent-encoded', async () => {
+    const keep_dirs = [{ path: '/r/bad%FF' }, { path: '/r/bad\uFFFD', encoded_path: '/r/bad%FF' }].map(dir => (
+      { checkout: preflight.untracked[0].checkout, session_id: null, title: dir.path, ...dir }));
+    const errors = vi.spyOn(console, 'error');
+    mockFetch({ '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...keep, keep_dirs }) });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    expect(await screen.findAllByRole('button', { name: /^\/r\/bad/ })).toHaveLength(2);
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+    errors.mockRestore();
+  });
+
   it('can suspend with consent while a failed keep listing can be retried', async () => {
     let requests = 0;
     mockFetch({

@@ -5,6 +5,7 @@ package worker
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -344,7 +345,7 @@ func (d *bridgeDriver) handle(ctx context.Context, method string, params json.Ra
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return d.createTerminal(request)
+		return d.createTerminal(ctx, request)
 	case "terminal/output":
 		var request schema.TerminalOutputRequest
 		if err := decode(&request); err != nil {
@@ -993,7 +994,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 	return answer, nil
 }
 
-func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any, error) {
+func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.CreateTerminalRequest) (any, error) {
 	spec := d.spec
 	// observeRequest marked the request in wire order.
 	startedAtMs := core.EpochMillis()
@@ -1078,12 +1079,14 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 				return "", err
 			}
 		}
-		spawnedID, err := d.terminals.createWithID(terminalID, spawn)
+		spawnedID, err := d.terminals.createWithID(ctx, terminalID, spawn)
 		if err != nil {
 			return "", err
 		}
 		if owner != nil {
-			RelayWriteValue(owner, func(relay *DurableRelay) struct{} {
+			// The bridge does not wait for a start when it ends, so the relay
+			// may be closed by now. Then no checkpoint can use the cut.
+			_, _ = RelayTryWriteValue(owner, func(relay *DurableRelay) struct{} {
 				if err := relay.spoilCheckpointCut(); err != nil {
 					slog.Warn("could not invalidate checkpoint cut after starting terminal", "error", err)
 				}
@@ -1102,10 +1105,11 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 		emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStartFailed{TerminalID: terminalID}) == nil
 	if registered && !failureQueued && owner != nil {
 		cleanupID := terminalID
-		cleanup := RelayWriteValue(owner, func(relay *DurableRelay) error {
+		// The relay may be closed here too.
+		cleanup, closed := RelayTryWriteValue(owner, func(relay *DurableRelay) error {
 			return relay.AgentTerminalClosed(cleanupID)
 		})
-		if cleanup != nil {
+		if cleanup = cmp.Or(closed, cleanup); cleanup != nil {
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}
 	}
