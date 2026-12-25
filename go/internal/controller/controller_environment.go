@@ -1025,6 +1025,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 			return targets.TargetAvailabilityReachable, nil
 		case output.Status == 0:
 			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
+				return targets.TargetAvailabilityMissing, nil
+			}
 			if err != nil {
 				return 0, err
 			}
@@ -1032,7 +1035,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 				return targets.TargetAvailabilityMissing, nil
 			}
 			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 1:
+		case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
+			// Podman cannot start or inspect a container whose removal was
+			// interrupted, so only what is stored outside it can be reused.
 			return targets.TargetAvailabilityMissing, nil
 		case output.Status == 125:
 			return targets.TargetAvailabilityUnreachable, nil
@@ -1088,6 +1093,9 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 
 // Directory evidence shared by advisory preflight and the lifecycle decision.
 func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).DirectoryExists(executor, "", directory)
+	}
 	command := workerstaging.DirectoryPresenceCommand(backend, directory)
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1850,4 +1858,37 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	default:
 		return resumeEnvironmentWorkerMissing{}, nil
 	}
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
+	session := c.State.Sessions.GetShared(sessionID)
+	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
+		return ""
+	}
+	unknown := func(err error) {
+		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	if path == "" {
+		return ""
+	}
+	present, err := directoryAvailable(&backend, path, executor)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	if present {
+		return ""
+	}
+	return path
 }

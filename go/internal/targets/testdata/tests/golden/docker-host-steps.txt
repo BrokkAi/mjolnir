@@ -35,6 +35,11 @@ left volume-mj-018f9dd2a3b4-d0f791-tmp
 == stop a foreign container ==
 -- confirm owned container writers stopped through the engine: status 2
 left container-mj-018f9dd2a3b4-d0f791
+== stop a container that keeps restarting ==
+-- confirm owned container writers stopped through the engine: status 1
+docker [stop] [--time] [0] [mj-018f9dd2a3b4-d0f791]
+left container-mj-018f9dd2a3b4-d0f791
+left state-mj-018f9dd2a3b4-d0f791
 == stop what is not there ==
 -- confirm owned container writers stopped through the engine: status 0
 == close ==

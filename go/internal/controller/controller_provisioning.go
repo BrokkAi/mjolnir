@@ -1052,6 +1052,13 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 	if err := c.reserveProvisioningTarget(sessionID, reservedTarget); err != nil {
 		return provisionedTarget{}, err
 	}
+	// The user asked for this session back, so a half-removed container of its
+	// own must not keep the name the restored one needs.
+	if _, isRestore := repositorySeed.(repositorySeedRestore); isRestore {
+		if err := targets.FinishInterruptedRemoval(&target, resourceName, sessionID, executor); err != nil {
+			return provisionedTarget{}, err
+		}
+	}
 
 	toolCache := buildcache.ToolCachePrepare(&c.Config, session.TargetTemplateID, &runtimeMounts, executor)
 	// Record placement before creating fixed container mounts. A crash
@@ -2092,7 +2099,7 @@ func inheritedGitSettingCommands(locator *core.TargetsTargetLocator, sessionID s
 		core.SshTrafficClassControl,
 		locator,
 		sessionID,
-		core.StepScript(steps),
+		core.InEnglishAt(locator, core.StepScript(steps)),
 		"inherit session Git settings",
 	)
 	if err != nil {

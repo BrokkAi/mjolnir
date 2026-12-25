@@ -71,16 +71,6 @@ func saveAt(path string, original, updated string, state *core.StateState, capab
 	if err != nil {
 		return core.Config{}, err
 	}
-	// A profile this edit adds or changes must be usable, so Setup reports a
-	// missing key while it is open. Any other profile's readiness is not this
-	// save's business: refusing over it would block every unrelated setting.
-	for id, profile := range updatedConfig.EnabledProfiles() {
-		if !wiretypes.SettingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
-			if err := profile.EnsureReady(id); err != nil {
-				return core.Config{}, err
-			}
-		}
-	}
 	saved, _, err := core.ConfigUpdateTo(path, func(config *core.Config) (struct{}, error) {
 		// The editor includes implicit local defaults. Treat those same
 		// defaults as the merge base when they have not been written to disk
@@ -122,8 +112,24 @@ func saveAt(path string, original, updated string, state *core.StateState, capab
 			return struct{}{}, errors.New("setup cannot remove the configuration")
 		}
 		var next core.Config
-		if err := settingsFromValue(*merged, &next); err != nil {
+		if err := core.WithSecretResolver(core.SecretResolverBeside(path), func() error {
+			return settingsFromValue(*merged, &next)
+		}); err != nil {
 			return struct{}{}, err
+		}
+		// A profile this edit adds or changes must be usable on some runtime,
+		// so Setup reports a missing key while it is open. The runtimes are
+		// those being saved, which another client may have changed since the
+		// draft was opened, and the standard local ones: whether an engine is
+		// installed is a launch's question, not one to probe here. Any other profile's readiness is not this save's
+		// business: refusing over it would block every unrelated setting.
+		offered := next.WithLocalTargets()
+		for id, profile := range next.EnabledProfiles() {
+			if !wiretypes.SettingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
+				if err := offered.EnsureProfileReady(id, profile); err != nil {
+					return struct{}{}, err
+				}
+			}
 		}
 		if next.Jev != config.Jev && next.Jev.Enabled && next.Jev.Provider.IsOwn() {
 			err := core.WithSecretResolver(core.SecretResolverBeside(path), func() error {

@@ -1392,8 +1392,8 @@
     },
     "Assistant": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts",
+        "web/src/features/resume/WikiPanel.tsx"
       ]
     },
     "At": {
@@ -4026,8 +4026,7 @@
     "Message": {
       "in": [
         "web/src/features/conversation/Composer.tsx",
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "Message not available.": {
@@ -5014,8 +5013,7 @@
     },
     "Plan": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "Plan mode": {
@@ -5025,8 +5023,7 @@
     },
     "Plan proposal": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "Point your phone's camera at the code. It opens the Web UI already signed in: the same sessions, live, with notifications.": {
@@ -6717,8 +6714,7 @@
     },
     "System": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "Tank / Share": {
@@ -6754,7 +6750,8 @@
     },
     "Terminal": {
       "in": [
-        "desktop/src/app/TerminalDrawer.tsx"
+        "desktop/src/app/TerminalDrawer.tsx",
+        "web/src/features/conversation/format.ts"
       ]
     },
     "Terminal (%s)": {
@@ -7022,8 +7019,7 @@
     },
     "Thinking": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the release that matches this app from GitHub and places the %s command in your user account. It does not need administrator rights.": {
@@ -7384,8 +7380,8 @@
     },
     "Tool": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts",
+        "web/src/features/resume/WikiPanel.tsx"
       ]
     },
     "Tool %s": {
@@ -7673,6 +7669,11 @@
         "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
+    "User": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
     "Verify account": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
@@ -7826,8 +7827,7 @@
     },
     "You": {
       "in": [
-        "web/src/features/conversation/TranscriptFeed.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/format.ts"
       ]
     },
     "You are signed out of this daemon.": {

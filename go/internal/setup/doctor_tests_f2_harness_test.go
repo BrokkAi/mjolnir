@@ -56,7 +56,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profiles := harnessChecks(f2StatusOf(config), alwaysFailingExecutor())
+	profiles := harnessChecks(f2StatusOf(config), &config, alwaysFailingExecutor())
 	profileIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.deepseek" })
 	if profileIndex < 0 {
 		t.Fatal("the profile is reported")
@@ -308,11 +308,149 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 		checks = append(checks, awsScopeCheck("mixed-case", mixedCase, hosts, probes)...)
 	}
 
+	// A target's credentials may come from a reference. One that does not
+	// resolve keeps sessions off the target, so nothing is said about them.
+	referring := func(secrets map[string]string) core.TargetTemplate {
+		template := container("ghcr.io/example/dev:1")
+		template.Environment = core.WithSecretResolver(core.SecretResolverFixed(nil, secrets), func() core.Environment {
+			return core.EnvironmentFromSources(map[string]core.EnvironmentValue{
+				"AWS_ACCESS_KEY_ID": core.EnvironmentValueFromSecret{Value: "TEAM_KEY"},
+			})
+		})
+		return core.TargetTemplateLocalDocker{ContainerTemplate: template}
+	}
+	references := map[string]core.TargetTemplate{
+		"resolved":   referring(map[string]string{"TEAM_KEY": "key"}),
+		"unresolved": referring(nil),
+	}
+	if got := awsScopeCheck("bedrock", profile(nil), references, alwaysFailingExecutor()); len(got) != 0 {
+		t.Fatalf("a target with its own credentials receives the host's: %+v", got)
+	}
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), references, alwaysFailingExecutor())...)
+
+	// Doctor names the targets that cannot use a profile another target can.
+	// The other local runtimes are off, so the output is the same everywhere.
+	t.Setenv("MINIMAX_API_KEY", "")
+	mcode := core.NewHarnessProfile(core.HarnessKindMcode, home)
+	mcode.Environment = core.EnvironmentFromMap(map[string]string{"Minimax_Api_Key": "key"})
+	mixedHosts := core.DefaultConfig()
+	mixedHosts.Targets = hosts
+	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
+	checks = append(checks, harnessProfileChecks("mcode", &mcode, &mixedHosts, alwaysFailingExecutor())...)
+	mcode.Enabled = false
+	checks = append(checks, harnessProfileChecks("mcode-disabled", &mcode, &mixedHosts, alwaysFailingExecutor())...)
+	// A runtime that cannot launch the harness at all is not one of them.
+	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
+	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})
+	checks = append(checks, harnessProfileChecks("dsh", &dsh, &mixedHosts, alwaysFailingExecutor())...)
+
+	// The identity probe runs here and must still get the AWS profile that only
+	// a Windows harness reads.
+	mixedCase := profile(nil)
+	mixedCase.Environment = core.EnvironmentFromMap(map[string]string{"claude_code_use_bedrock": "1", "aws_profile": "mixed"})
+	identity := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
+	if check := harnessProfileCheck("mixed-case", mixedCase, core.SshHostOsWindows, identity); check.Status != CheckStatusReady {
+		t.Fatalf("%+v", check)
+	}
+	if got := identity.seen()[0].Env["AWS_PROFILE"]; got != "mixed" {
+		t.Fatalf("the identity probe used AWS profile %q", got)
+	}
+
 	var rendered strings.Builder
 	if err := RenderHuman(checks, &rendered); err != nil {
 		t.Fatalf("render doctor checks: %v", err)
 	}
-	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", rendered.String())
+	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", strings.ReplaceAll(rendered.String(), home, "<home>"))
+}
+
+// A launch hands Claude Code a token from the profile's environment or the
+// stored setup token, so a profile with one needs no login on that target
+// (#2532).
+func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
+	const windows, posix = "winbox", "podman"
+	noLogin := alwaysFailingExecutor()
+	awsWorks := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		stored      string
+		off         string
+		executor    core.CommandExecutor
+		want        []string
+	}{
+		{"one host and a token", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, "", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and an API key", map[string]string{"ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and a stored token", nil, "token", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
+		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
+		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
+		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			if tc.stored != "" {
+				path := core.ClaudeOauthTokenPath("claude")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			config := core.DefaultConfig()
+			config.Targets = map[string]core.TargetTemplate{
+				posix:   core.TargetTemplateLocalPodman{},
+				windows: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
+			}
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, tc.off: {}}
+			var got []string
+			for _, check := range harnessProfileChecks("claude", &profile, &config, tc.executor) {
+				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A profile is judged by the runtimes a session can use, and a standard
+// container runtime whose engine is not installed is not one (#2532).
+func TestDoctorJudgesAProfileOnlyByRuntimesThatCanBeUsed(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "")
+	directory := t.TempDir()
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `C:\work`},
+	}
+	config.DisabledTargets = map[string]struct{}{"localhost": {}}
+	config = config.WithLocalTargets()
+	for id, environment := range map[string]map[string]string{
+		"windows-reads": {"MiniMax_Api_Key": "key"},
+		"posix-reads":   {"MINIMAX_API_KEY": "key", "minimax_api_key": " "},
+	} {
+		profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+		profile.Environment = core.EnvironmentFromMap(environment)
+		config.Profiles[id] = profile
+	}
+	path := filepath.Join(directory, "config.toml")
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, check := range RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{}) {
+		if strings.HasPrefix(check.ID, "harness.windows-reads") || strings.HasPrefix(check.ID, "harness.posix-reads") {
+			got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
+		}
+	}
+	if want := []string{"fixable harness.posix-reads", "ready harness.windows-reads"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 }
 
 func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
@@ -325,7 +463,7 @@ func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 	fixture := func() *fakeExecutor {
 		return newFakeExecutor(respondErr(fmt.Errorf("helper: %w", targets.ErrAWSProfileMFA)))
 	}
-	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, fixture())}
+	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ThisMachineOS(), fixture())}
 	checks = append(checks, awsScopeCheck("bedrock", &profile, map[string]core.TargetTemplate{
 		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
 	}, fixture())...)
@@ -356,7 +494,7 @@ func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
 	}
 	checks := func() []DoctorCheck {
 		var found []DoctorCheck
-		for _, check := range harnessChecks(f2StatusOf(cfg), alwaysFailingExecutor()) {
+		for _, check := range harnessChecks(f2StatusOf(cfg), &cfg, alwaysFailingExecutor()) {
 			if check.ID == "harness.work.skills" {
 				found = append(found, check)
 			}

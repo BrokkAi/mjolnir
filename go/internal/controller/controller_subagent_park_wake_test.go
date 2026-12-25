@@ -185,6 +185,10 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe retained environment directory" {
+		return core.CommandOutput{Stdout: []byte("present")}, nil
+	}
+
 	w.recordPurpose(command.Purpose)
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
 		return core.CommandOutput{}, errors.New("notice removal failed")
@@ -1281,6 +1285,8 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 
 		executor := park(borrowed, "missing")
 		requireRefused("missing", executor, wake(executor), "no longer exists")
+		executor = park(borrowed, "removing")
+		requireRefused("removal interrupted", executor, wake(executor), "Close the sub-agent")
 
 		executor = park(borrowed, "exited")
 		executor.container.owner = "another-session"

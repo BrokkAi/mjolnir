@@ -1695,6 +1695,7 @@
     "Use Mjolnir's language": "Utiliser la langue de Mjolnir",
     "Use the destination's default resource sizing": "Utiliser le dimensionnement des ressources par défaut de la destination",
     "Use the existing repository": "Utiliser le dépôt existant",
+    "User": "Utilisateur",
     "Verify account": "Vérifier le compte",
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": "La version %s est prête à être installée. Redémarrez Mjolnir ou choisissez Installer et redémarrer lorsque vous quittez.",
     "Version %s of this app is downloaded. Restarting installs it, reopens the app, and updates Mjolnir on this computer to the same version. Your sessions keep running.": "La version %s de cette application est téléchargée. Redémarrer l'installe, rouvre l'application et met à jour Mjolnir sur cet ordinateur vers la même version. Vos sessions continuent de fonctionner.",

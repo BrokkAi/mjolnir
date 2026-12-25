@@ -412,6 +412,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 
 	cutoffSession := rawSession
 	cutoffSession.ID = "cutoff-session"
+	cutoffSession.Target = core.TargetLocatorLocalBare{WorkerRoot: t.TempDir()}
 	cutoffSession.Project = nil
 	cutoffSession.ProjectDirectory = nil
 	cutoffSession.Checkout = &core.ExactCheckout{
@@ -448,7 +449,11 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 type preflightHereExecutor struct{ *ctlTestExecutor }
 
 func newPreflightHereExecutor() preflightHereExecutor {
-	return preflightHereExecutor{&ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+	return preflightHereExecutor{&ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "probe retained environment directory" {
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		}
+
 		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
 	}}}
 }
@@ -977,12 +982,15 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const child = "MJ_FINAL_SUSPEND_FAILURE_CHILD"
-	if _, inChild := os.LookupEnv(child); !inChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "final-suspend-failure").
-			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayManagedWorktreeSyncProtocol), 10)).
-			IsolatedStore(t.TempDir()))
+	mode, inChild := os.LookupEnv(child)
+	if !inChild {
+		for _, mode := range []string{"normal", "history"} {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+				Env(child, mode).
+				Env("MJ_INSTANCE", "final-suspend-failure").
+				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayManagedWorktreeSyncProtocol), 10)).
+				IsolatedStore(t.TempDir()))
+		}
 		return
 	}
 	installIsolatedWriter(t)
@@ -1035,16 +1043,40 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	// Rust drops the suspend after 30 seconds; the deadline ends it here.
 	suspendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	historyOnly := mode == "history"
+	yielded, probed, prepared := false, false, false
+	executor := &checkpointTestsExecutor{
+		beginResumable: func() error {
+			if yielded {
+				t.Fatal("nested yield")
+			}
+			yielded = true
+			probed = false
+			return nil
+		},
+		endResumable: func(label string) error {
+			if label == "prepare final suspend sync" {
+				prepared = yielded && probed != historyOnly
+			}
+			yielded = false
+			return nil
+		},
+		execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "probe retained environment directory" {
+				probed = true
+			}
+			return core.ProcessExecutor{}.Execute(cmd)
+		},
+	}
 	_, err = controller.suspendSessionControlledWithManager(
 		suspendCtx,
 		&admission,
 		core.LatchRelaySession,
-		core.ProcessExecutor{},
+		executor,
 		&channels.Control,
 		nil,
 		SourceTargetDispositionDestroy,
-		checkpointExportPolicyOriginDelta,
-		&core.SuspendConsent{},
+		&core.SuspendConsent{HistoryOnly: historyOnly},
 		nil,
 		nil,
 		nil,
@@ -1058,6 +1090,9 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	}
 	if !strings.Contains(alternateErrorText(err), "connection-only requests must be handled by the live relay transport") {
 		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if !prepared || yielded {
+		t.Fatalf("unexpected probe or admission state for %s", mode)
 	}
 	if info, err := os.Stat(checkout); err != nil || !info.IsDir() {
 		t.Fatalf("the stopped checkout was not retained: %v", err)

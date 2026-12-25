@@ -195,10 +195,8 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	if check, ok := retiredHarnessSessionsCheck(); ok {
 		results = append(results, check)
 	}
-	results = append(results, harnessChecks(config, executor)...)
-	results = append(results, internalInferenceCheck(config)...)
-	results = append(results, subagentPolicyChecks(config)...)
-	results = append(results, secretChecks(config, configPath)...)
+	// The engines are checked before the profiles, which are judged by the
+	// runtimes that can be used, and reported after them.
 	podman := podmanChecks(config, executor, options.Smoke, &applePlatform)
 	docker := dockerChecks(config, executor, options.Smoke)
 	appleContainer := AppleContainerCheck(&applePlatform, executor, options.Smoke, appleContainerImage(config))
@@ -215,6 +213,10 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 		targetsOffered := offeredTargets(config.Value, engines)
 		offered.Value = &targetsOffered
 	}
+	results = append(results, harnessChecks(config, offered.Value, executor)...)
+	results = append(results, internalInferenceCheck(config)...)
+	results = append(results, subagentPolicyChecks(config)...)
+	results = append(results, secretChecks(config, configPath)...)
 	results = append(results, podman...)
 	results = append(results, docker...)
 	results = append(results, localBareGithubChecks(config, executor)...)
@@ -1265,8 +1267,8 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 	return info.ModTime().After(started), nil
 }
 
-// The targets the build-cache and worker-binary checks cover: every target
-// the user configured, plus each standard local target
+// The targets the profile, build-cache and worker-binary checks cover: every
+// target the user configured, plus each standard local target
 // ([`Config::with_local_targets`]) whose engine check in `engine_checks`
 // passed. That is the set a new session can use. With no target blocks in
 // config.toml, the built-in `podman` target on a host with working Podman

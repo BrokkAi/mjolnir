@@ -6,10 +6,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -60,8 +62,8 @@ func startupStoreQueue(t *testing.T, state *RuntimeState, sessionID, commandID s
 	}
 }
 
-// A real session actor that has no connection reads the store before it
-// connects. While that read fails, no step is refused or uses up its attempts,
+// A real session actor reads the store before each sync and before it submits.
+// While those reads fail, no step is refused or uses up its attempts,
 // and the worker gets the step once the store can be read again.
 func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	skipLocalBareOnWindows(t)
@@ -99,12 +101,11 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	handle, err := channels.Control.WaitForSession(t.Context(), id, 10*time.Second)
 	liveMust(t, err)
 
-	// tryUnreadable has a daemon deliver a saved step while the actor has no
-	// connection and cannot read what it reads before it connects, until done.
-	// The actor still says that the session is ready, but only until its own
-	// next attempts to connect fail. A step that is not done by then waits for
-	// the session, so it gets another daemon and a new connection to lose. done
-	// gets how often this daemon's delivery failed.
+	// tryUnreadable has a daemon deliver a saved step until done, first while
+	// the actor syncs but cannot read what a submission needs, so the session is
+	// ready, and then also while it cannot sync, so the session is not. done
+	// gets how often the delivery failed. Without a ready session the step waits
+	// in the queue, so its delivery stops failing.
 	tryUnreadable := func(t *testing.T, commandID string, step store.StartupStep, done func(failures int) bool) (repair func()) {
 		t.Helper()
 		encoded, err := core.SerdeJSON(step)
@@ -116,29 +117,24 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 			prefix := "session_id=" + id + " command_id=" + commandID
 			return strings.Count(text, prefix+" error=") + strings.Count(text, prefix+" attempt=")
 		}
-		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); {
-			startupTestCancelAndJoin(t, state)
-			if repair != nil {
-				repair()
-			}
-			liveMust(t, handle.SyncNow(t.Context()))
-			repair = startupUnreadable(t, "worker_restart_intents")
-			if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
-				t.Fatalf("sync = %v, want the failed store read", err)
-			}
+		startupTestCancelAndJoin(t, state)
+		liveMust(t, handle.SyncNow(t.Context()))
+		repairSubmit := startupUnreadable(t, "subagent_sessions")
+		liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
+		startupTestWaitUntil(t, time.Minute, commandID+" to be tried", func() bool { return done(failures()) })
+		repairSync := startupUnreadable(t, "worker_restart_intents")
+		if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
+			t.Fatalf("sync = %v, want the failed store read", err)
+		}
+		if startupStorePhase(t, commandID) != "done" {
+			// The attempt that was under way can still fail.
 			before := failures()
-			liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
-			// done reads the store as well, so one slow read can outlast the
-			// window: it is asked once more after the window has ended.
-			for tried, ended := time.Now().Add(5*time.Second), false; !ended; time.Sleep(5 * time.Millisecond) {
-				ended = time.Now().After(tried)
-				if done(failures() - before) {
-					return repair
-				}
+			time.Sleep(4 * waitForReadySessionPoll)
+			if after := failures(); after > before+1 {
+				t.Fatalf("the delivery failed %d times without a ready session", after-before)
 			}
 		}
-		t.Fatalf("%s was not tried often enough", commandID)
-		return nil
+		return func() { repairSync(); repairSubmit() }
 	}
 	workerHas := func(commandID string) bool {
 		t.Helper()
@@ -353,4 +349,156 @@ func TestAStoppingDaemonDoesNotFinishAnOptionalSetting(t *testing.T) {
 	if phase := startupStorePhase(t, commandID); phase != "delivering" {
 		t.Fatalf("phase = %q, want delivering", phase)
 	}
+}
+
+// startupStoreOutageViews are the views of a session whose actor cannot use the
+// store: one that never attached, and one that keeps its last snapshot.
+func startupStoreOutageViews() (detached, attached client.ManagedSessionView) {
+	detached = client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}}
+	attached = readyStartupView()
+	attached.Connected, attached.ConnectionGeneration, attached.Error = false, 0, detached.Error
+	return detached, attached
+}
+
+// A session whose actor cannot use the store never becomes ready. A setting
+// waits with the delivery gate held, so the outage ends that wait. Nothing may
+// be decided on the snapshot that an attached actor keeps.
+func TestAStoreOutageEndsTheWaitToConfigureASession(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	detached, attached := startupStoreOutageViews()
+
+	configuration := func(t *testing.T, outage client.ManagedSessionView, optional bool) {
+		t.Helper()
+		startupTestPublish(t, manager, "session-1", client.ManagedSessionView{})
+		handle, err := manager.control.Session(t.Context(), "session-1")
+		liveMust(t, err)
+		sessionClient := handle.Client()
+		ended := make(chan error, 1)
+		go func() {
+			_, _, err := configureStartup(t.Context(), &sessionClient, "setting", "model", "model-a", optional, false)
+			ended <- err
+		}()
+		// The wait begins before the outage or during it.
+		startupTestPublish(t, manager, "session-1", outage)
+		select {
+		case err := <-ended:
+			if !store.IsLocalFailure(err) {
+				t.Fatalf("configuration = %v, want a failure of the daemon's own store", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the configuration still waits for the session")
+		}
+	}
+	t.Run("configuration while detached", func(t *testing.T) { configuration(t, detached, false) })
+	// The kept snapshot does not offer the setting.
+	t.Run("required configuration", func(t *testing.T) { configuration(t, attached, false) })
+	t.Run("optional configuration", func(t *testing.T) { configuration(t, attached, true) })
+	// The worker took the setting, and the outage hides its answer.
+	t.Run("submitted configuration", func(t *testing.T) {
+		live := readyStartupView()
+		operational := *live.Snapshot.Operational.Get()
+		operational.ConfigOptions = []acpschema.SessionConfigOption{startupStoreChoice("model", "model-b", "model-a")}
+		live.Snapshot.Operational = core.NewSharedSnapshot(operational)
+		startupTestPublish(t, manager, "session-1", live)
+		handle, err := manager.control.Session(t.Context(), "session-1")
+		liveMust(t, err)
+		sessionClient := handle.Client()
+		ended := make(chan error, 1)
+		go func() {
+			_, _, err := configureStartup(t.Context(), &sessionClient, "submitted", "model", "model-a", false, false)
+			ended <- err
+		}()
+		startupTestAccept(startupTestRecvSubmit(t, manager, 30*time.Second, "the setting").Reply, 7)
+		startupTestPublish(t, manager, "session-1", attached)
+		select {
+		case err := <-ended:
+			if !store.IsLocalFailure(err) {
+				t.Fatalf("configuration = %v, want a failure of the daemon's own store", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the configuration still waits for the worker's answer")
+		}
+	})
+}
+
+// A saved step waits out a store outage in the queue. The session's actor
+// reports the outage, so the queue says nothing about it.
+func TestAStartupStepWaitsOutAStoreOutage(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	const commandID = "kept-prompt"
+	_, outage := startupStoreOutageViews()
+	startupTestPublish(t, manager, "session-1", outage)
+	startupStoreQueue(t, state, "session-1", commandID, store.StartupStepApiPrompt{Text: "kept prompt"})
+	if !manager.noRequestWithin(4 * waitForReadySessionPoll) {
+		t.Fatal("the step reached a session that is not ready")
+	}
+	if phase := startupStorePhase(t, commandID); phase != "pending" {
+		t.Fatalf("phase = %q, want pending", phase)
+	}
+	if text := logs.String(); strings.Contains(text, "command_id="+commandID+" ") {
+		t.Fatalf("the queue reported the step:\n%s", text)
+	}
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	submit := startupTestRecvSubmit(t, manager, 30*time.Second, commandID)
+	if submit.CommandID != commandID {
+		t.Fatalf("submitted %q, want %q", submit.CommandID, commandID)
+	}
+	startupTestAccept(submit.Reply, 7)
+	startupTestWaitUntil(t, 30*time.Second, "the prompt to finish", func() bool { return startupStorePhase(t, commandID) == "done" })
+}
+
+// A store outage uses none of the time that a session has to become ready: it
+// has all of it after the outage, and no more than that.
+func TestAStoreOutageRestartsTheReadinessDeadline(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		installIsolatedWriter(t)
+		session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateProvisioning)
+		liveMust(t, store.SaveSession(&session))
+		state, _, _ := bubbleStoreRuntime(t)
+		manager := newTestRemoteManager(t, session.ID)
+		state.sessionManager = manager.control
+		_, outage := startupStoreOutageViews()
+		startupTestPublish(t, manager, session.ID, outage)
+		ended := make(chan error, 1)
+		go func() {
+			_, _, err := state.waitForReadySession(t.Context(), session.ID, "step", nil)
+			ended <- err
+		}()
+		waits := func(during string, d time.Duration) {
+			t.Helper()
+			select {
+			case err := <-ended:
+				t.Fatalf("the wait ended during %s: %v", during, err)
+			case <-time.After(d):
+			}
+		}
+		waits("the outage", 45*time.Minute)
+		// The store can be read again, but the worker is not reached.
+		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{})
+		waits("the reconnect", 29*time.Minute)
+		time.Sleep(2 * time.Minute)
+		select {
+		case err := <-ended:
+			if err == nil || !strings.Contains(err.Error(), "was not ready for its hand-off") {
+				t.Fatalf("the wait ended with %v", err)
+			}
+		default:
+			t.Fatal("the wait has no end without an outage")
+		}
+	})
 }

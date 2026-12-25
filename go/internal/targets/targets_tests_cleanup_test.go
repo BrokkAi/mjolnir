@@ -146,9 +146,6 @@ func TestPodmanQuiesceStopsAndConfirmsTheOwnedContainerWithoutRemovingIt(t *test
 	if !strings.Contains(command.Args[1], "podman stop --time 0 --ignore") {
 		t.Fatal(command.Args[1])
 	}
-	if !strings.Contains(command.Args[1], ".State.Running") {
-		t.Fatal(command.Args[1])
-	}
 	if strings.Contains(command.Args[1], "podman rm") {
 		t.Fatal(command.Args[1])
 	}

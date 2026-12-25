@@ -1006,6 +1006,15 @@ func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, 
 // container no longer exists.
 var errParkedContainerMissing = errors.New("the session's container no longer exists")
 
+// removalInterruptedRefusal tells the user of a top-level session how to go on
+// when its container is only partly there.
+func removalInterruptedRefusal(hasRecoveryCopy bool) error {
+	if !hasRecoveryCopy {
+		return core.RefusalPreconditionf("The removal of this session's container was interrupted, so files in it may be gone, and there is no recovery copy to resume from. Mjolnir kept what is left of the container. Start a new session to continue the work.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
+	}
+	return core.RefusalPreconditionf("The removal of this session's container was interrupted, so files in it may be gone. Mjolnir kept what is left of it. Resume the session to continue. Resume removes the rest of the container, keeps a workspace that is stored outside it, and restores what is missing from the latest recovery copy.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
+}
+
 // parkedTargetConfirmedEc2Terminated reports whether the EC2 host recorded for
 // a session, or for the owner of the environment it works in, is gone.
 func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) (bool, error) {
@@ -1072,6 +1081,13 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		}
 		return core.RefusalPreconditionf("The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final().Wrap(errParkedContainerMissing)
 	}
+	if state == targets.ContainerStateRemovalInterrupted {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return core.RefusalPreconditionf("The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
+		}
+		session := c.State.Sessions.GetShared(sessionID)
+		return removalInterruptedRefusal(session != nil && session.HasRecoveryCopy())
+	}
 	if backend.BorrowedFrom != nil {
 		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
 		if err != nil {
@@ -1088,14 +1104,21 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 }
 
 // recordParkedTargetMissing ends a top-level session whose wake found no
-// container as the loss of a running one ends: in Error when a recovery copy
-// lets it resume, else Lost. missing is what the wake reports otherwise.
+// container, or one whose removal was interrupted, as the loss of a running
+// one ends: in Error when a recovery copy lets it resume, else Lost. missing is
+// what the wake reports otherwise.
 func recordParkedTargetMissing(session *core.SessionRecord, missing error) error {
-	state, changed, err := store.MarkParkedTargetMissingIfCurrent(session.ID, errParkedContainerMissing.Error(),
+	cause := errParkedContainerMissing
+	if errors.Is(missing, targets.ErrContainerRemovalInterrupted) {
+		cause = targets.ErrContainerRemovalInterrupted
+	}
+	state, changed, err := store.MarkParkedTargetMissingIfCurrent(session.ID, cause.Error(),
 		time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"), session.UpdatedAt)
 	switch {
 	case err != nil:
 		return errors.Join(missing, fmt.Errorf("record that the container is gone: %w", err))
+	case changed && cause == targets.ErrContainerRemovalInterrupted:
+		return removalInterruptedRefusal(state != core.SessionStateLost)
 	case changed && state == core.SessionStateLost:
 		return core.RefusalPreconditionf("The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.").Final().Wrap(errParkedContainerMissing)
 	}
@@ -1145,7 +1168,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		reconnect := plan.Commands[0]
 		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
-			if !isSubagent && moveDestination == nil && errors.Is(err, errParkedContainerMissing) {
+			if !isSubagent && moveDestination == nil && (errors.Is(err, errParkedContainerMissing) || errors.Is(err, targets.ErrContainerRemovalInterrupted)) {
 				err = recordParkedTargetMissing(session, err)
 			}
 			return struct{}{}, err

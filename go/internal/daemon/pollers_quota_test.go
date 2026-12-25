@@ -20,7 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -98,15 +97,18 @@ func quotaBatch(generation uint64, refresh bool, ids ...string) QuotaRefreshBatc
 	for _, id := range ids {
 		profiles = append(profiles, probelessRequest(id))
 	}
-	return QuotaRefreshBatch{
+	batch := QuotaRefreshBatch{
 		Generation:     generation,
-		Refresh:        refresh,
 		Profiles:       profiles,
 		Extra:          []accounts.QuotaRefreshRequest{},
 		Grants:         []accounts.QuotaRefreshRequest{},
 		RejectedLogins: map[string]map[string]struct{}{},
 		ForcedProbes:   map[string]uint64{},
 	}
+	if refresh {
+		batch.RefreshSequence = generation
+	}
+	return batch
 }
 
 // receiveWithin is `tokio::time::timeout(limit, updates.recv())`.
@@ -256,6 +258,7 @@ func TestExtraProfilesAreProbedOnceAndNeverOnTheBatchSchedule(t *testing.T) {
 		APIKey: "key2",
 	}}
 	next := quotaBatch(4, false, "a")
+	next.RefreshSequence = forced.RefreshSequence
 	next.Extra = []accounts.QuotaRefreshRequest{changed}
 	profiles.SendReplace(next)
 	if got := nextUpdateReport(t, updates); got != "extra" {
@@ -360,7 +363,7 @@ func TestASlowQuotaCheckHoldsUpNoOtherProfile(t *testing.T) {
 	for _, generation := range []uint64{3, 4} {
 		all := named.clone()
 		all.Generation = generation
-		all.Refresh = true
+		all.RefreshSequence = generation
 		profiles.SendReplace(all)
 		requireRefreshing(t, nextQuotaUpdate(t, updates), "fast")
 		if got := nextUpdateReport(t, updates); got != "fast" {
@@ -407,7 +410,7 @@ func TestARefreshAllRechecksAOneShotProbeThatWasRunning(t *testing.T) {
 		if expected == 2 {
 			all := first.clone()
 			all.Generation = 2
-			all.Refresh = true
+			all.RefreshSequence = 2
 			profiles.SendReplace(all)
 		}
 		requireRefreshing(t, nextQuotaUpdate(t, updates), "a")
@@ -588,26 +591,6 @@ func TestAHeldProfileIsNotProbedByTheScheduleOrByARefresh(t *testing.T) {
 		t.Fatalf("report for %q, want b", got)
 	}
 	requireFinished(t, nextQuotaUpdate(t, updates), 2)
-}
-
-func TestAManualQuotaRefreshCompletesWhenTheDaemonFinishesALaterCycle(t *testing.T) {
-	// The surface remembers the daemon's cycle count when it asks.
-	pending := pointerTo(uint64(7))
-	if daemonfeed.CompleteManualQuotaRefresh(&pending, 7) {
-		t.Fatal("the cycle at the request completes the refresh")
-	}
-	if pending == nil || *pending != 7 {
-		t.Fatalf("pending = %v, want 7", pending)
-	}
-	if !daemonfeed.CompleteManualQuotaRefresh(&pending, 8) {
-		t.Fatal("a later cycle does not complete the refresh")
-	}
-	if pending != nil {
-		t.Fatalf("pending = %d, want none", *pending)
-	}
-	if daemonfeed.CompleteManualQuotaRefresh(&pending, 9) {
-		t.Fatal("a refresh that is not pending completes")
-	}
 }
 
 const (
@@ -972,7 +955,6 @@ func TestAHeldClaudeProfileStillRenewsItsGrantEarly(t *testing.T) {
 	profiles, updates := quotaPollerWithLauncher(t, []wiretypes.ProfileQuota{held}, quotaFakeClaude(directory))
 	profiles.SendReplace(QuotaRefreshBatch{
 		Generation: 1,
-		Refresh:    false,
 		Profiles:   []accounts.QuotaRefreshRequest{heldRequest},
 		Grants:     []accounts.QuotaRefreshRequest{grantOnly},
 	})

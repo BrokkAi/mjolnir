@@ -14,11 +14,13 @@ import (
 // Rust derives: Debug, Clone, Default
 type QuotaRefreshBatch struct {
 	Generation uint64
-	// The person asked for a refresh: probe every profile that is not on
-	// hold, fresh or not. Without it, only profiles whose report is stale
-	// (or missing) are probed.
-	Refresh  bool
-	Profiles []accounts.QuotaRefreshRequest
+	// The sequence of the last refresh of every profile a person asked for.
+	// A new one probes every profile that is not on hold, fresh or not;
+	// otherwise only profiles whose report is stale (or missing) are probed.
+	// Like ForcedProbes, it persists across batches and the poller remembers
+	// the sequence it answered, so a later batch never replaces a request.
+	RefreshSequence uint64
+	Profiles        []accounts.QuotaRefreshRequest
 	// Claude profiles that are not probed (disabled) but still have live
 	// session copies. Those hold no refresh token, so the poller keeps their
 	// grant renewed too (#1490). Never overlaps `profiles`.
