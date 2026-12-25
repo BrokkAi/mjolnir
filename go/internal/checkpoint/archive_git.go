@@ -3992,7 +3992,7 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		}
 		found.gitlink = found.gitlink || fields[1] == "160000"
 	}
-	var unsearchable []string
+	folders := map[string]bool{}
 	for _, key := range order {
 		found := entries[key]
 		path, err := core.FromGitBytes(found.raw)
@@ -4008,7 +4008,7 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		metadata, err := worktreeEntry(checkout, path)
 		switch {
 		case errors.Is(err, fs.ErrPermission):
-			unsearchable = append(unsearchable, path)
+			folders[hidingFolder(err)] = true
 		case err != nil && !errors.Is(err, errThroughJunction):
 			return trackedScan{}, err
 		case err == nil && metadata == nil:
@@ -4018,8 +4018,8 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		}
 	}
 	warning := scanWarning(output.Stderr)
-	if folders := unsearchableFolders(checkout, unsearchable); len(folders) > 0 {
-		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: folders, Problems: warning}
+	if len(folders) > 0 {
+		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(folders)), Problems: warning}
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
 	return scan, nil
@@ -4061,7 +4061,7 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	for _, link := range scan.gitlinks {
 		metadata, err := worktreeEntry(checkout, gitJoin(link, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
-			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{link}, Problems: scanWarning(scan.Stderr)}
+			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: scanWarning(scan.Stderr)}
 		}
 		if err != nil && !errors.Is(err, errThroughJunction) {
 			return false, err
@@ -4077,23 +4077,36 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 }
 
 // unsearchableFolders names, for each path that cannot be looked up, the
-// nearest folder above it that can.
+// folder that refused the lookup.
 func unsearchableFolders(checkout string, paths []string) []string {
 	folders := map[string]bool{}
 	for _, path := range paths {
-		// Git finds nothing below a file or a link, wherever the link leads.
-		if _, err := worktreeEntry(checkout, path); !errors.Is(err, fs.ErrPermission) {
-			continue
-		}
-		// Walk up until the folder itself is visible.
-		for dir, ok := checkpointParent(path); ok && dir != ""; dir, ok = checkpointParent(dir) {
-			if _, err := os.Lstat(gitJoin(checkout, dir)); !errors.Is(err, fs.ErrPermission) {
-				folders[dir] = true
-				break
-			}
+		if _, err := worktreeEntry(checkout, path); errors.Is(err, fs.ErrPermission) {
+			folders[hidingFolder(err)] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(folders))
+}
+
+// deniedLookup is a lookup that a folder refused. The lookup that failed
+// names the folder, so no later lookup can disagree with it.
+type deniedLookup struct {
+	// folder is the folder that cannot be searched, relative to the root,
+	// or "./" for the root itself.
+	folder string
+	err    error
+}
+
+func (e *deniedLookup) Error() string { return e.err.Error() }
+
+func (e *deniedLookup) Unwrap() error { return e.err }
+
+// hidingFolder names the folder that refused the lookup err reports.
+func hidingFolder(err error) string {
+	if denied, ok := errors.AsType[*deniedLookup](err); ok {
+		return denied.folder
+	}
+	return "./"
 }
 
 func gitSuccess(runner GitCommandRunner, repository string, command *GitCommand, action string) ([]byte, error) {
@@ -5013,6 +5026,12 @@ func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil, nil
+		case errors.Is(err, fs.ErrPermission):
+			folder := gitJoinComponents(components[:index])
+			if folder == "" {
+				folder = "./"
+			}
+			return nil, &deniedLookup{folder: folder, err: fmt.Errorf("inspect %s: %w", current, err)}
 		case err != nil:
 			return nil, fmt.Errorf("inspect %s: %w", current, err)
 		case index == len(components)-1:
