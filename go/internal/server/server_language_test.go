@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // One daemon answers clients of several languages at once, so a refusal is
@@ -122,4 +123,48 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		}
 	}
 	wait.Wait()
+}
+
+// Session registration, resume, move and sub-agent placement ask shared
+// helpers whether the request can run. What they refuse is the caller's to
+// fix, so it answers 400 in the caller's words, not 500 (#2879). A removed
+// runtime kind's notice replaces the advice to retry.
+func TestSharedSessionValidationRefusalsAnswerInTheCallersWords(t *testing.T) {
+	config := core.Config{Targets: map[string]core.TargetTemplate{"aws": core.TargetTemplateAwsEc2{}}}
+	_, unknownProfile := config.NamedProfile("ghost")
+	_, unknownTarget := config.EnsureTargetEnabled("ghost")
+	_, ec2 := config.EnsureTargetEnabled("aws")
+	for _, test := range []struct {
+		err         error
+		english     string
+		french      string
+		retryAdvice bool
+	}{
+		{unknownProfile, `unknown profile \"ghost\"; choose another profile, or add it in Settings › Profiles`, `profil \"ghost\" inconnu ; choisissez un autre profil`, true},
+		{unknownTarget, `unknown runtime \"ghost\"; choose another runtime, or add it in Settings › Runtimes`, `environnement d'exécution \"ghost\" inconnu ; choisissez`, true},
+		{ec2, "Per-session EC2 targets were removed.", "Les cibles EC2 par session ont été supprimées.", false},
+		{core.ValidateLocalBareProjectPath("relative"), "bare project directory must be an absolute safe path", "le répertoire du projet bare doit être un chemin absolu sûr", true},
+		{
+			targets.ValidateResourceAllocation(core.ResourceAllocationKindContainer, core.SessionResourceAllocationAwsEc2{InstanceType: "m7i.large", Vcpus: 2, MemoryBytes: 8 << 30}),
+			"this resource allocation does not match the selected runtime", "cette allocation de ressources ne correspond pas", true,
+		},
+		{
+			targets.ValidateResourceAllocation(core.ResourceAllocationKindContainer, core.SessionResourceAllocationContainer{}),
+			"a container size needs a CPU count and a memory size above zero", "la taille d'un conteneur nécessite", true,
+		},
+	} {
+		refuse := func(context.Context, *serverState, *http.Request) (*Response, error) { return nil, test.err }
+		handler := NewRouter().Route(http.MethodGet, "/refuse", refuse).Layer(requestLanguage).Serve(&serverState{})
+		for language, want := range map[string]string{"": test.english, "fr": test.french} {
+			response := getWith(handler, "/refuse", map[string]string{"Accept-Language": language})
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {
+				t.Errorf("%v in %q answered %d %s, want 400 with %s", test.err, language, response.Code, response.Body.String(), want)
+			}
+		}
+		refusal, _ := core.RefusalOf(test.err)
+		words := LifecycleFailureWords(l10n.Msg("Resume failed"), &refusal, nil, "ref").English()
+		if strings.Contains(words, "retry") != test.retryAdvice {
+			t.Errorf("%v publishes %q", test.err, words)
+		}
+	}
 }

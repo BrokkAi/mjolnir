@@ -37,6 +37,21 @@ const (
 	suspendInvocationIdleParked     suspendInvocation = "IdleParked"
 )
 
+// checkpointRetry is what the stop's refusal offers when the worker cannot be
+// upgraded for the final checkpoint. Only a standalone Suspend carries the
+// consent a person gave, and `mj suspend` takes --without-checkpoint for a
+// sub-agent too; every other invocation stops with a consent the daemon
+// fixed.
+func (i suspendInvocation) checkpointRetry() controller.CheckpointRetry {
+	switch i {
+	case suspendInvocationStandalone:
+		return controller.CheckpointRetryWithoutCheckpoint
+	case suspendInvocationParent, suspendInvocationPermanentClose, suspendInvocationRecovery, suspendInvocationIdleParked:
+		return controller.CheckpointRetryAfterRepair
+	}
+	panic(fmt.Sprintf("unclassified suspend invocation %q", string(i)))
+}
+
 // The in-process pauses the daemon's tests use to hold a suspend at a chosen
 // step. Rust compiles them in under `cfg(all(test, unix))` from tests.rs; Go
 // has no such call-site switch, so each is an atomic pointer that is nil
@@ -1097,7 +1112,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	accepted.SendReplace(&async.Result[struct{}]{})
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
-		invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended), heldReservation, closeKind)
+		invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended), heldReservation, closeKind, invocation.checkpointRetry())
 	if invocation == suspendInvocationPermanentClose && outcomeErr == nil {
 		if _, ok := outcome.(daemonLifecycleResultDone); ok {
 			outcome = daemonLifecycleResultDone{alreadyPermanentlyClosed: alreadyClosed}
@@ -1609,7 +1624,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 				if previous.State == core.SessionStateParked {
 					acceptedRecord = &previous
 				}
-				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, permanentChildCloseConsent(), acceptedRecord, false, nil, core.CloseKindClose)
+				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, permanentChildCloseConsent(), acceptedRecord, false, nil, core.CloseKindClose, controller.CheckpointRetryAfterRepair)
 			})
 		if err != nil {
 			return err
@@ -1632,7 +1647,7 @@ func (r *RuntimeState) waitChildClose(ctx context.Context, started startedLifecy
 
 // `control` is the operation's own: its executor reads the cancel flag
 // it holds, and the close commits through it.
-func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, consent core.SuspendConsent, acceptedRecord *core.SessionRecord, cascadeOwned bool, heldReservation *controller.SuspendRelayReservation, closeKind core.CloseKind) (daemonLifecycleResult, error) {
+func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, consent core.SuspendConsent, acceptedRecord *core.SessionRecord, cascadeOwned bool, heldReservation *controller.SuspendRelayReservation, closeKind core.CloseKind, retry controller.CheckpointRetry) (daemonLifecycleResult, error) {
 	type loadedController struct {
 		controller controller.Controller
 		err        error
@@ -1655,7 +1670,7 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 	}
 	loaded := load.controller
 	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
-	result, err := r.suspendWithLoadedControllerReserved(ctx, sessionAdmission, sessionID, &loaded, &executor, &consent, &control, cascadeOwned, heldReservation, closeKind)
+	result, err := r.suspendWithLoadedControllerReserved(ctx, sessionAdmission, sessionID, &loaded, &executor, &consent, &control, cascadeOwned, heldReservation, closeKind, retry)
 	if err != nil && acceptedRecord != nil && !executor.ShutdownInterrupted() {
 		var reason sessiontypes.LifecycleFailureReason
 		pending := errors.As(err, &reason) && reason == sessiontypes.LifecycleFailureReasonSuspendPending
@@ -1710,10 +1725,10 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 // no return. A Restart's fallback passes none: it holds its own teardown
 // phase for the whole stop instead.
 func (r *RuntimeState) suspendWithLoadedController(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, controllerArg *controller.Controller, executor core.CommandExecutor, consent *core.SuspendConsent, commit *LifecycleControl, cascadeOwned bool) (daemonLifecycleResult, error) {
-	return r.suspendWithLoadedControllerReserved(ctx, sessionAdmission, sessionID, controllerArg, executor, consent, commit, cascadeOwned, nil, core.CloseKindSuspend)
+	return r.suspendWithLoadedControllerReserved(ctx, sessionAdmission, sessionID, controllerArg, executor, consent, commit, cascadeOwned, nil, core.CloseKindSuspend, controller.CheckpointRetryAfterRepair)
 }
 
-func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, controllerArg *controller.Controller, executor core.CommandExecutor, consent *core.SuspendConsent, commit *LifecycleControl, cascadeOwned bool, heldReservation *controller.SuspendRelayReservation, closeKind core.CloseKind) (daemonLifecycleResult, error) {
+func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, controllerArg *controller.Controller, executor core.CommandExecutor, consent *core.SuspendConsent, commit *LifecycleControl, cascadeOwned bool, heldReservation *controller.SuspendRelayReservation, closeKind core.CloseKind, retry controller.CheckpointRetry) (daemonLifecycleResult, error) {
 	// A reservation no step consumed is dropped when the close ends.
 	defer func() {
 		if heldReservation != nil {
@@ -1779,7 +1794,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	// so this is also the route of every live workspace-owning suspend.
 	case closeRouteRecoverInterrupted:
 		deferred, err = controllerArg.RecoverInterruptedCloseManagedReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
-			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, heldReservation)
+			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, retry, heldReservation)
 	// Nothing to archive and no relay to latch, so this
 	// close only tears down and settles. The route was
 	// decided after `wait_before_close` let any live
@@ -1789,7 +1804,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 		deferred, err = r.settleWithoutCheckpoint(ctx, sessionID, controllerArg, executor, commit, cascadeOwned, settlement, heldReservation)
 	default:
 		deferred, err = controllerArg.SuspendSessionManagedControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
-			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, heldReservation)
+			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, retry, heldReservation)
 	}
 	if err != nil {
 		return nil, err
