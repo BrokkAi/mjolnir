@@ -1415,7 +1415,7 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 		return 0, false, errors.New("worker initial input contains a non-input step")
 	}
 	failure := func(reason string) error {
-		return &startupRejected{Value: fmt.Sprintf("%s: %s", r.startupConfigurationContext(sessionID, key, value), reason)}
+		return startupRejection(l10n.Msg("%s", reason)).within(r.startupConfigurationContext(sessionID, key, value))
 	}
 	backoff := 100 * time.Millisecond
 	for {
@@ -1479,8 +1479,8 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 	}
 }
 
-func (r *RuntimeState) startupConfigurationContext(sessionID string, key string, value string) string {
-	location := withOwner(r, func(owner *runtimeStateOwner) *string {
+func (r *RuntimeState) startupConfigurationContext(sessionID string, key string, value string) l10n.Message {
+	location := withOwner(r, func(owner *runtimeStateOwner) *l10n.Message {
 		ctrl := owner.controller()
 		record := ctrl.State.Sessions.GetShared(sessionID)
 		if record == nil {
@@ -1497,19 +1497,17 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 			storage := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
 			host = &storage.Host
 		}
-		var text string
+		text := l10n.Msg("target %s", record.TargetTemplateID)
 		if host != nil {
-			text = fmt.Sprintf("target %s on %s", record.TargetTemplateID, *host)
-		} else {
-			text = fmt.Sprintf("target %s", record.TargetTemplateID)
+			text = l10n.Msg("target %s on %s", record.TargetTemplateID, *host)
 		}
 		return &text
 	})
-	described := "target no longer registered"
+	described := l10n.Msg("target no longer registered")
 	if location != nil {
 		described = *location
 	}
-	return fmt.Sprintf("startup configuration %s=%s for session %s (%s) failed", key, value, sessionID, described)
+	return l10n.Msg("startup configuration %s=%s for session %s (%s) failed", key, value, sessionID, described)
 }
 
 func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string, delivering bool) (uint64, bool, error) {
@@ -1535,7 +1533,11 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		sessionClient := handle.Client()
 		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional, delivering)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s: %w", r.startupConfigurationContext(sessionID, typed.Key, typed.Value), err)
+			context := r.startupConfigurationContext(sessionID, typed.Key, typed.Value)
+			if rejected, ok := errors.AsType[*startupRejected](err); ok {
+				return 0, false, rejected.within(context)
+			}
+			return 0, false, fmt.Errorf("%s: %w", context.English(), err)
 		}
 		return ordinal, accepted, nil
 	case store.StartupStepApiPrompt:
@@ -1862,6 +1864,9 @@ func startupRefusalWords(words l10n.Message) startupRefusal {
 }
 
 func startupRefusalFrom(err error) startupRefusal {
+	if rejected, ok := errors.AsType[*startupRejected](err); ok {
+		return startupRefusal{errorChainText(err), rejected.words}
+	}
 	return startupRefusal{errorChainText(err), errorChainWords(err)}
 }
 

@@ -3700,6 +3700,7 @@
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -26870,6 +26871,11 @@
         "internal/review/driver.go"
       ]
     },
+    "startup configuration %s=%s for session %s (%s) failed": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup delivery gave up after %d attempts: %s": {
       "in": [
         "internal/daemon/daemon_state.go"
@@ -27032,6 +27038,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "target %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27060,6 +27071,11 @@
     "target %s needs a kind: one of %s": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "target %s on %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target %s sets `permissions`, which only applies to a bare runtime": {
@@ -27121,6 +27137,11 @@
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "target no longer registered": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
@@ -27770,6 +27791,11 @@
     "this Mjolnir can read config.toml": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "this agent does not offer %s as a %s": {
+      "in": [
+        "internal/daemon/daemon_startup_followup.go"
       ]
     },
     "this agent does not offer that model; check profile %s's models and third_party_models settings": {
