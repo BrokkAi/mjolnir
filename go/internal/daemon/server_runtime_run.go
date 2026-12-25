@@ -638,13 +638,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					actionSessions[actionID] = *heldSession
 				}
 				var admissionReply *async.OneshotSender[server.ActionOutcome]
-				switch action.(type) {
-				case server.ControllerActionSuspend, server.ControllerActionMove, server.ControllerActionResume,
-					server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
-					server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
-					server.ControllerActionUpgradeContainer:
+				if phoneActionAnswersItself(action) {
 					admissionReply = reply
-				default:
+				} else {
 					actionReplies.accept(actionID, action, reply)
 				}
 				noticeAction := phoneNoticeNone
@@ -933,6 +929,22 @@ func phoneActionAdmission(action server.ControllerAction) (*core.UpgradeWork, er
 	}
 }
 
+// phoneActionAnswersItself reports whether the action's task sends its reply:
+// a lifecycle once the daemon has accepted it, which may be a refusal, so a
+// client is never told a request was accepted that a handoff then refused.
+// Other actions are answered by the control loop (pendingActionReplies).
+func phoneActionAnswersItself(action server.ControllerAction) bool {
+	switch action.(type) {
+	case server.ControllerActionSuspend, server.ControllerActionMove, server.ControllerActionResume,
+		server.ControllerActionRestart, server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
+		server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
+		server.ControllerActionUpgradeContainer:
+		return true
+	default:
+		return false
+	}
+}
+
 // spawnPhoneAction runs an admitted phone action without blocking the control loop.
 func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 	// The action outlives the control loop's turn, and a daemon shutdown
@@ -1029,7 +1041,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 }
 
 // runPhoneAction is the body one phone action runs on the blocking pool.
-// A lifecycle action (Move, Resume, Suspend) acknowledges its admission reply
+// A lifecycle action (Move, Resume, Suspend, Restart) acknowledges its admission reply
 // once the daemon accepted it, so `admissionReply` is cleared there.
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
@@ -1094,6 +1106,15 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		lifecycle = &suspend
+	case server.ControllerActionRestart:
+		if control.lifecycle == nil {
+			panic("Restart has a lifecycle control")
+		}
+		restart, err := spawn.daemonRuntime.startRestartSession(ctx, action.SessionID, action.AcknowledgeContainerRecreation, control.lifecycle)
+		if err != nil {
+			return err
+		}
+		lifecycle = &restart
 	default:
 	}
 	if lifecycle != nil {

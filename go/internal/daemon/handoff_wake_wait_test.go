@@ -94,7 +94,13 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	work, err := phoneActionAdmission(action)
 	must(err)
 	session := id
-	spawnPhoneAction(ctx, phoneActionSpawn{action: action, actionID: nextPhoneActionID(), control: phoneActionControlForAction(action), sessionID: &session, upgradeWork: work, sessions: channels.Control, daemonRuntime: state, done: done})
+	// The dispatcher's reply rule: a lifecycle answers once it is accepted.
+	var reply *async.OneshotSender[server.ActionOutcome]
+	var answer *async.OneshotReceiver[server.ActionOutcome]
+	if phoneActionAnswersItself(action) {
+		reply, answer = async.NewOneshot[server.ActionOutcome]()
+	}
+	spawnPhoneAction(ctx, phoneActionSpawn{action: action, actionID: nextPhoneActionID(), control: phoneActionControlForAction(action), sessionID: &session, upgradeWork: work, admissionReply: reply, sessions: channels.Control, daemonRuntime: state, done: done})
 	for !exists("waking") {
 		select {
 		case <-ctx.Done():
@@ -146,6 +152,25 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	}
 	if code, _ := d.failure.refusal.Code(); code != core.HandoffRefusalCode {
 		t.Fatalf("action refusal is not the handoff refusal: %+v", d.failure.refusal)
+	}
+	if answer != nil {
+		requireHandoffRefusalReply(t, ctx, answer)
+	}
+}
+
+// requireHandoffRefusalReply checks that the client was told its request was
+// refused for the handoff, so it can send it to the next daemon, and not that
+// it was accepted.
+func requireHandoffRefusalReply(t *testing.T, ctx context.Context, answer *async.OneshotReceiver[server.ActionOutcome]) {
+	t.Helper()
+	outcome, err := answer.Recv(ctx)
+	parkedMust(t, err)
+	refused, ok := outcome.(server.ActionOutcomeRefused)
+	if !ok {
+		t.Fatalf("reply = %+v, want the handoff refusal", outcome)
+	}
+	if code, _ := refused.Refusal.Code(); code != core.HandoffRefusalCode {
+		t.Fatalf("reply refusal = %+v, want the handoff refusal", refused.Refusal)
 	}
 }
 
@@ -255,5 +280,37 @@ func TestAWebPromptToARunningSessionIsAcceptedDuringADrain(t *testing.T) {
 	parkedMust(t, err)
 	if id := outcome.SessionID(); id == nil || *id != core.LatchRelaySession {
 		t.Fatalf("prompt reply = %+v", outcome)
+	}
+}
+
+// A Restart that a draining handoff refuses before its lifecycle is registered
+// is answered with the handoff refusal, never acknowledged first and then
+// dropped.
+func TestAWebRestartRefusedByADrainIsNotAcknowledged(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state := runningPhoneSession(t, ctx)
+	hold, err := core.UpgradeActivity("test hold")
+	parkedMust(t, err)
+	g := core.UpgradeGate()
+	defer g.ExpireDrainForTest()
+	defer hold.Release()
+	if g.TryClose() {
+		t.Fatal("gate ignored test hold")
+	}
+	action := server.ControllerActionRestart{SessionID: core.LatchRelaySession}
+	if !phoneActionAnswersItself(action) {
+		t.Fatal("the control loop would acknowledge Restart before it is registered")
+	}
+	spawn := runningPhoneAction(t, state, action)
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	spawn.admissionReply = reply
+	spawnPhoneAction(ctx, spawn)
+	requireHandoffRefusalReply(t, ctx, answer)
+	if _, ok := spawn.done.Recv(ctx); !ok {
+		t.Fatal("Restart never finished")
 	}
 }
