@@ -149,6 +149,11 @@
       "minimized": "minimizado",
       "standard": "padrão"
     },
+    "plan step": {
+      "completed": "concluída",
+      "pending": "pendente",
+      "running": "em andamento"
+    },
     "profiles": {
       "none configured": "nenhum configurado"
     },
@@ -1842,6 +1847,9 @@
     "Daemon protocol: %d": "Protocolo do daemon: %d",
     "Daemon stderr:": "Saída de erro do daemon:",
     "Decision": "Decisão",
+    "Decision: %s\n%s": "Decisão: %s\n%s",
+    "Decision: %s\nDismissed": "Decisão: %s\nCartão dispensado",
+    "Decision: %s\nSelected: %s": "Decisão: %s\nOpção escolhida: %s",
     "Decline": "Recusar",
     "DeepSeek API key": "Chave de API da DeepSeek",
     "Default": "Padrão",

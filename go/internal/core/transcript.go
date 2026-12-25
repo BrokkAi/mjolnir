@@ -1557,12 +1557,12 @@ func ChatEntryReceivedMessage(seq uint64, event *MailboxEvent) ChatEntry {
 }
 
 // ChatEntryDecisionResponse builds the expanded transcript receipt for a
-// decision response: a user entry carrying the readable text, with the
-// message identity and the incoming event preserved, so reuse matching and
-// the browser's stable id keep working exactly as they do for received
-// messages.
+// decision response: a user entry carrying the readable text in this process's
+// language, with the message identity and the incoming event preserved, so
+// reuse matching and the browser's stable id keep working exactly as they do
+// for received messages.
 func ChatEntryDecisionResponse(seq uint64, event *MailboxEvent) ChatEntry {
-	entry := ChatEntryPlain(seq, ChatRoleUser, FormatDecisionResponseTranscriptText(event))
+	entry := ChatEntryPlain(seq, ChatRoleUser, FormatDecisionResponseTranscriptText(event, l10n.Current()))
 	id := MessageItemID(event.Key)
 	entry.MessageID = &id
 	incoming := *event

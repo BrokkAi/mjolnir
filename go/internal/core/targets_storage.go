@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,19 +32,23 @@ import (
 //
 // Covers `No space left on device` (scp, ssh, coreutils, podman, docker and
 // Rust's `os error 28`) and `Disk quota exceeded` (EDQUOT): a quota stops
-// writes the same way a full filesystem does.
+// writes the same way a full filesystem does. Also covers a file GNU tar wrote
+// only in part (tarShortWriteFile).
 //
 // The errno names count only as words of their own: `/work/enospc-repro` in
 // an unrelated error is a path, not a full disk.
 //
 // It reads English. A command whose failed writes must be recognised sets
-// LC_ALL=C on its target, where the shell and programs such as `cat`, `cp` and
-// `tar` otherwise answer in the host's language.
+// LC_ALL=C on its target (InEnglish), where the shell and programs such as
+// `cat`, `cp`, `git` and `tar` otherwise answer in the host's language.
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
 		strings.Contains(lower, "os error 28)") ||
 		strings.Contains(lower, "disk quota exceeded") {
+		return true
+	}
+	if _, ok := tarShortWriteFile(text); ok {
 		return true
 	}
 	words := strings.FieldsFunc(lower, func(character rune) bool {
@@ -58,9 +63,49 @@ func ReportsNoSpace(text string) bool {
 	return false
 }
 
+// tarShortWrite is how GNU tar reports a write that fitted only in part. It
+// gives no reason. The last `tar: ` before the report starts the name, and tar
+// may have been started by its path.
+var tarShortWrite = regexp.MustCompile(`(?m)^(?:.*[\s/])?tar: (.+): Wrote only \d+ of \d+ bytes?\b`)
+
+// tarShortWriteFile is the file, as tar names it, that GNU tar could write only
+// in part. For a file that means a full disk.
+//
+// tar reports a pipe whose reader went away in the same words, so its standard
+// output (`-`) and devices do not count. `tar -xO` names the member and not the
+// output, so do not use it to feed a pipe where its errors are read here.
+func tarShortWriteFile(text string) (string, bool) {
+	for _, match := range tarShortWrite.FindAllStringSubmatch(text, -1) {
+		name := match[1]
+		if name != "-" && !strings.HasPrefix(name, "/dev/") && !strings.HasPrefix(name, "/proc/") {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// InEnglish is args, a command for a POSIX target, with its messages in English
+// for ReportsNoSpace. LC_MESSAGES would not do: LC_ALL on the target overrides
+// it. RemoteCommandLine must not do this for every command, because it also
+// starts bare SSH workers, whose agents would inherit the setting.
+func InEnglish(args []string) []string {
+	return append([]string{"env", "LC_ALL=C"}, args...)
+}
+
+// InEnglishAt is InEnglish for a command on locator's target. Without a target
+// of its own, a local bare session keeps this computer's language, and a
+// Windows host has no `env`.
+func InEnglishAt(locator *TargetsTargetLocator, args []string) []string {
+	if locator.Kind == TargetsTargetLocatorLocalBare || locator.HostOS().IsWindows() {
+		return args
+	}
+	return InEnglish(args)
+}
+
 // NoSpacePath is the target path a no-space failure names, when it names
-// one: scp's `write remote "PATH"`, coreutils' `cp: error writing 'PATH'`, or
-// a `PATH: No space left on device` prefix.
+// one: scp's `write remote "PATH"`, coreutils' `cp: error writing 'PATH'`, GNU
+// tar's `tar: PATH: Wrote only N of M bytes`, or a `PATH: No space left on
+// device` prefix.
 func NoSpacePath(text string) (string, bool) {
 	var line string
 	found := false
@@ -72,6 +117,12 @@ func NoSpacePath(text string) (string, bool) {
 	}
 	if !found {
 		return "", false
+	}
+	if file, ok := tarShortWriteFile(line); ok {
+		if strings.HasPrefix(file, "/") {
+			return file, true
+		}
+		return "", false // Relative to tar's own directory, which it does not name.
 	}
 	quoted := func(open string, close byte) (string, bool) {
 		start := strings.Index(line, open)

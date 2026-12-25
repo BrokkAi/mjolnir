@@ -11,6 +11,7 @@ import type {
   WikiSearchPage,
   WikiSessionInfo,
 } from '../../../api/types';
+import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
@@ -568,6 +569,30 @@ describe('resume and session history', () => {
     expect(screen.getByRole('tab', { name: 'Session history' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('Archived brief')).toBeInTheDocument();
     expect(urls().some(url => url.startsWith('/api/v1/wiki/search'))).toBe(false);
+  });
+
+  it('names who wrote each matching message in the reader\u2019s language', async () => {
+    seedStore([]);
+    const blocks = ['user', 'assistant', 'tool'].map(role => ({ ...WIKI_HITS.blocks[0], role, text: `${role} body`, hits: [] }));
+    mockFetch({
+      '/api/v1/wiki/search': () => jsonResponse({ rows: [WIKI_ROW], status: { state: 'ready' } }),
+      '/api/v1/wiki/sessions/wiki-1': () => jsonResponse(WIKI_INFO),
+      '/api/v1/wiki/sessions/wiki-1/brief': () => jsonResponse({ markdown: '' }),
+      '/api/v1/wiki/sessions/wiki-1/hits': () => jsonResponse({ ...WIKI_HITS, blocks }),
+    });
+    await configureLanguage('pt-BR');
+    try {
+      const { container } = render(<ResumeView workspaceId="w1" />);
+      fireEvent.click(screen.getAllByRole('tab')[1]);
+      fireEvent.change(container.querySelector('form input')!, { target: { value: 'body' } });
+      fireEvent.submit(container.querySelector('form')!);
+      fireEvent.click(await screen.findByRole('button', { name: /Archived chat/ }, { timeout: 3000 }));
+      expect(await screen.findByText('Usuário')).toBeInTheDocument();
+      expect(screen.getByText('Assistente')).toBeInTheDocument();
+      expect(screen.getByText('Ferramenta')).toBeInTheDocument();
+    } finally {
+      await configureLanguage('en');
+    }
   });
 });
 

@@ -428,6 +428,11 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 			t.Fatalf("%s: the replica is not synced to its cards", what)
 		}
 		replica.Unlock()
+		// Counts that every daemon starts again are read with the daemon they
+		// came from, also when a replacement's snapshot follows a dropped cursor.
+		if published.Incarnation == "" || published.Incarnation != frame.Cursor.Incarnation {
+			t.Fatalf("%s: published for daemon %q, want %q", what, published.Incarnation, frame.Cursor.Incarnation)
+		}
 	}
 	check("bootstrap")
 

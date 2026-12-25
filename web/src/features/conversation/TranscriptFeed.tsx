@@ -9,6 +9,7 @@ import {
   type PendingLocalPrompt,
 } from '../../stores/useTranscriptStore';
 import { pendingLocalPrompts } from './conversationData';
+import { roleLabel } from './format';
 import type { ConversationScroll } from './useConversationScroll';
 import { ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
@@ -29,29 +30,6 @@ export interface TranscriptFeedProps {
   /** Key of the assistant reply still being written, if any. */
   streamingKey: string | null;
   onLoadEarlier: () => void;
-}
-
-const HISTORY_ROLE_LABEL: Record<string, () => string> = {
-  User: () => t('You'),
-  user: () => t('You'),
-  Agent: () => t('Assistant'),
-  agent: () => t('Assistant'),
-  Message: () => t('Message'),
-  message: () => t('Message'),
-  Thought: () => t('Thinking'),
-  thought: () => t('Thinking'),
-  Tool: () => t('Tool'),
-  tool: () => t('Tool'),
-  Plan: () => t('Plan'),
-  plan: () => t('Plan'),
-  PlanProposal: () => t('Plan proposal'),
-  plan_proposal: () => t('Plan proposal'),
-  System: () => t('System'),
-  system: () => t('System'),
-};
-
-function historyRoleLabel(item: HistoryEntry): string {
-  return item.label || HISTORY_ROLE_LABEL[item.role]?.() || item.role;
 }
 
 interface HistoryRowProps {
@@ -86,7 +64,7 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
         >
           <span aria-hidden className="shrink-0 text-accent">←</span>
           <span className={`min-w-0 flex-1 font-medium text-fg ${detailOpen ? 'whitespace-normal break-words' : 'truncate'}`}>
-            {historyRoleLabel(item)}
+            {roleLabel(item)}
           </span>
           <TranscriptTimestamp ms={item.recorded_at_ms} />
           <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${detailOpen ? 'rotate-180' : ''}`} />
@@ -102,7 +80,7 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
   return (
     <article className="rounded-lg border border-line/60 bg-surface/50 px-3 py-2">
       <header className="mb-1 flex items-center gap-2 text-[10.5px] text-muted">
-        <span className="font-medium">{historyRoleLabel(item)}</span>
+        <span className="font-medium">{roleLabel(item)}</span>
         {item.tool_detail_trimmed && (
           <button
             type="button"

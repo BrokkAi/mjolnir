@@ -50,6 +50,8 @@ var fullDiskPrograms = []struct{ name, writes, english, german string }{
 	{"head", "[ -f /dev/stdout ]", "error writing 'standard output'", "Fehler beim Schreiben von 'standard output'"},
 	{"cp", ":", "error writing '$last'", "Fehler beim Schreiben von '$last'"},
 	{"tar", ":", "./file: Cannot write", "./file: Funktion write fehlgeschlagen"},
+	{"git", `case " $* " in *" clone "* | *" fetch "* | *" index-pack "* | *" checkout "* | *" switch "* | *" worktree add "*) ;; *) false ;; esac`,
+		"write error", "Schreibfehler"},
 }
 
 // NewFullDiskHost puts the host's `ssh`, `podman` and fullDiskPrograms on PATH

@@ -285,6 +285,11 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
+	// Incarnation is the daemon a replica's publication came from, read from
+	// the replica's cursor (TakePublication). Counters in the projection that
+	// every daemon starts again compare only within one incarnation. Never on
+	// the wire: a frame's cursor carries it.
+	Incarnation           string                                          `json:"-"`
 	PriorityNotifications *core.PriorityNotifications                     `json:"priority_notifications,omitempty"`
 	PriorityActivity      *core.PriorityActivity                          `json:"priority_activity,omitempty"`
 	ActivityNativeSeq     int64                                           `json:"-"`
@@ -2243,6 +2248,9 @@ func (r *RuntimeReplica) TakePublication() RuntimeProjection {
 	r.PublishedAlertSequence = &published
 	projection := r.Projection
 	projection.Metadata.AlertEvents = events
+	if r.Cursor != nil {
+		projection.Incarnation = r.Cursor.Incarnation
+	}
 	return projection
 }
 

@@ -1039,6 +1039,9 @@ func TestHistoryAndALiveReviewFollowTheRequestAndTheTranscriptTextStaysEnglish(t
 func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T) {
 	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
 	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	dismissed := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindDismiss, "", "", 901)
+	noted := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindNote, "", "note text", 902)
+	plan := core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[{"content":"one","priority":"medium","status":"completed"},{"content":"two","priority":"medium","status":"in_progress"},{"content":"three","priority":"medium","status":"pending"}]}`)}
 	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
 		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
 	}}
@@ -1051,10 +1054,13 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 		{StableID: "user:" + core.GeneratedPromptServerRetry.CommandID(8), Position: 4, Body: prompt},
 		{StableID: "user:web-prompt-1", Position: 5, Body: prompt},
 		{StableID: "user:note-1", Position: 6, Body: note},
+		{StableID: "message:dismissed", Position: 7, Body: core.TranscriptBodyMessage{Event: &dismissed}},
+		{StableID: "message:noted", Position: 8, Body: core.TranscriptBodyMessage{Event: &noted}},
+		{StableID: "plan:1", Position: 9, Body: plan},
 	}
 	app, _ := apiApp(t, &FakeBackend{
-		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 6},
-		transcript: &core.TranscriptPage{Items: items, LatestSeq: 6, Execution: core.MaterializedExecutionStateIdle{}},
+		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 9},
+		transcript: &core.TranscriptPage{Items: items, LatestSeq: 9, Execution: core.MaterializedExecutionStateIdle{}},
 	}, nil)
 	get := func(path, language string) string {
 		t.Helper()
@@ -1069,6 +1075,8 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 	for i, want := range []struct{ role, text string }{
 		{"message", "Message from the user\n\nDecision "}, {"message", "Message from Peer\n\npeer text"},
 		{"user", "prompt text"}, {"user", "prompt text"}, {"user", "prompt text"}, {"user", "[HARNESS NOTE: note text]"},
+		{"message", "Message from the user\n\nDecision "}, {"message", "Message from the user\n\nDecision "},
+		{"plan", "[completed] one\n[running] two\n[pending] three"},
 	} {
 		item := turnsValueAt(mustParse(t, english), "items", i)
 		if text, _ := turnsValueAt(item, "text").(string); turnsValueAt(item, "role") != want.role || !strings.HasPrefix(text, want.text) {
@@ -1088,6 +1096,27 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 		for i, role := range []string{"user", "message", "user", "user", "user", "user"} {
 			turnsRequireJSON(t, history, mustMarshal(t, role), "items", i, "role")
 			turnsRequireJSON(t, history, mustMarshal(t, want[i]), "items", i, "label")
+		}
+		// The answers to a Decision Card and the states of a plan's steps.
+		for i, text := range map[string]map[int]string{
+			"en": {
+				0: "Decision: Ship it?\nSelected: Ship now (ship)\n\nnote text", 6: "Decision: Ship it?\nDismissed", 7: "Decision: Ship it?\nnote text",
+				8: "[completed] one\n[running] two\n[pending] three",
+			},
+			"fr": {
+				0: "Décision : Ship it?\nOption choisie : Ship now (ship)\n\nnote text", 6: "Décision : Ship it?\nCarte fermée", 7: "Décision : Ship it?\nnote text",
+				8: "[terminée] one\n[en cours] two\n[en attente] three",
+			},
+			"es": {
+				0: "Decisión: Ship it?\nOpción elegida: Ship now (ship)\n\nnote text", 6: "Decisión: Ship it?\nTarjeta descartada", 7: "Decisión: Ship it?\nnote text",
+				8: "[completado] one\n[en curso] two\n[pendiente] three",
+			},
+			"pt-BR": {
+				0: "Decisão: Ship it?\nOpção escolhida: Ship now (ship)\n\nnote text", 6: "Decisão: Ship it?\nCartão dispensado", 7: "Decisão: Ship it?\nnote text",
+				8: "[concluída] one\n[em andamento] two\n[pendente] three",
+			},
+		}[language] {
+			turnsRequireJSON(t, history, mustMarshal(t, text), "items", i, "text")
 		}
 	}
 }

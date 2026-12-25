@@ -386,7 +386,7 @@ func TestConversationEndpointWordsToolLabelsInTheLanguageOfTheRequest(t *testing
 // from the pieces the projection keeps.
 func TestConversationEndpointWordsRoleLabelsInTheLanguageOfTheRequest(t *testing.T) {
 	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
-	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 900)
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
 	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
 		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
 	}}
@@ -408,6 +408,14 @@ func TestConversationEndpointWordsRoleLabelsInTheLanguageOfTheRequest(t *testing
 		"es":    {"Tú", "Tú · Decisión", "Mensaje de Peer", "Razonamiento", "Plan propuesto", "Agente", "Mjolnir"},
 		"pt-BR": {"Você", "Você · Decisão", "Mensagem de Peer", "Raciocínio", "Plano proposto", "Agente", "Mjolnir"},
 	} {
+		// The answer to a Decision Card is worded too; what people and agents
+		// wrote is not.
+		answer := map[string][]any{
+			"en":    {"Decision: Ship it?", "Selected: Ship now (ship)", "", "note text"},
+			"fr":    {"Décision : Ship it?", "Option choisie : Ship now (ship)", "", "note text"},
+			"es":    {"Decisión: Ship it?", "Opción elegida: Ship now (ship)", "", "note text"},
+			"pt-BR": {"Decisão: Ship it?", "Opção escolhida: Ship now (ship)", "", "note text"},
+		}[language]
 		header["Accept-Language"] = language
 		response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1", header, "")
 		if response.Code != http.StatusOK {
@@ -420,11 +428,17 @@ func TestConversationEndpointWordsRoleLabelsInTheLanguageOfTheRequest(t *testing
 		if !slices.Equal(got, want) {
 			t.Errorf("%s labels = %q, want %q", language, got, want)
 		}
+		if lines := jsonBody(t, response)["entries"].([]any)[1].(map[string]any)["lines"]; !reflect.DeepEqual(lines, answer) {
+			t.Errorf("%s: the answer reads %q, want %q", language, lines, answer)
+		}
 	}
 	for i, entry := range transcript.Entries {
 		if entry.Label != english[i] {
 			t.Errorf("wording a response changed the projected label to %q: it is shared by every viewer", entry.Label)
 		}
+	}
+	if lines := transcript.Entries[1].Lines; lines[0] != "Decision: Ship it?" {
+		t.Errorf("wording a response changed the projected answer to %q: it is shared by every viewer", lines)
 	}
 }
 
