@@ -1556,8 +1556,8 @@ func acceptedProjectSnapshot(session *core.SessionRecord, config *core.Config, e
 }
 
 // historyOnly plans for a recovery copy without Git. Suspend removed a
-// managed checkout before writing one, so its remotes are read from the
-// repository it was cloned from, which gave the clone its own.
+// managed checkout before writing one, so its network source is the origin
+// remote of the repository it was cloned from, which gave the clone its own.
 func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.ProjectBundleSnapshot, historyOnly bool, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
 	projectDirectory, ok := checkout.ProjectDirectory()
 	if !ok {
@@ -1576,8 +1576,9 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	// may reach the same checkout through a symlink (macOS temp directories).
 	var checkoutPath string
 	var sourceRepository string
-	// The directory whose remotes give the network source.
-	var remotesPath string
+	// The repository whose origin remote gives the network source of a
+	// removed managed checkout.
+	var originRepository string
 	var retire *core.ManagedWorktree
 	switch resolved := checkout.(type) {
 	case core.CheckoutManagedWorktree:
@@ -1591,9 +1592,8 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		}
 		checkoutPath = worktree.WorktreeRoot
 		sourceRepository = repository
-		remotesPath = checkoutPath
 		if historyOnly {
-			remotesPath = worktree.SourceRepository
+			originRepository = worktree.SourceRepository
 		}
 		cloned := *worktree
 		retire = &cloned
@@ -1611,7 +1611,6 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		}
 		checkoutPath = inspection.sourceProjectDirectory
 		sourceRepository = repository
-		remotesPath = checkoutPath
 	case core.CheckoutManagedWorkspace:
 		return rawToWorkspaceConversion{}, errors.New("a bundle workspace cannot be converted as a raw checkout")
 	default:
@@ -1635,15 +1634,21 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	var source core.NetworkGitSource
 	var err error
-	if repository.Github != nil {
+	switch {
+	case repository.Github != nil:
 		source, err = core.ResolveRepository(repository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
-	} else {
-		source, err = core.ResolveLocalRepository(remotesPath, executor)
+	case originRepository != "":
+		source, err = core.ResolveRepositoryOrigin(originRepository, executor)
 		if err != nil {
-			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), remotesPath, err)
+			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source in the origin remote of %s: %w", core.RustDebugString(repository.ID), originRepository, err)
+		}
+	default:
+		source, err = core.ResolveLocalRepository(checkoutPath, executor)
+		if err != nil {
+			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
 	sourceIdentity := core.RepositoryIdentityFromRemote(source.FetchURL)

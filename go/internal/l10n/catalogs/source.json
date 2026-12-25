@@ -18931,6 +18931,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"

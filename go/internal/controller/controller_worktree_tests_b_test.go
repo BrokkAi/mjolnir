@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -501,6 +502,17 @@ func TestAHistoryOnlyManagedCloneConvertsWithItsSourceRepositoryRemotes(t *testi
 	requireNoError(t, os.RemoveAll(clone))
 	checkout := session.RecordCheckout()
 	config := core.Config{}
+	// The clone copied only origin. The source checkout has since moved to a
+	// branch that tracks a fork and pushes there.
+	const forkURL = "https://fork.example.test/repo.git"
+	store.TestGit(repository, []string{"remote", "add", "fork", forkURL})
+	store.TestGit(repository, []string{"checkout", "-q", "-b", "feature"})
+	store.TestGit(repository, []string{"config", "branch.feature.remote", "fork"})
+	store.TestGit(repository, []string{"config", "branch.feature.merge", "refs/heads/feature"})
+	store.TestGit(repository, []string{"config", "remote.pushDefault", "fork"})
+	if live, err := core.ResolveLocalRepository(repository, core.ProcessExecutor{}); err != nil || live.FetchURL != forkURL {
+		t.Fatalf("the source checkout's own remote = %+v, %v; want the fork", live, err)
+	}
 
 	// A live conversion reads the clone itself, which is gone.
 	if _, err := planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{}); err == nil {
@@ -516,6 +528,14 @@ func TestAHistoryOnlyManagedCloneConvertsWithItsSourceRepositoryRemotes(t *testi
 	}
 	if conversion.retire == nil || conversion.retire.WorktreeRoot != clone {
 		t.Fatal("the session's managed clone is not retired with the conversion")
+	}
+
+	// Without origin the clone would have had no network remote at all.
+	store.TestGit(repository, []string{"remote", "remove", "origin"})
+	_, err = planHistoryOnlyRawConversion(&session, checkout, client.ResumePlanRawToWorkspace, &config, core.ProcessExecutor{})
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Error(), "no remote named origin") {
+		t.Fatalf("without origin: %v", err)
 	}
 }
 

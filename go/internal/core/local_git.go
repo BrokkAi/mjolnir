@@ -917,6 +917,34 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		}
 	}
 
+	return remoteNetworkSource(path, fetchRemote, pushRemote, executor)
+}
+
+// ResolveRepositoryOrigin reads the network source that a managed clone of
+// the repository at path takes: the fetch and push URLs of its origin remote,
+// which creating the clone copies. The current branch's remote and push
+// settings do not apply.
+func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitSource, error) {
+	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
+	if err != nil {
+		return NetworkGitSource{}, err
+	}
+	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	if err != nil {
+		return NetworkGitSource{}, err
+	}
+	switch {
+	case len(remotes) == 0:
+		return NetworkGitSource{}, RefusalUnusablef(noNetworkRemote)
+	case !containsString(remotes, "origin"):
+		return NetworkGitSource{}, RefusalUnusablef("The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.")
+	}
+	return remoteNetworkSource(path, "origin", "origin", executor)
+}
+
+// remoteNetworkSource reads the fetch URL of fetchRemote and the push URLs of
+// pushRemote, and refuses any that a target cannot reach over the network.
+func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandExecutor) (NetworkGitSource, error) {
 	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
 	if err != nil {
 		return NetworkGitSource{}, err
