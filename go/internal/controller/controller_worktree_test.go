@@ -100,7 +100,7 @@ func planRawToWorkspace(session *core.SessionRecord, executor core.CommandExecut
 			return rawToWorkspaceConversion{}, err
 		}
 	}
-	return planRawToWorkspaceWithCheckout(checkout, &project, executor)
+	return planRawToWorkspaceWithCheckout(checkout, &project, false, executor)
 }
 
 // rawConversionPreview is the `#[cfg(test)]` raw_conversion_preview: describe a

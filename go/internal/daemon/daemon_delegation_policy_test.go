@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -324,7 +325,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentReconcileSources{})
-	if started := quotaSourceScanStart(&scan, old); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
+	if started := quotaSourceScanStart(&scan, old, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentReconcileSources{})) {
 		t.Fatalf("start = %#v, want ReconcileSources", started)
 	}
 	const taskID = 1
@@ -341,7 +342,7 @@ func TestObsoleteQuotaSourceScanIsDiscardedAndForceCarriesForward(t *testing.T) 
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, current); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, current, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 }
@@ -350,7 +351,7 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	config := core.DefaultConfig()
 	var scan quotaSourceScan
 	quotaSourceScanRequest(&scan, quotaRefreshIntentForce{})
-	if started := quotaSourceScanStart(&scan, config); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
 	}
 	const taskID = 1
@@ -366,8 +367,114 @@ func TestQueuedForceDominatesSourceReconciliation(t *testing.T) {
 	if !reflect.DeepEqual(intent, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("intent = %#v, want Force", intent)
 	}
-	if started := quotaSourceScanStart(&scan, config); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
+	if started := quotaSourceScanStart(&scan, config, time.Now()); !reflect.DeepEqual(started, quotaRefreshIntent(quotaRefreshIntentForce{})) {
 		t.Fatalf("start = %#v, want Force", started)
+	}
+}
+
+// A failed scan waits for its retry, each failure doubling the wait up to the
+// cap, and a scan that works starts the count again. A request that brings
+// nothing new waits with the retry; a person's refresh and a changed
+// configuration start it at once (#2704).
+func TestAFailedQuotaSourceScanRunsAgainAfterABackoff(t *testing.T) {
+	const base = time.Second
+	config := core.DefaultConfig()
+	edited := core.DeepClone(config)
+	edited.Phone.Enabled = !edited.Phone.Enabled
+	now := time.Unix(1_000_000, 0)
+	reconcile := quotaRefreshIntent(quotaRefreshIntentReconcileSources{})
+	force := quotaRefreshIntent(quotaRefreshIntentForce{})
+	var task uint64
+	var scan quotaSourceScan
+	start := func(config core.Config, at time.Time, want quotaRefreshIntent) {
+		t.Helper()
+		started := quotaSourceScanStart(&scan, config, at)
+		if !reflect.DeepEqual(started, want) {
+			t.Fatalf("start = %#v, want %#v", started, want)
+		}
+		if started != nil {
+			task++
+			quotaSourceScanTaskStarted(&scan, task)
+		}
+	}
+	// fail ends the running scan and answers how long its retry waits.
+	fail := func(current core.Config, wantRefresh bool, wantFailures uint32) time.Duration {
+		t.Helper()
+		refresh, failures, found := quotaSourceScanFail(&scan, task, &current, now, base)
+		if !found || refresh != wantRefresh || failures != wantFailures {
+			t.Fatalf("fail = (refresh %t, failures %d, found %t), want (%t, %d, true)",
+				refresh, failures, found, wantRefresh, wantFailures)
+		}
+		return scan.(quotaSourceScanRetrying).at.Sub(now)
+	}
+
+	// The scan at startup fails and waits one base for its retry. A quota
+	// read that asks again in the meantime waits with it.
+	quotaSourceScanRequest(&scan, reconcile)
+	start(config, now, reconcile)
+	if wait := fail(config, false, 1); wait != base {
+		t.Fatalf("the first retry waits %v", wait)
+	}
+	quotaSourceScanRequest(&scan, reconcile)
+	start(config, now.Add(base-time.Millisecond), nil)
+	now = now.Add(base)
+	start(config, now, reconcile)
+	// Another read during the retry waits for the next one, which waits twice
+	// as long.
+	quotaSourceScanRequest(&scan, reconcile)
+	if wait := fail(config, false, 2); wait != 2*base {
+		t.Fatalf("the second retry waits %v", wait)
+	}
+
+	// A person's refresh starts the scan at once. When it fails, the caller
+	// answers the refresh, the retry only reconciles, and a read that
+	// arrived meanwhile changes neither.
+	quotaSourceScanRequest(&scan, force)
+	start(config, now, force)
+	quotaSourceScanRequest(&scan, reconcile)
+	fail(config, true, 3)
+	start(config, now, nil)
+
+	// A person's refresh that arrives while the scan runs is owed a scan of
+	// its own, at once.
+	quotaSourceScanRequest(&scan, force)
+	start(config, now, force)
+	quotaSourceScanRequest(&scan, force)
+	fail(config, false, 4)
+	start(config, now, force)
+	fail(config, true, 5)
+
+	// A changed configuration starts the scan at once, and so does one that
+	// changes while the scan runs.
+	start(edited, now, reconcile)
+	fail(config, false, 6)
+	start(config, now, reconcile)
+	fail(config, false, 7)
+
+	// The wait stops growing at the cap.
+	for failures := uint32(8); failures < 30; failures++ {
+		now = now.Add(quotaSourceRetryCap)
+		start(config, now, reconcile)
+		if wait := fail(config, false, failures); wait > quotaSourceRetryCap {
+			t.Fatalf("retry %d waits %v, past the cap %v", failures, wait, quotaSourceRetryCap)
+		} else if failures == 29 && wait != quotaSourceRetryCap {
+			t.Fatalf("retry %d waits %v, short of the cap %v", failures, wait, quotaSourceRetryCap)
+		}
+	}
+
+	// A scan that works ends the backoff: the next failure waits one base.
+	now = now.Add(quotaSourceRetryCap)
+	start(config, now, reconcile)
+	if _, obsolete, found := quotaSourceScanFinish(&scan, task, &config); !found || obsolete {
+		t.Fatalf("the retry finished as obsolete %t, found %t", obsolete, found)
+	}
+	if _, idle := scan.(quotaSourceScanIdle); !idle {
+		t.Fatalf("after a scan worked the scan is %#v", scan)
+	}
+	quotaSourceScanRequest(&scan, reconcile)
+	start(config, now, reconcile)
+	if wait := fail(config, false, 1); wait != base {
+		t.Fatalf("after a scan worked the first retry waits %v", wait)
 	}
 }
 

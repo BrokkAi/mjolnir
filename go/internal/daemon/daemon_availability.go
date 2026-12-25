@@ -465,10 +465,14 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}
 		if report != nil {
 			if checked, ok := report.Profiles[id]; ok && checked.Profile.Equal(current) {
-				verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
-				if failure := checked.MissingOn(offered.SessionHosts(current.Kind)); failure != nil {
-					browserReason(&projection.Browser.Profiles, id, failure.BrowserReason)
-					verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: failure.Detail}
+				// Unknown, as for a profile changed since its check, when the
+				// check did not cover the runtimes as they are now.
+				if failure, known := checked.MissingOn(offered.SessionSites(current.Kind)); known {
+					verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
+					if failure != nil {
+						browserReason(&projection.Browser.Profiles, id, failure.BrowserReason)
+						verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: failure.Detail}
+					}
 				}
 			}
 		}

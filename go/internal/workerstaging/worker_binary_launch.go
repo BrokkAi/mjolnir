@@ -442,9 +442,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SUMMARY", "off", backend.HostOS())
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SAVINGS", "off", backend.HostOS())
 	}
-	environment := make(map[string]string, len(targetEnvironment))
-	core.ApplyEnvironmentForTarget(environment, targetEnvironment, backend.HostOS())
-	core.ApplyEnvironmentForTarget(environment, profile.Environment.Resolved(backend.HostOS()), backend.HostOS())
+	environment := profile.EnvironmentAt(core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment})
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	core.RemoveEnvironmentForTarget(targetEnvironment, nitroMbxDirective, backend.HostOS())
@@ -573,7 +571,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	approvalChoices := config.ProfileApprovalChoices(*profile)
 	var authenticationMarker *string
-	if name, ok := pathStripPrefix(profile.AuthenticationMarkerForTarget(resolver, backend.HostOS()), profile.Home); ok {
+	if name, ok := pathStripPrefix(profile.AuthenticationMarkerAt(resolver, core.ProfileOnlySite(backend.HostOS())), profile.Home); ok {
 		authenticationMarker = &name
 	}
 	// A Windows host spells every path with `\`. Only these fields name

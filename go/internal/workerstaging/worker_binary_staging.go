@@ -84,7 +84,7 @@ func StageClaudeKeychainLogin(profile *core.HarnessProfile, host core.HarnessHos
 }
 
 func StageClaudeKeychainLoginForTarget(profile *core.HarnessProfile, host core.HarnessHost, destination string, environment map[string]string, executor core.CommandExecutor, target core.SshHostOs) error {
-	if profile.Kind != core.HarnessKindClaude || !profile.AuthSchemeForTarget(nil, target).UsesNativeLoginFile() {
+	if profile.Kind != core.HarnessKindClaude || !profile.AuthSchemeAt(nil, core.ProfileOnlySite(target)).UsesNativeLoginFile() {
 		return nil
 	}
 	if _, ok := core.ClaudeEnvironmentAuthFromForTarget(environment, target); ok {

@@ -305,6 +305,13 @@ func (e *Environment) explainUnsupplied(key string, reason error) {
 // resolve, or a key was refused or found nowhere. The owner of this table must
 // not be used there until it does.
 func (e Environment) EnsureResolved(target SshHostOs) error {
+	return e.ensureResolved(target, e.Resolved(target))
+}
+
+// ensureResolved is EnsureResolved where effective is what the process on
+// target reads: this table's values and, over them, any other layer's. A value
+// that layer holds settles a name Mjolnir found no value of its own for.
+func (e Environment) ensureResolved(target SshHostOs, effective map[string]string) error {
 	missing := map[string]error{}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
@@ -312,7 +319,7 @@ func (e Environment) EnsureResolved(target SshHostOs) error {
 		}
 	}
 	for key, reason := range e.unsupplied {
-		if value, _ := e.Get(key, target); strings.TrimSpace(value) == "" {
+		if value, _ := LookupEnvironmentForTarget(effective, key, target); strings.TrimSpace(value) == "" {
 			missing[key] = reason
 		}
 	}

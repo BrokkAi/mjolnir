@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -156,8 +157,9 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 		profileReadiness := map[string]*string{}
 		for id, profile := range config.Profiles {
 			var detail *string
-			if failure := setup.CheckProfile(id, profile).MissingOn(offered.SessionHosts(profile.Kind)); failure != nil {
-				detail = &failure.Detail
+			if err := offered.EnsureProfileReady(id, profile); err != nil {
+				text := strings.Join(core.ErrorChain(err), ": ")
+				detail = &text
 			}
 			profileReadiness[id] = detail
 		}

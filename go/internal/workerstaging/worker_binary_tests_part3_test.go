@@ -293,7 +293,7 @@ func TestStagingACustomProviderProfileWritesACatalogTheSessionCanPickFrom(t *tes
 	var asked [][2]string
 
 	// The one staging call every session, reviewer and probe makes.
-	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, core.ThisMachineOS(), func(url, key string) ([]byte, error) {
+	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -356,13 +356,13 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	cache := newIsolatedCatalogCache()
 	var asked []string
 
-	if err := profile.EnsureReadyForTarget("codex-ds", core.ThisMachineOS()); err != nil {
+	if err := profile.EnsureReadyAt("codex-ds", core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("codex-ds", &profile, staged, core.ThisMachineOS(), func(url, _ string) ([]byte, error) {
+	if err := StageCodexCatalog("codex-ds", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, _ string) ([]byte, error) {
 		asked = append(asked, url)
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -400,7 +400,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 
 	missing := "missing"
 	profile.CodexProfile = &missing
-	err := profile.EnsureReadyForTarget("codex-missing", core.ThisMachineOS())
+	err := profile.EnsureReadyAt("codex-missing", core.ProfileOnlySite(core.ThisMachineOS()))
 	requireErrorContains(t, err, "missing.config.toml")
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
 		t.Fatal("a missing overlay was staged")
@@ -423,7 +423,7 @@ func TestAProfileAuthoredCatalogIsDiscardedAndTheStagedKeyReplacesItsOwn(t *test
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("deepseek", &profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(string, string) ([]byte, error) {
 		return []byte(deepseekList), nil
 	}, newIsolatedCatalogCache()); err != nil {
 		t.Fatalf("a profile-authored catalog is merged, not refused: %v", err)
@@ -454,7 +454,7 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	profile := zaiProfile(t, home)
 	cache := newIsolatedCatalogCache()
 
-	if err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("glm", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(string, string) ([]byte, error) {
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
 		t.Fatal(err)
@@ -464,7 +464,7 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	}
 
 	unreachable := func(string, string) ([]byte, error) { return nil, errors.New("the provider is unreachable") }
-	if err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), unreachable, cache); err != nil {
+	if err := StageCodexCatalog("glm", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), unreachable, cache); err != nil {
 		t.Fatalf("a provider outage must not block a launch: %v", err)
 	}
 	fallback := readStagedCatalog(t, staged)
@@ -476,11 +476,21 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	// its launch does not get that catalog (#2532).
 	otherKey := profile
 	otherKey.Environment = core.EnvironmentFromMap(map[string]string{"ZAI_API_KEY": "another-key"})
-	requireErrorContains(t, StageCodexCatalog("glm", &otherKey, staged, core.ThisMachineOS(), unreachable, cache), "no cached copy")
+	requireErrorContains(t, StageCodexCatalog("glm", &otherKey, staged, core.ProfileOnlySite(core.ThisMachineOS()), unreachable, cache), "no cached copy")
+
+	// The key may come from the target's environment, and the same key finds
+	// the same cached catalog (#2649).
+	noKey := profile
+	noKey.Environment = core.NewEnvironment()
+	targetKey := core.LaunchSite{OS: core.ThisMachineOS(), Environment: map[string]string{"ZAI_API_KEY": "coding-plan-key"}}
+	if err := StageCodexCatalog("glm", &noKey, staged, targetKey, unreachable, cache); err != nil {
+		t.Fatalf("the target's key reads the cached catalog: %v", err)
+	}
+	requireErrorContains(t, StageCodexCatalog("glm", &noKey, staged, core.ProfileOnlySite(core.ThisMachineOS()), unreachable, cache), "ZAI_API_KEY")
 
 	// With nothing cached for a different provider, the launch fails and
 	// says which profile and URL could not be reached.
-	err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), unreachable, newIsolatedCatalogCache())
+	err := StageCodexCatalog("glm", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), unreachable, newIsolatedCatalogCache())
 	requireErrorContains(t, err, "glm", "https://api.z.ai/api/v1/models")
 }
 
@@ -508,7 +518,7 @@ func deepseekProfile(t *testing.T, home string) core.HarnessProfile {
 
 func stageCatalogFor(t *testing.T, profile *core.HarnessProfile, body, staged string) (core.CodexCatalog, error) {
 	t.Helper()
-	if err := StageCodexCatalog("deepseek", profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek", profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(string, string) ([]byte, error) {
 		return []byte(body), nil
 	}, newIsolatedCatalogCache()); err != nil {
 		return core.CodexCatalog{}, err
@@ -577,7 +587,7 @@ func TestAnInlineTokenProviderStagesItsCatalogAndGuardianReviewer(t *testing.T) 
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("deepseek-inline", &profile, staged, core.ThisMachineOS(), func(url, key string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek-inline", &profile, staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(deepseekList), nil
 	}, newIsolatedCatalogCache()); err != nil {
@@ -865,7 +875,7 @@ func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
 	path := filepath.Join(home, ".dsh", "AGENTS.md")
 	writeFixture(t, path, []byte{0xff})
-	if err := profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()); err == nil || !strings.Contains(err.Error(), path) {
+	if err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS())); err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("expected refusal naming %s, got %v", path, err)
 	}
 }
