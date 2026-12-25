@@ -2626,6 +2626,7 @@
     "Mj-managed build cache (mbx)": "Cache de compilação gerenciado pelo mj (mbx)",
     "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": "O Mjolnir Desktop não está publicado para %s em %s. Em outro computador, instale-o e conecte-o a este daemon.",
     "Mjolnir already has session %s, in state %s. Nothing was changed.": "O Mjolnir já tem a sessão %s, no estado %s. Nada foi alterado.",
+    "Mjolnir cannot store a Mistral key for profile %[1]s, so Mistral sign-in did not start (%[2]s).": "O Mjolnir não consegue salvar uma chave da Mistral para o perfil %[1]s, então a entrada na Mistral não começou (%[2]s).",
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": "O Mjolnir não consegue determinar qual build é mais recente, então o daemon continua em execução e este cliente o usa. Execute `mj daemon restart` para substituí-lo por este build.",
     "Mjolnir cannot use its database: %s": "O Mjolnir não consegue usar seu banco de dados: %s",
     "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.": "O Mjolnir não consegue usar seu banco de dados: %s. O trabalho de inicialização continua salvo para esta sessão e será retomado quando o banco de dados voltar a funcionar.",
