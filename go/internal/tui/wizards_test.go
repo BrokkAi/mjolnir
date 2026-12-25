@@ -4075,15 +4075,16 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 	bundle.Repositories[0].Github, bundle.Repositories[0].Local = nil, &local
 	configuration.Bundles["hel"] = bundle
 	added := core.AdditionalMount{Source: "/opt/new", Destination: "/opt/new", Access: core.MountAccessRo}
-	const loses, without = "The session loses these: ", "The session starts without these: "
+	const preview = "This Move drops this session's attached directories /opt/\ncache, which don't apply on a bare target."
+	const without = "The session starts without these: "
 	for edit, test := range map[string]struct {
 		draft        []core.AdditionalMount
 		move, resume []string
 	}{
-		"unchanged":   {[]core.AdditionalMount{cacheMount()}, []string{loses + "/opt/cache"}, []string{without + "/opt/cache"}},
-		"added":       {[]core.AdditionalMount{cacheMount(), added}, []string{loses + "/opt/cache", without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
-		"replaced":    {[]core.AdditionalMount{added}, []string{loses + "/opt/cache", without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
-		"all removed": {[]core.AdditionalMount{}, []string{loses + "/opt/cache"}, []string{without + "/opt/cache"}},
+		"unchanged":   {[]core.AdditionalMount{cacheMount()}, nil, []string{without + "/opt/cache"}},
+		"added":       {[]core.AdditionalMount{cacheMount(), added}, []string{without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
+		"replaced":    {[]core.AdditionalMount{added}, []string{without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
+		"all removed": {[]core.AdditionalMount{}, nil, []string{without + "/opt/cache"}},
 	} {
 		opened := attachedWizards(t, configuration)
 		for name, expected := range map[string][]string{"resume": test.resume, "move": test.move} {
@@ -4128,6 +4129,18 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 				}
 
 				prepare := choose("bare")
+				if name == "move" {
+					p := movePreparation()
+					p.Active = false
+					p.Selection.ClearResourceAllocation = true
+					p.DroppedSettings = preview
+					if !dashboard.ApplyMovePreparation(wzPreparationRequest(t, prepare, "bare"), p) {
+						t.Fatal("the preparation did not apply")
+					}
+					text := wzSpacedText(drawn(dashboard, 200, 50))
+					wzContains(t, text, "This Move drops this session's attached directories /opt/ cache")
+					wzNotContains(t, text, "source sizing")
+				}
 				if found := warnings(); !slices.Equal(found, expected) {
 					t.Fatalf("the review says %q, want %q", found, expected)
 				}

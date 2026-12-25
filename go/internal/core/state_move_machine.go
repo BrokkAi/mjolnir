@@ -508,6 +508,8 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 		// untracked file, so it is not stored.
 		preparation.SuspendPreflight = nil
 		preparation.SuspendPreflightFailure = nil
+		preparation.DroppedSettings = ""
+		preparation.DroppedSettingsMessage = nil
 		operation.AcceptedPreparation = &preparation
 		operation.AcknowledgeInterruption = event.AcknowledgeInterruption
 	case MoveMachineEventKindCaptureStarted:

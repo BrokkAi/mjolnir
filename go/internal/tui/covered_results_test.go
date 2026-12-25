@@ -127,7 +127,7 @@ func dialogAnswers() map[string]coveredAnswer {
 			testing := DashboardActionTestTarget{TargetID: "podman", Run: 1}
 			dashboard.mode.(ModeTargetActions).testing = &testing
 			return dashboard
-		}, func(d *DashboardState) { d.ApplyTargetTest(1, failed) }},
+		}, func(d *DashboardState) { d.ApplyTargetTest(1, nil, failed) }},
 		"web: access": {web, func(d *DashboardState) {
 			d.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "http://localhost:1234", ViewerCode: "123-456"})
 		}},
