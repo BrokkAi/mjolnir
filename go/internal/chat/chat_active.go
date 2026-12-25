@@ -164,23 +164,12 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 	}
 }
 
-// applySessionView applies one session view (or the error that ended the
-// feed) to the chat. false means this particular actor's feed has closed, so
-// it must not be awaited while the chat reacquires the manager's replacement
-// actor.
+// applySessionView applies one session view to the chat.
 //
 // This runs whether or not the chat is on screen: a warm chat behind the
 // session list stays as current as one the user is watching.
-func applySessionView(state *ChatState, prepared preparedView) bool {
+func applySessionView(state *ChatState, prepared preparedView) {
 	view := prepared.view
-	if err := prepared.err; err != nil {
-		// Keep the transcript readable rather than tearing the surface
-		// down around a stopped manager.
-		state.activityConnection = client.RelayUnreachable
-		slog.Warn("chat session view failed", "error", err.Error())
-		state.setConnectionNotice(l10n.F("connection lost: %v", err))
-		return false
-	}
 	// A transient connection error does not make an as-yet-unavailable
 	// transcript empty. The actor keeps retrying, so retain the loading row
 	// until a real projection arrives; the error still appears in the notice.
@@ -209,7 +198,6 @@ func applySessionView(state *ChatState, prepared preparedView) bool {
 			state.setConnectionNotice(l10n.F("Mjolnir cannot use its database: %s", detail))
 		}
 	}
-	return true
 }
 
 // applySessionSnapshot applies what a view says about the session itself: its

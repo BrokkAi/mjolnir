@@ -741,10 +741,17 @@ func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionI
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// The pause elapsed: look again. Any other failure is the
-			// session manager stopping.
-			if waitCtx.Err() == nil {
-				return changedErr
+			// The pause elapsed: look again. Any other failure is this actor
+			// being retired: go on with its replacement.
+			if !errors.Is(changedErr, context.DeadlineExceeded) {
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					continue
+				}
+				handle, err = r.sessionManager.WaitForSession(ctx, sessionID, min(5*time.Second, remaining))
+				if err != nil {
+					return fmt.Errorf("reconnect Restart replacement; container retained: %w", err)
+				}
 			}
 		}
 	}
