@@ -221,9 +221,10 @@ func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
 	f.core.SetSharedListIdentity(id, identity)
 }
 
-// Shows reports whether a key may act on id: the last frame had room for it,
-// or the next frame scrolls to it. A dialog that acts on a control itself
-// rather than through the form's routing asks this first.
+// Shows reports whether the last frame showed id; a control with no frame yet
+// counts as shown. A dialog that acts on a control itself rather than through
+// the form's routing asks this first: unlike the focused control, which the
+// next frame scrolls to, a control such a key acts on stays where it is.
 func (f *Form[K]) Shows(id K) bool {
 	return f.core.Shows(id)
 }

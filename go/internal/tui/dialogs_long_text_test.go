@@ -1262,9 +1262,11 @@ func TestDialogShortcutsActOnlyOnWhatTheFrameShows(t *testing.T) {
 			preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}}}
 			dashboard.ApplyMovePreparation(request, preparation)
 			wizard := resumeWizard(dashboard)
+			// With Submit focused, nothing scrolls the body to the checkbox
+			// below it.
 			wizard.form.Focus(WizardControlSubmit)
 			before := wizard.discardQueue
-			return shortcut{dashboard, 'q', func(string) bool { return wizard.form.Shows(WizardControlDiscardQueue) },
+			return shortcut{dashboard, 'q', func(screen string) bool { return strings.Contains(screen, "1 queued command after move") },
 				func() bool { return resumeWizard(dashboard).discardQueue != before }}
 		},
 		"pane menu": func() shortcut {

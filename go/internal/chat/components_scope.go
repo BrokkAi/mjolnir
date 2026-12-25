@@ -427,12 +427,9 @@ type scopeControl struct {
 	contents    []string
 	identity    string
 	revision    uint64
-	// hidden is set while the last frame had no room for the control, so a
-	// key or paste must not act on it. It is clear until a frame is drawn
-	// with the control in the form, and for a control that the next frame
-	// scrolls to: one scrolled out of the body, which input brings back, and
-	// a button that its row or column scrolls to when it takes the focus.
-	hidden bool
+	// visibility is what the last frame showed of the control, so a key or
+	// paste acts only on what is on screen or what it brings there.
+	visibility controlVisibility
 	// popupHidden is set while the last frame drew the control open but
 	// showed none of its options, as when the field is scrolled out of view
 	// or the popup has room only for its border. Keys that pick or take an
@@ -739,8 +736,8 @@ type formCore struct {
 	viewportActive    bool
 	viewportPaged     bool
 	// keysNeedRoom drops a key or paste routed to a control that the last
-	// frame had no room for. Dialogs set it; their layouts keep hidden true
-	// only for a control the person cannot see.
+	// frame had no room for. Dialogs set it; their layouts record a
+	// control as hidden only when the person cannot see it.
 	keysNeedRoom bool
 }
 
@@ -923,6 +920,22 @@ func (f *formCore) keepsPageKeys(id any) bool {
 	return (control != nil && control.keepsPageKeys) || controlKindIsExpandedComboBox(kind) || controlKindIsExpandedPathField(kind)
 }
 
+// controlVisibility is what the last frame showed of a control.
+type controlVisibility uint8
+
+const (
+	// visibilityShown: the frame drew the control, or no frame has been
+	// drawn since it joined the form.
+	visibilityShown controlVisibility = iota
+	// visibilityScrollable: the frame had no room for the control, but the
+	// next one scrolls to it while it has the focus: it is scrolled out of
+	// the body, which input brings back, or it is a button that its row or
+	// column scrolls to.
+	visibilityScrollable
+	// visibilityHidden: the frame had no room for the control.
+	visibilityHidden
+)
+
 // withholdsInput reports whether event may act on what the last frame had no
 // room for, before the dialog has routed it: anything but Tab and Escape while
 // the focused control was hidden and the form showed no control or its
@@ -942,26 +955,26 @@ func (f *formCore) withholdsInput(event tea.Msg) bool {
 		return false
 	}
 	id, ok := f.Focused()
-	if !ok || f.Shows(id) {
+	if !ok || f.keysReach(id) {
 		return false
 	}
-	shows := func(control scopeControl) bool { return control.active && !control.hidden }
+	shows := func(control scopeControl) bool { return control.active && control.visibility == visibilityShown }
 	return !slices.ContainsFunc(f.controls, shows) ||
 		f.viewportActive && f.viewport.viewport.areaRect().Dy() == 0
 }
 
-// reaches reports whether the form lets a key or paste take action: its
-// control, or the control an activation acts on, had room in the last frame.
+// reaches reports whether the form lets a key or paste take action: the
+// focused control it acts on is shown or the next frame scrolls to it, or the
+// control an activation acts on instead is shown.
 func (f *formCore) reaches(action formAction) bool {
 	if !f.keysNeedRoom {
 		return true
 	}
-	target := action.id
-	control := f.control(target)
+	control := f.control(action.id)
 	switch action.kind {
 	case actionActivate:
 		if control != nil && control.activates != nil {
-			target = *control.activates
+			return f.Shows(*control.activates)
 		}
 	case actionSelect, actionComboBoxCommit, actionPathCommit:
 		if control != nil && control.popupHidden {
@@ -969,14 +982,28 @@ func (f *formCore) reaches(action formAction) bool {
 		}
 	default:
 	}
-	return f.Shows(target)
+	return f.keysReach(action.id)
 }
 
-// Shows reports whether a key may act on id: the last frame had room for it,
-// or the next one scrolls to it. A control with no frame yet counts as shown.
+// keysReach reports whether a key may act on id through the form's routing:
+// the last frame showed it, or it has the focus and the next frame, which
+// scrolls to the focus, shows it.
+func (f *formCore) keysReach(id any) bool {
+	control := f.control(id)
+	if control == nil || control.visibility == visibilityShown {
+		return true
+	}
+	focused, ok := f.Focused()
+	return control.visibility == visibilityScrollable && ok && focused == id
+}
+
+// Shows reports whether the last frame showed id. A control with no frame
+// yet counts as shown. A key that acts on id without the focus, which the
+// next frame scrolls to, asks this rather than whether a frame would bring
+// id on screen.
 func (f *formCore) Shows(id any) bool {
 	control := f.control(id)
-	return control == nil || !control.hidden
+	return control == nil || control.visibility == visibilityShown
 }
 
 // ShowsRow reports whether a key may act on item of list id: the list is
@@ -1141,12 +1168,12 @@ func (f *formCore) scrolledOut(area uv.Rectangle) bool {
 	return f.viewportActive && area.Dx() > 0 && area.Dy() == 0 && area.Min.In(f.viewport.viewport.areaRect())
 }
 
-// scrollsTo records that id, registered this frame without room, is in a row
-// or column of buttons that scrolls to the focused one. Keys act on it, as
-// the next frame shows it once it has the focus.
+// scrollsTo records that id is in a row or column of buttons that scrolls to
+// the focused one, so if this frame had no room for it, the next one shows it
+// once it has the focus.
 func (f *formCore) scrollsTo(id any) {
-	if control := f.controlMut(id); control != nil {
-		control.hidden = false
+	if control := f.controlMut(id); control != nil && control.visibility == visibilityHidden {
+		control.visibility = visibilityScrollable
 	}
 }
 
@@ -1156,7 +1183,14 @@ func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, 
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
 	control.area = area
-	control.hidden = area.Empty() && !f.scrolledOut(area)
+	switch {
+	case !area.Empty():
+		control.visibility = visibilityShown
+	case f.scrolledOut(area):
+		control.visibility = visibilityScrollable
+	default:
+		control.visibility = visibilityHidden
+	}
 	control.enabled = enabled
 	control.active = true
 	control.kind = kind
@@ -1344,7 +1378,7 @@ func (f *formCore) Clear() {
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.active = false
-		control.hidden = false
+		control.visibility = visibilityShown
 		control.popupHidden = false
 		control.flag.clear()
 		control.popupArea = uv.Rectangle{}
@@ -1373,7 +1407,10 @@ func (f *formCore) ResetGeometry() {
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.area = uv.Rectangle{}
-		control.hidden = control.active
+		control.visibility = visibilityShown
+		if control.active {
+			control.visibility = visibilityHidden
+		}
 		control.popupHidden = false
 		control.cursorMap = nil
 		control.multilineCursorMap = nil
@@ -1409,7 +1446,7 @@ func (f *formCore) EndFrame(initial any) {
 	for i := range f.controls {
 		// A control that returns to the form starts before its first frame.
 		if control := &f.controls[i]; !control.active {
-			control.hidden = false
+			control.visibility = visibilityShown
 			control.popupHidden = false
 		}
 	}
@@ -2568,7 +2605,7 @@ func (f *formCore) Clone() formCore {
 		cloned.activates = optionalKey(control.activates)
 		cloned.enabled = control.enabled
 		cloned.active = control.active
-		cloned.hidden = control.hidden
+		cloned.visibility = control.visibility
 		cloned.popupHidden = control.popupHidden
 		cloned.cursorMap = slices.Clone(control.cursorMap)
 		cloned.multilineCursorMap = slices.Clone(control.multilineCursorMap)

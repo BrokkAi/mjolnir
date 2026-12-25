@@ -183,6 +183,13 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	lastRow := func(viewport FormViewport) uv.Rectangle { return viewport.Row(7, 1) }
 	scroll(body, lastRow)
 	want("scrolled out of a body with rows", false)
+	// The next frame scrolls only to the focus, so a key that acts on the
+	// field without it must not.
+	dialog.Focus(button)
+	if dialog.Shows(path) {
+		t.Fatal("a field scrolled out of the body is shown to a key that acts on it without the focus")
+	}
+	dialog.Focus(path)
 	scroll(uv.Rect(0, 0, 5, 0), lastRow)
 	want("a body without rows", true)
 	scroll(body, func(viewport FormViewport) uv.Rectangle {
@@ -246,7 +253,8 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	}
 
 	// A row of buttons scrolls to the focused one, so Tab and Enter work
-	// without a frame between them.
+	// without a frame between them. A button that activating another acts on
+	// stays clipped, so Enter does not press it.
 	buttons := []ButtonSpec[uint8]{{ID: 1, Label: "First", Enabled: true}, {ID: 2, Label: "Second", Enabled: true}}
 	frame := NewFrame(uv.NewBuffer(20, 4))
 	for name, render := range map[string]func(uv.Rectangle){
@@ -258,6 +266,14 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.BeginFrame()
 			render(area)
 			dialog.EndFrame(1)
+			if dialog.Shows(2) {
+				t.Fatalf("a button clipped from a %s of height %d is shown without the focus", name, area.Dy())
+			}
+			redirected := dialog.Clone()
+			redirected.SetActivates(1, 2)
+			if area.Dy() > 0 && !drops(&redirected, key(tea.KeyEnter)) {
+				t.Fatalf("Enter on a button in a %s presses the clipped button it acts on", name)
+			}
 			dialog.Handle(key(tea.KeyTab))
 			want(fmt.Sprintf("Tab to a button in a %s of height %d", name, area.Dy()), area.Dy() == 0)
 			if got := drops(&dialog, key(tea.KeyEnter)); got != (area.Dy() == 0) {
