@@ -19163,6 +19163,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"

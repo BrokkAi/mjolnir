@@ -4193,6 +4193,7 @@
     "The workspace was created, but the list could not be refreshed.": "Se creó el espacio de trabajo, pero no se pudo actualizar la lista.",
     "The workspace was deleted, but the list could not be refreshed.": "Se eliminó el espacio de trabajo, pero no se pudo actualizar la lista.",
     "The workspace was renamed, but the list could not be refreshed.": "Se renombró el espacio de trabajo, pero no se pudo actualizar la lista.",
+    "The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.": "Falta el árbol de trabajo en %s, pero está bloqueado en Git. Ejecuta `git -C %s worktree unlock %s` y vuelve a reanudar.",
     "Theme": "Tema",
     "There is no other workspace to move this session to.": "No hay otro espacio de trabajo al que mover esta sesión.",
     "There is no retained environment or verified recovery copy to resume.": "No hay ningún entorno conservado ni copia de recuperación verificada que reanudar.",

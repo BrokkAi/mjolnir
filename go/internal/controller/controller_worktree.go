@@ -3937,13 +3937,8 @@ func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.Manage
 	default:
 		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	if _, remote := worktree.Target.(core.ManagedWorktreeTargetSsh); remote {
-		// A remote bare target may already have removed the checkout directory
-		// without unregistering the worktree. Clean up only this worktree's
-		// stale admin registration before adding the retained branch again.
-		if err := removeMissingLinkedWorktreeAdmin(executor, worktree); err != nil {
-			return false, err
-		}
+	if err := unregisterMissingWorktree(executor, worktree); err != nil {
+		return false, err
 	}
 	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
 	if !ok {
@@ -4259,10 +4254,26 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 			return false, err
 		}
 		release()
-	} else if err := removeMissingLinkedWorktreeAdmin(executor, worktree); err != nil {
+	} else if _, err := removeMissingLinkedWorktreeAdmin(executor, worktree); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// unregisterMissingWorktree makes the branch of a worktree whose directory is
+// gone available again. Git keeps such a worktree registered and refuses to
+// check its branch out anywhere else. The caller has found nothing at the
+// worktree's path.
+func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
+	locked, err := removeMissingLinkedWorktreeAdmin(executor, worktree)
+	if err != nil {
+		return err
+	}
+	if locked {
+		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.",
+			worktree.WorktreeRoot, worktree.SourceRepository, worktree.WorktreeRoot)
+	}
+	return nil
 }
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
@@ -4297,8 +4308,9 @@ func canonicalizeMissingPath(path string) string {
 
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
 // `gitdir` points at `worktree.worktree_root/.git`, without running
-// repository-wide `git worktree prune`. Keeps locked registrations untouched.
-func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
+// repository-wide `git worktree prune`. Keeps a locked registration untouched
+// and reports it.
+func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree) (locked bool, err error) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
 		commonRaw, err := managedGitStdout(
 			executor,
@@ -4308,7 +4320,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			"locate managed worktree git common directory",
 		)
 		if err != nil {
-			return err
+			return false, err
 		}
 		commonDir := commonRaw
 		if !filepath.IsAbs(commonRaw) {
@@ -4316,12 +4328,12 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 		}
 		worktreesDir := core.Join(commonDir, "worktrees")
 		if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
-			return nil
+			return false, nil
 		}
 		targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
 		entries, err := os.ReadDir(worktreesDir)
 		if err != nil {
-			return fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
+			return false, fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
 		}
 		for _, entry := range entries {
 			adminDir := filepath.Join(worktreesDir, entry.Name())
@@ -4350,14 +4362,14 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
 				slog.Warn("keeping locked managed worktree registration after checkout removal",
 					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
-				return nil
+				return true, nil
 			}
 			if err := core.RemoveDirAllChecked(adminDir); err != nil {
-				return fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
+				return false, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
 			}
-			return nil
+			return false, nil
 		}
-		return nil
+		return false, nil
 	}
 	command := targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
@@ -4367,13 +4379,14 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 	).WithPurpose("remove missing managed worktree registration")
 	output, err := targets.ExecuteChecked(executor, command)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if strings.TrimSpace(lossyText(output.Stdout)) == "LOCKED" {
 		slog.Warn("keeping locked remote managed worktree registration after checkout removal",
 			"worktree_root", worktree.WorktreeRoot)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // Nested in `remove_missing_linked_worktree_admin` in Rust.

@@ -1297,14 +1297,15 @@ func (c *Controller) finishCheckoutRecoveryReceipt(sessionID string, backend *co
 	if managed, ok := effective.Effective().(core.CheckoutManagedWorktree); ok {
 		worktree := managed.Worktree
 		if worktree.Kind.Equal(core.ManagedCheckoutKindWorktree) && core.HostPathEqual(destination, worktree.WorktreeRoot) {
-			prune := managedGitCommand(
-				core.SshTrafficClassControl,
-				worktree.Target,
-				worktree.SourceRepository,
-				[]string{"worktree", "prune"},
-				"prune completed checkout reconstruction registration",
-			)
-			if _, err := targets.ExecuteChecked(executor, prune); err != nil {
+			// Only the staged worktree: the user's own missing worktrees can
+			// be on a drive that is not mounted.
+			name, ok := core.HostPathFileName(worktree.WorktreeRoot)
+			if !ok {
+				return errors.New("checkout has no name")
+			}
+			staged := *worktree
+			staged.WorktreeRoot = core.Join(stage, name)
+			if _, err := removeMissingLinkedWorktreeAdmin(executor, &staged); err != nil {
 				return err
 			}
 		}
@@ -1702,13 +1703,13 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	if missing {
 		if staged := worktree; staged != nil {
-			originalRoot := staged.WorktreeRoot
-			name, ok := core.HostPathFileName(originalRoot)
+			original := *staged
+			name, ok := core.HostPathFileName(original.WorktreeRoot)
 			if !ok {
 				return core.MaterializedSession{}, errors.New("checkout has no name")
 			}
 			staged.WorktreeRoot = core.Join(livePath(recovery.StagingRoot), name)
-			if !core.HostPathEqual(destination, originalRoot) {
+			if !core.HostPathEqual(destination, original.WorktreeRoot) {
 				staged.Kind = core.ManagedCheckoutKindClone
 			}
 			if staged.Kind.Equal(core.ManagedCheckoutKindWorktree) {
@@ -1717,6 +1718,9 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, err
 				}
 				executor.NotifyNotice(fmt.Sprintf("The retained branch tip is kept at %s while the missing checkout is recovered.", recoveryRef))
+				if err := unregisterMissingWorktree(executor, &original); err != nil {
+					return core.MaterializedSession{}, err
+				}
 			}
 			if _, err := restoreManagedWorktree(executor, staged); err != nil {
 				return core.MaterializedSession{}, err

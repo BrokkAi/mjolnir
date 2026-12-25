@@ -174,6 +174,49 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	}
 }
 
+func TestADeletedLocalWorktreeIsRecreatedWithoutTouchingOthers(t *testing.T) {
+	checkRecreatingADeletedWorktree(t, core.ManagedWorktreeTargetLocal{})
+}
+
+// checkRecreatingADeletedWorktree deletes a session's worktree by hand, so Git
+// still has it registered on its branch.
+func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	repository := CommittedRepository(t)
+	worktree := *ManagedWorktreeSession(repository, wtcSessionID).ManagedWorktree
+	worktree.Target = target
+	other := filepath.Join(t.TempDir(), "other")
+	store.TestGit(repository, []string{"worktree", "add", "-b", "other", other})
+	requireNoError(t, os.RemoveAll(other))
+	store.TestGit(repository, []string{"worktree", "lock", worktree.WorktreeRoot})
+	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
+
+	_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
+	requireErrorContains(t, err, "worktree unlock "+worktree.WorktreeRoot)
+	store.TestGit(repository, []string{"worktree", "unlock", worktree.WorktreeRoot})
+
+	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
+	requireNoError(t, err)
+	if !restored || !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
+		t.Fatal("the worktree was not recreated")
+	}
+
+	if registered := store.TestGit(repository, []string{"worktree", "list", "--porcelain"}); !strings.Contains(registered, "branch refs/heads/other") {
+		t.Fatalf("the user's missing worktree was unregistered:\n%s", registered)
+	}
+
+	// The branch now belongs to a live worktree of the user.
+	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
+	live := filepath.Join(t.TempDir(), "live")
+	store.TestGit(repository, []string{"worktree", "add", live, worktree.Branch})
+	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree); err == nil {
+		t.Fatal("the branch of a live worktree was taken")
+	}
+	if got := store.TestGit(live, []string{"symbolic-ref", "--short", "HEAD"}); got != worktree.Branch {
+		t.Fatalf("live worktree is on %q, want %q", got, worktree.Branch)
+	}
+}
+
 func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *testing.T) {
 	var mu sync.Mutex
 	pathChecks := 0
