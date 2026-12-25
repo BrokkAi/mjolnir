@@ -549,6 +549,162 @@ describe('new session wizard', () => {
     ]);
   });
 
+  describe('Muse Code', () => {
+    // Registration refuses Muse Code over ACP a second workspace root.
+    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    const MULTI = {
+      id: 'b2',
+      primary_repository: 'app',
+      repositories: [
+        { id: 'app', github: 'owner/app', destination: 'app' },
+        { id: 'lib', github: 'owner/lib', destination: 'lib' },
+      ],
+    };
+    let bodies: Record<string, unknown>[];
+    let selects: Record<string, unknown>[];
+    const serve = () => {
+      bodies = [];
+      selects = [];
+      mockFetch({
+        '/api/v1/options': () => jsonResponse({
+          ...LAUNCH_OPTIONS,
+          profiles: [{ id: 'p1', harness: 'claude' }, { id: 'm1', harness: 'muse' }, { id: 'n1', harness: 'muse-native' }],
+          bundles: [...LAUNCH_OPTIONS.bundles, MULTI],
+          targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
+          default: { profile_id: 'm1', target_id: 't1' },
+        }),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
+        '/api/v1/profiles/select': (_url, init) => {
+          selects.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return jsonResponse('m1');
+        },
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+        '/api/v1/preflight/new': (_url, init) => {
+          const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
+          const ids = request.project_directory ? [] : request.bundle_id === 'b2' ? ['app', 'lib'] : ['app'];
+          return jsonResponse(preflight({
+            remote_repositories: ids.map(id => ({
+              id,
+              fetch_url: `https://github.com/owner/${id}.git`,
+              default_branch: 'main',
+              push_urls: [`https://github.com/owner/${id}.git`],
+            })),
+          }));
+        },
+        '/api/v1/actions': (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response('', { status: 202 });
+        },
+      });
+    };
+    const multiRepositoryAlert = () => screen.queryByText(
+      'Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.',
+    );
+    const mountsAlert = () => screen.queryByText(
+      'Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.',
+    );
+    const reason = () => screen.queryByText('Choose another account, or change the project or mounts above.');
+    const addMount = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+      fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/data' } });
+      fireEvent.change(screen.getByLabelText('Mount destination 1'), { target: { value: '/workspace/data' } });
+    };
+
+    beforeEach(() => {
+      useSessionStore.setState(state => ({
+        meta: state.meta && {
+          ...state.meta,
+          profiles: [viewerProfile('p1'), viewerProfile('m1', { harness_kind: 'muse' }), viewerProfile('n1', { harness_kind: 'muse-native' })],
+          targets: [viewerTarget('t1'), viewerTarget('t2', BARE)],
+          bundles: [...(state.meta.bundles ?? []), { id: 'b2', primary_repository: 'app', repositories: [] }],
+        },
+      }));
+    });
+
+    it('blocks a multi-repository project until the project or the account changes', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      await waitFor(() => expect(multiRepositoryAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).toHaveAttribute('role', 'alert');
+      expect(launchButton()).toBeDisabled();
+      expect(reason()).toBeInTheDocument();
+
+      // Muse Code through its own `muse acp` takes several roots.
+      fireEvent.click(screen.getByRole('button', { name: 'n1 (muse-native)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'm1 (muse)' }));
+      await waitFor(() => expect(multiRepositoryAlert()).toBeInTheDocument(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ profile_id: 'p1', bundle_id: 'b2' });
+    });
+
+    it('blocks additional mounts and keeps them while the account or target changes', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      // An empty row already warns, before it asks to be finished.
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+      expect(mountsAlert()).toBeInTheDocument();
+      expect(screen.getByText('Choose another account, or change the project or mounts above.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
+      expect(mountsAlert()).not.toBeInTheDocument();
+      addMount();
+      expect(mountsAlert()).toBeInTheDocument();
+      expect(mountsAlert()).toHaveAttribute('role', 'alert');
+      expect(launchButton()).toBeDisabled();
+      expect(reason()).toBeInTheDocument();
+
+      // A bare target sends no mounts, so Muse Code opens its one directory.
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/app' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(mountsAlert()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/data');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(mountsAlert()).not.toBeInTheDocument();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({
+        profile_id: 'p1',
+        additional_mounts: [{ source: '/host/data', destination: '/workspace/data', read_only: true }],
+      });
+    });
+
+    it('blocks a provider choice once it resolves to Muse Code over ACP', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      addMount();
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Auto (Muse)' }));
+      await waitFor(() => expect(selects).toHaveLength(1));
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(launchButton()).toBeDisabled();
+      expect(bodies).toHaveLength(0);
+    });
+  });
+
   describe('container size', () => {
     let bodies: Record<string, unknown>[];
     const publish = (sequence: number, target: Partial<ViewerTarget> = {}) =>

@@ -808,6 +808,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // daemon takes only a full commit ID as Diff base then.
   const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // Registration refuses Muse Code over ACP a second workspace root: a
+  // multi-repository project or an attached directory. A bare target opens
+  // one directory and sends no mounts. Any mount row warns, so an unfinished
+  // row is not first asked to be finished. Auto (Primary) picks the account
+  // at launch, so its harness is unknown here.
+  const museProfile = !providerPending && launchProfile?.harness === 'muse';
+  const museMultiRepository = museProfile && multiRepository;
+  const museMounts = museProfile && !requiresProjectDirectory && mounts.length > 0;
 
   const canLaunch =
     !loading &&
@@ -818,6 +826,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     dirtyAcknowledged &&
     !needsModel &&
     !mountsIncomplete &&
+    !museMultiRepository &&
+    !museMounts &&
     !atInvalid &&
     !baseInvalid &&
     !allocationError &&
@@ -1329,6 +1339,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         <ProfilePicker picker={picker} profileId={profileId} primary={options?.primary_configured} />
         {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
         {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}
+        {museMultiRepository && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.')}
+          </p>
+        )}
+        {museMounts && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.')}
+          </p>
+        )}
       </Section>
 
       <details className="rounded-xl border border-line bg-surface p-4">
@@ -1647,9 +1667,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 ? t('Acknowledge every repository with uncommitted changes.')
                 : atInvalid || baseInvalid
                   ? t('Correct the Git start point above.')
-                  : allocationError || mountsIncomplete || !preflightFresh
-                    ? t('Finish the project and resource choices above.')
-                    : ''}
+                  : museMultiRepository || museMounts
+                    ? t('Choose another account, or change the project or mounts above.')
+                    : allocationError || mountsIncomplete || !preflightFresh
+                      ? t('Finish the project and resource choices above.')
+                      : ''}
           </p>
         )}
       </Section>
