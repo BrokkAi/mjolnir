@@ -92,7 +92,9 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	}
 	must(store.SaveSession(&session))
-	if mode == "destroying-suspend" {
+	if mode == "destroying" {
+		must(store.SaveLifecycleSessionWithCloseKind(&session, core.CloseKindClose))
+	} else if mode == "destroying-suspend" {
 		must(store.SaveLifecycleSessionWithCloseKind(&session, core.CloseKindSuspend))
 	}
 	if how == "suspending" {
@@ -221,7 +223,15 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		intents, err := store.LoadSessionRestarts()
 		must(err)
 		active := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] { return owner.activeRecords() })
-		intents = state.replayableRestarts(active, intents)
+		savedState, err := store.LoadState()
+		must(err)
+		intents = state.replayableRestarts(active, savedState.CloseKinds, intents)
+		if mode == "destroying-suspend" {
+			if len(intents) != 1 || len(resumeNoticeTexts(state)) != 0 {
+				t.Fatalf("suspend replay count %d, notices %v", len(intents), resumeNoticeTexts(state))
+			}
+			return
+		}
 		if mode == "failed-targetless" {
 			if len(intents) != 1 || len(interruptedDestroySessionIDs(active)) != 0 {
 				t.Fatal("a targetless session was handed to destroy recovery")
@@ -239,7 +249,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 			destroyIDs := interruptedDestroySessionIDs(active)
 			if how == "destroying" {
 				notices := strings.Join(resumeNoticeTexts(state), "\n")
-				if len(destroyIDs) != 0 || !exists("backup") || !exists("pin") || !strings.Contains(notices, "run Destroy again") {
+				if len(destroyIDs) != 0 || !exists("backup") || !exists("pin") || !strings.Contains(notices, "Use Destroy only if you intend to discard this session.") {
 					t.Fatalf("interrupted destroy: auto-destroy %v, backup %v, pin %v, notices %q", destroyIDs, exists("backup"), exists("pin"), notices)
 				}
 				return
@@ -323,14 +333,17 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 }
 
 func TestFailedDestroyKeepsRetainedContainerUpgrade(t *testing.T) {
-	testFailedDestroyKeepsUpgrade(t, core.SessionStateRunning)
+	testFailedDestroyKeepsUpgrade(t, core.SessionStateRunning, false)
 }
 
 func TestFailedDestroyKeepsRetainedContainerUpgradeInError(t *testing.T) {
-	testFailedDestroyKeepsUpgrade(t, core.SessionStateError)
+	testFailedDestroyKeepsUpgrade(t, core.SessionStateError, false)
+}
+func TestRejectedPhoneDestroyKeepsFailureKind(t *testing.T) {
+	testFailedDestroyKeepsUpgrade(t, core.SessionStateError, true)
 }
 
-func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState) {
+func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState, phone bool) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -363,7 +376,17 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState) {
 	_, err = raw.Exec(`CREATE TRIGGER reject_test_destroy BEFORE UPDATE OF state ON sessions
 		WHEN NEW.state = 'destroying' BEGIN SELECT RAISE(ABORT, 'test destroy unavailable'); END;`)
 	resumeMust(t, err)
-	err = state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep)
+	if phone {
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		result, ok := startPhoneDestroy(t, state, id).Recv(ctx)
+		if !ok || result.failure == nil {
+			t.Fatalf("phone result %+v", result)
+		}
+		err = errors.New(result.failure.detail)
+	} else {
+		err = state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep)
+	}
 	if err == nil || !strings.Contains(err.Error(), "test destroy unavailable") {
 		t.Fatalf("unexpected destroy result: %v", err)
 	}
@@ -383,7 +406,7 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState) {
 	resumeMust(t, err)
 	if intent == nil || !intent.IsCommittedContainerUpgrade() {
 		t.Error("failed destroy removed the upgrade intent")
-	} else if replay := state.replayableRestarts(retained.Sessions.Values(), []store.SessionRestartIntent{*intent}); len(replay) != 1 {
+	} else if replay := state.replayableRestarts(retained.Sessions.Values(), retained.CloseKinds, []store.SessionRestartIntent{*intent}); len(replay) != 1 {
 		t.Error("startup would not replay the retained upgrade")
 	}
 	for _, name := range []string{"backup", "pin"} {

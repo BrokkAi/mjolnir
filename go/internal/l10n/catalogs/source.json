@@ -8038,11 +8038,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Destroy was interrupted for session %s. To remove this session, run Destroy again.": {
-      "in": [
-        "internal/daemon/pollers_lifecycle.go"
-      ]
-    },
     "Destroyed %s.": {
       "in": [
         "internal/cli/main.go"
@@ -16708,6 +16703,11 @@
     "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
+      ]
+    },
+    "Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.": {
+      "in": [
+        "internal/daemon/pollers_lifecycle.go"
       ]
     },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {

@@ -1208,6 +1208,11 @@ func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
 }
 
 func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
+	for _, mode := range []string{"stopped", "retired"} {
+		t.Run(mode, func(t *testing.T) { testDestroyTerminatedUpgrade(t, mode == "retired") })
+	}
+}
+func testDestroyTerminatedUpgrade(t *testing.T, retired bool) {
 	if !isolatedEnvironmentChild(t, "MJ_TEST_DESTROY_TERMINATED_EC2_UPGRADE") {
 		return
 	}
@@ -1220,14 +1225,16 @@ func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
 	plan := targets.ContainerUpgradeTestPlan(session.ID)
 	plan.ImagePinReserved = true
 	plan.Locator.Kind = core.TargetsTargetLocatorSshPodman
-	plan.Locator.SSH = &core.SshTarget{Destination: host}
+	connection := core.SshConnection{Host: host, IdentityFile: &key}
+	ssh := core.SshTargetFromSshConnection(&connection)
+	plan.Locator.SSH = &ssh
 	session.Target = core.TargetLocatorSshPodman{
 		Host: host, ContainerID: plan.Name,
 		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: plan.Locator.WorkspaceStorage.Name},
 	}
 	session.TargetRuntime = &core.TargetRuntimeSettings{
 		Kind:            core.LocatorKindName(session.Target),
-		Connection:      core.TargetConnectionSsh{SSH: core.SshConnection{Host: host, IdentityFile: &key}},
+		Connection:      core.TargetConnectionSsh{SSH: connection},
 		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
 	}
 	requireNoError(t, store.SaveSession(&session))
@@ -1239,6 +1246,9 @@ func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
 	if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
 		t.Fatalf("commit = %#v", outcome)
 	}
+	if retired {
+		requireNoError(t, store.RetireTestHarness(session.ID))
+	}
 	ctrl, err := ControllerLoad()
 	requireNoError(t, err)
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
@@ -1246,6 +1256,10 @@ func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
 		return core.CommandOutput{}, errors.New("host terminated")
 	}}
 	err = store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+		if retired {
+			_, err := ctrl.ForceDestroySession(ctx, session.ID, executor, BranchDispositionKeep)
+			return err
+		}
 		_, _, err := ctrl.DestroySessionControlledWithCheckoutAndLoss(ctx, session.ID, executor, BranchDispositionKeep, CheckoutDispositionRemove, nil)
 		return err
 	})

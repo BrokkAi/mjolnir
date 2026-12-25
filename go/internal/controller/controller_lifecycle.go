@@ -3835,12 +3835,8 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 			return "", false, err
 		}
 	}
-	_, terminated, err := placementEc2Terminated(session.TargetRuntime)
-	if err != nil {
-		return "", false, err
-	}
-	placementGone := terminated || loss != nil && loss.StillMatches(&session, &c.Config)
-	if err := retireRestartForDestroy(sessionID, executor, placementGone, nil); err != nil {
+	lossMatches := loss != nil && loss.StillMatches(&session, &c.Config)
+	if err := retireRestartForDestroy(sessionID, executor, lossMatches, nil); err != nil {
 		return "", false, err
 	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
@@ -4270,7 +4266,8 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err != nil {
 			return DestroyOutcome{}, err
 		}
-		placementGone := terminated || loss != nil && loss.StillMatches(&session, &c.Config)
+		lossMatches := loss != nil && loss.StillMatches(&session, &c.Config)
+		placementGone := terminated || lossMatches
 		retired := func() error {
 			if placementGone {
 				return nil
@@ -4334,7 +4331,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 				return DestroyOutcome{}, err
 			}
 		}
-		if err := retireRestartForDestroy(sessionID, executor, placementGone, func(err error) error {
+		if err := retireRestartForDestroy(sessionID, executor, lossMatches, func(err error) error {
 			_, err = outcome.cleanup(err, &session, "retained container upgrade", cleanup, executor)
 			return err
 		}); err != nil {
@@ -4934,7 +4931,7 @@ func teardownStoppingSession(ctx context.Context, session *core.SessionRecord, c
 // exact intent we loaded. Cancellation or required cleanup failure returns
 // before that step. After a best-effort warning, session deletion cascades
 // to the intent so a later failure still leaves the resources named for retry.
-func retireRestartForDestroy(id string, executor core.CommandExecutor, placementGone bool, onFailure func(error) error) error {
+func retireRestartForDestroy(id string, executor core.CommandExecutor, lossMatches bool, onFailure func(error) error) error {
 	intent, err := store.LoadSessionRestart(id)
 	if err != nil || intent == nil {
 		return err
@@ -4942,12 +4939,18 @@ func retireRestartForDestroy(id string, executor core.CommandExecutor, placement
 	if executor.CancellationRequested() {
 		return core.OperationCancelled("destroy cancelled before retiring its restart")
 	}
-	if plan := intent.ContainerUpgrade; plan != nil && !placementGone {
-		if err := plan.RetireForDestroy(id, executor); err != nil {
-			if onFailure != nil {
-				return onFailure(err)
-			}
+	if plan := intent.ContainerUpgrade; plan != nil && !lossMatches {
+		terminated, err := sshTargetEc2Terminated(plan.Locator.SSH)
+		if err != nil {
 			return err
+		}
+		if !terminated {
+			if err := plan.RetireForDestroy(id, executor); err != nil {
+				if onFailure != nil {
+					return onFailure(err)
+				}
+				return err
+			}
 		}
 	}
 	return store.FinishSessionRestart(id, intent.OperationID)

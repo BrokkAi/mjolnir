@@ -47,7 +47,7 @@ func isInterruptedDestroy(session *core.SessionRecord) bool {
 // Filter against the same startup snapshot as the interrupted destroy loop.
 // Older daemons could also leave a committed upgrade in Destroying during
 // suspend or close. Only an explicit Destroy can authorize deletion here.
-func (r *RuntimeState) replayableRestarts(sessions iter.Seq[*core.SessionRecord], intents []store.SessionRestartIntent) []store.SessionRestartIntent {
+func (r *RuntimeState) replayableRestarts(sessions iter.Seq[*core.SessionRecord], closeKinds core.SnapshotMap[string, core.CloseKind], intents []store.SessionRestartIntent) []store.SessionRestartIntent {
 	if len(intents) == 0 {
 		return intents
 	}
@@ -62,10 +62,10 @@ func (r *RuntimeState) replayableRestarts(sessions iter.Seq[*core.SessionRecord]
 		}
 		if isInterruptedDestroy(session) {
 			delete(pending, session.ID)
-		} else if session.State == core.SessionStateDestroying && committed {
+		} else if kind, _ := closeKinds.Get(session.ID); session.State == core.SessionStateDestroying && committed && kind == core.CloseKindClose {
 			delete(pending, session.ID)
-			slog.Warn("Destroy interrupted with a retained container upgrade, waiting for explicit Destroy", "session_id", session.ID)
-			r.pushPublicNoticef(session.ID, "Destroy was interrupted for session %s. To remove this session, run Destroy again.", session.ID)
+			slog.Warn("Cleanup interrupted with a retained container upgrade", "session_id", session.ID)
+			r.pushPublicNoticef(session.ID, "Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.", session.ID)
 		}
 	}
 	return slices.DeleteFunc(intents, func(intent store.SessionRestartIntent) bool {

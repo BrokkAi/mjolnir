@@ -794,3 +794,17 @@ func TestPodmanCleanupRemovesTheWholeCacheSnapshotAndOnlyThat(t *testing.T) {
 		t.Fatalf("cleanup removed a file outside the snapshot: %v", err)
 	}
 }
+
+func TestDestroyLeavesNitroUpgradeToVMDeletion(t *testing.T) {
+	plan := ContainerUpgradeTestPlan(testSession)
+	plan.ImagePinReserved = true
+	plan.Locator.Kind = core.TargetsTargetLocatorSshNitro
+	plan.Locator.SSH = &core.SshTarget{Destination: "nitro.example.test"}
+	executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		t.Fatalf("unexpected Nitro command: %s", cmd.Program)
+		return core.CommandOutput{}, nil
+	}}
+	if err := plan.RetireForDestroy(testSession, executor); err != nil {
+		t.Fatal(err)
+	}
+}

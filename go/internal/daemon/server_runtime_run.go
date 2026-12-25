@@ -658,25 +658,18 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					noticeAction = phoneNoticeAnswer
 				default:
 				}
-				var lifecycleFailureKind core.SessionFailureKind
-				// Admitted Suspend failures belong to the lifecycle
-				// supervisor; an unaccepted phone request owns no close.
-				if _, destroy := action.(server.ControllerActionDestroy); destroy {
-					lifecycleFailureKind = core.SessionFailureDestruction
-				}
 				spawnPhoneAction(ctx, phoneActionSpawn{
-					action:               action,
-					actionID:             actionID,
-					control:              actionControl,
-					sessionID:            heldSession,
-					upgradeWork:          upgradeWork,
-					admissionReply:       admissionReply,
-					noticeAction:         noticeAction,
-					lifecycleFailureKind: lifecycleFailureKind,
-					sessions:             workerCommandsTx,
-					daemonRuntime:        daemonRuntime,
-					started:              actionStarted,
-					done:                 actionDone,
+					action:         action,
+					actionID:       actionID,
+					control:        actionControl,
+					sessionID:      heldSession,
+					upgradeWork:    upgradeWork,
+					admissionReply: admissionReply,
+					noticeAction:   noticeAction,
+					sessions:       workerCommandsTx,
+					daemonRuntime:  daemonRuntime,
+					started:        actionStarted,
+					done:           actionDone,
 				})
 			case <-actionStarted.Ready():
 				startedAction, received, _ := actionStarted.TryRecv()
@@ -848,14 +841,11 @@ type phoneActionSpawn struct {
 	admissionReply *async.OneshotSender[server.ActionOutcome]
 	// noticeAction names the action in the conversation notice of its
 	// failure; phoneNoticeNone for an action that records none.
-	noticeAction phoneNoticeAction
-	// lifecycleFailureKind is the kind of failure a failed close records,
-	// or empty.
-	lifecycleFailureKind core.SessionFailureKind
-	sessions             sessionruntime.SessionManagerControl
-	daemonRuntime        *RuntimeState
-	started              *async.Unbounded[phoneActionStarted]
-	done                 *async.Unbounded[phoneActionDone]
+	noticeAction  phoneNoticeAction
+	sessions      sessionruntime.SessionManagerControl
+	daemonRuntime *RuntimeState
+	started       *async.Unbounded[phoneActionStarted]
+	done          *async.Unbounded[phoneActionDone]
 }
 
 // publishPhoneActionStart handles the publication event on the phone control loop.
@@ -980,13 +970,6 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 			}
 			internal := phoneActionFailureInternal(fmt.Sprintf("phone action task failed: %v", joinErr))
 			failure = &internal
-		}
-		if failure != nil && spawn.lifecycleFailureKind != "" && spawn.sessionID != nil {
-			spawn.daemonRuntime.recordLifecycleFailure(actionCtx, *spawn.sessionID, actionReference(spawn.actionID), &lifecycleFailure{
-				detail:  failure.detail,
-				refusal: failure.refusal,
-				reason:  failure.reason,
-			}, spawn.lifecycleFailureKind)
 		}
 		var noticeSession string
 		var noticeWords l10n.Message

@@ -1593,8 +1593,9 @@ func (r *RetainedContainer) RetireForDestroy(sessionID string, executor core.Com
 		return err
 	}
 	if host.Kind == core.ImageHostSshNitro {
-		// The previous root disk is part of the VM, which Destroy removes.
-		return r.nitroRelease(&host, executor)
+		// VM deletion removes the pin and set-aside disk. After an interrupted
+		// swap, release refuses to remove that disk if it is the only root.
+		return nil
 	}
 	return errors.Join(r.retireBackup(&host, sessionID, "backup", executor), r.releaseImagePin(host, executor))
 }

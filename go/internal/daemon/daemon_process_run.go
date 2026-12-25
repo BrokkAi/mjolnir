@@ -762,10 +762,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			_, retired := retiredIDs[intent.SessionID]
 			return retired
 		})
+		// Keep held upgrades here too. Suspend recovery refuses to run over a committed upgrade.
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
 		}
-		restartIntents = state.replayableRestarts(startupActive, restartIntents)
+		restartIntents = state.replayableRestarts(startupActive, loaded.State.CloseKinds, restartIntents)
 		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)
 		if err != nil {
