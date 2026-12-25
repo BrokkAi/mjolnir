@@ -5657,6 +5657,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -17993,11 +17998,6 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
-      "in": [
-        "internal/sessiontypes/lib.go"
-      ]
-    },
     "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -19062,6 +19062,11 @@
     "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {
