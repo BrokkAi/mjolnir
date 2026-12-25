@@ -235,7 +235,7 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 // to create one is reported as it is.
 func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
 	const start, stop, remove, create = "start id", "stop id", "rm --force id", "run --detach"
-	const freeName = "rm --force NAME"
+	const freeName = "rm NAME" // never forced: the name can be another container's by then
 	const refusal = "simulated refusal"
 	for name, engine := range map[string]struct {
 		status string // "" lists no container
@@ -243,7 +243,6 @@ func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
 		// and "always" when nothing helps.
 		refuses string
 		stopped string // the status that a refused stop leaves; "" means the stop works
-		rm      string // how rm answers when there is nothing to remove
 		leaves  string // the status a refused run leaves behind
 		calls   []string
 		failure string
@@ -267,11 +266,8 @@ func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
 		"docker rm failed":       {status: "dead", refuses: "once", calls: []string{remove, create}},
 		"absent":                 {calls: []string{create}},
 		"absent, but name taken": {refuses: "once", calls: []string{create, freeName, create}},
-		"run fails": {
-			refuses: "always", rm: "exit 0", calls: []string{create, freeName}, failure: refusal,
-		},
-		"run fails, rm reports a missing container": {
-			refuses: "always", rm: "exit 1", calls: []string{create, freeName}, failure: refusal,
+		"run fails, and there is no name to free": {
+			refuses: "always", calls: []string{create, freeName}, failure: refusal,
 		},
 		"run fails and leaves a container": {
 			refuses: "always", leaves: "created", calls: []string{create}, failure: refusal,
@@ -286,7 +282,6 @@ func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
 			t.Setenv("MJ_TEST_LEAVES", engine.leaves)
 			t.Setenv("MJ_TEST_STOPPED", engine.stopped)
-			t.Setenv("MJ_TEST_RM", engine.rm)
 			t.Setenv("MJ_TEST_REFUSAL", refusal)
 			spec := testContainerSpec(nil)
 			t.Setenv("MJ_TEST_NAME", spec.name)
@@ -315,11 +310,10 @@ case "$1" in
     printf '%s' "${MJ_TEST_STOPPED:-exited}" > status
     if [ -n "$MJ_TEST_STOPPED" ]; then echo "$MJ_TEST_REFUSAL" >&2; exit 125; fi ;;
   rm)
-    echo "$1 $2 $3" >> calls
-    [ "$(cat refuses)" != always ] || $MJ_TEST_RM
+    echo "$*" >> calls
+    [ "$(cat refuses)" != always ] || exit 1
     : > refuses
-    : > status
-    echo "$3" ;;
+    : > status ;;
   *) exit 64 ;;
 esac
 `)

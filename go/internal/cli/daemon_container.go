@@ -1125,16 +1125,17 @@ func runContainer(ctx context.Context, program string, spec *containerSpec) erro
 
 // freeUnlistedName is whether it freed a name that Podman keeps for a
 // container it does not list: a run that was cut off early leaves one. Without
-// a listed ID, the name is all there is to remove it by. The engine names what
-// it removes; the exit status is no evidence, because `rm --force` also
-// succeeds when there is nothing to remove.
+// a listed ID, the name is all there is to remove it by, and another client may
+// have given it to a new container by now. So this does not force the removal:
+// the engine then refuses to remove a container that runs, and fails if there
+// is nothing to remove.
 func freeUnlistedName(ctx context.Context, program, name string) bool {
 	_, listed, err := resolveContainerIDByName(ctx, program, name)
 	if err != nil || listed {
 		return false
 	}
-	removed, err := changeContainer(ctx, program, []string{"rm", "--force", name}, nil)
-	if err != nil || !removed.Status.Success() || strings.TrimSpace(core.LossyUTF8(removed.Stdout)) == "" {
+	removed, err := changeContainer(ctx, program, []string{"rm", name}, nil)
+	if err != nil || !removed.Status.Success() {
 		return false
 	}
 	slog.Warn("freed a container name that a cut-off run had left", "container", name)
