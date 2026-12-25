@@ -844,6 +844,7 @@ func (c *dashboardContext) drainImportTasks() {
 					result.prompt.dirtyGitRoots,
 					result.prompt.omittedNonGitDirs,
 					result.prompt.scratchGitRoots,
+					result.prompt.leftOutCheckouts,
 					result.prompt.managedWorktree,
 					result.prompt.recordedRoot,
 				) {

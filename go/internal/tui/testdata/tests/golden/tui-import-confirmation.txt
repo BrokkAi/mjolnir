@@ -1,31 +1,31 @@
-=== scratch repository excluded from workspace (120x30) ===
+=== scratch repository and other checkout excluded from workspace (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                                                                                                      │
-│  Priority                                                                                                            │
+╭ Sessions ─                                                                                                           │
+│ Create   O                                                                                                           │
 │             ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
-│hel ───────  │These checkouts have uncommitted changes:                                                │              │
-│› ■ ACP pre  │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
-│  Stopped    │                                                                                         │              │
-│  │ No mess  │These scratch repositories are in temporary directories and stay outside the import:     │              │
-│  │          │/tmp/mj-golden-scratch                                                                   │              │
+│  Priority   │These checkouts have uncommitted changes:                                                │              │
+│             │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
+│hel ───────  │                                                                                         │              │
+│› ■ ACP pre  │These scratch repositories are in temporary directories and stay outside the import:     │              │
+│  Stopped    │/tmp/mj-golden-scratch                                                                   │              │
+│  │ No mess  │                                                                                         │              │
+│  │          │Only one checkout of each repository is imported. These other checkouts the session      │              │
+│             │changed stay outside the import:                                                         │              │
+│             │/work/repo-main — the import uses /work/repo                                             │              │
+│             │                                                                                         │  ────────────╯
+│             │Checked creates a clean, separate checkout. Unchecked uses the original directory with   │  ────────────╮
+│             │its current files.                                                                       │              │
 │             │                                                                                         │              │
-│             │Checked creates a clean, separate checkout. Unchecked uses the original directory with   │              │
-│             │its current files.                                                                       │  ────────────╯
-│             │                                                                                         │  ────────────╮
-│             │Project root on daemon host:                                                             │              │
-│             │/work/repo                                                                               │              │
-│             │☒ Create isolated checkout                                                               │  ────────────╯
-│             │                                                                                         │  ───── ▁   ▄ ╮
-│             │  Cancel     Continue                                                                    │  Add machine │
-│             ╰─────────────────────────────────────────────────────────────────────────────────────────╯  ────────────╯
-│                                                                                                          ───── ▁   ▄ ╮
+│             │Project root on daemon host:                                                             │  ────────────╯
+│             │/work/repo                                                                               │  ───── ▁   ▄ ╮
+│             │☒ Create isolated checkout                                                               │  Add machine │
+│             │                                                                                         │  ────────────╯
+│             │  Cancel     Continue                                                                    │  ───── ▁   ▄ ╮
+│             ╰─────────────────────────────────────────────────────────────────────────────────────────╯              │
 │                                                                                                                      │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
+│                                                                                                                      │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette

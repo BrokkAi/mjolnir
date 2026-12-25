@@ -914,7 +914,7 @@ func TestTheDetachChordQuitsWithoutMutatingAnyDashboardModal(t *testing.T) {
 
 	confirmImport := dashboardWithSession(stoppedSession())
 	confirmImport.ShowImportProgress("Chosen session")
-	confirmImport.ShowImportBundleConfirmation(nil, nil, nil, core.ManagedWorktreeOptions{}, "/work/repo")
+	confirmImport.ShowImportBundleConfirmation(nil, nil, nil, nil, core.ManagedWorktreeOptions{}, "/work/repo")
 
 	confirm := dashboardWithSession(stoppedSession())
 	dialog := newConfirmDialog(ConfirmationForceDestroy{SessionID: "session-1"})
