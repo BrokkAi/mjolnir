@@ -944,7 +944,7 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │ Enter DEEPSEEK_API_KEY. Mjolnir saves it in secrets.toml beside your configuration, so it    │
   │ does not need to be exported.                                                                │
   │                                                                                              │
-  │ ▏                                                                                            │
+  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │

@@ -777,20 +777,24 @@ func (d *SetupDialog) saveManagedKey(capabilities *core.ProfileCapabilitiesSnaps
 	envKey, _ := entry.kind.APIKeyVariable()
 	value := strings.TrimSpace(entry.input.Value())
 	if value == "" {
-		message := l10n.F("Enter %s to save it.", envKey)
-		entry.err = &message
-		return DashboardActionNone{}
+		return d.refuseManagedKey(entry, envKey)
 	}
 	result, err := client.AddManagedProfile(&d.draft, entry.kind, &value)
 	if err != nil {
-		message := l10n.F("Enter %s to save it.", envKey)
-		entry.err = &message
-		return DashboardActionNone{}
+		return d.refuseManagedKey(entry, envKey)
 	}
 	d.pendingSecrets = result.Secrets
 	d.managedSetup = nil
 	d.managedKey = nil
 	return d.save(capabilities)
+}
+
+// refuseManagedKey says under the key field that a key is needed.
+func (d *SetupDialog) refuseManagedKey(entry *managedKeyEntry, envKey string) DashboardAction {
+	message := l10n.F("Enter %s to save it.", envKey)
+	entry.err = &message
+	d.form.RevealFocused()
+	return DashboardActionNone{}
 }
 
 // leaveManagedKey returns from the key page to the chooser, which keeps the

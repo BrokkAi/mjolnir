@@ -234,11 +234,9 @@ type WorkspaceManager struct {
 	form             chat.Dialog[WorkspaceControl]
 	loading          bool
 	// busy is the mutation in flight; nil when there is none.
-	busy           *WorkspaceMutation
-	error          *string
-	errorScroll    int
-	errorMaxScroll int
-	success        *string
+	busy    *WorkspaceMutation
+	error   *string
+	success *string
 }
 
 // pendingWorkspaceCommand is Rust's `(workspace_id, close)` pair.
@@ -364,8 +362,8 @@ func (m *WorkspaceManager) setError(message string) {
 	m.loading = false
 	m.busy = nil
 	m.error = &message
-	m.errorScroll = 0
 	m.success = nil
+	m.form.RevealTop()
 }
 
 func (m *WorkspaceManager) canMutate() bool {
@@ -547,7 +545,6 @@ func (m *WorkspaceManager) Equal(other *WorkspaceManager) bool {
 		slices.EqualFunc(m.entries, other.entries, func(a, b WorkspaceManagementEntry) bool { return a.Equal(&b) }) &&
 		m.selected == other.selected &&
 		m.selectedDraft == other.selectedDraft &&
-		m.errorScroll == other.errorScroll && m.errorMaxScroll == other.errorMaxScroll &&
 		m.view == other.view &&
 		samePending &&
 		m.openedByShortcut == other.openedByShortcut &&
@@ -1007,8 +1004,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 			manager.openSelectedCommand(pending.close)
 			manager.openedByShortcut = true
 		} else {
-			message := l10n.T("The workspace no longer exists.")
-			manager.error = &message
+			manager.setError(l10n.T("The workspace no longer exists."))
 		}
 	}
 	manager.syncForm()
@@ -1037,29 +1033,6 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 	if manager == nil {
 		return DashboardActionNone{}
 	}
-	if _, closeView := manager.view.(WorkspaceManagerViewClose); closeView && manager.error != nil {
-		if key, ok := event.(tea.KeyPressMsg); ok {
-			switch chat.KeyPressCode(key) {
-			case tea.KeyDown:
-				manager.errorScroll = min(manager.errorScroll+1, manager.errorMaxScroll)
-			case tea.KeyUp:
-				manager.errorScroll = max(manager.errorScroll-1, 0)
-			case tea.KeyPgDown:
-				manager.errorScroll = min(manager.errorScroll+5, manager.errorMaxScroll)
-			case tea.KeyPgUp:
-				manager.errorScroll = max(manager.errorScroll-5, 0)
-			case tea.KeyHome:
-				manager.errorScroll = 0
-			case tea.KeyEnd:
-				manager.errorScroll = manager.errorMaxScroll
-			default:
-				goto handleForm
-			}
-			d.lastEventConsumed = true
-			return DashboardActionNone{}
-		}
-	}
-handleForm:
 	result := manager.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
@@ -1186,8 +1159,7 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	case WorkspaceMutationCreate:
 		name := strings.TrimSpace(manager.name.Value())
 		if name == "" {
-			message := l10n.T("Workspace name cannot be empty.")
-			manager.error = &message
+			manager.setError(l10n.T("Workspace name cannot be empty."))
 			return DashboardActionNone{}
 		}
 		action = DashboardActionCreateWorkspace{Generation: generation, Name: name}
@@ -1198,8 +1170,7 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 		}
 		name := strings.TrimSpace(manager.name.Value())
 		if name == "" {
-			message := l10n.T("Workspace name cannot be empty.")
-			manager.error = &message
+			manager.setError(l10n.T("Workspace name cannot be empty."))
 			return DashboardActionNone{}
 		}
 		action = DashboardActionRenameWorkspace{Generation: generation, WorkspaceID: view.WorkspaceID, Name: name}
@@ -1212,14 +1183,12 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	case WorkspaceMutationRecover:
 		entry := manager.viewedEntry()
 		if entry == nil || manager.selectedDraft < 0 || manager.selectedDraft >= len(entry.Drafts) {
-			message := l10n.T("This workspace has no detached drafts.")
-			manager.error = &message
+			manager.setError(l10n.T("This workspace has no detached drafts."))
 			return DashboardActionNone{}
 		}
 		draft := entry.Drafts[manager.selectedDraft]
 		if draft.SessionID == nil {
-			message := l10n.T("This draft has no associated session.")
-			manager.error = &message
+			manager.setError(l10n.T("This draft has no associated session."))
 			return DashboardActionNone{}
 		}
 		action = DashboardActionRecoverWorkspaceDraft{Generation: generation, DraftID: draft.ID, SessionID: draft.SessionID}
@@ -1661,19 +1630,17 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 		title = l10n.T("Workspaces · Drafts")
 	}
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
-	if inner.Dy() < 5 {
+	// The buttons need a row, and so does the page they act on.
+	if inner.Dy() < 2 {
 		dialog.form.ResetGeometry()
 		return
 	}
-	rows := chat.VerticalLayout(
-		chat.ConstraintLength(1),
-		chat.ConstraintMin(3),
-		chat.ConstraintLength(1),
-	).Split(inner)
 	busyIs := func(mutation WorkspaceMutation) bool {
 		return dialog.busy != nil && *dialog.busy == mutation
 	}
 	var message string
+	// A hint says what the keys do. Everything else is news.
+	hint := false
 	switch {
 	case dialog.loading && len(dialog.entries) == 0:
 		message = l10n.T("Loading workspaces") + chat.ThemeGlyphs().Ellipsis
@@ -1688,6 +1655,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	case dialog.success != nil:
 		message = *dialog.success
 	default:
+		hint = dialog.busy == nil
 		switch dialog.view.(type) {
 		case WorkspaceManagerViewList:
 			message = l10n.T("Enter opens the selected workspace · Tab moves between controls")
@@ -1721,23 +1689,38 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	} else if dialog.success != nil {
 		messageColor = chat.ThemePalette().Success
 	}
+	busy := ""
+	if dialog.busy != nil {
+		busy = dialog.busy.progress()
+	}
+	actions := dialog.actions()
 	form := &dialog.form
-	form.BeginFrame()
-	// The actions form a column beside the page body rather than a footer
-	// row, so the body gives up exactly the width that column needs.
-	columns := form.SplitActions(rows[1], dialog.actions())
-	dismissEnabled := dialog.busy == nil || busyIs(WorkspaceMutationLoad) ||
-		busyIs(WorkspaceMutationRecover)
-	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), dismissEnabled)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(message)).WithStyle(chat.Style{}.Foreground(messageColor)), rows[0])
+	// The actions form a column beside the page body rather than a footer row,
+	// so the body gives up exactly the width that column needs. Without rows
+	// for every button they share the last row, which scrolls to the focused
+	// one, and the progress takes the place of the message.
+	least := max(len(actions), 3)
+	stacked := inner.Dy() >= least+2
+	columns := chat.ColumnSplit{Body: inner}
+	if stacked {
+		columns = form.SplitActions(inner, actions)
+	} else {
+		least = 1
+		if busy != "" && dialog.error == nil && !dialog.loading {
+			message = busy
+		}
+	}
+	paragraph := chat.NewParagraph(chat.RawText(message)).
+		WithWrap(chat.Wrap{Trim: false}).
+		WithStyle(chat.Style{}.Foreground(messageColor))
+	// content is the rows the page body has to show, and details the text of
+	// the Delete page.
+	content := 1
+	var details chat.Paragraph
 	switch view := dialog.view.(type) {
 	case WorkspaceManagerViewList:
-		renderManagerList(frame, columns, dialog, form)
-	case WorkspaceManagerViewCreate:
-		renderManagerNameView(frame, columns, dialog, form, l10n.T("New workspace name:"))
-	case WorkspaceManagerViewRename:
-		renderManagerNameView(frame, columns, dialog, form, l10n.T("Workspace name:"))
+		content = len(dialog.entries)
+	case WorkspaceManagerViewCreate, WorkspaceManagerViewRename:
 	case WorkspaceManagerViewClose:
 		discard := l10n.Count(view.DraftCount,
 			"Discard %d saved draft and any unsent composer text.",
@@ -1748,21 +1731,67 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 			core.RustDebugString(view.WorkspaceName), discard,
 		)
 		if dialog.error != nil {
-			text = *dialog.error
+			// The message row says how to read it.
+			text, hint = *dialog.error, true
 		}
-		paragraph := chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false})
-		dialog.errorMaxScroll = max(paragraph.LineCount(max(columns.Body.Dx(), 1))-columns.Body.Dy(), 0)
-		dialog.errorScroll = min(dialog.errorScroll, dialog.errorMaxScroll)
-		frame.RenderWidget(paragraph.WithScroll(dialog.errorScroll, 0), columns.Body)
-		form.RenderActionsStacked(frame, columns.Actions, dialog.actions(), chat.ColumnAlignRight)
+		details = chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false})
+		content = details.LineCount(max(columns.Body.Dx(), 1))
 	default:
-		renderManagerDrafts(frame, columns, dialog, form)
+		if entry := dialog.viewedEntry(); entry != nil {
+			content = len(entry.Drafts)
+		}
+		content = max(content, draftPreviewBodyRows-draftPreviewRows) + draftPreviewRows
 	}
-	busy := ""
-	if dialog.busy != nil {
-		busy = dialog.busy.progress()
+	// A message takes the rows that the body leaves, and up to half of them
+	// from a longer body. A hint takes none from the body.
+	shared := inner.Dy() - 1
+	messageRows := max(shared-max(content, least), 0)
+	if !hint {
+		messageRows = max(messageRows, min(shared-least, shared/2))
 	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(busy)).WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)), rows[2])
+	if stacked {
+		messageRows = max(messageRows, 1)
+	}
+	messageHeight := paragraph.LineCount(inner.Dx())
+	messageRows = min(messageRows, messageHeight)
+	top := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), messageRows)
+	body := uv.Rect(columns.Body.Min.X, top.Max.Y, columns.Body.Dx(), shared-messageRows)
+	last := uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1)
+
+	form.BeginFrame()
+	dismissEnabled := dialog.busy == nil || busyIs(WorkspaceMutationLoad) ||
+		busyIs(WorkspaceMutationRecover)
+	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), dismissEnabled)
+	modal := chat.Modal().WithTitle(titleLine)
+	if _, closeView := dialog.view.(WorkspaceManagerViewClose); closeView {
+		viewport := renderScrollingModal(frame, form, popup, modal, body, content, nil)
+		renderViewportText(frame, viewport, details, 0, content)
+		frame.RenderWidget(paragraph, top)
+	} else {
+		if hint {
+			messageHeight = messageRows
+		}
+		viewport := renderScrollingModal(frame, form, popup, modal, top, messageHeight, nil)
+		renderViewportText(frame, viewport, paragraph, 0, messageHeight)
+	}
+	switch dialog.view.(type) {
+	case WorkspaceManagerViewList:
+		renderManagerList(frame, body, dialog, form)
+	case WorkspaceManagerViewCreate:
+		renderManagerNameView(frame, body, dialog, form, l10n.T("New workspace name:"))
+	case WorkspaceManagerViewRename:
+		renderManagerNameView(frame, body, dialog, form, l10n.T("Workspace name:"))
+	case WorkspaceManagerViewClose:
+	default:
+		renderManagerDrafts(frame, body, dialog, form)
+	}
+	if stacked {
+		column := uv.Rect(columns.Actions.Min.X, body.Min.Y, columns.Actions.Dx(), body.Dy())
+		form.RenderActionsStacked(frame, column, actions, chat.ColumnAlignRight)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(busy)).WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)), last)
+	} else {
+		form.RenderActions(frame, last, actions)
+	}
 	var initial WorkspaceControl
 	switch dialog.view.(type) {
 	case WorkspaceManagerViewList:
@@ -1781,8 +1810,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	form.EndFrame(initial)
 }
 
-func renderManagerList(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl]) {
-	body, actions := columns.Body, columns.Actions
+func renderManagerList(frame *chat.Frame, body uv.Rectangle, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl]) {
 	items := make([]chat.Line, 0, len(dialog.entries))
 	for _, entry := range dialog.entries {
 		current := ""
@@ -1802,36 +1830,39 @@ func renderManagerList(frame *chat.Frame, columns chat.ColumnSplit, dialog *Work
 	} else {
 		chat.ChoiceListRender(frame, body, items, dialog.selected, &form.Form, WorkspaceControlList)
 	}
-	form.RenderActionsStacked(frame, actions, dialog.actions(), chat.ColumnAlignRight)
 }
 
-func renderManagerNameView(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl], label string) {
-	body, actions := columns.Body, columns.Actions
-	field := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), 1)
+func renderManagerNameView(frame *chat.Frame, body uv.Rectangle, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl], label string) {
+	field := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), min(body.Dy(), 1))
 	labelWidth := chat.RawLine(label).Width() + 1
 	frame.RenderWidget(
 		chat.NewParagraph(chat.TextFrom(chat.LineFrom(chat.StyledSpan(label, chat.Style{}.Bold())))),
-		uv.Rect(field.Min.X, field.Min.Y, min(labelWidth, field.Dx()), 1),
+		uv.Rect(field.Min.X, field.Min.Y, min(labelWidth, field.Dx()), field.Dy()),
 	)
 	chat.TextFieldRender(
 		frame,
-		uv.Rect(field.Min.X+labelWidth, field.Min.Y, max(field.Dx()-labelWidth, 0), 1),
+		uv.Rect(field.Min.X+labelWidth, field.Min.Y, max(field.Dx()-labelWidth, 0), field.Dy()),
 		&dialog.name,
 		&form.Form,
 		WorkspaceControlName,
 	)
-	form.RenderActionsStacked(frame, actions, dialog.actions(), chat.ColumnAlignRight)
 }
 
-func renderManagerDrafts(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl]) {
-	body, actions := columns.Body, columns.Actions
+// A drafts page of draftPreviewBodyRows rows or more shows the selected draft
+// in its last draftPreviewRows.
+const (
+	draftPreviewRows     = 4
+	draftPreviewBodyRows = 7
+)
+
+func renderManagerDrafts(frame *chat.Frame, body uv.Rectangle, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl]) {
 	var entries []WorkspaceDraftEntry
 	if entry := dialog.viewedEntry(); entry != nil {
 		entries = entry.Drafts
 	}
 	preview := 0
-	if body.Dy() >= 7 {
-		preview = 4
+	if body.Dy() >= draftPreviewBodyRows {
+		preview = draftPreviewRows
 	}
 	list := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), body.Dy()-preview)
 	drafts := make([]chat.Line, 0, len(entries))
@@ -1861,5 +1892,4 @@ func renderManagerDrafts(frame *chat.Frame, columns chat.ColumnSplit, dialog *Wo
 			area,
 		)
 	}
-	form.RenderActionsStacked(frame, actions, dialog.actions(), chat.ColumnAlignRight)
 }
