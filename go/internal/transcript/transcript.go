@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 16
+const ToolSummaryVersion uint8 = 17
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -483,7 +483,18 @@ func (toolSummarySourceArgv) isToolSummarySource()  {}
 // the update fields inline (Rust's ToolCallUpdateFields).
 func ToolCallUpdateChangesPresentation(call *acp.ToolCall, fields *acp.ToolCallUpdate) bool {
 	kind := toolCallKind(call)
-	return (fields.Title != nil && *fields.Title != call.Title) ||
+	if kind != acp.ToolKindExecute &&
+		((fields.Locations != nil && !slices.Equal(toolLocationPaths(call.Locations), toolLocationPaths(fields.Locations))) ||
+			(fields.Content != nil && !slices.Equal(ToolDiffPaths(call.Content), ToolDiffPaths(fields.Content)))) {
+		if _, protected := HistoryToolName(call); !protected {
+			paths, searchLike := rawFilePaths(call.RawInput)
+			if !searchLike && !slices.ContainsFunc(paths, func(path string) bool { _, ok := summaryFileName(path); return ok }) {
+				return true
+			}
+		}
+	}
+	return (fields.Name != nil && stringValue(fields.Name) != stringValue(call.Name)) ||
+		(fields.Title != nil && *fields.Title != call.Title) ||
 		(fields.Kind != nil && *fields.Kind != kind) ||
 		(fields.RawInput != nil && !rawValuePresentAndEqual(fields.RawInput, call.RawInput)) ||
 		(kind == acp.ToolKindExecute &&
@@ -598,13 +609,17 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 // complete ACP call.
 func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	kind := toolCallKind(call)
-	if kind == acp.ToolKindExecute {
-		if source := commandSource(call.RawInput); source != nil {
-			return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
-		}
-		if source := commandSource(call.RawOutput); source != nil {
-			return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, kind, call.Title)
-		}
+	if _, protected := HistoryToolName(call); protected {
+		return presentationFromTitle(call.Title, kind)
+	}
+	if kind != acp.ToolKindExecute {
+		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
+	}
+	if source := commandSource(call.RawInput); source != nil {
+		return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
+	}
+	if source := commandSource(call.RawOutput); source != nil {
+		return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, kind, call.Title)
 	}
 	return presentationFromTitle(call.Title, kind)
 }
@@ -652,6 +667,10 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 // are present, so a title update must not erase a summary selected from an
 // earlier raw command. A nil rawInput or rawOutput is an absent field.
 func UpdateToolCallPresentation(previous *core.ToolCallPresentation, title string, kind *acp.ToolKind, rawInput, rawOutput json.RawMessage) core.ToolCallPresentation {
+	return updateToolCallPresentation(previous, title, kind, rawInput, rawOutput, core.ToolUpdateState{}, nil, nil)
+}
+
+func updateToolCallPresentation(previous *core.ToolCallPresentation, title string, kind *acp.ToolKind, rawInput, rawOutput json.RawMessage, state core.ToolUpdateState, retainedInput json.RawMessage, diffs []string) core.ToolCallPresentation {
 	nextKind := acp.ToolKindOther
 	if kind != nil {
 		nextKind = *kind
@@ -659,25 +678,33 @@ func UpdateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		nextKind = previous.ToolKind
 	}
 
-	if nextKind == acp.ToolKindExecute {
-		if rawInput != nil {
-			if source := commandSource(rawInput); source != nil {
-				return presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
-			}
+	effectiveInput := rawInput
+	if effectiveInput == nil {
+		effectiveInput = retainedInput
+	}
+	if _, protected := HistoryToolName(&acp.ToolCall{Name: state.Name, Title: title, RawInput: effectiveInput}); protected {
+		return presentationFromTitle(title, nextKind)
+	}
+	if nextKind != acp.ToolKindExecute {
+		return filePresentation(title, nextKind, effectiveInput, state.LocationPaths, diffs, previous)
+	}
+	if rawInput != nil {
+		if source := commandSource(rawInput); source != nil {
+			return presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
 		}
-		if rawOutput != nil {
-			if source := commandSource(rawOutput); source != nil &&
-				(rawInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
-				return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, nextKind, title)
-			}
+	}
+	if rawOutput != nil {
+		if source := commandSource(rawOutput); source != nil &&
+			(rawInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
+			return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, nextKind, title)
 		}
-		if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
-			((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
-				(rawInput == nil && rawOutput == nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput)) {
-			kept := *previous
-			kept.ToolKind = nextKind
-			return kept
-		}
+	}
+	if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
+		((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
+			(rawInput == nil && rawOutput == nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput)) {
+		kept := *previous
+		kept.ToolKind = nextKind
+		return kept
 	}
 
 	return presentationFromTitle(title, nextKind)
@@ -749,7 +776,7 @@ func (field commandField) decode() toolSummarySource {
 }
 
 func commandSource(raw json.RawMessage) toolSummarySource {
-	field, _ := lookupCommand(commandObject(raw), "command", "cmd")
+	field, _ := lookupCommand(commandObject(raw), "command", "cmd", "CommandLine")
 	return field.decode()
 }
 
@@ -1277,6 +1304,29 @@ func summarizeShell(source string, nesting int) (string, bool) {
 	collector := shellCollector{source: source, nesting: nesting}
 	syntax.Walk(file, collector.visit)
 	commands, operators, subshells := collector.commands, collector.operators, collector.subshells
+	slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
+	slices.SortStableFunc(operators, func(a, b shellOperatorToken) int { return cmp.Compare(a.start, b.start) })
+	slices.SortStableFunc(subshells, func(a, b shellSubshell) int { return cmp.Compare(a.start, b.start) })
+
+groups:
+	for _, group := range slices.Backward(collector.groups) {
+		for i, cmd := range slices.Backward(commands) {
+			if cmd.start < group.start || cmd.end > group.end {
+				continue
+			}
+			// Subshells are sorted by opening position, outermost first.
+			for j, sub := range subshells {
+				if sub.start >= group.start && sub.end <= group.end && cmd.start >= sub.start && cmd.end <= sub.end {
+					subshells[j].redirs = strings.TrimSpace(sub.redirs + " " + group.summary)
+					continue groups
+				}
+			}
+			commands[i].summary += " " + group.summary
+			continue groups
+		}
+		commands = append(commands, group.shellCommandToken)
+		slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
+	}
 	// A script whose every command is named by an expansion says nothing the
 	// tool's title does not.
 	if !slices.ContainsFunc(commands, func(command shellCommandToken) bool {
@@ -1284,10 +1334,6 @@ func summarizeShell(source string, nesting int) (string, bool) {
 	}) {
 		return "", false
 	}
-	slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
-	slices.SortStableFunc(operators, func(a, b shellOperatorToken) int { return cmp.Compare(a.start, b.start) })
-	slices.SortStableFunc(subshells, func(a, b shellSubshell) int { return cmp.Compare(a.start, b.start) })
-
 	var tokens []shellToken
 	for index := range commands {
 		command := &commands[index]
@@ -1311,6 +1357,9 @@ func summarizeShell(source string, nesting int) (string, bool) {
 		tokens = append(tokens,
 			shellToken{start: subshell.start, text: "(", order: 0},
 			shellToken{start: closing, text: ")", order: 3})
+		if subshell.redirs != "" {
+			tokens = append(tokens, shellToken{start: closing, text: subshell.redirs, order: 4})
+		}
 	}
 
 	slices.SortStableFunc(tokens, func(a, b shellToken) int {
@@ -1337,9 +1386,15 @@ type shellOperatorToken struct {
 	kind  string
 }
 
+type shellGroup struct {
+	start, end int
+	shellCommandToken
+}
+
 type shellSubshell struct {
-	start int
-	end   int
+	redirs string
+	start  int
+	end    int
 }
 
 type shellToken struct {
@@ -1356,6 +1411,7 @@ type shellCollector struct {
 	commands  []shellCommandToken
 	operators []shellOperatorToken
 	subshells []shellSubshell
+	groups    []shellGroup
 }
 
 // visit is a syntax.Walk callback.
@@ -1363,20 +1419,6 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 	switch node := node.(type) {
 	case *syntax.CmdSubst, *syntax.ProcSubst:
 		// What runs inside an expansion is not a step of the script.
-		return false
-	case *syntax.CallExpr:
-		switch {
-		case len(node.Args) == 0:
-			// Only assignments: a statement of its own, such as
-			// `T=$(git grep -l x)`, runs the commands substituted into its
-			// value. An assignment before a command is part of that command
-			// and never gets here.
-			c.assignmentSubstitutions(node)
-		case isNonCommandBuiltin(wordText(node.Args[0], c.source)):
-			// Test expressions (`[`) and `unset` are syntax/builtins rather than steps.
-		default:
-			c.addCommand(node)
-		}
 		return false
 	case *syntax.DeclClause:
 		// `export T="$(git rev-parse HEAD)"` runs its substitutions.
@@ -1388,22 +1430,57 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 		} else if node.Semicolon.IsValid() {
 			c.operators = append(c.operators, shellOperatorToken{start: int(node.Semicolon.Offset()), kind: ";"})
 		}
+		redirs := fileRedirects(node.Redirs, c.source)
+		switch cmd := node.Cmd.(type) {
+		case nil:
+			if redirs.summary != "" {
+				c.commands = append(c.commands, redirs)
+			}
+			return false
+		case *syntax.CallExpr:
+			switch {
+			case len(cmd.Args) == 0:
+				before := len(c.commands)
+				if len(cmd.Assigns) > 0 {
+					c.assignmentSubstitutions(cmd)
+				}
+				if len(c.commands) == before && redirs.summary != "" {
+					c.commands = append(c.commands, redirs)
+				}
+			case len(cmd.Args) == 1 && wordText(cmd.Args[0], c.source) == ":":
+				// The null command only contributes its redirects.
+				if redirs.summary != "" {
+					c.commands = append(c.commands, redirs)
+				}
+			case !isNonCommandBuiltin(wordText(cmd.Args[0], c.source)):
+				c.addCommand(cmd, redirs)
+			}
+			return false
+		case *syntax.Subshell:
+			c.subshells = append(c.subshells, shellSubshell{start: int(cmd.Pos().Offset()), end: int(cmd.End().Offset()), redirs: redirs.summary})
+		case *syntax.Block, *syntax.ForClause, *syntax.WhileClause, *syntax.IfClause, *syntax.CaseClause:
+			if redirs.summary != "" {
+				c.groups = append(c.groups, shellGroup{start: int(cmd.Pos().Offset()), end: int(cmd.End().Offset()), shellCommandToken: redirs})
+			}
+		}
 	case *syntax.BinaryCmd:
 		c.operators = append(c.operators, shellOperatorToken{start: int(node.OpPos.Offset()), kind: node.Op.String()})
-	case *syntax.Subshell:
-		c.subshells = append(c.subshells, shellSubshell{start: int(node.Pos().Offset()), end: int(node.End().Offset())})
 	}
 	return true
 }
 
-func (c *shellCollector) addCommand(call *syntax.CallExpr) {
+func (c *shellCollector) addCommand(call *syntax.CallExpr, redirs shellCommandToken) {
 	summary, ok := summarizeCall(call, c.source, c.nesting)
 	if !ok {
 		summary = unnamedCommandSummary
 	}
-	c.commands = append(c.commands, shellCommandToken{
-		start: int(call.Pos().Offset()), end: int(call.End().Offset()), summary: summary,
-	})
+	start, end := int(call.Pos().Offset()), int(call.End().Offset())
+	if redirs.summary != "" {
+		start = min(start, redirs.start)
+		end = max(end, redirs.end)
+		summary += " " + redirs.summary
+	}
+	c.commands = append(c.commands, shellCommandToken{start: start, end: end, summary: summary})
 }
 
 func (c *shellCollector) assignmentSubstitutions(node syntax.Node) {
@@ -1443,6 +1520,8 @@ func shellSeparatorBetween(previous, next *shellCommandToken, operators []shellO
 // text without matching quotes; literal is false when the text contains an
 // expansion, so value is not what the program receives.
 type invocationArgument struct {
+	word    *syntax.Word
+	source  string
 	value   string
 	literal bool
 }
@@ -1455,7 +1534,7 @@ func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, b
 	arguments := make([]invocationArgument, len(call.Args)-1)
 	for i, argument := range call.Args[1:] {
 		text := strings.TrimSpace(wordText(argument, source))
-		arguments[i] = invocationArgument{value: stripMatchingQuotes(text), literal: text != "" && !isDynamicWord(argument)}
+		arguments[i] = invocationArgument{word: argument, source: source, value: stripMatchingQuotes(text), literal: text != "" && !isDynamicWord(argument)}
 	}
 	return summarizeInvocationWithLiterals(executable, arguments, nesting)
 }
@@ -1488,6 +1567,7 @@ invocations:
 		// Windows launchers use the same command grammar as their Unix names.
 		basename = launcherName(basename)
 		if !isSummaryExecutable(basename) {
+			words = append(words, invocationFiles(basename, arguments)...)
 			break invocations
 		}
 		index := 0
@@ -1653,6 +1733,9 @@ func summarizeShellInvocation(shell string, arguments []invocationArgument, nest
 	}
 	script, ok := shellScriptArgument(values)
 	if !ok {
+		if files := invocationFiles(shell, arguments); len(files) > 0 {
+			return shell + " " + files[0]
+		}
 		return shell
 	}
 	if inner, ok := summarizeShell(script, nesting+1); ok {
@@ -2218,6 +2301,14 @@ func ToolDiffPaths(content []acp.ToolCallContent) []string {
 	return paths
 }
 
+func toolLocationPaths(locations []acp.ToolCallLocation) []string {
+	paths := make([]string, len(locations))
+	for i, loc := range locations {
+		paths[i] = loc.Path
+	}
+	return paths
+}
+
 func ToolLocationDetails(locations []acp.ToolCallLocation) []string {
 	details := make([]string, 0, len(locations))
 	for _, location := range locations {
@@ -2321,6 +2412,7 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 		entry.ToolContent = ToolContentDetails(call.Content, nil, call.RawOutput, status)
 		entry.ToolDiffstats = ToolDiffPaths(call.Content)
 		entry.ToolLocations = ToolLocationDetails(call.Locations)
+		entry.ToolUpdateState = core.ToolUpdateState{Name: call.Name, LocationPaths: toolLocationPaths(call.Locations)}
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2362,8 +2454,12 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 		}
 		if fields.Locations != nil {
 			entry.ToolLocations = ToolLocationDetails(fields.Locations)
+			entry.ToolUpdateState.LocationPaths = toolLocationPaths(fields.Locations)
 		}
-		presentation := UpdateToolCallPresentation(entry.ToolPresentation, entry.Text, fields.Kind, rawInput, rawOutput)
+		if fields.Name != nil {
+			entry.ToolUpdateState.Name = fields.Name
+		}
+		presentation := updateToolCallPresentation(entry.ToolPresentation, entry.Text, fields.Kind, rawInput, rawOutput, entry.ToolUpdateState, entry.ToolInput, entry.ToolDiffstats)
 		summary := presentation.Summary
 		entry.ToolSummary = &summary
 		entry.ToolPresentation = &presentation
