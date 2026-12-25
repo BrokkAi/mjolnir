@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,6 +115,11 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	}
 	if !reflect.DeepEqual(repaired.Identities, project.Identities) {
 		t.Fatalf("identities = %#v, want %#v", repaired.Identities, project.Identities)
+	}
+	// The App token and the GitHub watch follow the repaired source, not the
+	// identity it was accepted with.
+	if got, want := repaired.GithubRepositories(), []core.GithubRepository{{Owner: "acme", Repository: "moved"}}; !slices.Equal(got, want) {
+		t.Fatalf("GitHub repositories = %v, want %v", got, want)
 	}
 }
 
