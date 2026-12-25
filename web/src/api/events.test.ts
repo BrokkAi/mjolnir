@@ -131,6 +131,22 @@ describe('ViewerEventStream.reconnectNow', () => {
     expect(TestEventSource.instances[1].url).toContain('since=inc%3A1');
   });
 
+  it('keeps a snapshot requested while offline owed until the browser is online', () => {
+    stream.start();
+    online = false;
+    window.dispatchEvent(new Event('offline'));
+
+    // An event source opened offline may never report an error, so none is opened.
+    stream.restartFresh();
+    expect(TestEventSource.instances).toHaveLength(1);
+
+    online = true;
+    window.dispatchEvent(new Event('online'));
+
+    expect(TestEventSource.instances).toHaveLength(2);
+    expect(TestEventSource.instances[1].url).not.toContain('since=');
+  });
+
   it('honors a hidden wake reconnect when connectivity returns', () => {
     vi.stubGlobal('mjDesktop', {});
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
