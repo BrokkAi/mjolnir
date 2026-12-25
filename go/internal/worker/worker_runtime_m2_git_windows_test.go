@@ -89,3 +89,63 @@ func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
 		t.Fatalf("Git exposed a host credential helper: exit=%v stdout=%q stderr=%q", output.Status, output.Stdout, output.Stderr)
 	}
 }
+
+// A Windows session with GitHub credentials keeps inherited Git settings
+// above a repository's own, as Git does outside the session (#2749), and its
+// helper still comes after them.
+func TestWindowsSessionKeepsInheritedGitConfigAboveTheRepository(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	repository := filepath.Join(root, "repository")
+	for _, dir := range []string{home, repository} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(environment map[string]string, args ...string) string {
+		t.Helper()
+		command := exec.Command(git, args...)
+		command.Dir = repository
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
+				command.Env = append(command.Env, entry)
+			}
+		}
+		command.Env = append(command.Env, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1")
+		for name, value := range environment {
+			if strings.HasPrefix(strings.ToUpper(name), "GIT_") {
+				command.Env = append(command.Env, name+"="+value)
+			}
+		}
+		output, err := core.RunWithInput(command, nil)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("git %q: %v\n%s", args, err, output.Stderr)
+		}
+		return strings.TrimSpace(string(output.Stdout))
+	}
+	isolated := map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull}
+	run(isolated, "init", "-q")
+	run(isolated, "config", "user.email", "local@example.invalid")
+	run(isolated, "config", "credential.helper", "")
+
+	environment := map[string]string{
+		"HOME": home, "Path": os.Getenv("PATH"),
+		"Git_Config_Parameters": "'user.email'='inherited@example.invalid'",
+		"GIT_CONFIG_COUNT":      "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "inherited-helper",
+	}
+	if err := ConfigureGithubCLI(root, environment, &home, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(environment, "config", "user.email"); got != "inherited@example.invalid" {
+		t.Fatalf("user.email = %q", got)
+	}
+	// Git applies helper settings in this order; the last is the session's.
+	helpers := strings.Split(run(environment, "config", "--show-scope", "--get-regexp", `^credential\.`), "\n")
+	if last := helpers[len(helpers)-1]; !strings.HasPrefix(last, "command\tcredential.https://gist.github.com.helper ") || !strings.Contains(last, "auth git-credential") {
+		t.Fatalf("Git ends the helper settings with %q: %q", last, helpers)
+	}
+}

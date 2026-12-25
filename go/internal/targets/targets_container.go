@@ -302,7 +302,7 @@ func hasManagedTemporaryVolume(mounts []containerInspectedMount, container strin
 // all Podman workspace policies and Docker attachment launches. Storage is
 // released only after its owning container has been removed.
 
-const temporaryVolumeFunctions = `
+var temporaryVolumeFunctions = `
 prepare_temporary_volume() {
     [ -n "$temporary_volume" ] || return 0
     if ! identity=$("$engine" volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$temporary_volume" 2>/dev/null); then
@@ -344,9 +344,9 @@ start_container() {
     "$@"
     if [ -n "$temporary_volume" ]; then
         if [ -n "$exec_user" ]; then
-            "$engine" exec --user "$exec_user" "$container" sh -c 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'
+            "$engine" exec --user "$exec_user" "$container" ` + core.ContainerShellWords("sh") + ` -c 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'
         else
-            "$engine" exec "$container" sh -c 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'
+            "$engine" exec "$container" ` + core.ContainerShellWords("sh") + ` -c 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'
         fi
     fi
     after_container_started

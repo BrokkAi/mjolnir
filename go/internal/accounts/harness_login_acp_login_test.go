@@ -277,7 +277,7 @@ func TestDaemonLoginChild(t *testing.T) {
 	environment["PATH"] = filepath.Join(root, "tools") + ":/usr/bin:/bin"
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, root)
 	profile.Environment = core.EnvironmentFromMap(environment)
-	code, err := Login(t.Context(), "device-test", &profile, LoginOptions{})
+	code, err := Login(t.Context(), "device-test", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, LoginOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestAnAPIKeyProfileReportsNoInteractiveLogin(t *testing.T) {
 	directory := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindDsh, directory)
 	profile.Environment.Insert("DEEPSEEK_API_KEY", "secret")
-	if _, err := Login(t.Context(), "keyed", &profile, LoginOptions{}); err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY") {
+	if _, err := Login(t.Context(), "keyed", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, LoginOptions{}); err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY") {
 		t.Fatal(err)
 	}
 }

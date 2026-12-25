@@ -529,7 +529,7 @@ func TestAnAPIKeyProfileReportsThatItHasNoInteractiveLogin(t *testing.T) {
 	}
 	profile := NewHarnessProfile(HarnessKindCodex, home)
 	profile.Environment = EnvironmentFromMap(map[string]string{"ZAI_API_KEY": "key"})
-	_, _, err := LoginCommand(&profile)
+	_, _, err := LoginCommand(&profile, []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}})
 	if err == nil {
 		t.Fatal("API-key profiles have no login")
 	}
@@ -1143,7 +1143,7 @@ mkdir -p "$selected/antigravity-cli"
 printf signed-in > "$selected/antigravity-cli/antigravity-oauth-token"
 `)
 	profile := NewHarnessProfile(HarnessKindAntigravity, selected)
-	program, args, err := LoginCommand(&profile)
+	program, args, err := LoginCommand(&profile, []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}})
 	if err != nil {
 		t.Fatal(err)
 	}

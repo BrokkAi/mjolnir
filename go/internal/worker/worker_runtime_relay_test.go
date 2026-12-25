@@ -1188,8 +1188,13 @@ fi
 	if got, ok := environment["GIT_CONFIG_GLOBAL"]; !ok || got != gitConfigPath {
 		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", got, gitConfigPath)
 	}
+	// Inherited entries reach Git through one generated include, whose name
+	// no such filter matches either.
+	if got, want := environment["GIT_CONFIG_PARAMETERS"], sessionGitConfigParameters(worker); got != want {
+		t.Fatalf("GIT_CONFIG_PARAMETERS = %q, want %q", got, want)
+	}
 	for name := range environment {
-		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			t.Fatalf("%v", environment)
 		}
 	}
@@ -1251,6 +1256,47 @@ fi
 	}
 	filled = runWith(scrubbed, credentials)
 	if !strings.Contains(filled, "username=x-access-token\n") || !strings.Contains(filled, "password=synchronized-test-token\n") {
+		t.Fatalf("%s", filled)
+	}
+
+	// Git applies inherited entries after a repository's own settings, and
+	// the session keeps that order (#2749); the worker's wrapper still
+	// outranks the inherited helpers and the repository's reset.
+	repository := filepath.Join(home, "repository")
+	runtimeRelayMkdirAll(t, repository)
+	for _, arguments := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "Local User"},
+		{"config", "user.email", "local@example.test"},
+		{"config", "credential.helper", ""},
+		{"config", "--add", "credential.helper", "!f() { echo password=local-secret; }; f"},
+	} {
+		command := exec.Command("git", arguments...)
+		command.Dir = repository
+		command.Env = runtimeRelayEnvironList(map[string]string{"HOME": home, "PATH": environment["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull})
+		if output := runtimeRelayRun(t, command, nil); !output.Status.Success() {
+			t.Fatalf("git %q: %s", arguments, fromUTF8Lossy(output.Stderr))
+		}
+	}
+	inRepository := func(environment map[string]string, script string) string {
+		return runWith(environment, "cd "+core.PosixQuote(repository)+" && "+script)
+	}
+	if got := inRepository(environment, identity); got != "Param's User|harness@example.test\n" {
+		t.Fatalf("identity in a repository = %q", got)
+	}
+	filled = inRepository(environment, credentials)
+	if !strings.Contains(filled, "password=synchronized-test-token\n") {
+		t.Fatalf("%s", filled)
+	}
+	// Without GIT_CONFIG_PARAMETERS, the global file still names the
+	// session's helper, and the repository's settings answer as they would
+	// for any global setting.
+	withoutParameters := maps.Clone(environment)
+	delete(withoutParameters, "GIT_CONFIG_PARAMETERS")
+	if got := inRepository(withoutParameters, identity); got != "Local User|local@example.test\n" {
+		t.Fatalf("identity without GIT_CONFIG_PARAMETERS = %q", got)
+	}
+	if filled := runWith(withoutParameters, credentials); !strings.Contains(filled, "password=synchronized-test-token\n") {
 		t.Fatalf("%s", filled)
 	}
 }
@@ -6155,7 +6201,7 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 
 	spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
 	runtimeRelayMust(t, err)
-	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
+	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", "GIT_CONFIG_COUNT", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
 		t.Fatalf("excluded = %q, want %q", spec.ExcludedEnvironment, want)
 	}
 	for _, name := range []string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {

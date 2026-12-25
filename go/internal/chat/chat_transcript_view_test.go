@@ -52,7 +52,7 @@ func TestMaterializedTerminalContentRendersOutputAndExitSummary(t *testing.T) {
 	}}
 
 	entries := client.MaterializedChatEntries(&session)
-	assertStrings(t, entries[0].ToolContent, "tests passed\nexited 0")
+	assertStrings(t, transcript.EnglishDetails(entries[0].ToolContent), "tests passed\nexited 0")
 
 	chat := ChatStateFromMaterialized(&session, nil, nil)
 	chat.renderMode = client.TranscriptRenderModeRaw
@@ -102,7 +102,7 @@ func TestKimiTextAndCapturedTerminalOutputRenderOnceAndOnlyInRawMode(t *testing.
 	}}
 
 	entries := client.MaterializedChatEntries(&session)
-	assertStrings(t, entries[0].ToolContent, output, "exited 1")
+	assertStrings(t, transcript.EnglishDetails(entries[0].ToolContent), output, "exited 1")
 
 	chat := ChatStateFromMaterialized(&session, nil, nil)
 	rich := transcriptText(chat, 80)
@@ -372,7 +372,7 @@ func TestAttachedTerminalOutputRendersWhenTheCallNoLongerRefersToIt(t *testing.T
 	}}
 
 	entries := client.MaterializedChatEntries(&session)
-	if !slices.Equal(entries[0].ToolContent, []string{"ran the build", "build finished\nexited 0"}) {
+	if !slices.Equal(transcript.EnglishDetails(entries[0].ToolContent), []string{"ran the build", "build finished\nexited 0"}) {
 		t.Fatalf("the captured output follows the content the call still carries: %#v", entries[0].ToolContent)
 	}
 }
@@ -391,12 +391,12 @@ func TestCodexRawOutputRendersForATerminalHelHasNoRecordFor(t *testing.T) {
 		if call.Status != nil {
 			status = *call.Status
 		}
-		return transcript.ToolContentDetails(
+		return transcript.EnglishDetails(transcript.ToolContentDetails(
 			call.Content,
 			nil,
 			call.RawOutput,
 			core.ToolStatusOf(status),
-		)
+		))
 	}
 
 	assertStrings(t, details(`{"formatted_output":"tests passed","exit_code":0}`), "tests passed\nexited 0")
@@ -893,7 +893,7 @@ func TestTextEstimatesMatchTheDrawnRowsOfCommonEntries(t *testing.T) {
 	for line := range 30 {
 		fmt.Fprintf(&output, "out %d\n", line)
 	}
-	tool.ToolContent = []string{output.String()}
+	tool.ToolContent = []core.ToolDetail{{Text: output.String()}}
 	entries := []core.ChatEntry{
 		core.ChatEntryPlain(1, core.ChatRoleUser, "fix the build"),
 		core.ChatEntryPlain(2, core.ChatRoleAgent, "one\ntwo\nthree"),

@@ -602,7 +602,7 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 		"HOME":          hostHome,
 		"SHELL":         "/bin/sh",
 		"XDG_DATA_HOME": hostHome + "/data",
-	}, "update", binaryDir, block, fish, "")
+	}, "update", binaryDir, block, fish, earlierFishProfileBlock(binaryDir, shimDir), "")
 	// The update appends its block in one write; a short write leaves the
 	// first 70 bytes of it.
 	partial := append(slices.Clone(original), ("\n" + block + "\n")[:70]...)
@@ -692,6 +692,140 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 	}
 	if readText(t, target) != string(external) {
 		t.Fatal("the refused update changed the profile")
+	}
+}
+
+// An Install after the block text changed (a new binary directory, the
+// shim directory's spelling, a new fish template) must replace the earlier
+// Mjolnir block that ends the profile, repair an interrupted one it can
+// recognise, and never write the user's bytes.
+func TestProfileUpdateReplacesEarlierMjolnirBlocksAndKeepsUserBytes(t *testing.T) {
+	const (
+		start = "# >>> mbx (added by Mjolnir) >>>"
+		end   = "# <<< mbx <<<"
+	)
+	// User lines with shell and printf metacharacters.
+	before := "export BEFORE='a  b' # 100% \\ $HOME %s\n\n"
+	after := "\nalias show='printf \"%s\\n\" \"$1\"' \\\nexport AFTER=\"\\\\\"\n"
+	type profileCase struct {
+		name    string
+		fish    bool
+		initial func(current, earlier string) string
+		// want is nil when the profile must stay as it was.
+		want func(initial, current string) string
+		// refused is what a refusal must say; the profile must stay as it was.
+		refused string
+	}
+	cases := []profileCase{
+		{name: "earlier POSIX block at the end",
+			initial: func(_, earlier string) string { return before + earlier + "\n" },
+			want:    func(_, current string) string { return before + current + "\n" }},
+		{name: "pre-#2753 fish block at the end", fish: true,
+			initial: func(_, earlier string) string { return before + earlier + "\n" },
+			want:    func(_, current string) string { return before + current + "\n" }},
+		{name: "earlier block and the current block appended after it",
+			initial: func(current, earlier string) string { return before + earlier + "\n\n" + current + "\n" },
+			want:    func(_, current string) string { return before + current + "\n" }},
+		{name: "current block followed by user lines",
+			initial: func(current, _ string) string { return before + current + "\n" + after }},
+		// Text before the end that Mjolnir owns is the user's.
+		{name: "earlier block followed by user lines",
+			initial: func(_, earlier string) string { return before + earlier + "\n" + after },
+			want:    func(initial, current string) string { return initial + "\n" + current + "\n" }},
+		{name: "current block, user lines and an earlier block",
+			initial: func(current, earlier string) string { return before + current + "\n" + after + "\n" + earlier + "\n" },
+			want:    func(_, current string) string { return before + current + "\n" + after + "\n" + current + "\n" }},
+		// The POSIX template is unchanged; only its last lines name directories.
+		{name: "interrupted earlier block cut before its directories",
+			initial: func(_, earlier string) string { return before + earlier[:strings.Index(earlier, "/opt/earlier")-1] },
+			want:    func(_, current string) string { return before + current + "\n" }},
+		{name: "interrupted pre-#2753 fish block", fish: true,
+			initial: func(_, earlier string) string { return before + earlier[:len(start)+20] },
+			want:    func(_, current string) string { return before + current + "\n" }},
+		{name: "interrupted earlier block cut after its directories",
+			initial: func(_, earlier string) string { return before + earlier[:len(earlier)-5] },
+			refused: "incomplete Mj block at line 3 is followed by other content."},
+		{name: "NUL byte before an earlier block",
+			initial: func(_, earlier string) string { return "export NUL='\x00'\n" + earlier + "\n" },
+			refused: "has NUL bytes"},
+		{name: "marker text inside a user line without a final newline",
+			initial: func(_, _ string) string { return before + "echo '" + start + "' '" + end + "'" },
+			want:    func(initial, current string) string { return initial + "\n" + current + "\n" }},
+	}
+	for _, check := range cases {
+		temp := t.TempDir()
+		home := filepath.Join(temp, "home")
+		tools := filepath.Join(temp, "tools")
+		xdgConfig := filepath.Join(temp, "xdg config")
+		xdgData := filepath.Join(temp, "xdg data")
+		mkdirAll(t, home, tools, filepath.Join(xdgConfig, "fish", "conf.d"))
+		// No passwd entry, so the login shell comes from SHELL.
+		writeExecutable(t, filepath.Join(tools, "getent"), "#!/bin/sh\nexit 2\n")
+		hostHome := installShellPath(t, home)
+		binaryDir := hostHome + "/.local/bin"
+		shimDir := installShellPath(t, xdgData) + "/mbx/bin"
+		current := posixProfileBlock(binaryDir, shimDir)
+		// An earlier install had another binary directory, and spelled the
+		// shim directory with the slashes XDG_DATA_HOME had (#2757).
+		earlier := posixProfileBlock("/opt/earlier/bin", installShellPath(t, xdgData)+"//mbx/bin")
+		loginShell := "/bin/sh"
+		profile := filepath.Join(home, ".profile")
+		if check.fish {
+			current = fishProfileBlock(binaryDir, shimDir)
+			earlier = earlierFishProfileBlock(binaryDir, shimDir)
+			loginShell = "/usr/bin/fish"
+			profile = filepath.Join(xdgConfig, "fish", "conf.d", "mbx.fish")
+		}
+		// The profile is a link to the user's file, which must stay the file
+		// the link names.
+		target := filepath.Join(temp, "dotfiles", "profile")
+		mkdirAll(t, filepath.Dir(target))
+		initial := check.initial(current, earlier)
+		if err := os.WriteFile(target, []byte(initial), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := core.InstallFileLink(target, profile); err != nil {
+			t.Fatal(err)
+		}
+		original, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update := profileHostCommand(t, installShellPath(t, tools)+":/usr/bin:/bin", map[string]string{
+			"HOME":            hostHome,
+			"SHELL":           loginShell,
+			"XDG_CONFIG_HOME": installShellPath(t, xdgConfig),
+			"XDG_DATA_HOME":   installShellPath(t, xdgData),
+		}, "update", binaryDir, posixProfileBlock(binaryDir, shimDir), fishProfileBlock(binaryDir, shimDir),
+			earlierFishProfileBlock(binaryDir, shimDir), "")
+		result := mustRun(t, update)
+		body := readText(t, target)
+		if check.refused != "" {
+			if result.Status == 0 || !strings.Contains(string(result.Stderr), check.refused) {
+				t.Fatalf("%s: status %d, stderr %q", check.name, result.Status, result.Stderr)
+			}
+			if body != initial {
+				t.Fatalf("%s: the refused update changed the profile to %q", check.name, body)
+			}
+			continue
+		}
+		want, status := initial, "unchanged"
+		if check.want != nil {
+			want, status = check.want(initial, current), "changed"
+		}
+		if !strings.HasPrefix(string(result.Stdout), status+"\n") {
+			t.Fatalf("%s: got %q, want %s (%s)", check.name, result.Stdout, status, result.Stderr)
+		}
+		if body != want {
+			t.Fatalf("%s: got\n%q\nwant\n%q", check.name, body, want)
+		}
+		if again := mustRun(t, update); !strings.HasPrefix(string(again.Stdout), "unchanged\n") || readText(t, target) != want {
+			t.Fatalf("%s: a repeated update changed the profile: %q (%s)", check.name, again.Stdout, again.Stderr)
+		}
+		// Every write is in place, through the link.
+		if own, err := os.Stat(profile); err != nil || !os.SameFile(original, own) {
+			t.Fatalf("%s: the profile is no longer the file it was: %v", check.name, err)
+		}
 	}
 }
 
@@ -927,6 +1061,7 @@ func TestProfileBlockSelectsAndUpdatesTheLoginShellFileIdempotently(t *testing.T
 		posixBlock := posixProfileBlock(binaryDir, selection.shimDir)
 		fishBlock := fishProfileBlock(binaryDir, selection.shimDir)
 		update := profileHostCommand(t, path, environment, "update", binaryDir, posixBlock, fishBlock,
+			earlierFishProfileBlock(binaryDir, selection.shimDir),
 			"", // The local test caller owns the host lock below.
 		)
 		profileLock, err := lockLocalMbx(home, executor)

@@ -505,15 +505,15 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 
 	chat := newTranscriptChat()
 	completed := completedTool(1, "completed command")
-	completed.ToolContent = []string{"completed detail"}
+	completed.ToolContent = []core.ToolDetail{{Text: "completed detail"}}
 	pending := core.ChatEntryTool(2, "pending command", nil, core.ToolStatusPending)
-	pending.ToolContent = []string{"pending detail"}
+	pending.ToolContent = []core.ToolDetail{{Text: "pending detail"}}
 	running := core.ChatEntryTool(3, "running command", nil, core.ToolStatusRunning)
-	running.ToolContent = []string{"running detail"}
+	running.ToolContent = []core.ToolDetail{{Text: "running detail"}}
 	failed := core.ChatEntryTool(4, "failed command", nil, core.ToolStatusFailed)
-	failed.ToolContent = []string{"failed detail"}
+	failed.ToolContent = []core.ToolDetail{{Text: "failed detail"}}
 	approval := core.ChatEntryTool(5, "approval command", nil, core.ToolStatusPending)
-	approval.ToolContent = []string{"approval detail"}
+	approval.ToolContent = []core.ToolDetail{{Text: "approval detail"}}
 	approval.AwaitingApproval = true
 	chat.entries.Append(completed, pending, running, failed, approval)
 	buffer := goldenChatBuffer(chat, 80, 24)
@@ -525,7 +525,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 
 	chat = newTranscriptChat()
 	running = core.ChatEntryTool(1, "running command", nil, core.ToolStatusRunning)
-	running.ToolContent = []string{"running command --with every argument"}
+	running.ToolContent = []core.ToolDetail{{Text: "running command --with every argument"}}
 	chat.entries.Append(
 		running,
 		completedTool(2, "completed command"),
@@ -869,7 +869,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	}{{1, "older"}, {5, "newer"}} {
 		tool := completedTool(group.start+1, group.name+" provider title")
 		tool.ToolSummary = transcriptPtr(group.name + "-command")
-		tool.ToolContent = []string{group.name + " tool details"}
+		tool.ToolContent = []core.ToolDetail{{Text: group.name + " tool details"}}
 		chat.entries.Append(
 			thought(group.start, group.name+" thought with enough words to wrap across several rows"),
 			tool,
@@ -948,21 +948,21 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	for test := 1; test <= 10; test++ {
 		testLines = append(testLines, fmt.Sprintf("test case_%d ... ok", test))
 	}
-	tests.ToolContent = []string{fmt.Sprintf(
+	tests.ToolContent = []core.ToolDetail{{Text: fmt.Sprintf(
 		"running 12 tests\n%s\ntest result: ok. 12 passed\nexited 0",
 		strings.Join(testLines, "\n"),
-	)}
+	)}}
 	read := kindTool(4, "Read src/lib.rs", acp.ToolKindRead, core.ToolStatusCompleted)
-	read.ToolContent = []string{"fn main() {}"}
+	read.ToolContent = []core.ToolDetail{{Text: "fn main() {}"}}
 	edit := kindTool(5, "Edit src/lib.rs", acp.ToolKindEdit, core.ToolStatusCompleted)
 	edit.ToolDiffstats = []string{"src/lib.rs +3 -1"}
 	failedCat := kindTool(6, "cat missing.txt", acp.ToolKindExecute, core.ToolStatusFailed)
-	failedCat.ToolContent = []string{fmt.Sprintf(
+	failedCat.ToolContent = []core.ToolDetail{{Text: fmt.Sprintf(
 		"cat: missing.txt: No such file or directory %s\nexited 1",
 		strings.Repeat("x", 80),
-	)}
+	)}}
 	sleeping := kindTool(7, "sleep 30 && echo done", acp.ToolKindExecute, core.ToolStatusRunning)
-	sleeping.ToolContent = []string{"waiting"}
+	sleeping.ToolContent = []core.ToolDetail{{Text: "waiting"}}
 	chat = newTranscriptChat()
 	chat.SetToolDisplay(ToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
 	chat.entries.Append(

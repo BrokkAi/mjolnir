@@ -200,12 +200,17 @@ func availableProfileID(profiles jsonvalue.Object, base string) string {
 }
 
 // ObviousNoInteractiveLogin reports whether profile's authentication
-// obviously needs no interactive login, from configuration already in memory.
-func ObviousNoInteractiveLogin(profile *core.HarnessProfile) bool {
+// obviously needs no interactive login at any of sites (Config.SessionSites),
+// from configuration already in memory.
+func ObviousNoInteractiveLogin(profile *core.HarnessProfile, sites []core.SessionSite) bool {
 	if _, ok := profile.Kind.APIKeyVariable(); ok {
 		return true
 	}
-	// Claude's scheme comes from its environment alone; Codex's is read from
-	// its configuration file.
-	return profile.Kind == core.HarnessKindClaude && !profile.AuthScheme().SyncsLogin()
+	if profile.Kind != core.HarnessKindClaude {
+		// Codex's scheme is read from its configuration file.
+		return false
+	}
+	// Claude's scheme comes from the environments alone.
+	scheme, _ := profile.SignInScheme(sites)
+	return !scheme.SyncsLogin()
 }

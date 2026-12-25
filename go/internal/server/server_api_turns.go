@@ -230,7 +230,12 @@ func renderToolCallDetail(ctx context.Context, stableID string, detail core.Tool
 			default:
 			}
 			item := &core.TranscriptItem{StableID: stableID, Body: detail.Body}
-			entry := client.MaterializedChatEntry(item, 0)
+			l := requestLocalizer(ctx)
+			entry := client.MaterializedChatEntryIn(item, 0, l)
+			// ToolDetail normally marshals in English. This response is for the reader.
+			for i, d := range entry.ToolContent {
+				entry.ToolContent[i] = core.ToolDetail{Text: d.In(l)}
+			}
 			// The response carries the body separately from its rendered entry.
 			entry.Source = core.TranscriptSource{}
 			entry.RecordedAtMs = nil

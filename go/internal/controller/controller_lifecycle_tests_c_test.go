@@ -499,6 +499,23 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, core.ProcessExecutor{})
 	requireNoError(t, err)
 	requireNoError(t, capture(currentWorker))
+
+	// Move and Suspend share the check for an unfinished Git operation, and
+	// each refusal names the operation that was asked for.
+	head := lifecycleCGit(repo, "rev-parse", "HEAD")
+	requireNoError(t, os.WriteFile(filepath.Join(repo, ".git/MERGE_HEAD"), []byte(head+"\n"), 0o666))
+	for _, check := range []struct {
+		keep *core.MoveKeepSpec
+		want string
+	}{
+		{&keep, "in-progress merge requires `--abort-operation` consent before moving"},
+		{nil, "in-progress merge requires `--abort-operation` consent before suspending"},
+	} {
+		_, err = controller.checkOriginDeltaPreflight(name, &shown, check.keep, nil, core.ProcessExecutor{})
+		if stated, ok := core.RefusalOf(err); !ok || stated.Message() != check.want {
+			t.Fatalf("want %q, got %v", check.want, err)
+		}
+	}
 }
 
 func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {

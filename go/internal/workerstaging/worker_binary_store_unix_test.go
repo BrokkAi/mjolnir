@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1029,15 +1030,24 @@ func storeShellHost(t *testing.T, root string, calls *atomic.Int64) *storeTestEx
 
 func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies(t *testing.T) {
 	if _, child := os.LookupEnv("MJ_SSH_CONTAINER_STORE_CHILD"); !child {
-		temp := t.TempDir()
-		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
-			"TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies")).
-			IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Run(t)
+		// The container's sh is bash and its image sets one of bash's
+		// options; each alone, since noglob would hide failglob.
+		for _, image := range []string{"BASHOPTS=failglob", "SHELLOPTS=noglob"} {
+			temp := t.TempDir()
+			targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
+				"TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies")).
+				IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Env("IMAGE_ENV", image).Run(t)
+		}
 		return
 	}
 	temp := t.TempDir()
 	root := temp
 	storeMust(t, os.Mkdir(filepath.Join(root, "bin"), 0o777))
+	bash, err := exec.LookPath("bash")
+	storeMust(t, err)
+	image := t.TempDir()
+	storeMust(t, os.Symlink(bash, filepath.Join(image, "sh")))
+	t.Setenv("IMAGE_PATH", image)
 	// These commands run inside the simulated Linux container even when the
 	// controller running this fixture is macOS.
 	sha256 := "/usr/bin/sha256sum"
@@ -1045,7 +1055,7 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 		sha256 = "/usr/bin/shasum -a 256"
 	}
 	for _, shim := range []struct{ name, body string }{
-		{"podman", "#!/bin/sh\ncase $1 in exec) shift; if [ \"$1\" = --user ]; then shift 2; fi; shift; exec \"$@\";; cp) cp -- \"$2\" \"${3#*:}\" || exit $?; [ ! -e \"$HOME/fail-cp\" ];; *) exit 1;; esac\n"},
+		{"podman", "#!/bin/sh\ncase $1 in exec) shift; if [ \"$1\" = --user ]; then shift 2; fi; shift; exec env -i PATH=\"$IMAGE_PATH:$PATH\" $IMAGE_ENV \"$@\";; cp) cp -- \"$2\" \"${3#*:}\" || exit $?; [ ! -e \"$HOME/fail-cp\" ];; *) exit 1;; esac\n"},
 		{"uname", "#!/bin/sh\n[ \"$1\" = -s ] || exit 1\nprintf 'Linux\\n'\n"},
 		{"sha256sum", fmt.Sprintf("#!/bin/sh\necho hash >> '%s'\nexec %s \"$@\"\n", filepath.Join(root, "hashes"), sha256)},
 	} {
