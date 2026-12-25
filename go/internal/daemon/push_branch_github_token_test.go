@@ -69,9 +69,9 @@ func configureTestGithubApp(t *testing.T) *githubAppTransport {
 }
 
 // A session in Error has no actor, so a branch push writes the renewed App
-// token itself, with a POSIX script (#2600). A Windows host cannot run that
-// script and its push does not read the file; a credential-free session must
-// never hold the token.
+// token itself: with a POSIX script, or with the root's hel.exe on a Windows
+// host, which has no POSIX shell (#2600, #2640). The token travels on stdin,
+// never in the command line. A credential-free session must never hold it.
 func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T) {
 	const child = "MJ_TEST_PUSH_BRANCH_GITHUB_TOKEN"
 	if os.Getenv(child) == "" {
@@ -83,12 +83,14 @@ func TestABranchPushWritesARenewedTokenOnlyWhereTheSessionReadsOne(t *testing.T)
 	github := configureTestGithubApp(t)
 	log := filepath.Join(t.TempDir(), "commands")
 	t.Setenv("MJ_TEST_PUSH_BRANCH_LOG", log)
+	stdin := filepath.Join(t.TempDir(), "token input")
+	t.Setenv("MJ_TEST_PUSH_BRANCH_STDIN", stdin)
 	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
 for last; do :; done
 printf '%s\n' "$last" >> "$MJ_TEST_PUSH_BRANCH_LOG"
 case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
 case "$last" in
-  *mj-session-github-token*) cat >> "$MJ_TEST_PUSH_BRANCH_LOG" ;;
+  *mj-session-github-token*|*write-private-file*) cat >> "$MJ_TEST_PUSH_BRANCH_STDIN" ;;
   *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;;
 esac
 `)
@@ -104,7 +106,7 @@ esac
 		credentialFree bool
 		writesToken    bool
 	}{
-		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, false},
+		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, true},
 		{"POSIX", strings.Repeat("b", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", false, true},
 		{"POSIX without GitHub credentials", strings.Repeat("c", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", true, false},
 	} {
@@ -129,6 +131,7 @@ esac
 			}
 			liveMust(t, store.SaveSession(&session))
 			liveMust(t, os.WriteFile(log, nil, 0o600))
+			liveMust(t, os.WriteFile(stdin, nil, 0o600))
 			github.minted = 0
 
 			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
@@ -141,8 +144,13 @@ esac
 			if pushed.Branch != "topic" || !strings.Contains(string(commands), "push-branch") {
 				t.Fatalf("pushed %+v; target commands:\n%s", pushed, commands)
 			}
-			if wrote := strings.Contains(string(commands), "renewed-app-token\n"); wrote != test.writesToken {
-				t.Errorf("wrote the token = %v, want %v; target commands:\n%s", wrote, test.writesToken, commands)
+			input, readErr := os.ReadFile(stdin)
+			liveMust(t, readErr)
+			if wrote := string(input) == "renewed-app-token\n"; wrote != test.writesToken {
+				t.Errorf("wrote the token = %v (input %q), want %v; target commands:\n%s", wrote, input, test.writesToken, commands)
+			}
+			if strings.Contains(string(commands), "renewed-app-token") {
+				t.Errorf("a target command line holds the token:\n%s", commands)
 			}
 			if !test.writesToken && github.minted != 0 {
 				t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
