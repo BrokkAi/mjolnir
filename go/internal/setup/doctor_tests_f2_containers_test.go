@@ -659,18 +659,35 @@ func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
 	}
 }
 
-// Doctor measures where an installed standard engine keeps its data without
-// asking whether the engine works, since a full disk can be why it does not start
-// (#2934). It skips the engine's storage when the engine is not installed,
-// where the probe would measure the nearest existing ancestor instead, and
-// when the runtime is switched off (#2907).
+// Doctor and the daemon's capacity poller measure where an installed
+// standard engine keeps its data without asking whether the engine works,
+// since a full disk can be why it does not start (#2934). They skip the
+// engine's storage when the engine is not installed, where the probe would
+// measure the nearest existing ancestor instead, and when the runtime is
+// switched off (#2907, #2949), unless a session still runs there. The same
+// holds for a switched-off runtime's build cache. The daemon's projection
+// carries no environment-owner bindings, so the live session here has none.
 func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.T) {
 	type engine struct {
 		id, program, storage string
+		locator              core.TargetLocator
 	}
-	engines := []engine{{"docker", "docker", core.ContainerStorageDocker.Path()}}
+	engines := []engine{{"docker", "docker", core.ContainerStorageDocker.Path(), core.TargetLocatorLocalDocker{ContainerID: "live"}}}
 	if runtime.GOOS != "darwin" {
-		engines = append(engines, engine{"podman", "podman", core.LocalHomePath(core.ContainerStoragePodman.Path())})
+		engines = append(engines, engine{"podman", "podman", core.LocalHomePath(core.ContainerStoragePodman.Path()), core.TargetLocatorLocalPodman{ContainerID: "live"}})
+	}
+	// localHost is the local host's probe inputs.
+	localHost := func(config *core.Config, state *core.StateState) core.DeploymentCapacityTarget {
+		for _, host := range targets.DeploymentCapacityTargets(config, state, func() ([]string, error) { return nil, nil }) {
+			if host.Local {
+				return host
+			}
+		}
+		t.Fatal("no local host")
+		return core.DeploymentCapacityTarget{}
+	}
+	localPaths := func(config *core.Config, state *core.StateState) []string {
+		return localHost(config, state).LocalStoragePaths
 	}
 	for _, e := range engines {
 		for _, c := range []struct {
@@ -681,9 +698,14 @@ func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.
 		}{
 			{"installed", true, "", true},
 			{"not installed", false, "", false},
-			{"installed, switched off", true, fmt.Sprintf("[targets.%s]\nkind = %q\nimage = \"example.invalid/off\"\nenabled = false\n", e.id, e.id), false},
+			{"installed, switched off", true, fmt.Sprintf("[targets.%s]\nkind = %q\nimage = \"example.invalid/off\"\nenabled = false\n[machines.local]\nkind = \"local\"\n[machines.local.build_cache]\ndirectory = '%%s'\n", e.id, e.id), false},
 		} {
 			t.Run(e.id+", "+c.name, func(t *testing.T) {
+				cache := filepath.Join(t.TempDir(), "mbx")
+				configured := strings.Contains(c.blocks, "build_cache")
+				if configured {
+					c.blocks = fmt.Sprintf(c.blocks, cache)
+				}
 				bin := t.TempDir()
 				if c.installed {
 					name := e.program
@@ -696,15 +718,42 @@ func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.
 				}
 				t.Setenv("PATH", bin)
 				config := f2LoadConfig(t, c.blocks)
-				stored := storedTargets(&config)
-				var measured []string
-				for _, host := range targets.DeploymentCapacityTargets(&stored, &core.StateState{}, func() ([]string, error) { return nil, nil }) {
-					if host.Local {
-						measured = host.LocalStoragePaths
-					}
-				}
+				stored := targets.StoredTargets(&config)
+				measured := localPaths(&stored, &core.StateState{})
 				if got := slices.Contains(measured, e.storage); got != c.want {
-					t.Errorf("%s measured = %v, want %v: %v", e.storage, got, c.want, measured)
+					t.Errorf("doctor: %s measured = %v, want %v: %v", e.storage, got, c.want, measured)
+				}
+				if configured && slices.Contains(measured, cache) != c.want {
+					t.Errorf("doctor: build cache measured = %v, want %v: %v", !c.want, c.want, measured)
+				}
+				// The daemon groups every configured runtime, switched off or
+				// not, because a live session on one still draws on its host.
+				daemon := config.WithLocalTargets()
+				state := core.NewStateState()
+				idle := localHost(&daemon, &state)
+				measured = idle.LocalStoragePaths
+				if got := slices.Contains(measured, e.storage); got != c.want {
+					t.Errorf("daemon: %s measured = %v, want %v: %v", e.storage, got, c.want, measured)
+				}
+				if configured && slices.Contains(measured, cache) != c.want {
+					t.Errorf("daemon: build cache measured = %v, want %v: %v", !c.want, c.want, measured)
+				}
+				if !c.installed {
+					return
+				}
+				live := core.SessionRecord{ID: "live", TargetTemplateID: e.id, State: core.SessionStateRunning, Target: e.locator}
+				state.Sessions.Insert(live.ID, live)
+				busy := localHost(&daemon, &state)
+				if !slices.Contains(busy.LocalStoragePaths, e.storage) {
+					t.Errorf("daemon: %s is not measured under a live session: %v", e.storage, busy.LocalStoragePaths)
+				}
+				if configured && !slices.Contains(busy.LocalStoragePaths, cache) {
+					t.Errorf("daemon: build cache is not measured under a live session: %v", busy.LocalStoragePaths)
+				}
+				// Only a switched-off runtime's first session adds paths
+				// to the schedule identity.
+				if idle.SameScheduleIdentity(&busy) != c.want {
+					t.Errorf("daemon: same schedule identity = %v, want %v: %v, then %v", !c.want, c.want, idle.StableIdentity, busy.StableIdentity)
 				}
 			})
 		}

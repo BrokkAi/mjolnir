@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -1327,4 +1328,178 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 			requireWorkspaceRefusal(t, err, kind, want)
 		})
 	}
+}
+
+func acceptedRawSession(t *testing.T, path string) core.SessionRecord {
+	t.Helper()
+	project, err := mjimport.Snapshot(&core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &path, Destination: "project"}}}, core.ProcessExecutor{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return core.SessionRecord{Project: &project, ProjectDirectory: &path}
+}
+
+func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
+	for _, part := range []string{"directory", ".git", "damaged"} {
+		t.Run(part, func(t *testing.T) {
+			path, _, _ := CheckoutWithNetworkRemote(t)
+			accepted := acceptedRawSession(t, path)
+			// An older record has no accepted project and reads its bundle
+			// from configuration.
+			older := core.SessionRecord{BundleID: "bundle", ProjectDirectory: &path}
+			config := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": accepted.Project.Bundle}}
+			removed := path
+			if part != "directory" {
+				removed = filepath.Join(path, ".git")
+			}
+			if err := os.RemoveAll(removed); err != nil {
+				t.Fatal(err)
+			}
+			if part == "damaged" {
+				requireNoError(t, os.Mkdir(removed, 0700))
+			}
+			cases := map[string]struct {
+				session  *core.SessionRecord
+				checkout func(*core.SessionRecord) core.Checkout
+			}{
+				"attached": {&accepted, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+				"borrowed": {&accepted, func(s *core.SessionRecord) core.Checkout {
+					return core.CheckoutBorrowed{OwnerRecord: s, Checkout: s.RecordCheckout()}
+				}},
+				"older attached": {&older, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+			}
+			for name, c := range cases {
+				t.Run(name, func(t *testing.T) {
+					_, err := planRawToWorkspaceForSession(c.session, c.checkout(c.session), &config, core.ProcessExecutor{})
+					refusal, ok := core.RefusalOf(err)
+					if part == "damaged" {
+						if err == nil || ok {
+							t.Fatalf("want internal error for damaged .git, got %v", err)
+						}
+						return
+					}
+					if !ok || refusal.IsFinal() || strings.Contains(refusal.Message(), path) {
+						t.Fatalf("want retryable refusal without checkout path, got %v", err)
+					}
+					if fr := refusal.Words().In(l10n.For("fr")); fr == "" || fr == refusal.Message() || strings.Contains(fr, path) {
+						t.Errorf("unexpected French refusal %q", fr)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
+	path, _, _ := CheckoutWithNetworkRemote(t)
+	const origin = "https://example-user:password@example.test/repo.git"
+	store.TestGit(path, []string{"remote", "set-url", "origin", origin})
+	session := acceptedRawSession(t, path)
+	project, err := mjimport.Snapshot(&session.Project.Bundle, core.ProcessExecutor{}, true)
+	requireNoError(t, err)
+	session.Project = &project
+	conversion, err := planRawHistoryOnlyMirror(&session, &core.Config{}, core.ProcessExecutor{})
+	requireNoError(t, err)
+	source := conversion.source
+	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
+		t.Fatalf("unexpected redacted source %+v", source)
+	}
+	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
+		t.Fatal("planning modified the recorded push URLs")
+	}
+}
+
+// A configured GitHub source replaces the archived origin it names, so its
+// credentials are dropped as well.
+func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
+	const configured = "ssh://git:secret@github.com/owner/repo.git"
+	repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+	identity := core.RepositoryIdentityFromRemote(configured)
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{
+		Identities:     map[string]core.RepositoryIdentity{"project": identity},
+		Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}}
+	metadata := core.RepositoryMetadata{ID: "project", Origin: "ssh://git@github.com/owner/repo.git", ReviewRefsMetadataOnly: true}
+	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
+	requireNoError(t, err)
+	want := "ssh://git@github.com/owner/repo.git"
+	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+		t.Fatalf("unexpected planned source %+v", source)
+	}
+}
+
+// A live conversion takes its source from the checkout's remote or from a
+// configured GitHub source, and the new workspace's remote and its accepted
+// project record that source, so its credentials are dropped as well. An SSH
+// user name is a login, not a credential, and stays.
+func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
+	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
+		t.Helper()
+		requireNoError(t, applyRawToWorkspace(session, conversion))
+		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
+				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, fetch, push, wantFetch, wantPush string
+	}{
+		{"https userinfo", "https://example-user:secret@example.test/repo.git", "ssh://pusher:secret@example.test/repo.git", "https://example.test/repo.git", "ssh://pusher@example.test/repo.git"},
+		{"ssh password", "ssh://git:secret@example.test/repo.git", "https://token@example.test/repo.git", "ssh://git@example.test/repo.git", "https://example.test/repo.git"},
+		{"ssh login", "ssh://git@example.test/repo.git", "git@example.test:repo.git", "ssh://git@example.test/repo.git", "git@example.test:repo.git"},
+	} {
+		t.Run("checkout remote "+c.name, func(t *testing.T) {
+			path, _, _ := CheckoutWithNetworkRemote(t)
+			store.TestGit(path, []string{"remote", "set-url", "origin", c.fetch})
+			store.TestGit(path, []string{"remote", "set-url", "--push", "origin", c.push})
+			session := acceptedRawSession(t, path)
+			conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+			requireNoError(t, err)
+			requireSource(t, &session, &conversion, c.wantFetch, c.wantPush)
+		})
+	}
+	t.Run("configured GitHub source", func(t *testing.T) {
+		path, _, _ := CheckoutWithNetworkRemote(t)
+		const configured = "ssh://git:secret@github.com/owner/repo.git"
+		repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+		session := core.SessionRecord{ProjectDirectory: &path, Project: &core.ProjectBundleSnapshot{
+			Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityFromRemote(configured)},
+			Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+			NetworkSources: map[string]core.NetworkGitSource{},
+		}}
+		conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+		requireNoError(t, err)
+		const want = "ssh://git@github.com/owner/repo.git"
+		requireSource(t, &session, &conversion, want, want)
+	})
+}
+
+func TestRawConversionRefusesMultipleRepositories(t *testing.T) {
+	bundle := core.ProjectBundle{PrimaryRepo: "a", Repositories: []core.ProjectRepository{{ID: "a"}, {ID: "b"}}}
+	cfg := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": bundle}}
+	legacy := core.SessionRecord{BundleID: "bundle"}
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{Bundle: bundle}}
+	metadata := core.RepositoryMetadata{ID: "a", Origin: FixtureFetchURL, ReviewRefsMetadataOnly: true}
+	executor := core.ProcessExecutor{}
+	requireRawRefusal := func(t *testing.T, err error) {
+		t.Helper()
+		refusal, ok := core.RefusalOf(err)
+		if !ok || !refusal.IsFinal() || strings.Contains(refusal.Message(), "bare target") {
+			t.Fatalf("want final refusal without bare target advice, got %v", err)
+		}
+	}
+	t.Run("config", func(t *testing.T) {
+		_, err := planRawToWorkspaceFromMetadata(&legacy, &metadata, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
+	t.Run("snapshot", func(t *testing.T) {
+		_, err := planRawToWorkspaceFromMetadata(&session, &metadata, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
+	t.Run("mirror", func(t *testing.T) {
+		_, err := planRawHistoryOnlyMirror(&session, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
 }

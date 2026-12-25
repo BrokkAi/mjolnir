@@ -4218,26 +4218,35 @@ func liveDirectChildren(projection *wiretypes.RuntimeProjection) map[string]int 
 	return counts
 }
 
+// agentRepoURLs is the repository links of a session's project, in bundle
+// order: a GitHub repository as its web page, another network source
+// without credentials, userinfo or query alike. A session without an accepted project reads its
+// configured bundle.
 func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProjection) []string {
 	urls := []string{}
 	if record == nil || record.ProjectDirectory != nil || record.ManagedWorktree != nil || projection == nil {
 		return urls
 	}
-	bundle := record.ProjectBundle(projection.Metadata.Config.Get())
-	if bundle == nil {
-		return urls
+	project := record.Project
+	if project == nil {
+		bundle, found := projection.Metadata.Config.Get().Bundles[record.BundleID]
+		if !found {
+			return urls
+		}
+		project = &core.ProjectBundleSnapshot{Bundle: bundle}
 	}
-	for _, repository := range bundle.Repositories {
-		if repository.Github == nil {
+	for index := range project.Bundle.Repositories {
+		repository := &project.Bundle.Repositories[index]
+		if github, ok := project.GithubRepositoryOf(repository); ok {
+			urls = append(urls, "https://github.com/"+github.Owner+"/"+github.Repository)
 			continue
 		}
-		source := *repository.Github
-		if remote := core.ParseGithubRemote(source, core.ShorthandAllowed); remote != nil && remote.IsDefaultEndpoint() {
-			urls = append(urls, "https://github.com/"+remote.Owner+"/"+remote.Repository)
+		source, recorded := project.RecordedSource(repository)
+		if !recorded || strings.TrimSpace(source) == "" {
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
-			urls = append(urls, core.DisplayURL(expanded))
+			urls = append(urls, core.DisplayRepositoryURL(expanded))
 		}
 	}
 	return urls
@@ -5617,9 +5626,28 @@ func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID strin
 }
 
 // Rust: `SubagentBackend::suspend_preflight`.
-// Rust: `SubagentBackend::suspend_preflight`.
-func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (server.InnerResult[core.SuspendPreflight, string], error) {
-	return alternateInner(a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)), nil
+//
+// The request answers the error itself, as new-session preflight decides
+// (newPreflightFailure), when it is direct (loopback-authenticated), when its
+// caller went away, when it is a refusal the person can act on, whose words
+// each reader's language words, and when it is a handoff refusal, which keeps
+// its retry marks. Any other failure means the controller could not check: its
+// detail (host paths, Git output, SSH diagnostics) goes to the log, not to the
+// browser.
+func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, direct bool) (server.InnerResult[core.SuspendPreflight, server.PreflightFailureController], error) {
+	type result = server.InnerResult[core.SuspendPreflight, server.PreflightFailureController]
+	preflight, err := a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	if err == nil {
+		return server.InnerOk[core.SuspendPreflight, server.PreflightFailureController](preflight), nil
+	}
+	if direct || ctx.Err() != nil || isUpgradeHandoffRefusal(err) || server.IsCallerFailure(err) {
+		return result{}, err
+	}
+	message := errorChainText(err)
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		slog.Warn("suspend preflight could not check the session", "session_id", sessionID, "error", message)
+	}
+	return server.InnerErr[core.SuspendPreflight](server.PreflightFailureController{Message: message}), nil
 }
 
 // Rust: `SubagentBackend::purge_untracked`.

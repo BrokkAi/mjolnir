@@ -153,7 +153,7 @@ func TestHistoryCutoffOriginDeltaArchivePassesResumePreflightWithoutOrigin(t *te
 	selection, err := selectRestoreSource(&session, &emptyConfig, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	if len(selection.MissingRepositories) != 0 {
-		t.Fatalf("missing = %v (failures: %v)", selection.MissingRepositories, selection.Failures)
+		t.Fatalf("missing = %v (failures: %v)", selection.MissingRepositories, selection.Failures.text())
 	}
 
 	cutoff, err := checkpointHasHistoryCutoffOriginDelta(&session)

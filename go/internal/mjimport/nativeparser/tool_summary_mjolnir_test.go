@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Mjolnir's own MCP tools render through the allowlist in every harness
@@ -227,5 +228,30 @@ func TestMjolnirToolSummaryCapsLongIdentifiers(t *testing.T) {
 	}
 	if strings.Contains(got, "SENTINEL-INSTRUCTIONS") {
 		t.Fatalf("leaked instructions: %q", got)
+	}
+}
+
+func TestImportedMjolnirPresentation(t *testing.T) {
+	input := prepareInput("spawn_worker", []byte(`{"server":"mj_agents","tool":"spawn_worker","arguments":{"task_name":"map-mcp","instructions":"private"}}`))
+	p := input.presentation
+	if !input.protected || input.title != "mj-agents.spawn_worker" || p.Summary != "mj_spawn_worker map-mcp" || p.Source.Len() != 0 || !p.DetailTrimmed || p.CommandPreview != nil || len(p.RetainedParams) == 0 {
+		t.Fatalf("imported %+v", input)
+	}
+	dsh := ToolSummary{Name: "mcp  mj-agents  read remote /repo/big.go", Args: summaryJSON(t, `{"path":"/repo/big.go"}`)}
+	body, err := dsh.CompactNativeTool(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := body.Call.Decode()
+	if err != nil || call.Title != "mj-agents.read_remote" || body.Presentation.SourceKind != core.ToolSummarySourceKindRawInput {
+		t.Fatalf("dsh imported call=%+v pres=%+v err=%v", call, body.Presentation, err)
+	}
+	body.Presentation.SummaryVersion--
+	if got := transcript.MaterializedToolCallPresentation(body.Presentation, &call); got.Summary != "mj_read_remote big.go" {
+		t.Fatalf("dsh imported after bump: %+v", got)
+	}
+	bad := prepareInput("Remote", []byte(`{"server":"mj_memory","tool":123,"path":"private.txt"}`))
+	if !bad.protected || bad.title != "mj-memory.unknown" || bad.presentation.Summary != "mj_unknown" || bad.presentation.CommandPreview != nil {
+		t.Fatalf("bad imported envelope: %+v", bad)
 	}
 }

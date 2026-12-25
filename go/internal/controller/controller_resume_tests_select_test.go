@@ -479,7 +479,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 func requireLegacyArchiveSource(t *testing.T, selection restoreSelection) {
 	t.Helper()
 	if _, ok := selection.Source.(restoreSourceLegacyArchive); !ok {
-		t.Fatalf("source = %T, want a legacy archive (failures: %v)", selection.Source, selection.Failures)
+		t.Fatalf("source = %T, want a legacy archive (failures: %v)", selection.Source, selection.Failures.text())
 	}
 }
 
@@ -594,10 +594,10 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 			t.Fatalf("feature.txt = %q", feature)
 		}
 		if len(selected.Failures) != 1 {
-			t.Fatalf("failures = %v", selected.Failures)
+			t.Fatalf("failures = %v", selected.Failures.text())
 		}
-		if !strings.Contains(selected.Failures[0], "mirror") {
-			t.Fatalf("failure = %q", selected.Failures[0])
+		if !strings.Contains(selected.Failures.text(), "mirror") {
+			t.Fatalf("failure = %q", selected.Failures.text())
 		}
 	}
 	// Older records can have no configured bundle; the archive names its primary checkout.
@@ -812,6 +812,75 @@ type unexpectedRepairCommand struct{ purpose string }
 
 func (e *unexpectedRepairCommand) Error() string {
 	return "unexpected repair command: " + e.purpose
+}
+
+func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	history := mustMarshalManifest(t, &checkpoint.Manifest{HistoryOnly: true, Git: core.GitCaptureBorrowed{}})
+	for i, tc := range []struct {
+		name, manifest        string
+		missingArchive, final bool
+	}{
+		{"no copy", "", false, true},
+		{"history only", history, false, true},
+		{"invalid mirror", "{", false, false},
+		{"history and missing archive", history, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := strings.Repeat(string("1234"[i]), 32)
+			session := store.CheckpointTestSession(id)
+			session.State = core.SessionStateError
+			session.TargetTemplateID = "ssh-bare"
+			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + id}
+			missingCheckout := "/missing-checkout"
+			session.ProjectDirectory = &missingCheckout
+			session.Checkpoint = nil
+			if tc.missingArchive {
+				session.Checkpoint = &core.CheckpointMetadata{
+					Sha256:      strings.Repeat("b", 64),
+					CreatedAt:   "2000-01-01T00:00:00Z",
+					ArchivePath: filepath.Join(t.TempDir(), "missing"),
+				}
+			}
+			config := ResumeCompatibilityConfig()
+			config.Bundles[session.BundleID] = store.LocalBundle(missingCheckout)
+			controller := preflightController(config, session)
+			requireNoError(t, store.SaveState(&controller.State))
+			if tc.manifest != "" {
+				publishTestGeneration(t, id, 1, "one", tc.manifest)
+			}
+			// Resume preflight and Resume give the same answer.
+			check := func(what string, err error) {
+				t.Helper()
+				refusal, ok := core.RefusalOf(err)
+				if tc.final {
+					if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
+						t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
+					}
+				} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
+				}
+			}
+			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, session.TargetTemplateID, resumeMissingCheckoutExecutor())
+			check("preflight", err)
+			var accepted atomic.Bool
+			err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
+				_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+					ctx, id, session.LastProfile, session.TargetTemplateID,
+					store.SessionResumeOptions{}, nil, resumeMissingCheckoutExecutor(),
+					func() { accepted.Store(true) },
+				)
+				return err
+			})
+			if !accepted.Load() {
+				t.Fatalf("Resume was not accepted: %v", err)
+			}
+			check("resume", err)
+		})
+	}
 }
 
 func TestResumeMissingCheckoutRejectsANewMirrorAfterPreflight(t *testing.T) {

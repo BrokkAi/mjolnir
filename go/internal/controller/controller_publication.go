@@ -79,7 +79,7 @@ func AssessPublication(session *core.SessionRecord, checkout core.Checkout, conf
 		copies, failures := verifiedRecoveryCopies(session, config, restoreScopeFullRestore, mirror, true)
 		switch {
 		case len(failures) != 0:
-			reason = strings.Join(failures, "; ")
+			reason = failures.text()
 		case len(copies) == 0:
 			reason = "no verified recovery copy"
 		default:
