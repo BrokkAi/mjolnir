@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -375,62 +376,47 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 	revisions := r.revisions.subscribe()
 	defer revisions.Close()
 	ticket := &lifecycleTicket{origin: start.origin}
-	// Dropping a cancelled request removes its intent and wakes its successor.
+	// The queue holds exactly the requests that wait: this one joins it only
+	// when its first decision is to wait, and leaves it under the lock of the
+	// decision that ends the wait. Dropping a cancelled request removes its
+	// intent; either way its successor is woken.
 	queued := &lifecycleIntent{state: r, sessionID: sessionID, ticket: ticket}
 	defer queued.Drop()
 	request := moveLifecycleRequest(kind)
 	preempt := core.LifecyclePreempts(start.origin == core.LifecycleOriginPerson, request)
-	err := withOwner(r, func(owner *runtimeStateOwner) error {
-		if err := owner.ensureAvailable(); err != nil {
-			return err
-		}
+	// arrive refuses what may not queue at all. It runs in the lock of the
+	// first decision.
+	arrive := func(owner *runtimeStateOwner) error {
+		active := owner.lifecycle[sessionID]
 		if start.idleAutoSuspend {
-			active := owner.lifecycle[sessionID]
 			if owner.inputRouting[sessionID] > 0 || len(owner.lifecycleIntents[sessionID]) > 0 || (active != nil && active.isRunning()) {
 				return &idleAutoSuspendDeferred{}
 			}
 		}
+		queue := owner.lifecycleIntents[sessionID]
 		if start.origin == core.LifecycleOriginAutomatic {
-			queue := owner.lifecycleIntents[sessionID]
-			intended := len(queue) > 0
 			if mode == admissionModeHousekeepingPark {
 				if owner.sessionOnDeadEc2Host(sessionID) {
 					return &parkDeadEc2Host{}
 				}
-				active, running := owner.lifecycle[sessionID]
 				admission := core.ParkAdmissionOf(&core.ParkAdmissionInput{
 					Owner: &core.OwnerFacts{
-						IntentQueued:     intended,
-						LifecycleRunning: running && active.isRunning(),
+						IntentQueued:     len(queue) > 0,
+						LifecycleRunning: active != nil && active.isRunning(),
 					},
 				})
 				if _, admitted := admission.(core.ParkAdmissionAdmit); !admitted {
 					return &parkDeferred{}
 				}
 			}
-			personWaiting := false
-			for _, pending := range queue {
-				if pending.origin == core.LifecycleOriginPerson {
-					personWaiting = true
-					break
-				}
-			}
+			personWaiting := slices.ContainsFunc(queue, func(pending *lifecycleTicket) bool {
+				return pending.origin == core.LifecycleOriginPerson
+			})
 			if personWaiting && !start.queueAutomatic {
 				return fmt.Errorf("a person's lifecycle request is waiting for session %s", sessionID)
 			}
 		}
-		queue := owner.lifecycleIntents[sessionID]
-		if preempt {
-			// Destroy is the escape hatch, ahead of ordinary FIFO intents.
-			queue = append([]*lifecycleTicket{ticket}, queue...)
-		} else {
-			queue = append(queue, ticket)
-		}
-		owner.lifecycleIntents[sessionID] = queue
 		return nil
-	})
-	if err != nil {
-		return startedLifecycle{}, err
 	}
 	yieldsToDrain := !start.holdsThroughDrain
 	previous := ""
@@ -442,13 +428,19 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 		if err := ctx.Err(); err != nil {
 			return startedLifecycle{}, err
 		}
-		step, err := withOwner2(r, func(owner *runtimeStateOwner) (admissionStep, error) {
+		decide := func(owner *runtimeStateOwner) (admissionStep, error) {
 			if err := owner.ensureAvailable(); err != nil {
 				return admissionStep{}, err
 			}
-			first := false
-			if queue := owner.lifecycleIntents[sessionID]; len(queue) > 0 {
-				first = queue[0] == ticket
+			queue := owner.lifecycleIntents[sessionID]
+			first := len(queue) > 0 && queue[0] == ticket
+			// Every pass after the first has waited, in the queue.
+			if !waited {
+				if err := arrive(owner); err != nil {
+					return admissionStep{}, err
+				}
+				// Where it would queue: a destroy goes first.
+				first = preempt || len(queue) == 0
 			}
 			if start.idleAutoSuspend {
 				active := owner.lifecycle[sessionID]
@@ -529,6 +521,15 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 				return admissionStep{admitted: true, started: started}, err
 			}
 			return admissionStep{}, nil
+		}
+		step, err := withOwner2(r, func(owner *runtimeStateOwner) (admissionStep, error) {
+			step, err := decide(owner)
+			if step.admitted || err != nil {
+				queued.removeLocked(owner)
+			} else if !waited {
+				queued.enqueueLocked(owner, preempt)
+			}
+			return step, err
 		})
 		if step.admitted || err != nil {
 			return step.started, err
@@ -1975,26 +1976,50 @@ type lifecycleIntent struct {
 	state     *RuntimeState
 	sessionID string
 	ticket    *lifecycleTicket
+	// removed: the ticket has left the queue, or never entered it.
+	removed bool
 }
 
-// Rust: `Drop::drop`.
-func (l *lifecycleIntent) Drop() {
-	withOwner(l.state, func(owner *runtimeStateOwner) struct{} {
-		if queue, ok := owner.lifecycleIntents[l.sessionID]; ok {
-			kept := queue[:0]
-			for _, ticket := range queue {
-				if ticket != l.ticket {
-					kept = append(kept, ticket)
-				}
-			}
-			if len(kept) == 0 {
-				delete(owner.lifecycleIntents, l.sessionID)
-			} else {
-				owner.lifecycleIntents[l.sessionID] = kept
-			}
+// enqueueLocked queues the ticket, under the owner lock. Destroy is the
+// escape hatch, ahead of ordinary FIFO intents.
+func (l *lifecycleIntent) enqueueLocked(owner *runtimeStateOwner, front bool) {
+	queue := owner.lifecycleIntents[l.sessionID]
+	if front {
+		queue = append([]*lifecycleTicket{l.ticket}, queue...)
+	} else {
+		queue = append(queue, l.ticket)
+	}
+	owner.lifecycleIntents[l.sessionID] = queue
+}
+
+// removeLocked takes the ticket out of the queue, under the owner lock.
+func (l *lifecycleIntent) removeLocked(owner *runtimeStateOwner) {
+	l.removed = true
+	queue, ok := owner.lifecycleIntents[l.sessionID]
+	if !ok {
+		return
+	}
+	kept := queue[:0]
+	for _, ticket := range queue {
+		if ticket != l.ticket {
+			kept = append(kept, ticket)
 		}
-		return struct{}{}
-	})
+	}
+	if len(kept) == 0 {
+		delete(owner.lifecycleIntents, l.sessionID)
+	} else {
+		owner.lifecycleIntents[l.sessionID] = kept
+	}
+}
+
+// Drop removes the ticket if it is still queued and wakes its successor.
+func (l *lifecycleIntent) Drop() {
+	if !l.removed {
+		withOwner(l.state, func(owner *runtimeStateOwner) struct{} {
+			l.removeLocked(owner)
+			return struct{}{}
+		})
+	}
 	l.state.wakeDeadHostRetirementForSession(l.sessionID)
 	l.state.publishRevision()
 }

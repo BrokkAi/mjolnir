@@ -341,7 +341,7 @@ func (c *dashboardContext) drainRuntimeReviews() {
 // drainRuntimeNotices reports each background notice the daemon published
 // since the last one this surface showed.
 func (c *dashboardContext) drainRuntimeNotices() {
-	var latest []wiretypes.RuntimeNotice
+	var latest daemonfeed.NoticePublication
 	arrived := false
 	for {
 		notices, ok := c.runtimeNotices.NextReady()
@@ -353,12 +353,7 @@ func (c *dashboardContext) drainRuntimeNotices() {
 	if !arrived {
 		return
 	}
-	for _, notice := range latest {
-		if c.reportedNoticeID != nil && notice.ID <= *c.reportedNoticeID {
-			continue
-		}
-		id := notice.ID
-		c.reportedNoticeID = &id
+	for _, notice := range c.reportedNotices.TakeNew(latest.Incarnation, latest.Notices) {
 		text := c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text)
 		c.dashboard.SetNotice(text)
 	}

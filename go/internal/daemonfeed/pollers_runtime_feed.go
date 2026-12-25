@@ -32,7 +32,7 @@ type RemoteDashboardWorkerPoller struct {
 	Reviews *async.WatchCell[[]wiretypes.RuntimeReviewView]
 	// Notices are background events the daemon wants reported once, oldest
 	// first.
-	Notices       *async.WatchCell[[]wiretypes.RuntimeNotice]
+	Notices       *async.WatchCell[NoticePublication]
 	DecisionCards *async.WatchCell[[]core.DecisionCard]
 	// UIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`), oldest first.
@@ -50,6 +50,14 @@ type QuotaPublication struct {
 	// Incarnation is the daemon that published Snapshot.
 	Incarnation string
 	Snapshot    wiretypes.QuotaSnapshot
+}
+
+// NoticePublication is the background notices one daemon published.
+type NoticePublication struct {
+	// Incarnation is the daemon that published Notices. Every daemon numbers
+	// its notices from one (wiretypes.RuntimeNoticeCursor).
+	Incarnation string
+	Notices     []wiretypes.RuntimeNotice
 }
 
 // QuotaCycles is how many quota cycles one daemon has finished. Every daemon
