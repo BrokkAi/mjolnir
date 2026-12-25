@@ -9612,7 +9612,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.": {
+    "Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -20452,12 +20452,12 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git remote set-url --push %s <network-url> <old-url>` or choose another push remote.": {
+    "Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git config --fixed-value remote.%s.pushurl <network-url> <old-url>` or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
       ]
     },
-    "Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`.": {
+    "Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`.": {
       "in": [
         "internal/core/local_git.go"
       ]

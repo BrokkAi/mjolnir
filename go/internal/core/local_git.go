@@ -1161,7 +1161,7 @@ func fetchURLRefusal(path, remote string, executor CommandExecutor) (l10n.Messag
 	case values == nil || total == 1 && ValidateNetworkURL(values[0].value) != nil:
 		return l10n.Msg("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", remote, remote), nil
 	case ValidateNetworkURL(values[0].value) != nil:
-		return l10n.Msg("Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`.", values[0].number, total, remote, remote), nil
+		return l10n.Msg("Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`.", values[0].number, total, remote, remote), nil
 	}
 	return l10n.Msg("A url.<base>.insteadOf rule rewrites remote.%s.url to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or set remote.%s.url to a network URL that no rule rewrites.", remote, remote), nil
 }
@@ -1177,7 +1177,7 @@ func pushURLRefusal(path, remote string, pushURLs []string, index int, executor 
 		case ValidateNetworkURL(value.value) == nil:
 			return l10n.Msg("A url.<base>.insteadOf rule rewrites remote.%s.pushurl to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or choose another push remote.", remote), nil
 		case pushTotal > 1:
-			return l10n.Msg("Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git remote set-url --push %s <network-url> <old-url>` or choose another push remote.", value.number, pushTotal, remote, remote), nil
+			return l10n.Msg("Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git config --fixed-value remote.%s.pushurl <network-url> <old-url>` or choose another push remote.", value.number, pushTotal, remote, remote), nil
 		}
 		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
 	}
@@ -1192,18 +1192,73 @@ func pushURLRefusal(path, remote string, pushURLs []string, index int, executor 
 	// The remote comes from a file in .git/remotes or .git/branches.
 	case values == nil:
 		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
-	// Git pushes to the URLs it fetches from only when no pushInsteadOf rule
-	// rewrites one of them.
-	case !slices.Equal(pushURLs, fetchURLs):
+	}
+	rewritten, err := pushInsteadOfRewrites(path, values, executor)
+	switch {
+	case err != nil:
+		return l10n.Message{}, err
+	case rewritten:
 		return l10n.Msg("Git remote %s has no push URL setting, and a url.<base>.pushInsteadOf rule rewrites remote.%s.url to a push URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.pushinsteadof$'` lists the rules), or choose another push remote.", remote, remote, remote), nil
+	// Without a pushInsteadOf rule Git pushes to the URLs it fetches from.
+	case len(values) != len(pushURLs):
+		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
 	}
 	switch value := values[index]; {
 	case ValidateNetworkURL(value.value) == nil:
 		return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to remote.%s.url, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules), or choose another push remote.", remote, remote, remote), nil
 	case total > 1:
-		return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.", remote, remote, value.number, total, remote, remote), nil
+		return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.", remote, remote, value.number, total, remote, remote), nil
 	}
 	return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to remote.%s.url, which is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote, remote), nil
+}
+
+// pushInsteadOfRewrites reports whether a url.<base>.pushInsteadOf rule
+// matches one of values, the remote.<name>.url values of a remote without
+// push URLs. Git then pushes only to the URLs such rules give (remote.c,
+// add_pushurl_alias). A rule matches a URL that starts with its value, and
+// an empty value matches every URL. Git refuses to read a configuration
+// with a rule that has no value at all.
+func pushInsteadOfRewrites(path string, values []configuredURL, executor CommandExecutor) (bool, error) {
+	text, found, err := gitQueryLossy(path, []string{"config", "--null", "--get-regexp", `^url\..*\.pushinsteadof$`}, "read Git pushInsteadOf rules", executor)
+	if err != nil || !found {
+		return false, err
+	}
+	for _, record := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
+		_, prefix, hasValue := strings.Cut(record, "\n")
+		if !hasValue {
+			continue
+		}
+		for _, value := range values {
+			if strings.HasPrefix(value.value, prefix) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// gitQueryLossy runs a Git query whose output is only inspected,
+// never shown, so bytes that are not UTF-8 do not stop the caller. false
+// when Git reports no matching value (status 1).
+func gitQueryLossy(path string, args []string, purpose string, executor CommandExecutor) (string, bool, error) {
+	if executor.CancellationRequested() {
+		return "", false, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
+	}
+	command := gitCommand(path, args).WithPurpose(purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", false, fmt.Errorf("%s in %s: %w", purpose, path, err)
+	}
+	if executor.CancellationRequested() {
+		return "", false, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
+	}
+	switch output.Status {
+	case 0:
+		return fromUTF8Lossy(output.Stdout), true, nil
+	case 1:
+		return "", false, nil
+	}
+	return "", false, fmt.Errorf("%s in %s failed with status %d: %s", purpose, path, output.Status, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
 }
 
 // configuredURL is a value of a Git URL setting, numbered from 1 as
@@ -1220,42 +1275,42 @@ type configuredURL struct {
 // the last nonempty values. nil when key holds no URLs: it has no values,
 // they end in a reset, or there are fewer than listed.
 func configuredURLs(path, key string, listed int, executor CommandExecutor) ([]configuredURL, int, error) {
-	command := gitCommand(path, []string{"config", "--null", "--get-all", key}).WithPurpose("read Git URL setting")
-	if executor.CancellationRequested() {
-		return nil, 0, fmt.Errorf("%w while read Git URL setting", ErrOperationCancelled)
+	text, found, err := gitQueryLossy(path, []string{"config", "--null", "--get-all", key}, "read Git URL setting "+key, executor)
+	if err != nil || !found {
+		return nil, 0, err
 	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read Git URL setting %s: %w", debugString(key), err)
-	}
-	if executor.CancellationRequested() {
-		return nil, 0, fmt.Errorf("%w while read Git URL setting", ErrOperationCancelled)
-	}
-	switch output.Status {
-	case 0:
-	// Git uses 1 when the setting has no value.
-	case 1:
-		return nil, 0, nil
-	default:
-		return nil, 0, fmt.Errorf("read Git URL setting %s failed with status %d: %s", debugString(key), output.Status, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
-	}
-	// The values are only inspected, never shown, so a value that is not
-	// UTF-8, such as one before a reset, must not stop the refusal.
-	text := fromUTF8Lossy(output.Stdout)
 	all := strings.Split(strings.TrimSuffix(text, "\x00"), "\x00")
-	if all[len(all)-1] == "" {
-		return nil, len(all), nil
-	}
 	var values []configuredURL
 	for i, value := range all {
 		if value = strings.TrimSpace(value); value != "" {
 			values = append(values, configuredURL{number: i + 1, value: value})
 		}
 	}
-	if len(values) < listed {
+	if all[len(all)-1] == "" && len(values) > 0 {
+		resets, err := gitResetsURLLists(path, executor)
+		if err != nil {
+			return nil, 0, err
+		}
+		if resets {
+			return nil, len(all), nil
+		}
+	}
+	if len(values) == 0 || len(values) < listed {
 		return nil, len(all), nil
 	}
 	return values[len(values)-listed:], len(all), nil
+}
+
+// gitResetsURLLists reports whether the Git at path starts a remote's URL
+// list again after an empty value, as Git 2.46 and newer do. Output it
+// cannot read counts as the newer behavior.
+func gitResetsURLLists(path string, executor CommandExecutor) (bool, error) {
+	text, found, err := gitQueryLossy(path, []string{"version"}, "read Git version", executor)
+	if err != nil {
+		return false, err
+	}
+	version, ok := ParseGitVersion(text)
+	return !found || !ok || CompareGitVersions(version, [3]uint32{2, 46, 0}) >= 0, nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
