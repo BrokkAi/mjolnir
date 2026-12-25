@@ -274,7 +274,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 		}
 		// On every call, so a retry after an interruption between the rename
 		// and the repair still repairs.
-		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, publication.DestinationCheckout); err != nil {
+		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
 			return fmt.Errorf("repair published checkout: %w", err)
 		}
 	}
