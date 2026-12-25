@@ -327,7 +327,7 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !dashboardExpectedRefusal(err) {
+		if err != nil && !isConfirmedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
@@ -336,7 +336,7 @@ func spawnAsyncJob[T any](
 
 // HTTP clients retain the typed response status; in-process refusals retain
 // core.Refusal. Neither is an unconfirmed save.
-func dashboardExpectedRefusal(err error) bool {
+func isConfirmedRefusal(err error) bool {
 	if _, ok := core.RefusalOf(err); ok {
 		return true
 	}
@@ -1516,6 +1516,7 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, updates *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
+	saveID             uint64
 	sessionID          string
 	resourceAllocation *core.SessionResourceAllocation
 	additionalMounts   []core.AdditionalMount
@@ -1561,6 +1562,7 @@ func spawnDashboardContainerSettings(
 		func(outcome containerSettingsOutcome, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
 				progressNotice: progress,
+				saveID:         request.saveID,
 				sessionID:      sessionID,
 				metadata:       outcome.metadata,
 				upgradePreview: outcome.upgradePreview,

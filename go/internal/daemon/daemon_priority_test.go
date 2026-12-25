@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -418,6 +419,63 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 				t.Fatalf("reused: %+v %+v", d, a)
 			}
 		})
+	}
+}
+
+// The store forgets when a question was asked as it records the answer, before
+// the worker stops showing the question. A client that saw the ID change would
+// take it for another question.
+func TestPriorityFormKeepsItsIDUntilItLeaves(t *testing.T) {
+	previous := attnRuntime()
+	var empty wiretypes.RuntimeProjection
+	update(&empty, &previous, nil)
+	h := runtimeHistory{incarnation: "test"}
+	revision := 0
+	// show publishes the worker's question, if it has one, and what the store
+	// knows of it, and returns the listed IDs.
+	show := func(asked bool, seq uint64) []string {
+		t.Helper()
+		revision++
+		materialized := core.MaterializedSessionEmpty("parent")
+		if asked {
+			materialized.PendingElicitations = []core.ElicitationRequest{attnRequest("q1", fmt.Sprint("prompt ", revision))}
+		}
+		turn := store.CommittedTurn{}
+		if seq > 0 {
+			turn.PendingFormTimes, turn.PendingFormSeqs = map[string]int64{"q1": 7}, map[string]uint64{"q1": seq}
+		}
+		var committed store.CommittedState
+		committed.Turns.Insert("parent", turn)
+		next := previous
+		next.Transcripts.Insert("parent", attnTail(&materialized, 0))
+		update(&previous, &next, &committed)
+		h.projectPriority(&next, nil)
+		previous = next
+		var ids []string
+		for _, item := range next.PriorityNotifications.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	first := show(true, 3)
+	if len(first) != 1 {
+		t.Fatalf("listed %v", first)
+	}
+	for range 2 {
+		if answered := show(true, 0); !slices.Equal(answered, first) {
+			t.Fatalf("answered: %v, want %v", answered, first)
+		}
+	}
+	// The worker asks again under the same request ID, in the same millisecond.
+	second := show(true, 4)
+	if len(second) != 1 || second[0] == first[0] {
+		t.Fatalf("asked again: %v after %v", second, first)
+	}
+	if left := show(false, 0); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+	if undated := show(true, 0); len(undated) != 1 || undated[0] == first[0] || undated[0] == second[0] {
+		t.Fatalf("undated: %v after %v and %v", undated, first, second)
 	}
 }
 
@@ -1060,6 +1118,122 @@ func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
 		// A step that changes nothing would pass with a stale cache.
 		if reflect.DeepEqual(previous.PriorityNotifications.Items, p.PriorityNotifications.Items) && reflect.DeepEqual(previous.PriorityActivity.Items, p.PriorityActivity.Items) {
 			t.Fatalf("%s: the step did not change the projection", step.name)
+		}
+	}
+}
+
+// A client decides whether an item is news by its Activity sequence, so a
+// question and finished work must keep theirs while their session cannot list
+// them, and across a daemon restart.
+func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const asked, finished = "asked", "finished"
+	for _, id := range []string{asked, finished} {
+		record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() *RuntimeState {
+		t.Helper()
+		state := testRuntimeStateLoadingTheStore(t)
+		feedInstallConfig(state, runtimeTestConfig())
+		rows, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.initActivity(rows); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	requests := []core.ElicitationRequest{attnRequest("q1", "Which?")}
+	show := func(state *RuntimeState, connected bool) {
+		feedWithOwner(state, func(owner *runtimeStateOwner) {
+			owner.installRelaySessions(attnIDs(asked, finished))
+			for _, id := range []string{asked, finished} {
+				view := readyStartupView()
+				view.Snapshot.Materialized = core.MaterializedSessionEmpty(id)
+				live := view.Snapshot.Operational.Mut()
+				live.SessionID, live.Goal = id, core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+				if id == asked {
+					view.Snapshot.Materialized.PendingElicitations = requests
+				}
+				view.Snapshot.Window = core.ProjectionWindowOf(&view.Snapshot.Materialized)
+				if !connected {
+					view.Connected = false
+					view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+				}
+				owner.publishView(id, view)
+			}
+		})
+	}
+	// list records what the projection holds, as the Activity tracker does, and
+	// returns each listed item's sequence.
+	list := func(state *RuntimeState) (map[string]uint64, uint64) {
+		t.Helper()
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+		p, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := map[string]uint64{}
+		for _, item := range p.PriorityNotifications.Items {
+			listed[item.ID] = item.Seq
+		}
+		return listed, p.PriorityActivity.HighWaterSeq
+	}
+	unlisted := func(state *RuntimeState, when string) uint64 {
+		t.Helper()
+		listed, high := list(state)
+		if len(listed) != 0 {
+			t.Fatalf("%s: listed %v", when, listed)
+		}
+		return high
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: finished, State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}}); err != nil {
+		t.Fatal(err)
+	}
+	state := start()
+	show(state, true)
+	first, _ := list(state)
+	if len(first) != 2 {
+		t.Fatalf("listed %v", first)
+	}
+	for id, seq := range first {
+		if seq == 0 {
+			t.Fatalf("%s has no sequence: %v", id, first)
+		}
+	}
+	show(state, false)
+	unlisted(state, "unreachable")
+	show(state, true)
+	if again, _ := list(state); !reflect.DeepEqual(again, first) {
+		t.Fatalf("after an unreachable worker: %v, want %v", again, first)
+	}
+	state = start()
+	opened := unlisted(state, "restarted")
+	setState := func(next core.SessionState) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut(asked).State, sessions.GetMut(finished).State = next, next
+		})
+	}
+	setState(core.SessionStateCheckpointing)
+	unlisted(state, "checkpointing")
+	setState(core.SessionStateRunning)
+	requests = append(requests, attnRequest("q2", "And this?"))
+	show(state, true)
+	now, _ := list(state)
+	if len(now) != 3 {
+		t.Fatalf("listed %v", now)
+	}
+	for id, seq := range now {
+		if want, before := first[id]; before && seq != want || !before && seq <= opened {
+			t.Fatalf("%s has sequence %d, was %v, newest before it %d", id, seq, first, opened)
 		}
 	}
 }

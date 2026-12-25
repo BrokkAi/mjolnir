@@ -293,9 +293,10 @@ func (e *ContainerEditor) dialog() *chat.Dialog[ContainerEditFocus] { return &e.
 
 // textInputFocused is deliberately `field() != nil` rather than a focus
 // test: when nothing is focused the editor behaves as though the first field
-// were, and the dashboard's text routing has always followed that.
+// were, and the dashboard's text routing has always followed that. A saving
+// editor takes no text, so a paste asked for then does not land in it later.
 func (e *ContainerEditor) textInputFocused() bool {
-	return e.field() != nil
+	return e.saving == 0 && e.field() != nil
 }
 
 // DialogModal for NewWizard: prepareDialogState is the wizard's own method

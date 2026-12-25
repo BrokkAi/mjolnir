@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -86,6 +87,14 @@ func (b *keepBrowser) open() DashboardAction {
 			os = core.SshHostOsWindows
 		}
 		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + entry.Name}
+		if entry.EncodedPath != "" {
+			exact, err := core.DecodePath(entry.EncodedPath)
+			if err != nil {
+				l.failure = err.Error()
+				return DashboardActionNone{}
+			}
+			child.path = exact
+		}
 	case b.pending == nil && (l.failure != "" || l.offset < l.total):
 		return b.load()
 	default:
@@ -137,8 +146,9 @@ func (b *keepBrowser) apply(page wiretypes.SessionListing, err error) {
 		l.total = *page.Total
 	}
 	for _, e := range page.Entries {
-		if !l.seen[e.Name] {
-			l.seen[e.Name] = true
+		// Two names that are not UTF-8 can read the same.
+		if key := cmp.Or(e.EncodedPath, core.EncodePath(e.Name)); !l.seen[key] {
+			l.seen[key] = true
 			l.entries = append(l.entries, e)
 		}
 	}

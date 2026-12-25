@@ -729,8 +729,10 @@ func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t 
 			t.Fatalf("%s: status = %d", path, got)
 		}
 	}
-	if got := get(app, "").Code; got != http.StatusBadRequest {
-		t.Fatalf("an empty path: status = %d, want 400", got)
+	for _, path := range []string{"", "a\x00b"} {
+		if got := get(app, path).Code; got != http.StatusBadRequest {
+			t.Fatalf("%q: status = %d, want 400", path, got)
+		}
 	}
 	wantPaths := []fakeFilePath{
 		{Path: "README.md", Mode: checkpoint.FetchMode{}},
@@ -753,9 +755,12 @@ func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t 
 
 	// A directory arrives as a zip archive. The resolved path is not header
 	// text as it stands, so it travels encoded and decodes to what it was.
-	const directory = "/tmp/rust veto/é&x=1%2F"
-	app, _ = fetch(checkpoint.FetchedKindDirectory, directory, []byte("PK zip"))
-	response = get(app, "/tmp/rust veto")
+	const directory = "/tmp/rust veto/é&x=1%2F\xff"
+	app, backend = fetch(checkpoint.FetchedKindDirectory, directory, []byte("PK zip"))
+	response = get(app, " /tmp/rust veto\xff ")
+	if got := backend.filePaths.All(); len(got) != 1 || got[0].Path != " /tmp/rust veto\xff " {
+		t.Fatalf("the path lost bytes: %+v", got)
+	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d", response.Code)
 	}

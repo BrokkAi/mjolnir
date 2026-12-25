@@ -1646,12 +1646,15 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		// A Move was accepted without blockers, so one that appeared since
 		// must refuse it before the source stops.
 		if moveKeep != nil && preflight.HasBlockers() {
-			return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+			return nil, core.MoveBlockedRefusal(preflight.Blockers)
 		}
 		return preflight.AcceptedOrigins, nil
 	}
 	if preflight.HasBlockers() {
-		return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+		if moveKeep != nil {
+			return nil, core.MoveBlockedRefusal(preflight.Blockers)
+		}
+		return nil, core.SuspendBlockedRefusal(preflight.Blockers)
 	}
 	if !consent.AbortOperations && len(preflight.Operations) != 0 {
 		return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())

@@ -625,6 +625,146 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
+=== container: a save shows its status (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Saving container size and mounts…       │
+         │                                        │
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: other keys leave the status in view (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Saving container size and mounts…       │
+         │                                        │
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Page Down while saving (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │or save for its next creation.          │
+         │                                        │
+         │CPUs:                                   │
+         │Memory (GiB):                           │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: saving (80x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create                                                                       │
+│                                                                              │
+│  Priorit  ╭ × Edit container size and mounts ────────────────────╮           │
+│           │Saving container size and mounts…                     │           │
+│hel ─────  │                                                      │           │
+│› · ACP p  │Session: ACP pretty name                              │           │
+│  Idle  p  │Replace the container where supported, or save for its│           │
+│  │ No me  │next creation.                                        │           │
+│  │        │                                                      │  conversat│
+│           │CPUs:                                                 │           │
+│           │Memory (GiB):                                         │           │
+│           │Empty keeps the target's value.                       │           │
+│           │                                                      │           │
+│           │Attached directories                                  │           │
+│           │/srv/data -> /mnt/data · cow                          │           │
+│           │                                                      │           │
+│           │Attach host directory:                                │           │
+│           │Container destination:                                │           │
+│           │Access: ro · read-only ▾                              │           │
+│           │                                                      │           │
+│           │Remembered directories                                │           │
+│           │/srv/models                                           │  ─────────╯
+│           │                                                      │  ─────────╮
+│           │Build cache                                           │           │
+│           │  none for this session                               │  Enter on │
+╰─────────  │                                                      │  ─────────╯
+╭ Targets   │Enter attaches/accepts · Space edits · d removes · Tab│  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Working…                                 │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                            ── ▁   ▄ ╮
+│ANTHROPIC                                                                     │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
+=== container: a failed save comes into view (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Could not save: could not lock config   │
+         │file /home/ada/.config/git/config:      │
+         │Permission denied                       │
+         │fatal: unable to write the new          │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: the failed save (80x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions                                                                     │
+│ Create                                                                       │
+│           ╭ × Edit container size and mounts ────────────────────╮           │
+│  Priorit  │Could not save: could not lock config file            │           │
+│           │/home/ada/.config/git/config: Permission denied       │           │
+│hel ─────  │fatal: unable to write the new configuration because  │           │
+│› · ACP p  │the directory is owned by another user                │           │
+│  Idle  p  │                                                      │           │
+│  │ No me  │Session: ACP pretty name                              │           │
+│  │        │Replace the container where supported, or save for its│  conversat│
+│           │next creation.                                        │           │
+│           │                                                      │           │
+│           │CPUs:                                                 │           │
+│           │Memory (GiB):                                         │           │
+│           │Empty keeps the target's value.                       │           │
+│           │                                                      │           │
+│           │Attached directories                                  │           │
+│           │/srv/data -> /mnt/data · cow                          │           │
+│           │                                                      │           │
+│           │Attach host directory:                                │           │
+│           │Container destination:                                │           │
+│           │Access: ro · read-only ▾                              │           │
+│           │                                                      │  ─────────╯
+│           │Remembered directories                                │  ─────────╮
+│           │/srv/models                                           │           │
+│           │                                                      │  Enter on │
+╰─────────  │Build cache                                           │  ─────────╯
+╭ Targets   │  none for this session                               │  ── ▁   ▄ ╮
+│  Host /   │                                                      │   machine │
+╰─────────  │Enter attaches/accepts · Space edits · d removes · Tab│  ─────────╯
+╭ Profiles  │  Cancel     Save                                     │  ── ▁   ▄ ╮
+│ANTHROPIC  ╰──────────────────────────────────────────────────────╯           │
+│ + refres                                                                     │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
 === wizard: completions beside their field (60x14) ===
 
 
@@ -838,3 +978,221 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
             │ACP pretty name                   │
             │  Cancel     Save                 │
             ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== workspaces: every button on a short terminal (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces ───────────────────────────╮
+        │Enter opens the selected workspace · Tab │
+        │moves between controls                   │
+        │Alpha  0 sessions  1 draft               │
+        │Beta  0 sessions                         │
+        │Gamma  0 sessions                        │
+        │  New workspace     Rename     Delete…   │
+        ╰─────────────────────────────────────────╯
+
+
+
+=== workspaces: a failure above the list (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces ───────────────────────────╮
+        │could not lock config file               │
+        │Alpha  0 sessions         New workspace  │
+        │Beta  0 sessions          Rename         │
+        │Gamma  0 sessions         Delete…        │
+        │                          Open           │
+        │Working: Load                            │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: Page Down scrolls the failure (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces ───────────────────────────╮
+        │/home/ada/.config/git/config: Permission │
+        │Alpha  0 sessions         New workspace  │
+        │Beta  0 sessions          Rename         │
+        │Gamma  0 sessions         Delete…        │
+        │                          Open           │
+        │Working: Load                            │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: End moves the selection and leaves the failure (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces ───────────────────────────╮
+        │/home/ada/.config/git/config: Permission │
+        │Alpha  0 sessions         New workspace  │
+        │Beta  0 sessions          Rename         │
+        │Gamma  0 sessions         Delete…        │
+        │                          Open           │
+        │Working: Load                            │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: the whole failure (80x24) ===
+╭ Workspa                                                             ─────────╮
+│ default                                                                      │
+╰────────  ╭ × Workspaces ─────────────────────────────────────────╮           │
+╭ Session  │could not lock config file                             │           │
+│ Create   │/home/ada/.config/git/config: Permission denied        │  conversat│
+│          │fatal: unable to write the new configuration because   │           │
+│  Priori  │the directory is owned by another user                 │           │
+│          │Alpha  0 sessions                       New workspace  │           │
+│hel ────  │Beta  0 sessions                        Rename         │           │
+│› · ACP   │Gamma  0 sessions                       Delete…        │  ─────────╯
+│  Idle    │                                        Open           │  ─────────╮
+│  │ No m  │                                                       │           │
+│  │       │                                                       │  Enter on │
+╰────────  │                                                       │  ─────────╯
+╭ Targets  │                                                       │  ── ▁   ▄ ╮
+│  Host /  │                                                       │   machine │
+╰────────  │                                                       │  ─────────╯
+╭ Profile  │                                                       │  ── ▁   ▄ ╮
+│ANTHROPI  │                                                       │           │
+│ + refre  │                                                       │           │
+│OPENAI    │Working: Load                                          │           │
+│ + 2 ref  ╰───────────────────────────────────────────────────────╯           │
+╰────────                                                             ─────────╯
+Enter ope                                                             ? palette
+
+=== workspaces: a failure on the New page (60x9) ===
+
+     I                                               ).
+        ╭ × Workspaces · New ─────────────────────╮
+        │could not lock config file               │
+        │New workspace name: Delta                │
+        │  Cancel     Back     Create             │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: the end of the failure on the New page (60x9) ===
+
+     I                                               ).
+        ╭ × Workspaces · New ─────────────────────╮
+        │owned by another user                    │
+        │New workspace name: Delta                │
+        │  Cancel     Back     Create             │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: a failure on the Rename page (60x15) ===
+
+     I                                               5).
+        ╭ × Workspaces · Rename ──────────────────╮
+        │could not lock config file               │
+        │/home/ada/.config/git/config: Permission │
+        │denied                                   │
+        │fatal: unable to write the new           │
+        │configuration because the directory is   │
+        │Workspace name: Alpha            Cancel  │
+        │                                 Back    │
+        │                                 Save    │
+        │                                         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: a failure on the Drafts page (80x24) ===
+╭ Workspa                                                             ─────────╮
+│ default                                                                      │
+╰────────  ╭ × Workspaces · Drafts ────────────────────────────────╮           │
+╭ Session  │could not lock config file                             │           │
+│ Create   │/home/ada/.config/git/config: Permission denied        │  conversat│
+│          │fatal: unable to write the new configuration because   │           │
+│  Priori  │the directory is owned by another user                 │           │
+│          │Draft session · now · Detached draft pr…      Back     │           │
+│hel ────  │                                              Discard  │           │
+│› · ACP   │                                              Recover  │  ─────────╯
+│  Idle    │                                                       │  ─────────╮
+│  │ No m  │                                                       │           │
+│  │       │                                                       │  Enter on │
+╰────────  │                                                       │  ─────────╯
+╭ Targets  │                                                       │  ── ▁   ▄ ╮
+│  Host /  │                                                       │   machine │
+╰────────  │Draft session · composer                               │  ─────────╯
+╭ Profile  │Detached draft preview                                 │  ── ▁   ▄ ╮
+│ANTHROPI  │                                                       │           │
+│ + refre  │                                                       │           │
+│OPENAI    │                                                       │           │
+│ + 2 ref  ╰───────────────────────────────────────────────────────╯           │
+╰────────                                                             ─────────╯
+Enter ope                                                             ? palette
+
+=== workspaces: more to confirm than fits (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces · Delete ──────────────────╮
+        │Confirm deleting the workspace · Esc     │
+        │Delete "Alpha"?        Cancel            │
+        │                       Delete workspace  │
+        │Suspend or close                         │
+        │open sessions                            │
+        │                                         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: End shows what Delete discards (60x12) ===
+
+     I                                               2).
+        ╭ × Workspaces · Delete ──────────────────╮
+        │Confirm deleting the workspace · Esc     │
+        │Discard 1 saved        Cancel            │
+        │draft and any          Delete workspace  │
+        │unsent composer                          │
+        │text.                                    │
+        │                                         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== workspaces: a refused delete (60x9) ===
+
+     I                                               ).
+        ╭ × Workspaces · Delete ──────────────────╮
+        │could not lock config file               │
+        │/home/ada/.config/git/config: Permission │
+        │  Cancel     Delete workspace            │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== managed key: the field on a short terminal (60x9) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────╮
+  │                                                      │
+  │                                                      │
+  │   Back     Save key                                  │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== managed key: a refusal (60x9) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────╮
+  │                                                      │
+  │ Enter DEEPSEEK_API_KEY to save it.                   │
+  │   Back     Save key                                  │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== managed key: one row shows what is typed (60x8) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────╮
+  │ •••••••                                              │
+  │   Back     Save key                                  │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯

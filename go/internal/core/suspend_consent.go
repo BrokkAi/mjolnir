@@ -345,6 +345,27 @@ type KeepDir struct {
 	TitleMessage *l10n.Message `json:"-"`
 }
 
+type keepDirPlain KeepDir
+
+// keepDirWire adds the exact path when Path is not valid UTF-8.
+type keepDirWire struct {
+	*keepDirPlain
+	EncodedPath string `json:"encoded_path,omitempty"`
+}
+
+func (d KeepDir) MarshalJSON() ([]byte, error) {
+	return SerdeJSON(keepDirWire{(*keepDirPlain)(&d), EncodedPathOf(d.Path)})
+}
+
+func (d *KeepDir) UnmarshalJSON(data []byte) error {
+	wire := keepDirWire{keepDirPlain: (*keepDirPlain)(d)}
+	err := json.Unmarshal(data, &wire)
+	if err == nil && wire.EncodedPath != "" {
+		d.Path, err = DecodePath(wire.EncodedPath)
+	}
+	return err
+}
+
 // LocalizeKeepDirs words generated titles for the requesting client.
 // Session titles and unknown directory names are left as entered.
 func (p *SuspendPreflight) LocalizeKeepDirs(loc l10n.Localizer) {
@@ -463,11 +484,19 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 	return false
 }
 
-// FormatSuspendBlockers is the human-readable refusal for a direct
-// `mj suspend` that still has blockers.
-func FormatSuspendBlockers(blockers []SuspendBlocker) string {
+// SuspendBlockedRefusal refuses a suspend whose checkout still has blockers.
+func SuspendBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPrecondition("Cannot suspend until these blockers are resolved:\n" + formatBlockers(blockers))
+}
+
+// MoveBlockedRefusal refuses a Move whose source checkout still has blockers.
+func MoveBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockers(blockers))
+}
+
+// formatBlockers numbers the blockers, each with its paths and its fix.
+func formatBlockers(blockers []SuspendBlocker) string {
 	var text strings.Builder
-	text.WriteString("Cannot suspend until these blockers are resolved:\n")
 	for index := range blockers {
 		blocker := &blockers[index]
 		text.WriteByte('\n')

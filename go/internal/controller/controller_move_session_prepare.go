@@ -670,7 +670,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}
 			if checked.SuspendPreflight.HasBlockers() {
-				return none, errors.New(core.FormatSuspendBlockers(checked.SuspendPreflight.Blockers))
+				return none, core.MoveBlockedRefusal(checked.SuspendPreflight.Blockers)
 			}
 		}
 		retry, err := store.LoadMoveOperation(id)

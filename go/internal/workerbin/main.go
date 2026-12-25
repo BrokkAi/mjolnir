@@ -469,6 +469,8 @@ type workerCommandReadFile struct {
 type workerCommandFetch struct {
 	// path is the file or directory to fetch.
 	path string
+	// encoded says path is percent-encoded.
+	encoded bool
 	// roots is the repeatable `--root`: directories the path may resolve
 	// inside.
 	roots []string
@@ -482,6 +484,8 @@ type workerCommandFetch struct {
 type workerCommandReadLines struct {
 	// path is the file to read.
 	path string
+	// encoded says path is percent-encoded.
+	encoded bool
 	// roots is the repeatable `--root`: directories the path may resolve
 	// inside.
 	roots []string
@@ -605,6 +609,14 @@ var testHookEnvironment = []string{
 	"MJ_TEST_HOOK",
 	"MJ_TEST_HOOK_DIR",
 	"MJ_TEST_GLIDE_ENDPOINT",
+}
+
+// givenPath is the path a `--path` option names.
+func givenPath(path string, encoded bool) (string, error) {
+	if !encoded {
+		return path, nil
+	}
+	return core.DecodePath(path)
 }
 
 func writeWorkerExitRecord(root string, reason string) {
@@ -1436,6 +1448,10 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if reason := command.mode.InvalidReason(); !reason.IsZero() {
 			return fmt.Errorf("fetch: %s", reason.English())
 		}
+		path, err := givenPath(command.path, command.encoded)
+		if err != nil {
+			return err
+		}
 		// The session temporary directory is part of the caller's `--temp`
 		// permission. An older worker never wrote this file; `--temp` then
 		// keeps today's rule: this process's temporary directory and `/tmp`.
@@ -1449,7 +1465,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(command.path, roots, command.temp, command.mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(path, roots, command.temp, command.mode, spool)
 		if err != nil {
 			return exportError(err)
 		}
@@ -1463,6 +1479,10 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		return flushStdout(stdout)
 	case workerCommandReadLines:
+		path, err := givenPath(command.path, command.encoded)
+		if err != nil {
+			return err
+		}
 		// The session temporary directory is part of the caller's `--temp`
 		// permission, as fetch's is.
 		roots := command.roots
@@ -1475,7 +1495,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if command.byteOffset != nil {
 			byteOffset = *command.byteOffset
 		}
-		result, err := checkpoint.ReadSessionLines(command.path, roots, command.temp, command.startLine, command.endLine, byteOffset)
+		result, err := checkpoint.ReadSessionLines(path, roots, command.temp, command.startLine, command.endLine, byteOffset)
 		if err != nil {
 			return exportError(err)
 		}

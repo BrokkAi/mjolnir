@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -231,6 +232,27 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	container.HandleKey(key('d'))
 	state("container: d returns to the list it shortens", container, 60, 12)
 
+	container = dashboardWithContainerSession()
+	container.beginContainerEdit()
+	for containerEditor(t, container).focused() != ContainerEditFocusSave {
+		container.HandleKey(key(tea.KeyTab))
+	}
+	drawn(container, 60, 12)
+	save, ok := container.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
+	if !ok {
+		t.Fatal("Save did not save")
+	}
+	state("container: a save shows its status", container, 60, 12)
+	container.HandleKey(key(tea.KeyTab))
+	container.HandleKey(key('x'))
+	state("container: other keys leave the status in view", container, 60, 12)
+	container.HandleKey(key(tea.KeyPgDown))
+	state("container: Page Down while saving", container, 60, 12)
+	state("container: saving", container, 80, 40)
+	container.ContainerSettingsFailed(save.SaveID, errors.New(failure))
+	state("container: a failed save comes into view", container, 60, 12)
+	state("container: the failed save", container, 80, 40)
+
 	wizard := dashboardAtMountEditor("/opt")
 	newWizard(wizard).form.Focus(WizardControlMountSource)
 	drawn(wizard, 60, 14)
@@ -285,7 +307,124 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	rename.DispatchCommand(CommandIdRenameSession)
 	state("rename: the field on a short terminal", rename, 60, 9)
 
+	workspaces := func() (*DashboardState, uint64) {
+		dashboard := dashboardWithSession(runningSession())
+		generation := workspacesLoadGeneration(t, dashboard.BeginWorkspaceManager())
+		alpha := workspacesEntry("alpha", "Alpha")
+		alpha.Drafts = []WorkspaceDraftEntry{workspacesDraft()}
+		dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{
+			alpha, workspacesEntry("beta", "Beta"), workspacesEntry("gamma", "Gamma"),
+		}, nil, false)
+		return dashboard, generation
+	}
+	// fail opens a page of the manager and refuses the request it makes.
+	fail := func(open ...WorkspaceControl) *DashboardState {
+		dashboard, generation := workspaces()
+		for _, control := range open {
+			workspacesManagerOf(t, dashboard).form.Focus(control)
+			dashboard.HandleKey(key(tea.KeyEnter))
+			if control == WorkspaceControlNew {
+				dashboard.HandlePaste("Delta")
+			}
+		}
+		dashboard.FinishWorkspaceManagement(generation, nil, errors.New(failure), false)
+		return dashboard
+	}
+	list, listGeneration := workspaces()
+	state("workspaces: every button on a short terminal", list, 60, 12)
+	list.BeginWorkspaceManager()
+	listGeneration++
+	list.FinishWorkspaceManagement(listGeneration, []WorkspaceManagementEntry{
+		workspacesEntry("alpha", "Alpha"), workspacesEntry("beta", "Beta"), workspacesEntry("gamma", "Gamma"),
+	}, nil, true)
+	list.FinishWorkspaceManagement(listGeneration, nil, errors.New(failure), false)
+	state("workspaces: a failure above the list", list, 60, 12)
+	list.HandleKey(key(tea.KeyPgDown))
+	state("workspaces: Page Down scrolls the failure", list, 60, 12)
+	list.HandleKey(key(tea.KeyEnd))
+	if selected := workspacesManagerOf(t, list).selected; selected != 2 {
+		t.Fatalf("End selected workspace %d", selected)
+	}
+	state("workspaces: End moves the selection and leaves the failure", list, 60, 12)
+	state("workspaces: the whole failure", list, 80, 24)
+	create := fail(WorkspaceControlNew, WorkspaceControlCreate)
+	state("workspaces: a failure on the New page", create, 60, 9)
+	for range 6 {
+		create.HandleKey(key(tea.KeyPgDown))
+		drawn(create, 60, 9)
+	}
+	state("workspaces: the end of the failure on the New page", create, 60, 9)
+	state("workspaces: a failure on the Rename page", fail(WorkspaceControlRename, WorkspaceControlSave), 60, 15)
+	state("workspaces: a failure on the Drafts page", fail(WorkspaceControlDrafts, WorkspaceControlRecover), 80, 24)
+	remove, _ := workspaces()
+	workspacesManagerOf(t, remove).form.Focus(WorkspaceControlDelete)
+	remove.HandleKey(key(tea.KeyEnter))
+	state("workspaces: more to confirm than fits", remove, 60, 12)
+	remove.HandleKey(key(tea.KeyEnd))
+	state("workspaces: End shows what Delete discards", remove, 60, 12)
+	state("workspaces: a refused delete", fail(WorkspaceControlDelete, WorkspaceControlConfirmClose), 60, 9)
+
+	apiKey := dashboardAtManagedKeyPage(t)
+	state("managed key: the field on a short terminal", apiKey, 60, 9)
+	apiKey.HandleKey(key(tea.KeyEnter))
+	state("managed key: a refusal", apiKey, 60, 9)
+	apiKey.HandlePaste("sk-test")
+	state("managed key: one row shows what is typed", apiKey, 60, 8)
+
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
+}
+
+// dashboardAtManagedKeyPage has Settings open on the page that asks for the
+// key of an agent that signs in with one.
+func dashboardAtManagedKeyPage(t *testing.T) *DashboardState {
+	t.Helper()
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.beginSettingsSection("profiles", nil)
+	setupClick(dashboard, "Set up managed")
+	for range slices.Index(managedSetupHarnesses[:], core.HarnessKindDsh) {
+		dashboard.HandleKey(key(tea.KeyDown))
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if setupDialog(t, dashboard).managedKey == nil {
+		t.Fatal("the key page is not open")
+	}
+	return dashboard
+}
+
+// #2575: the page took typed and pasted text on a terminal with no row for it.
+func TestTheManagedKeyPageIgnoresInputTheTerminalCannotShow(t *testing.T) {
+	dashboard := dashboardAtManagedKeyPage(t)
+	dashboard.HandleKey(key('a'))
+	want := func(when, value string) {
+		t.Helper()
+		if got := setupDialog(t, dashboard).managedKey; got == nil || got.input.Value() != value {
+			t.Fatalf("%s: %#v, want the key %q", when, got, value)
+		}
+	}
+	want("before the first frame", "a")
+	// No row for the body, no room inside the border, and no dialog at all.
+	for _, size := range [][2]int{{60, 7}, {60, 6}, {50, 12}} {
+		drawn(dashboard, size[0], size[1])
+		dashboard.HandleKey(key('b'))
+		dashboard.HandlePaste("b")
+		dashboard.HandleKey(key(tea.KeyBackspace))
+		if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardActionNone{}) {
+			t.Fatalf("Enter at %dx%d: %#v", size[0], size[1], action)
+		}
+		want(fmt.Sprintf("at %dx%d", size[0], size[1]), "a")
+	}
+	drawn(dashboard, 60, 8)
+	dashboard.HandlePaste("c")
+	want("with room for the field", "ac")
+	if screen := strings.Join(drawn(dashboard, 100, 30), "\n"); strings.Contains(screen, " ac ") || !strings.Contains(screen, "••") {
+		t.Fatalf("the key is not masked:\n%s", screen)
+	}
+	drawn(dashboard, 60, 7)
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if dialog := setupDialog(t, dashboard); dialog.managedKey != nil || dialog.managedSetup == nil {
+		t.Fatal("Escape did not return to the chooser")
+	}
 }
 
 func containerUpgradeConfirmation() ConfirmationRestartContainer {
@@ -552,7 +691,8 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	workspaces := dashboardWithSession(runningSession())
 	workspaces.mode = ModeWorkspaceManager{&manager}
 	shows(workspaces, "Enter opens the selected workspace", palette.Muted)
-	manager.error = optionalText(failure)
+	manager.setError("access denied\n" + failure)
+	shows(workspaces, "access denied", palette.Error)
 	shows(workspaces, failure, palette.Error)
 
 	menu := dashboardWithSession(runningSession())

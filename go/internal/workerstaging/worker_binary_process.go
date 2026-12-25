@@ -580,8 +580,7 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 	if err := store.AdmitEnvironmentWorker(owner.SessionID(), target); err != nil {
 		return err
 	}
-	// A Windows session has no `gh` rules and no git credential helper.
-	if github.SessionTokenPath != nil && !locator.HostOS().IsWindows() {
+	if github.SessionTokenPath != nil {
 		session, err := store.ReadDurableSessionRecord(owner.SessionID())
 		if err != nil {
 			return err
@@ -589,7 +588,7 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 		if session == nil {
 			return errors.New("session disappeared before installing its GitHub token")
 		}
-		if !session.NoGithubCredentials {
+		if ControllerWritesSessionGithubToken(session, locator) {
 			if err := InstallConfiguredSessionGithubToken(github, executor, locator, workerRoot); err != nil {
 				return err
 			}

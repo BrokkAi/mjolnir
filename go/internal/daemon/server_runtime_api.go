@@ -4498,19 +4498,18 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 // only inside the export root, the session's sub-agent report root, or the
 // target's temporary directory (#1327): the places a session's evidence lives.
 func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
+	// Resolving a `..` here would hide a link before it from the worker's check.
+	if mode.Keep && core.HasParentDirForSSH(layout.Backend.HostOS(), path) {
+		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))}
+	}
 	root, targetPath, err := fetchTargetPath(layout, path)
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{
-		"fetch",
-		"--path",
-		targetPath,
-		"--root",
-		root,
-		"--root",
-		layout.ReportRoot,
-		"--temp",
+	arguments := append([]string{"fetch"}, pathArguments(targetPath)...)
+	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
+	if mode.Keep {
+		arguments = append(arguments, "--keep")
 	}
 	if mode.List {
 		arguments = append(arguments, "--list")
@@ -4535,16 +4534,8 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{
-		"read-lines",
-		"--path",
-		targetPath,
-		"--root",
-		root,
-		"--root",
-		layout.ReportRoot,
-		"--temp",
-	}
+	arguments := append([]string{"read-lines"}, pathArguments(targetPath)...)
+	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if action.StartLine != nil {
 		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
 	}
@@ -4555,6 +4546,15 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 		arguments = append(arguments, "--byte-offset", strconv.FormatUint(*action.ByteOffset, 10))
 	}
 	return arguments, nil
+}
+
+// pathArguments names path to the worker, always encoded. A container engine
+// takes the command as JSON, which would change a path that is not UTF-8. A
+// worker that takes `--encoded` also says exactly which path it read, which an
+// older one cannot, whatever the requested path was: it answers with a usage
+// failure, and the read is repeated through a staged worker.
+func pathArguments(path string) []string {
+	return []string{"--path", core.EncodePath(path), "--encoded"}
 }
 
 // fetchTargetPath resolves a caller path to the export root it resolves
@@ -6478,17 +6478,15 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
-	var target core.TargetLocator
-	if record, found := a.exports.SessionRecord(sessionID); found {
-		target = record.Target
-	}
+	record, found := a.exports.SessionRecord(sessionID)
 	// Load the layout once; a session with no live actor still needs
 	// its target to receive a renewed export token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.PushedBranch{}, err
 	}
-	if _, localBare := target.(core.TargetLocatorLocalBare); target != nil && !localBare {
+	_, localBare := record.Target.(core.TargetLocatorLocalBare)
+	if found && record.Target != nil && !localBare && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
 		token, err := sessionruntime.RenewSessionGithubAppToken(ctx, sessionID)
 		if err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
