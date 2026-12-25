@@ -509,7 +509,12 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 		LivenessProbe: smControlPlan(recoverySpec("false", "")),
 		Restart:       recoveryRestartPlan("must not restart", recoverySpec("false", "")),
 	}
-	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing})
+	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: "the managed Podman session container no longer exists"})
+
+	// What an interrupted removal left is neither started nor removed.
+	plan.Target.Exists = recoverySpec("sh", "", "-c", fmt.Sprintf("exit %d", core.ContainerExistsRemovalInterrupted))
+	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing,
+		TargetMissing: targets.ErrContainerRemovalInterrupted.Error() + "; resume this session to continue"})
 }
 
 type blockedWindowsRecoveryUpload struct {

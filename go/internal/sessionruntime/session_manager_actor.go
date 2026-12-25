@@ -1773,7 +1773,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		// bypassing reconnect backoff.
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindTargetMissing, WorkerRecoveryOutcomeKindWorkspaceMissing:
-		detail := "the managed Podman session container no longer exists"
+		detail := outcome.TargetMissing
 		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
 			detail = fmt.Sprintf("the worker working directory %s is missing; resume this session from its recovery archive to restore it", outcome.WorkspaceMissing)
 		}

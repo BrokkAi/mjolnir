@@ -73,6 +73,8 @@ type WorkerRecoveryOutcome struct {
 	// (Rust's recovery_gate::Refusal, which the actor reads the cause and the
 	// holders of).
 	AdmissionRefused *core.RecoveryRefusal
+	// TargetMissing says what happened to the target of the TargetMissing kind.
+	TargetMissing string
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
 	WorkspaceMissing string
 	// Host is the host of the StorageFull kind. The target's disk is full.
@@ -479,6 +481,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 	}
 	recovered, err := targets.EnsureRecoveryTargetRunning(executor, plan.Target)
+	if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: err.Error() + "; resume this session to continue"}, nil
+	}
 	if err != nil {
 		return WorkerRecoveryOutcome{}, fmt.Errorf("restore relay worker target: %w", err)
 	}
@@ -488,7 +493,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		*offer = nil
 	}
 	if recovered == core.TargetRecoveryOutcomeMissing {
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: "the managed Podman session container no longer exists"}, nil
 	}
 	if sessionID != nil {
 		// This admission also excludes Move recovery, so the answer holds

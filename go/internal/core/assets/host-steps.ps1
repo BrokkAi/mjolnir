@@ -95,21 +95,28 @@ function Get-MjEngineName([string]$Engine) {
 }
 
 # Test-MjResource is 'present', 'absent' or 'unknown', from one successful
-# listing: the listing's own status proves the engine could answer.
-function Test-MjResource([string]$Engine, [string]$Kind, [string]$Name) {
+# listing: the listing's own status proves the engine could answer. $Filters
+# narrow a container listing. $script:MjState is then the state of a container
+# that is present, in lower case; inspect cannot read it once a removal was
+# interrupted.
+function Test-MjResource([string]$Engine, [string]$Kind, [string]$Name, [string[]]$Filters = @()) {
+    $script:MjState = ''
     if (-not $Name) { return 'unknown' }
     if ($Kind -eq 'container') {
-        $listing = Invoke-MjProgram @($Engine, 'container', 'ls', '--all', '--no-trunc', '--format', '{{.ID}} {{.Names}}') capture
+        $listing = Invoke-MjProgram (@($Engine, 'container', 'ls', '--all', '--no-trunc') + $Filters + @('--format', '{{.ID}} {{.Names}}|{{.State}}')) capture
     } else {
         $listing = Invoke-MjProgram @($Engine, 'volume', 'ls', '--format', '{{.Name}}') capture
     }
     if ($script:MjStatus -ne 0) { return 'unknown' }
     foreach ($line in ([string]$listing -split "`n")) {
-        $fields = @($line.Replace(',', ' ').Split([char[]]" `t`r", [StringSplitOptions]::RemoveEmptyEntries))
+        $columns = $line.Split('|')
+        $fields = @($columns[0].Replace(',', ' ').Split([char[]]" `t`r", [StringSplitOptions]::RemoveEmptyEntries))
         if ($fields.Count -eq 0) { continue }
         # A container is named by its name or by a prefix of its ID.
-        if ($Kind -eq 'container' -and $fields[0].StartsWith($Name, [StringComparison]::Ordinal)) { return 'present' }
-        if ($fields -ccontains $Name) { return 'present' }
+        if (-not ($fields -ccontains $Name) -and
+            -not ($Kind -eq 'container' -and $fields[0].StartsWith($Name, [StringComparison]::Ordinal))) { continue }
+        if ($columns.Count -gt 1) { $script:MjState = $columns[1].Trim().Split(' ')[0].ToLowerInvariant() }
+        return 'present'
     }
     return 'absent'
 }
@@ -118,16 +125,13 @@ function Test-MjResource([string]$Engine, [string]$Kind, [string]$Name) {
 # it fails on one that is someone else's.
 function Assert-MjOwnContainer([string]$Engine, [string]$Container, [string]$Session) {
     $name = Get-MjEngineName $Engine
-    switch (Test-MjResource $Engine 'container' $Container) {
-        'present' { }
-        'absent' { return $false }
-        default { Stop-MjStep 1 "could not determine whether the $name session container exists" }
+    $state = Test-MjResource $Engine 'container' $Container @('--filter', 'label=dev.mj.managed=true', '--filter', "label=dev.mj.session=$Session")
+    if ($state -eq 'absent') {
+        $state = Test-MjResource $Engine 'container' $Container
+        if ($state -eq 'absent') { return $false }
+        if ($state -eq 'present') { Stop-MjStep 2 "refusing to operate on a $name container Mjolnir does not own for this session" }
     }
-    $identity = Invoke-MjProgram @($Engine, 'container', 'inspect', '--format', $MjContainerIdentity, $Container) capture
-    if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
-    if ($identity -cne "true|$Session") {
-        Stop-MjStep 2 "refusing to operate on a $name container Mjolnir does not own for this session"
-    }
+    if ($state -ne 'present') { Stop-MjStep 1 "could not determine whether the $name session container exists" }
     return $true
 }
 
@@ -282,26 +286,37 @@ function Initialize-MjContainerHome($Step) {
     Invoke-MjChecked @($engine, 'exec', '--user', '0', $container, 'sh', '-c', 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"', 'mj-home', $containerHome, $owner)
 }
 
-function Stop-MjSessionContainer($Step) {
-    $engine = [string]$Step.engine
-    $name = Get-MjEngineName $engine
-    $container = [string]$Step.container
-    if (-not (Assert-MjOwnContainer $engine $container ([string]$Step.session))) { return }
+# Stop-MjOwnContainer stops the container Assert-MjOwnContainer found, also one
+# whose stop was interrupted, and is whether it is still there.
+function Stop-MjOwnContainer([string]$Engine, [string]$Container) {
+    $name = Get-MjEngineName $Engine
+    # Podman refuses to stop a paused container.
+    if ($Engine -ceq 'podman' -and $script:MjState -ceq 'paused') { Invoke-MjProgram @($Engine, 'unpause', $Container) discard }
     # Only Podman can be told to ignore a container that is already gone; the
     # ownership check above has just found this one.
-    $stop = @($engine, 'stop', '--time', '0')
-    if ($engine -ceq 'podman') { $stop += '--ignore' }
-    Invoke-MjProgram ($stop + @($container)) discard
+    $stop = @($Engine, 'stop', '--time', '0')
+    if ($Engine -ceq 'podman') { $stop += '--ignore' }
+    Invoke-MjProgram ($stop + @($Container)) discard
     # A second successful listing must still show the container before it is read.
-    switch (Test-MjResource $engine 'container' $container) {
+    switch (Test-MjResource $Engine 'container' $Container) {
         'present' {
-            $running = Invoke-MjProgram @($engine, 'container', 'inspect', '--format', '{{.State.Running}}', $container) capture
-            if ($script:MjStatus -ne 0) { Stop-MjStep $script:MjStatus '' }
-            if ($running -cne 'false') { Stop-MjStep 1 "$name session container is still running" }
+            if (@('running', 'up', 'stopping', 'paused') -ccontains $script:MjState) { Stop-MjStep 1 "$name session container is still running" }
+            if (-not $script:MjState) { Stop-MjStep 1 "could not determine whether the $name session container stopped" }
+            return $true
         }
-        'absent' { }
+        'absent' { return $false }
         default { Stop-MjStep 1 "could not determine whether the $name session container stopped" }
     }
+}
+
+function Stop-MjSessionContainer($Step) {
+    $engine = [string]$Step.engine
+    $container = [string]$Step.container
+    if (-not (Assert-MjOwnContainer $engine $container ([string]$Step.session))) { return }
+    # Podman stops a container before it marks it for removal, and then refuses
+    # to stop it again.
+    if ($script:MjState -ceq 'removing') { return }
+    $null = Stop-MjOwnContainer $engine $container
 }
 
 function Remove-MjSessionContainer($Step) {
@@ -309,6 +324,10 @@ function Remove-MjSessionContainer($Step) {
     $name = Get-MjEngineName $engine
     $container = [string]$Step.container
     if (-not (Assert-MjOwnContainer $engine $container ([string]$Step.session))) { return }
+    if ($Step.onlyInterrupted -and $script:MjState -cne 'removing') { return }
+    # Before version 4.4, Podman's rm --force does not finish an interrupted
+    # stop: it forgets the container while its processes run on.
+    if ($script:MjState -ceq 'stopping' -and -not (Stop-MjOwnContainer $engine $container)) { return }
     $remove = @($engine, 'rm', '--force')
     if ($engine -ceq 'podman') { $remove += '--ignore' }
     Invoke-MjProgram ($remove + @($container)) discard
@@ -384,7 +403,7 @@ function Invoke-MjStep([string]$Op, $Step) {
             $engine = [string]$Step.engine
             $null = Get-MjEngineName $engine
             switch (Test-MjResource $engine 'container' ([string]$Step.container)) {
-                'present' { }
+                'present' { if ($engine -ceq 'podman' -and $script:MjState -ceq 'removing') { Stop-MjStep 3 '' } }
                 'absent' { Stop-MjStep 1 '' }
                 default { Stop-MjStep 125 '' }
             }

@@ -346,43 +346,111 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 // answer. Status 0 means present, 1 means absent from a successful listing,
 // and 125 means unknown. A container locator is the generated name or an
 // immutable runtime ID (`verify_locator`); an ID matches by prefix, as
-// `podman container exists` does.
+// `podman container exists` does. Arguments after the name are filters of a
+// container listing.
+//
+// For a container, mj_state is then its state in lower case. The listing is
+// the one source for it: `podman inspect` fails for a container whose removal
+// was interrupted after its files were gone. Podman 4.3 lists "Exited (0) 2
+// hours ago" where later versions list "exited".
 const podmanResourceExistsScript = `podman_resource_exists() {
     [ -n "$2" ] || return 125
-    case $1 in
-        container) mj_listing=$(podman container ls --all --no-trunc --format '{{.ID}} {{.Names}}') || return 125 ;;
+    mj_kind=$1
+    mj_want=$2
+    shift 2
+    case $mj_kind in
+        container) mj_listing=$(podman container ls --all --no-trunc "$@" --format '{{.ID}} {{.Names}}|{{.State}}') || return 125 ;;
         volume) mj_listing=$(podman volume ls --format '{{.Name}}') || return 125 ;;
         *) return 125 ;;
     esac
     mj_match=0
-    printf '%s\n' "$mj_listing" | awk -v kind="$1" -v want="$2" '
-        { gsub(",", " ") }
-        kind == "container" && index($1, want) == 1 { found = 1 }
-        { for (i = 1; i <= NF; i++) if ($i == want) found = 1 }
+    mj_state=$(printf '%s\n' "$mj_listing" | awk -F '|' -v kind="$mj_kind" -v want="$mj_want" '
+        {
+            gsub(",", " ", $1)
+            found = kind == "container" && index($1, want) == 1
+            count = split($1, names, " ")
+            for (i = 1; i <= count; i++) if (names[i] == want) found = 1
+            if (found) { state = tolower($2); sub(/ .*/, "", state); print state; exit }
+        }
         END { exit found ? 0 : 1 }
-    ' || mj_match=$?
+    ') || mj_match=$?
     case $mj_match in 0 | 1) return "$mj_match" ;; *) return 125 ;; esac
 }
 `
 
+// podmanContainerIdentityScript ends the script when the container is absent
+// or is not this session's.
 const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
 status=0
+podman_resource_exists container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session" || status=$?
+if [ "$status" -eq 1 ]; then
+    status=0
+    podman_resource_exists container "$container" || status=$?
+    case $status in
+        0)
+            echo 'refusing to operate on a Podman container Mjolnir does not own for this session' >&2
+            exit 2
+            ;;
+        1) exit 0 ;;
+    esac
+fi
+[ "$status" -eq 0 ] || {
+    echo 'could not determine whether the Podman session container exists' >&2
+    exit 1
+}
+`
+
+// podmanStopContainerScript stops the container that
+// podmanContainerIdentityScript found, and ends the script when the container
+// is gone or may still have processes. It also finishes a stop that was
+// interrupted. State.Running cannot tell: it is false while a container is
+// stopping or paused, although it still has processes.
+const podmanStopContainerScript = `stop_podman_container() {
+    # Podman refuses to stop a paused container.
+    [ "$mj_state" != paused ] || podman unpause "$container" >/dev/null || true
+    stop_err=$(podman stop --time 0 --ignore "$container" 2>&1 >/dev/null) || true
+    [ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
+    # A second successful listing must still show the container before it is read.
+    status=0
+    podman_resource_exists container "$container" || status=$?
+    case $status in
+        0) ;;
+        1) exit 0 ;;
+        *)
+            echo 'could not determine whether the Podman session container stopped' >&2
+            exit 1
+            ;;
+    esac
+    case $mj_state in
+        running | up | stopping | paused)
+            echo 'Podman session container is still running' >&2
+            exit 1
+            ;;
+        '')
+            echo 'could not determine whether the Podman session container stopped' >&2
+            exit 1
+            ;;
+    esac
+}
+`
+
+// podmanRemoveContainerScript removes the container that
+// podmanContainerIdentityScript found. Before version 4.4, Podman's `rm
+// --force` does not finish a stop that was interrupted: it forgets the
+// container while its processes run on, so such a stop is finished first.
+const podmanRemoveContainerScript = `[ "$mj_state" != stopping ] || stop_podman_container
+rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
+[ -z "$rm_err" ] || printf '%s\n' "$rm_err" >&2
+# Confirm engine health before accepting absence.
+status=0
 podman_resource_exists container "$container" || status=$?
 case $status in
-    0) ;;
-    1) exit 0 ;;
-    *)
-        echo 'could not determine whether the Podman session container exists' >&2
-        exit 1
-        ;;
+    1) ;;
+    0) echo 'Podman session container is still present' >&2; exit 1 ;;
+    *) echo 'could not determine whether the Podman session container was removed' >&2; exit 1 ;;
 esac
-identity=$(podman container inspect --format '{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}' "$container")
-[ "$identity" = "true|$session" ] || {
-    echo 'refusing to operate on a Podman container Mjolnir does not own for this session' >&2
-    exit 2
-}
 `
 
 // podmanRemoveOwnedVolumeScript removes one volume only after a successful
@@ -433,22 +501,10 @@ func QuiescePlan(locator *core.TargetsTargetLocator, sessionID string) (*core.Co
 	default:
 		return nil, nil
 	}
-	script := podmanResourceExistsScript + podmanContainerIdentityScript + `stop_err=$(podman stop --time 0 --ignore "$container" 2>&1 >/dev/null) || true
-[ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
-# A second successful listing must still show the container before it is read.
-status=0
-podman_resource_exists container "$container" || status=$?
-case $status in
-    0)
-        running=$(podman container inspect --format '{{.State.Running}}' "$container")
-        [ "$running" = false ] || { echo 'Podman session container is still running' >&2; exit 1; }
-        ;;
-    1) ;;
-    *)
-        echo 'could not determine whether the Podman session container stopped' >&2
-        exit 1
-        ;;
-esac
+	script := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
+		// Podman stops a container before it marks it for removal, and then
+		// refuses to stop it again.
+		`[ "$mj_state" = removing ] || stop_podman_container
 `
 	args := []string{"sh", "-c", script, "mj-quiesce", locator.ContainerID, sessionID}
 	var command core.CommandSpec
@@ -547,17 +603,7 @@ func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, rem
 		panic("Podman cleanup requires a Podman locator")
 	}
 	containerID, workspaceStorage := locator.ContainerID, locator.WorkspaceStorage
-	removeContainerScript := podmanResourceExistsScript + podmanContainerIdentityScript + `rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
-[ -z "$rm_err" ] || printf '%s\n' "$rm_err" >&2
-# Confirm engine health before accepting absence.
-status=0
-podman_resource_exists container "$container" || status=$?
-case $status in
-    1) ;;
-    0) echo 'Podman session container is still present' >&2; exit 1 ;;
-    *) echo 'could not determine whether the Podman session container was removed' >&2; exit 1 ;;
-esac
-`
+	removeContainerScript := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript + podmanRemoveContainerScript
 	steps := []podmanCleanupStep{{
 		purpose: "remove exact stopped Podman session container",
 		stage:   core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer},
@@ -645,6 +691,30 @@ esac
 		Description: "clean up stopped Mjolnir session " + sessionID,
 		Commands:    commands,
 	}, nil
+}
+
+// finishContainerRemoval completes the removal of a session's Podman container
+// when an earlier removal was interrupted, and leaves a container in any other
+// state alone. Such a container keeps its name, and Podman can neither start
+// nor inspect it. Named volumes stay. The caller must have the user's consent,
+// or own the interrupted removal.
+func finishContainerRemoval(host *core.ImageHost, container, sessionID string, executor core.CommandExecutor) error {
+	if host.Engine() != "podman" {
+		return nil
+	}
+	script := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
+		"[ \"$mj_state\" = removing ] || exit 0\n" + podmanRemoveContainerScript
+	command := host.Command([]string{"sh", "-c", script, "mj-finish-removal", container, sessionID},
+		"finish the interrupted removal of the session container")
+	if host.SSH == nil {
+		command = command.WithWindowsHostSteps(core.HostRemoveContainer{Engine: "podman", Session: sessionID, Container: container, OnlyInterrupted: true})
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return err
+	}
+	_, err = CheckOutput(&command, output)
+	return err
 }
 
 // cacheSnapshotHostStep is a Windows controller's form of removing a session's

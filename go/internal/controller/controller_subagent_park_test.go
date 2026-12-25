@@ -251,6 +251,10 @@ func (c *parkContainer) engineAnswer(command *core.CommandSpec) (core.CommandOut
 		if status == "missing" {
 			return core.CommandOutput{Status: 1}, true
 		}
+		// Only Podman leaves this state; the plans are the same otherwise.
+		if status == "removing" {
+			return core.CommandOutput{Status: core.ContainerExistsRemovalInterrupted}, true
+		}
 		return core.CommandOutput{}, true
 	case "inspect Mjolnir Docker session container":
 		return core.CommandOutput{Stdout: fmt.Appendf(nil,

@@ -351,7 +351,15 @@ func (m *inspectMount) UnmarshalJSON(data []byte) error {
 }
 
 type inspectState struct {
-	Running bool `json:"Running"`
+	Running bool   `json:"Running"`
+	Status  string `json:"Status"`
+}
+
+// mayRunProcesses is whether the container can still write to its storage.
+// Podman reports a container that is stopping or paused as not running, but it
+// still has processes.
+func (s inspectState) mayRunProcesses() bool {
+	return s.Running || s.Status == "stopping" || s.Status == "paused"
 }
 
 func (s *inspectState) UnmarshalJSON(data []byte) error {
@@ -1372,6 +1380,11 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		}
 		if operation, ok := current.Config.Labels["dev.mj.container-upgrade"]; ok && operation == r.OperationID {
 			if !current.State.Running {
+				if current.State.mayRunProcesses() {
+					if err := checkedContainerStateChange(&host, "kill", current.ID, containerStateGoalNotRunning, executor); err != nil {
+						return err
+					}
+				}
 				if _, err := checked(&host, []string{"start", r.Name}, executor); err != nil {
 					return err
 				}
@@ -1381,7 +1394,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		if current.ID != r.SourceID {
 			return errors.New("container identity changed since upgrade confirmation; refusing replacement")
 		}
-		if current.State.Running {
+		if current.State.mayRunProcesses() {
 			if err := checkedContainerStateChange(&host, "kill", r.SourceID, containerStateGoalNotRunning, executor); err != nil {
 				return err
 			}
@@ -1409,7 +1422,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	// A sub-agent's wake that found the container stopped may have started it
 	// by name just before the rename. It runs no worker: the wake is refused
 	// before it launches one.
-	if backup.State.Running {
+	if backup.State.mayRunProcesses() {
 		if err := checkedContainerStateChange(&host, "kill", r.SourceID, containerStateGoalNotRunning, executor); err != nil {
 			return err
 		}
@@ -1561,6 +1574,9 @@ func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor co
 		// The previous root disk is part of the VM, which Destroy removes.
 		return nil
 	}
+	if err := finishContainerRemoval(&host, r.BackupName, sessionID, executor); err != nil {
+		return err
+	}
 	backup, err := inspect(&host, r.BackupName, executor)
 	if err != nil || backup == nil {
 		return err
@@ -1568,7 +1584,7 @@ func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor co
 	if err := owned(backup, sessionID); err != nil {
 		return err
 	}
-	if backup.ID != r.SourceID || backup.State.Running {
+	if backup.ID != r.SourceID || backup.State.mayRunProcesses() {
 		return errors.New("refusing to retire a changed or running backup")
 	}
 	return checkedContainerStateChange(&host, "rm", r.SourceID, containerStateGoalAbsent, executor)
@@ -1599,6 +1615,10 @@ func (r *RetainedContainer) Finish(sessionID string, executor core.CommandExecut
 			return err
 		}
 	} else {
+		// An earlier attempt to retire the source may have been interrupted.
+		if err := finishContainerRemoval(&host, r.BackupName, sessionID, executor); err != nil {
+			return err
+		}
 		backup, err := inspect(&host, r.BackupName, executor)
 		if err != nil {
 			return err
@@ -1607,7 +1627,7 @@ func (r *RetainedContainer) Finish(sessionID string, executor core.CommandExecut
 			if err := owned(backup, sessionID); err != nil {
 				return err
 			}
-			if backup.ID != r.SourceID || backup.State.Running {
+			if backup.ID != r.SourceID || backup.State.mayRunProcesses() {
 				return errors.New("refusing to retire a changed or running source")
 			}
 			if err := checkedContainerStateChange(&host, "rm", r.SourceID, containerStateGoalAbsent, executor); err != nil {
@@ -1739,7 +1759,7 @@ func checkedContainerStateChange(host *core.ImageHost, verb string, containerID 
 	var achieved bool
 	switch goal {
 	case containerStateGoalNotRunning:
-		achieved = inspected == nil || !inspected.State.Running
+		achieved = inspected == nil || !inspected.State.mayRunProcesses()
 	case containerStateGoalAbsent:
 		achieved = inspected == nil
 	}
@@ -1903,6 +1923,13 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 	host, name, err := hostAndName(locator)
 	if err != nil {
 		return false, err
+	}
+	if requireExistingWorkspace {
+		// The user's Resume replaces a container whose removal was
+		// interrupted. Its workspace is in the storage that is kept.
+		if err := finishContainerRemoval(&host, name, sessionID, executor); err != nil {
+			return false, err
+		}
 	}
 	existing, err := inspect(&host, name, executor)
 	if err != nil {

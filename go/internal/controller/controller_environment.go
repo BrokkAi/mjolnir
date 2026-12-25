@@ -1025,6 +1025,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 			return targets.TargetAvailabilityReachable, nil
 		case output.Status == 0:
 			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
+				return targets.TargetAvailabilityMissing, nil
+			}
 			if err != nil {
 				return 0, err
 			}
@@ -1032,7 +1035,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 				return targets.TargetAvailabilityMissing, nil
 			}
 			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 1:
+		case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
+			// Podman cannot start or inspect a container whose removal was
+			// interrupted, so only what is stored outside it can be reused.
 			return targets.TargetAvailabilityMissing, nil
 		case output.Status == 125:
 			return targets.TargetAvailabilityUnreachable, nil
