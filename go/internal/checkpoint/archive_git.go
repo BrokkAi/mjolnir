@@ -2706,8 +2706,9 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 // inside the clone.
 //
 // A folder that cannot be searched hides whether a registered worktree inside
-// the checkout is still there, and the worktree may hold work. The worktrees
-// found are then returned with an *unreadableCheckoutError naming the folder.
+// the checkout is still there, and a .git file that cannot be read hides
+// whether it is ours; the worktree may hold work. The worktrees found are then
+// returned with an *unreadableCheckoutError naming the folder.
 func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
@@ -2763,10 +2764,20 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		if directory == topLevel {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(directory, ".git"))
+		gitFile := filepath.Join(directory, ".git")
+		info, err := os.Stat(gitFile)
+		if err == nil && info.Mode().IsRegular() {
+			// Git opens the .git file it finds, as here; one it cannot read
+			// hides whether the worktree is ours.
+			var file *os.File
+			if file, err = os.Open(gitFile); err == nil {
+				err = file.Close()
+			}
+		}
 		if errors.Is(err, fs.ErrPermission) {
 			// Reached past a link Git does not follow, so hidingWorktreeFolder
-			// did not see it. Only a worktree in the checkout is named.
+			// did not see it, or the .git file cannot be read. Only a worktree
+			// in the checkout is named.
 			if relative, inside := gitStripPrefix(directory, topLevel); inside {
 				cause := err
 				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
