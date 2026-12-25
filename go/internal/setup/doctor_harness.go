@@ -50,7 +50,10 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		checks = append(checks, harnessProfileChecks(id, &profile, offered, executor)...)
+		// Advice to sign in asks what `mj login` asks: every runtime the saved
+		// configuration would give a session, not only those offered here.
+		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
+		checks = append(checks, harnessProfileChecks(id, &profile, offered, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
@@ -65,10 +68,10 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 // before one whose credentials nothing here can check. The targets whose launch
 // would refuse the profile, or whose environment changes how it authenticates,
 // are then named in warnings of their own.
-func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
+func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
 	sites := cfg.SessionSites(profile.Kind)
 	checkAt := func(site core.SessionSite) DoctorCheck {
-		return harnessProfileCheck(id, profile, site, executor)
+		return harnessProfileCheck(id, profile, site, loginSites, executor)
 	}
 	main, mainSite := checkAt(sites[0]), sites[0]
 	for _, site := range sites[1:] {
@@ -393,7 +396,9 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 
 // The readiness of one profile for sessions at site: its home, and whether it
 // can authenticate.
-func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, executor core.CommandExecutor) DoctorCheck {
+// loginSites are the sites `mj login` judges a sign-in by (Config.SessionSites
+// of the saved configuration).
+func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
 	checkID := fmt.Sprintf("harness.%s", id)
 	if !profile.Enabled {
@@ -408,7 +413,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		// A harness without a login never creates its home itself.
 		var remediation string
 		if profile.Kind == core.HarnessKindVibe {
-			remediation = harnessLoginRemediation(id, profile)
+			remediation = harnessLoginRemediation(id, profile, loginSites)
 		} else if _, ok := profile.Kind.APIKeyVariable(); ok {
 			remediation = l10n.F(
 				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
@@ -417,7 +422,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		} else {
 			remediation = l10n.F(
 				"%s If this profile should use an existing installation, select its home in Setup.",
-				harnessLoginRemediation(id, profile),
+				harnessLoginRemediation(id, profile, loginSites),
 			)
 		}
 		return DoctorCheckFixable(
@@ -468,7 +473,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 			checkID,
 			title,
 			l10n.F("No usable authentication was detected for %s", profile.Home),
-			harnessLoginRemediation(id, profile),
+			harnessLoginRemediation(id, profile, loginSites),
 		)
 	}
 	environmentLogins := profile.OpencodeEnvironmentLogins(site.LaunchSite)
@@ -703,11 +708,14 @@ func subagentPolicyCheck(config *core.Config) DoctorCheck {
 // The program and arguments below are named only for the reader's benefit;
 // the actual `mj login` path prefers ACP and uses this CLI command as its
 // fallback, so this text should mention both rather than claim only one.
-func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
+//
+// It asks LoginCommand about loginSites, the sites `mj login` asks about, so
+// it recommends a sign-in exactly when `mj login` would run one.
+func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites []core.SessionSite) string {
 	if profile.Kind == core.HarnessKindVibe {
 		return l10n.F("Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.", id)
 	}
-	program, arguments, err := core.LoginCommand(profile)
+	program, arguments, err := core.LoginCommand(profile, loginSites)
 	if err != nil {
 		// An API-key profile has no login to recommend; say what is missing
 		// instead. The authentication gate normally passes such a profile, so

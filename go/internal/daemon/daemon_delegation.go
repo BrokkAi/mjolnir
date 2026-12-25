@@ -211,7 +211,7 @@ type completedUnaccepted struct{}
 type completedWithdrawn struct{}
 
 type completedQuotaSources struct {
-	value []accounts.QuotaRefreshRequest
+	value quotaSources
 }
 
 func (completedExecuted) isCompleted()     {}
@@ -592,11 +592,13 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 	quotaOpen := true
 	refreshOpen := true
 	for {
-		if config, started := pol.StartQuotaSourceScan(); started {
+		if config, probed, started := pol.StartQuotaSourceScan(); started {
 			held := controller.Controller{Config: config, State: core.NewStateState()}
 			reader := pol.QuotaSourceReader
 			task := loop.jobs.Spawn(ctx, func(ctx context.Context) async.Result[completed] {
-				requests, err := delegationQuotaSourceScan(ctx, func() []accounts.QuotaRefreshRequest { return reader(held) })
+				requests, err := delegationQuotaSourceScan(ctx, func() quotaSources {
+					return quotaSources{profiles: reader(held), extra: QuotaProbeRequests(&held.Config, probed)}
+				})
 				if err != nil {
 					return async.Result[completed]{Err: err}
 				}
@@ -878,12 +880,12 @@ func (l *delegationLoop) jobFinished(joined async.JoinResult[async.Result[comple
 	if l.policy.IsQuotaSourceTask(joined.ID) {
 		switch {
 		case err != nil:
-			l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Err: err})
+			l.policy.QuotaSourcesFinished(joined.ID, async.Result[quotaSources]{Err: err})
 		default:
 			if sources, ok := joined.Value.Value.(completedQuotaSources); ok {
-				l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Value: sources.value})
+				l.policy.QuotaSourcesFinished(joined.ID, async.Result[quotaSources]{Value: sources.value})
 			} else {
-				l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Err: errors.New("quota source scan returned the wrong result")})
+				l.policy.QuotaSourcesFinished(joined.ID, async.Result[quotaSources]{Err: errors.New("quota source scan returned the wrong result")})
 			}
 		}
 		return
@@ -1037,10 +1039,10 @@ func (l *delegationLoop) stop() error {
 	return nil
 }
 
-func delegationQuotaSourceScan(ctx context.Context, read func() []accounts.QuotaRefreshRequest) ([]accounts.QuotaRefreshRequest, error) {
+func delegationQuotaSourceScan(ctx context.Context, read func() quotaSources) (quotaSources, error) {
 	requests, err := core.SpawnBlocking(read).Join(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("quota source scan blocking task failed: %w", err)
+		return quotaSources{}, fmt.Errorf("quota source scan blocking task failed: %w", err)
 	}
 	return requests, nil
 }

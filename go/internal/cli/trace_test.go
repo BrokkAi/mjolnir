@@ -152,12 +152,16 @@ func TestWriteTraceWordsTranscriptPreviewsAndKeepsJSONEnglish(t *testing.T) {
 	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
 	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
 	projection := store.MaterializedSession("trace-session")
+	projection.AppliedEventOrdinal = 8
 	projection.Transcript = []*core.TranscriptItem{
 		{StableID: "system:1", Position: 1, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodySystem{Text: words.English(), Words: &words}},
 		{StableID: core.MessageItemID(peer.Key), Position: 2, CreatedAtMs: 2, LastChangedAtMs: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
 		{StableID: "system:3", Position: 3, CreatedAtMs: 3, LastChangedAtMs: 3, Body: core.TranscriptBodySystem{Text: "Settings"}},
 		{StableID: core.MessageItemID(decision.Key), Position: 4, CreatedAtMs: 4, LastChangedAtMs: 4, Body: core.TranscriptBodyMessage{Event: &decision}},
 		{StableID: "plan:5", Position: 5, CreatedAtMs: 5, LastChangedAtMs: 5, Body: core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[{"content":"one","priority":"medium","status":"completed"},{"content":"two","priority":"medium","status":"in_progress"},{"content":"three","priority":"medium","status":"pending"}]}`)}},
+		{StableID: "tool:6", Position: 6, CreatedAtMs: 6, LastChangedAtMs: 6, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"run","title":"run","status":"completed"}`)), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", ExitCode: new(uint32), Truncated: true}}}},
+		{StableID: "terminal_output:7", Position: 7, CreatedAtMs: 7, LastChangedAtMs: 7, Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "b", Signal: new("TERM")})},
+		{StableID: "tool:8", Position: 8, CreatedAtMs: 8, LastChangedAtMs: 8, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"title":123}`))}},
 	}
 	check(t, store.SaveMaterializedSessionTo(path, &projection))
 	previous := l10n.Active()
@@ -173,10 +177,10 @@ func TestWriteTraceWordsTranscriptPreviewsAndKeepsJSONEnglish(t *testing.T) {
 		t.Fatalf("JSON lacks the stored line: %s", english)
 	}
 	for language, want := range map[string][]string{
-		"en":    {"#1 system Review failed: the reviewer stopped", "#2 message Message from Peer peer text", "#3 system Settings", "#4 message Message from the user Decision ", "#5 plan [completed] one [running] two [pending] three"},
-		"fr":    {"#1 system Échec de la relecture : the reviewer stopped", "#2 message Message de Peer peer text", "#3 system Settings", "#4 message Message de l'utilisateur Decision ", "#5 plan [terminée] one [en cours] two [en attente] three"},
-		"es":    {"#1 system Revisión fallida: the reviewer stopped", "#2 message Mensaje de Peer peer text", "#3 system Settings", "#4 message Mensaje del usuario Decision ", "#5 plan [completado] one [en curso] two [pendiente] three"},
-		"pt-BR": {"#1 system Falha na revisão: the reviewer stopped", "#2 message Mensagem de Peer peer text", "#3 system Settings", "#4 message Mensagem do usuário Decision ", "#5 plan [concluída] one [em andamento] two [pendente] three"},
+		"en":    {"#1 system Review failed: the reviewer stopped", "#2 message Message from Peer peer text", "#3 system Settings", "#4 message Message from the user Decision ", "#5 plan [completed] one [running] two [pending] three", "exited 0 · output truncated", "killed by TERM", "[invalid tool call]"},
+		"fr":    {"#1 system Échec de la relecture : the reviewer stopped", "#2 message Message de Peer peer text", "#3 system Settings", "#4 message Message de l'utilisateur Decision ", "#5 plan [terminée] one [en cours] two [en attente] three", "code de sortie 0 · sortie tronquée", "arrêté par TERM", "[appel d'outil invalide]"},
+		"es":    {"#1 system Revisión fallida: the reviewer stopped", "#2 message Mensaje de Peer peer text", "#3 system Settings", "#4 message Mensaje del usuario Decision ", "#5 plan [completado] one [en curso] two [pendiente] three", "código de salida 0 · salida truncada", "terminado por TERM", "[llamada a herramienta no válida]"},
+		"pt-BR": {"#1 system Falha na revisão: the reviewer stopped", "#2 message Mensagem de Peer peer text", "#3 system Settings", "#4 message Mensagem do usuário Decision ", "#5 plan [concluída] one [em andamento] two [pendente] three", "código de saída 0 · saída truncada", "encerrado por TERM", "[chamada de ferramenta inválida]"},
 	} {
 		text := trace(language, false)
 		for _, preview := range want {

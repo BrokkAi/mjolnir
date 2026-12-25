@@ -920,13 +920,13 @@ func (r *RuntimeState) requestQuotaRefresh() error {
 // Ask the quota poller to probe these profiles once, even disabled ones.
 // A forced probe answers now, off the profile's schedule, even with a
 // fresh report.
-func (r *RuntimeState) probeQuotaProfiles(requests []accounts.QuotaRefreshRequest, forced bool) error {
+func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool) error {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	if board.refresh == nil {
 		return errors.New("the daemon's quota service is not running")
 	}
-	if err := board.refresh.Send(quotaRefreshIntentProbeProfiles{requests: requests, forced: forced}); err != nil {
+	if err := board.refresh.Send(quotaRefreshIntentProbeProfiles{profileIDs: profileIDs, forced: forced}); err != nil {
 		return fmt.Errorf("the daemon's quota service is not running: %w", err)
 	}
 	return nil

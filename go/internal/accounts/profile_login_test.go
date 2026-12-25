@@ -24,7 +24,7 @@ func profileLoginProfile(kind core.HarnessKind, home string) core.HarnessProfile
 func TestAProfileWithoutItsLoginFileIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("codex", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -35,7 +35,7 @@ func TestAPresentLoginFileIsSignedInAndDoesNotParseSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
+	if got := ProfileLoginStatus("codex", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, core.ProcessExecutor{}); got != (core.LoginStatusSignedIn{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -46,7 +46,7 @@ func TestAnUnreadableLoginFileIsReportedAsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := profileLoginProfile(core.HarnessKindCodex, home)
-	if got, ok := ProfileLoginStatus("codex", &profile, core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
+	if got, ok := ProfileLoginStatus("codex", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, core.ProcessExecutor{}).(core.LoginStatusUnknown); !ok {
 		t.Fatalf("status = %#v", got)
 	}
 }
@@ -55,7 +55,7 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindDsh, home)
 	profile.Environment.Insert("DEEPSEEK_API_KEY", "secret")
-	status := ProfileLoginStatus("dsh", &profile, core.ProcessExecutor{})
+	status := ProfileLoginStatus("dsh", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, core.ProcessExecutor{})
 	if status != (core.LoginStatusNotRequired{Detail: "DEEPSEEK_API_KEY API key"}) {
 		t.Fatalf("status = %#v", status)
 	}
@@ -67,15 +67,15 @@ func TestAnAPIKeyProfileSaysWhichKeyItUses(t *testing.T) {
 func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 	home := t.TempDir()
 	profile := profileLoginProfile(core.HarnessKindOpenCode, home)
-	if got := ProfileLoginStatus("opencode", &profile, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
+	if got := ProfileLoginStatus("opencode", &profile, []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}, core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
 	}
 }
 
 // Claude Code uses a token in place of a login unless the environment selects a
-// cloud provider, and Sign in stays available on this machine while its own
-// sessions need a login, whatever another runtime could read (#2532).
-func TestAProfilesLoginStatusIsWhatThisMachineUses(t *testing.T) {
+// cloud provider, and Sign in stays available while sessions on one runtime
+// need a login, whatever another runtime could read (#2532, #2647).
+func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
 	// No harness CLI answers for a login the test did not supply.
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())

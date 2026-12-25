@@ -146,10 +146,11 @@ func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 			"Decisión: Ship it?\nOpción elegida: Ship now (ship)", "Decisão: Ship it?\nOpção escolhida: Ship now (ship)",
 		}
 		step := [4]string{"[pending]", "[en attente]", "[pendiente]", "[pendente]"}
+		status := [4]string{"exit status unavailable", "état de sortie indisponible", "estado de salida no disponible", "status de saída indisponível"}
 		if !strings.Contains(bodies[0], receipt[0]+"\n\ndecision body\n") || !strings.Contains(bodies[0], step[0]+" plan body\n") {
 			t.Fatalf("the English text is %q", bodies[0])
 		}
-		if want := strings.NewReplacer(receipt[0], receipt[language], step[0], step[language]).Replace(bodies[0]); bodies[language] != want {
+		if want := strings.NewReplacer(receipt[0], receipt[language], step[0], step[language], status[0], status[language]).Replace(bodies[0]); bodies[language] != want {
 			t.Errorf("%s: the text under the headings is %q, want %q", code, bodies[language], want)
 		}
 		// The live conversation gives the answer the same label and text.

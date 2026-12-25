@@ -3155,7 +3155,7 @@ func loginInner(ctx context.Context, args loginArgs) error {
 	if !ok {
 		return l10n.Errorf("unknown profile %s; configured profiles: %s", core.RustDebugString(profileID), profileIDs(&config))
 	}
-	status, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
+	status, err := accounts.Login(ctx, profileID, &profile, config.SessionSites(profile.Kind), accounts.LoginOptions{
 		SetupToken: args.setupToken,
 		CLI:        args.cli,
 		Method:     args.method,

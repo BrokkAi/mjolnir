@@ -413,7 +413,7 @@ func TestABedrockCodexProfileUsesTheAWSChainWithoutAnAPIKeyOrLoginFile(t *testin
 	if _, ok := profile.CredentialExpiry([]byte("{}")); ok {
 		t.Fatal("no expiry")
 	}
-	if _, _, err := LoginCommand(&profile); err == nil {
+	if _, _, err := LoginCommand(&profile, []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}}); err == nil {
 		t.Fatal("an AWS role profile has no interactive Codex login")
 	}
 }
@@ -457,7 +457,7 @@ func TestAnInlineTokenCodexProfileIsAuthenticatedWithoutALoginFile(t *testing.T)
 	if key, ok := profile.CodexProviderAPIKey(ProfileOnlySite(ThisMachineOS())); !ok || key != "inline-deepseek-key" {
 		t.Fatalf("provider key %q", key)
 	}
-	_, _, err := LoginCommand(&profile)
+	_, _, err := LoginCommand(&profile, []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}})
 	if err == nil {
 		t.Fatal("an inline-token profile has no interactive login")
 	}
