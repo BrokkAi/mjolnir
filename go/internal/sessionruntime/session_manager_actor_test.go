@@ -427,3 +427,57 @@ func TestLiveSyncCoalescesTriggersAndRejectsOldWorkers(t *testing.T) {
 		t.Fatalf("started = %d, want 2", got)
 	}
 }
+
+// A lifecycle operation can take the connection or the slot from a running
+// sync. The sync is not a failure then, and it must run again afterwards.
+func TestPreemptedSyncsStayOwed(t *testing.T) {
+	target := smTarget("sh")
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+
+	actor.lifecycle.ActiveLease = &ActiveLease{ID: 1}
+	if err := actor.catchUpForLiveSync(ProjectionRequest{Ordinal: 1, Final: true}); err == nil || isSyncCancelled(err) {
+		t.Fatalf("a final sync under a lease = %v, want its failure", err)
+	}
+	preempted := actor.catchUpForLiveSync(ProjectionRequest{Ordinal: 1})
+	if !isSyncCancelled(preempted) {
+		t.Fatalf("a live sync under a lease = %v, want it preempted", preempted)
+	}
+	result, live := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
+	result.Send(async.Result[*FinalSyncReceipt]{Err: preempted})
+	actor.liveResult = live
+	actor.handleMemoryDone(nil)
+	if actor.livePending == nil || actor.liveFailures != 0 || !actor.liveRetryAt.IsZero() {
+		t.Fatalf("pending = %v, failures = %d, retry at %v; want the sync owed without backoff",
+			actor.livePending, actor.liveFailures, actor.liveRetryAt)
+	}
+
+	// The relay never answers, so only the preemption ends this sync.
+	target.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: t.TempDir(),
+		Relay:         core.NewCommandSpec("sh", []string{"-c", "sleep 60"}),
+	}
+	connection := &StandaloneSession{Client: &RelayClient{protocolVersion: core.RelayProjectMemoryTurnSyncProtocol}}
+	actor.memoryPending = true
+	scheduleMemorySync(&target, connection, actor.memorySlot, &actor.memory, &actor.memoryPending)
+	if actor.memory.task == nil || actor.memoryPending {
+		t.Fatal("the project-memory sync did not start")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	guard, err := actor.memorySlot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	_, err = actor.memory.task.Join(ctx)
+	actor.handleMemoryDone(err)
+	if !actor.memoryPending {
+		t.Fatal("the preempted project-memory sync was lost")
+	}
+}

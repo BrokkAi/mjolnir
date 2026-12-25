@@ -38,6 +38,26 @@ type IdleWorkspaceLease struct {
 	unverified bool
 }
 
+// holdLiveSyncForWorkerStop keeps live and project-memory syncs away from a
+// worker that is about to stop: it cancels the running one, waits for it to
+// end, and lets none start until the guard is released. The session's actor
+// runs a cancelled sync again afterwards. Take it before daemon handoff
+// admission, because an export can hold it for minutes, and before the idle
+// lease, so the lease never takes the connection from a running sync.
+func holdLiveSyncForWorkerStop(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sessionID string) (*core.ProjectMemorySyncGuard, error) {
+	// The wait is for a slot, so it does not count against a deadline.
+	slotWait := executor.PauseDeadline()
+	defer slotWait.End()
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync before stopping the worker")
+	guard, err := manager.HoldLiveSync(wait, sessionID)
+	finish(&err)
+	if err != nil {
+		guard.Release()
+		return nil, err
+	}
+	return guard, nil
+}
+
 // withTimeout is `tokio::time::timeout(limit, work).await.context(message)?`:
 // work runs on a context that ends at limit, and a failure that comes with
 // the end of that deadline reads as the timeout, with the context message

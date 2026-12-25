@@ -1,0 +1,116 @@
+//go:build !windows
+
+package controller
+
+import (
+	"context"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// syncSwapExecutor looks at the session's sync slot when the swap stops the
+// worker, then fails the stop so that no replacement process is needed.
+type syncSwapExecutor struct {
+	core.CommandExecutor
+	slot     *core.ProjectMemorySyncSlot
+	ended    atomic.Bool
+	stops    int
+	tooEarly bool
+	unheld   bool
+}
+
+func (e *syncSwapExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose != "stop Mjolnir worker daemon" {
+		return e.CommandExecutor.Execute(command)
+	}
+	e.stops++
+	e.tooEarly = e.tooEarly || !e.ended.Load()
+	if guard, free := e.slot.TryExclusive(); free {
+		guard.Release()
+		e.unheld = true
+	}
+	return core.CommandOutput{Status: 1}, nil
+}
+
+// Hard-won: #2951: worker upgrades stopped workers under a running live sync, which failed with a broken pipe.
+func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// The automatic upgrade reads its launch settings again from disk.
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		*config = controller.Config
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	slot := channels.Control.SessionGate.ProjectMemorySyncSlot(id)
+	older := "older-build"
+	for _, swap := range []struct {
+		name, label string
+		run         func(admission *core.SessionAdmission, executor core.CommandExecutor) error
+	}{
+		{"automatic upgrade", "worker swap", func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
+			outcome, err := controller.UpgradeSessionWorker(ctx, admission, id, executor, &channels.Control, &older)
+			if err == nil {
+				t.Errorf("the upgrade ended before the stop: %#v", outcome)
+			}
+			return err
+		}},
+		{"suspend upgrade", workerSwapPurposeSuspendUpgrade.swapAdmissionLabel(), func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
+			_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+			})
+			return err
+		}},
+	} {
+		t.Run(swap.name, func(t *testing.T) {
+			var running *core.ProjectMemorySyncGuard
+			var turn context.Context
+			for started := false; !started; {
+				requireNoError(t, slot.WaitAvailable(ctx))
+				running, turn, started = slot.StartTurn()
+			}
+			defer running.Release()
+			executor := &syncSwapExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), slot: slot}
+			admission := store.SessionAdmission(id)
+			defer admission.Release()
+			swapped := make(chan error, 1)
+			go func() { swapped <- swap.run(&admission, executor) }()
+			select {
+			case <-turn.Done():
+			case err := <-swapped:
+				t.Fatalf("the swap ended without cancelling the sync: %v", err)
+			}
+			// A sync can take long to end, and a daemon handoff must not wait for it.
+			if labels := core.UpgradeActiveLabels(); slices.Contains(labels, swap.label) {
+				t.Errorf("the swap waits for the sync under handoff admission: %v", labels)
+			}
+			executor.ended.Store(true)
+			running.Release()
+			err := <-swapped
+			if executor.stops == 0 {
+				t.Fatalf("the swap never stopped the worker: %v", err)
+			}
+			if executor.tooEarly || executor.unheld {
+				t.Fatalf("stopped the worker before the sync ended = %v, with the slot free = %v", executor.tooEarly, executor.unheld)
+			}
+			requireNoError(t, slot.WaitAvailable(ctx))
+			// The failed stop left its restart intent, which refuses the next swap.
+			owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
+			requireNoError(t, err)
+			defer owner.Release()
+			pending, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			requireNoError(t, store.FinishWorkerRestart(owner.Scope(ctx), id, pending.OperationID))
+		})
+	}
+}

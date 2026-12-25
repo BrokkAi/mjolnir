@@ -536,6 +536,11 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err != nil {
 		return nil, err
 	}
+	syncExclusion, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer syncExclusion.Release()
 	harness := session.HarnessKind
 	// Reserve handoff admission before taking the worker's atomic idle
 	// reservation. A draining daemon must not take a worker connection.
@@ -826,6 +831,11 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
+		syncExclusion, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+		if err != nil {
+			return err
+		}
+		defer syncExclusion.Release()
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
 			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {

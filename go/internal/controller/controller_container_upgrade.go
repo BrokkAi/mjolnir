@@ -189,6 +189,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			if err != nil {
 				return false, err
 			}
+			syncExclusion, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+			if err != nil {
+				return false, err
+			}
+			defer syncExclusion.Release()
 			if err := executor.EndResumableWork("container worker swap"); err != nil {
 				return false, err
 			}
