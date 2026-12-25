@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,28 @@ func VisibleText(text string) string {
 		if ok {
 			out.WriteString(text[:n])
 		} else {
+			q := strconv.Quote(text[:n])
+			out.WriteString(q[1 : len(q)-1])
+		}
+		text = text[n:]
+	}
+	return out.String()
+}
+
+// visibleReport is VisibleText for a report of several lines: it keeps line
+// breaks (a carriage return only right before a line feed, where it cannot
+// overwrite anything), tabs and the Unicode spaces translations use, such as
+// the no-break space (U+00A0) in the French "65 536 caractères".
+func visibleReport(text string) string {
+	var out strings.Builder
+	for len(text) > 0 {
+		n, ok := printableRune(text)
+		r, _ := utf8.DecodeRuneInString(text)
+		switch {
+		case ok, r == '\n', r == '\t', unicode.Is(unicode.Zs, r),
+			r == '\r' && strings.HasPrefix(text[n:], "\n"):
+			out.WriteString(text[:n])
+		default:
 			q := strconv.Quote(text[:n])
 			out.WriteString(q[1 : len(q)-1])
 		}
