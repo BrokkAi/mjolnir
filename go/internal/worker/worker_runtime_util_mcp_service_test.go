@@ -117,7 +117,7 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	controller.mu.Lock()
 	running := controller.service.service
 	controller.mu.Unlock()
-	if _, err := running.call(context.Background(), core.UtilMcpRpcRequest{
+	if _, err := running.call(context.Background(), context.Background(), core.UtilMcpRpcRequest{
 		Tool:      "gh_subscribe",
 		Arguments: json.RawMessage(`{"target":"#42"}`),
 	}); err == nil || !strings.Contains(err.Error(), "not enabled") {
@@ -261,7 +261,7 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 		`{"target": " ", "query": ""}`,
 		`{"target": "#1", "query": "is:issue"}`,
 	} {
-		_, err := service.call(context.Background(), core.UtilMcpRpcRequest{
+		_, err := service.call(context.Background(), context.Background(), core.UtilMcpRpcRequest{
 			Tool:      "gh_subscribe",
 			Arguments: json.RawMessage(arguments),
 		})
@@ -269,7 +269,7 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 			t.Fatalf("%s: %v", arguments, err)
 		}
 	}
-	_, err = service.call(context.Background(), core.UtilMcpRpcRequest{
+	_, err = service.call(context.Background(), context.Background(), core.UtilMcpRpcRequest{
 		Tool:      "gh_unsubscribe",
 		Arguments: json.RawMessage(`{}`),
 	})
