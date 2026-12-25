@@ -6,6 +6,8 @@ package core
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -81,3 +83,66 @@ func Canonicalize(path string) (string, error) {
 // this package calls this, never filepath's, which fails on Windows for any
 // path that passes through a junction (see that platform's resolveLinks).
 func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
+
+// resolveParentSteps is path with every `..` in it resolved as the system
+// resolves it, so that filepath.Join, which removes `name/..` as text, then
+// names the same file. Unix follows a link before it steps out with `..`, so
+// each part up to the last `..` is resolved against the file system; a part
+// that does not exist yet holds no link, so `..` after it only removes it.
+// What follows the last `..` stays as written, and so does a path without
+// `..`, so a link it names is kept. Windows removes `..` as text itself, so
+// there path is returned as written. A path that cannot be resolved, such
+// as one with a dangling link, a file or an unreadable directory before
+// `..`, is also returned unchanged, so a later filepath.Join removes its
+// `..` as text.
+func resolveParentSteps(path string) string {
+	if runtime.GOOS == "windows" || !strings.Contains(path, "..") {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	last := -1
+	for i, part := range parts {
+		if part == ".." {
+			last = i
+		}
+	}
+	if last < 0 {
+		return path
+	}
+	dir := "/"
+	if !strings.HasPrefix(path, "/") {
+		cwd, err := Canonicalize(".")
+		if err != nil {
+			return path
+		}
+		dir = cwd
+	}
+	// dir is always resolved, so its parent as text is its real parent.
+	var missing []string
+	for _, part := range parts[:last+1] {
+		switch {
+		case part == "" || part == ".":
+		case part == ".." && len(missing) > 0:
+			missing = missing[:len(missing)-1]
+		case part == "..":
+			dir = filepath.Dir(dir)
+		case len(missing) > 0:
+			missing = append(missing, part)
+		default:
+			next := filepath.Join(dir, part)
+			resolved, err := Canonicalize(next)
+			if err == nil {
+				if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+					return path
+				}
+				dir = resolved
+				continue
+			}
+			if _, err := os.Lstat(next); !errors.Is(err, fs.ErrNotExist) {
+				return path
+			}
+			missing = append(missing, part)
+		}
+	}
+	return filepath.Join(append(append([]string{dir}, missing...), parts[last+1:]...)...)
+}
