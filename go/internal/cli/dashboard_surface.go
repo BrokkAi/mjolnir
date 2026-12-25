@@ -18,7 +18,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -490,13 +489,42 @@ func (c *dashboardContext) refreshControllerDerivedState() {
 // manualQuotaRequest is one request to a daemon for the person's refresh. Its
 // address identifies it.
 type manualQuotaRequest struct {
-	// asked is the finished-cycle count published last before the request.
-	asked daemonfeed.QuotaCycles
+	// shown is the daemon whose quota publication was latest when the request
+	// was made, and shownCycles how many cycles it had finished.
+	shown       string
+	shownCycles uint64
+	// answered is whether the answer, or its deadline, has come. Until then
+	// the request can still reach a daemon that takes over, so none is asked
+	// again.
+	answered bool
 	// accepted is whether the daemon accepted the request. Until then the
 	// request can still fail, whatever cycles end meanwhile. A request no
 	// daemon answered stays unaccepted: only a daemon that takes over can
 	// serve it (advanceQuotaRefresh).
 	accepted bool
+	// acceptedBy is the daemon that accepted the request, named as the feed
+	// names it: a daemon publishes under its instance ID. In a handoff it can
+	// be a daemon the feed has not shown yet. "" when no daemon accepted, or
+	// the one that did cannot be named.
+	acceptedBy string
+}
+
+// askedOf is whether the daemon publishing as incarnation was asked. Any
+// other has taken over since, and is asked again. A daemon that took the
+// request but did not answer is not known, so it is asked again too.
+func (r *manualQuotaRequest) askedOf(incarnation string) bool {
+	return incarnation == r.shown || r.acceptedBy != "" && incarnation == r.acceptedBy
+}
+
+// cyclesBefore is how many cycles the daemon publishing as incarnation had
+// finished before r reached it, as far as the dashboard knows. A daemon the
+// feed had not shown counts from zero, so one it finished before the request
+// came can end the notice early, which is harmless (advanceQuotaRefresh).
+func (r *manualQuotaRequest) cyclesBefore(incarnation string) uint64 {
+	if incarnation == r.shown {
+		return r.shownCycles
+	}
+	return 0
 }
 
 // requestQuotaRefresh asks the daemon to probe quota now, in place of any
@@ -506,21 +534,22 @@ type manualQuotaRequest struct {
 // for: advanceQuotaRefresh completes the notice. A request is asked again
 // without a notice, so it never covers a later one.
 func (c *dashboardContext) requestQuotaRefresh() {
-	c.manualQuotaRefresh = &manualQuotaRequest{asked: c.quota.Latest().Cycles()}
+	shown := c.quota.Latest().Cycles()
+	c.manualQuotaRefresh = &manualQuotaRequest{shown: shown.Incarnation, shownCycles: shown.Finished}
 	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
 }
 
 // advanceQuotaRefresh moves the person's refresh on after a new quota snapshot
-// or after the daemon accepted the request. It is the only place a refresh
+// or after the answer to the request. It is the only place a refresh
 // completes.
 func (c *dashboardContext) advanceQuotaRefresh() {
 	request := c.manualQuotaRefresh
-	if request == nil {
+	if request == nil || !request.answered {
 		return
 	}
 	cycles := c.quota.Latest().Cycles()
 	switch {
-	case cycles.Incarnation != request.asked.Incarnation:
+	case !request.askedOf(cycles.Incarnation):
 		// The refresh ended with the daemon that was asked, whether it
 		// answered or not. Its replacement finishes no cycle of its own while
 		// the stored reports are fresh, so ask it too: a requested refresh
@@ -528,7 +557,7 @@ func (c *dashboardContext) advanceQuotaRefresh() {
 		// so asking twice does no harm. Capacity needs no such request: every
 		// daemon probes all targets when it starts (runCapacityPoller).
 		c.requestQuotaRefresh()
-	case request.accepted && cycles.Finished > request.asked.Finished:
+	case request.accepted && cycles.Finished > request.cyclesBefore(cycles.Incarnation):
 		// A cycle that began before the request can end first and complete the
 		// notice early. The report itself is what the row shows, so that is
 		// harmless.

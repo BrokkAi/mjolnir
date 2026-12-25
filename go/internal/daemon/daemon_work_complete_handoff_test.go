@@ -36,7 +36,7 @@ func startPre128HandoffDaemon(t *testing.T, relayRoot string, running bool) *pre
 	})
 	activity, err := store.LoadActivityState()
 	liveMust(t, err)
-	liveMust(t, state.initActivity(activity))
+	liveMust(t, state.initActivity("", activity))
 	handle, err := channels.Control.WaitForSession(t.Context(), core.LatchRelaySession, 10*time.Second)
 	liveMust(t, err)
 
