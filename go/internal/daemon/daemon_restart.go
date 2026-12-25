@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -797,25 +798,28 @@ func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionI
 		if !time.Now().Before(deadline) {
 			return errors.New("Restart replacement worker is not ready; container retained for recovery")
 		}
-		waitCtx, stopWaiting := context.WithTimeout(ctx, 250*time.Millisecond)
-		_, changedErr := handle.Changed(waitCtx)
+		// Each pass is short, so that a cancellation is noticed.
+		waitCtx, stopWaiting := context.WithTimeout(ctx, min(250*time.Millisecond, time.Until(deadline)))
+		_, waitErr := handle.Changed(waitCtx)
+		if errors.Is(waitErr, async.ErrChannelClosed) {
+			// This actor was retired: go on with its replacement, once there
+			// is one.
+			var replacement *sessionruntime.ManagedSessionHandle
+			replacement, waitErr = r.sessionManager.FindSession(waitCtx, sessionID)
+			if replacement != nil && !replacement.IsStopped() {
+				handle = replacement
+			} else if waitErr == nil {
+				sleepUnlessDone(waitCtx, 25*time.Millisecond)
+			}
+		}
 		stopWaiting()
-		if changedErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// The pause elapsed: look again. Any other failure is this actor
-			// being retired: go on with its replacement.
-			if !errors.Is(changedErr, context.DeadlineExceeded) {
-				remaining := time.Until(deadline)
-				if remaining <= 0 {
-					continue
-				}
-				handle, err = r.sessionManager.WaitForSession(ctx, sessionID, min(5*time.Second, remaining))
-				if err != nil {
-					return fmt.Errorf("reconnect Restart replacement; container retained: %w", err)
-				}
-			}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// The pause elapsing is no failure. What is left is that the session
+		// manager itself stopped, and no replacement can come.
+		if waitErr != nil && !errors.Is(waitErr, context.DeadlineExceeded) {
+			return fmt.Errorf("reconnect Restart replacement; container retained: %w", waitErr)
 		}
 	}
 }

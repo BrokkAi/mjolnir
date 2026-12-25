@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,10 +14,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
-// notCancelled is an executor nobody cancels.
-type notCancelled struct{ core.CommandExecutor }
+// restartExecutor is an executor whose cancellation the test decides.
+type restartExecutor struct {
+	core.CommandExecutor
+	cancelled *atomic.Bool
+}
 
-func (notCancelled) CancellationRequested() bool { return false }
+func (e restartExecutor) CancellationRequested() bool { return e.cancelled.Load() }
 
 // A wait for a started worker holds the handle of one actor. When that actor is
 // retired the wait goes on with its replacement. It must neither keep watching
@@ -30,7 +34,7 @@ func TestAWaitForAStartedWorkerFollowsTheReplacementActor(t *testing.T) {
 		"restarted container": func(t *testing.T, control sessionruntime.SessionManagerControl) error {
 			// The empty controller answers the first ready view with "unknown
 			// session", which shows that the wait saw the replacement's.
-			err := (&RuntimeState{sessionManager: control}).reconnectRestartReplacement(t.Context(), "session-1", &controller.Controller{State: core.NewStateState()}, notCancelled{})
+			err := (&RuntimeState{sessionManager: control}).reconnectRestartReplacement(t.Context(), "session-1", &controller.Controller{State: core.NewStateState()}, restartExecutor{cancelled: new(atomic.Bool)})
 			if err != nil && strings.Contains(err.Error(), "unknown session") {
 				return nil
 			}
@@ -78,5 +82,55 @@ func TestAWaitForAStartedWorkerFollowsTheReplacementActor(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// While a retired actor has no replacement, the restart wait still answers a
+// cancellation at once, and it ends at once when the session manager stops,
+// because no replacement can come then.
+func TestARestartWaitWithoutAnActorEndsWhenItsReasonDoes(t *testing.T) {
+	for name, wanted := range map[string]string{"cancelled": "reconnect cancelled", "manager stopped": "session manager stopped"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer channels.Shutdown.Close()
+				retarget := func(targets ...sessiontypes.RelaySessionTarget) {
+					t.Helper()
+					if err := channels.Targets.Send(targets); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				retarget(sessiontypes.RelaySessionTarget{SessionID: "session-1"})
+				if err := channels.Publisher.Publish(t.Context(), "session-1", client.ManagedSessionView{}); err != nil {
+					t.Fatal(err)
+				}
+				var cancelled atomic.Bool
+				ended := make(chan error, 1)
+				go func() {
+					ended <- (&RuntimeState{sessionManager: channels.Control}).reconnectRestartReplacement(t.Context(), "session-1", &controller.Controller{State: core.NewStateState()}, restartExecutor{cancelled: &cancelled})
+				}()
+				synctest.Wait()
+				retarget()
+				time.Sleep(2 * time.Second)
+				select {
+				case err := <-ended:
+					t.Fatalf("the wait ended before its reason did: %v", err)
+				default:
+				}
+				stopped := time.Now()
+				if name == "cancelled" {
+					cancelled.Store(true)
+				} else {
+					channels.Shutdown.Close()
+				}
+				if err := <-ended; err == nil || !strings.Contains(err.Error(), wanted) || time.Since(stopped) > 250*time.Millisecond {
+					t.Fatalf("the wait ended after %v: %v", time.Since(stopped), err)
+				}
+			})
+		})
 	}
 }

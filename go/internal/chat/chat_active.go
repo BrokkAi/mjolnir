@@ -694,29 +694,22 @@ func (c *ActiveChat) SessionFeedOpen() bool {
 	return c.sessionOpen
 }
 
-// SetSessionFeedExpected keeps a visible chat attached when another control
-// surface makes its session runnable again. A stopped actor gets one bounded
-// handoff attempt on its own; a durable active record means replacement
-// should keep being retried until the actor appears or another record retires
-// the session.
-func (c *ActiveChat) SetSessionFeedExpected(expected bool) {
-	c.sessionFeedExpected = expected
-	if expected {
-		// A session that is runnable again is no longer being retired.
-		c.sessionRetiring = false
-		if !c.sessionOpen {
-			c.beginSessionReconnect()
-		}
-	}
-}
-
-// SetSessionRetiring tells this chat that its session is being retired on
-// purpose, so the feed closing is the expected outcome rather than a lost
+// SetSessionRetiring tells this chat whether its session is being retired on
+// purpose.
+//
+// While it is, the feed closing is the expected outcome rather than a lost
 // actor: the chat stays on screen as a transcript, attempts no handoff, and
-// reports no reconnect failure. An expected feed clears it: see
-// SetSessionFeedExpected.
+// reports no reconnect failure.
+//
+// While it is not, the session should have an actor. A closed feed is attached
+// again, and the handoff is retried until the actor appears or the session is
+// retired. A chat that was told neither makes one bounded attempt.
 func (c *ActiveChat) SetSessionRetiring(retiring bool) {
 	c.sessionRetiring = retiring
+	c.sessionFeedExpected = !retiring
+	if !retiring && !c.sessionOpen {
+		c.beginSessionReconnect()
+	}
 }
 
 // SessionRetiring is whether this chat is treating a closed feed as a

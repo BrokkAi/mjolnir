@@ -1356,7 +1356,7 @@ func TestAnActiveRuntimeRecordRearmsAChatAfterItsHandoffTimedOut(t *testing.T) {
 	chat.sessionOpen = false
 	chat.finishSessionReconnect(client.SessionHandle{}, errors.New("session session-resumed is not managed"))
 
-	chat.SetSessionFeedExpected(true)
+	chat.SetSessionRetiring(false)
 	activePumpUntil(t, chat, time.Second, func() bool {
 		return chat.SessionFeedOpen() && !chat.session.IsStopped()
 	}, "the active runtime record restarted the session handoff")
@@ -1392,9 +1392,9 @@ func TestARetiringSessionDoesNotReconnectWhenItsFeedCloses(t *testing.T) {
 
 	// A session that becomes runnable again is expected once more, and the
 	// handoff comes back with it.
-	chat.SetSessionFeedExpected(true)
+	chat.SetSessionRetiring(false)
 	if chat.SessionRetiring() {
-		t.Fatal("an expected feed is not retiring")
+		t.Fatal("a runnable session is not retiring")
 	}
 	if !chat.sessionReconnectInFlight {
 		t.Fatal("the handoff comes back")

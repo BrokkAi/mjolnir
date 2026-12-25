@@ -1319,20 +1319,6 @@ func routePromptSelection(selection *chat.SelectionState, dashboard *tui.Dashboa
 	return routeSelectionEvent(selection, dashboard.FrameSurfaces(), event)
 }
 
-// markActiveChatRetiringForRemoteLifecycle: a lifecycle started by another
-// attached surface reaches this UI through the daemon feed rather than its
-// local action path. Give the open chat the same early retirement signal so
-// its closing relay feed is not reported as a lost connection while the
-// session row already says Stopping.
-func markActiveChatRetiringForRemoteLifecycle(activeChat *chat.ActiveChat, sessionID string, kind tui.SessionOperationKind) {
-	switch kind {
-	case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
-		tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
-		markActiveChatRetiring(activeChat, sessionID)
-	default:
-	}
-}
-
 // discardSessionComposer: lifecycle disposal must drop the editor itself
 // before retiring its cached value, or the next capture would adopt the
 // abandoned standby text again.

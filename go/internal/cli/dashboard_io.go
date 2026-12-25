@@ -1880,6 +1880,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateLifecycleReloaded:
 		c.applyLifecycleReloaded(update.reloaded)
+		// The operation is over: a session that still runs has an actor again.
+		c.syncChatRetirement()
 	case dashboardIoUpdateLifecycleCancellation:
 		if update.err != nil {
 			c.dashboard.SetFailureNotice(l10n.F(

@@ -29,6 +29,7 @@ import (
 // reported belong to one observation.
 type remoteLifecycleObservation struct {
 	operationID string
+	kind        tui.SessionOperationKind
 	// notice is nil when the daemon reported none.
 	notice *string
 }
@@ -48,6 +49,7 @@ func observeRemoteLifecycle(
 	}
 	operations[lifecycle.SessionID] = remoteLifecycleObservation{
 		operationID: lifecycle.OperationID,
+		kind:        lifecycleKind(lifecycle.Kind),
 		notice:      notice,
 	}
 	supersedes := hadPrevious && previous.operationID != lifecycle.OperationID
@@ -585,7 +587,40 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetSessionCPU(update.SessionCPU)
 	c.dashboard.SetMoveSnapshot(update.Moves)
 	c.applyRuntimeLifecycles(update.Lifecycles)
+	c.syncChatRetirement()
 	refreshSubagentCounts(c.chats, c.dashboard)
+}
+
+// syncChatRetirement tells every open chat whether its session is being retired
+// on purpose. It reads the records, the operation shown for each session and
+// the daemon's own operations, so it runs after a change to any of them is
+// complete.
+func (c *dashboardContext) syncChatRetirement() {
+	for sessionID, conversation := range c.chats {
+		record := c.controller.State.Sessions.GetShared(sessionID)
+		hasActor := record != nil && (sessionruntime.SessionTargetIsPollable(record) ||
+			(record.State == core.SessionStateParked && !c.controller.State.Subagents.ContainsKey(sessionID)))
+		shown, operating := c.dashboard.SessionOperationKind(sessionID)
+		// A local operation that waits for its answer hides a newer one of the
+		// daemon from the display.
+		remote, observed := c.remoteLifecycleOperations[sessionID]
+		conversation.SetSessionRetiring(!hasActor ||
+			c.dashboard.TransitionFailureKind(sessionID) != nil ||
+			(operating && operationRetiresActor(shown)) ||
+			(observed && operationRetiresActor(remote.kind)))
+	}
+}
+
+// operationRetiresActor is whether an operation ends the session's actor on
+// purpose.
+func operationRetiresActor(kind tui.SessionOperationKind) bool {
+	switch kind {
+	case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
+		tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *dashboardContext) applyRuntimeLifecycles(lifecycles []wiretypes.RuntimeLifecycleView) {
@@ -608,8 +643,6 @@ func (c *dashboardContext) applyRuntimeLifecycles(lifecycles []wiretypes.Runtime
 		if id := lifecycle.MoveOperationID; id != nil {
 			c.startupPrompts.observeMove(lifecycle.SessionID, *id, nil)
 		}
-		kind := lifecycleKind(lifecycle.Kind)
-		markActiveChatRetiringForRemoteLifecycle(c.chats[lifecycle.SessionID], lifecycle.SessionID, kind)
 		// Keep the daemon identity even while a local action is waiting for
 		// its callback. The callback is keyed only by session id, so this
 		// lets it distinguish an authoritative newer operation.
@@ -696,31 +729,9 @@ func (c *dashboardContext) applyRuntimeRecords(
 	// Live views change on nearly every feed update; chats read only their
 	// own session's policy keys, and ignore an unchanged list.
 	c.runtimeSessions = runtimeSessions
-	chatIDs := slices.Sorted(maps.Keys(c.chats))
-	for _, sessionID := range chatIDs {
+	for _, sessionID := range slices.Sorted(maps.Keys(c.chats)) {
 		applyPolicyConfigKey(c.chats[sessionID], c.runtimeSessions)
-	}
-	for _, sessionID := range chatIDs {
-		conversation := c.chats[sessionID]
-		record := sessions.GetShared(conversation.SessionID())
-		conversation.SetWaking(c.dashboard.SessionWaking(sessionID))
-		feedExpected := record != nil && (sessionruntime.SessionTargetIsPollable(record) ||
-			(record.State == core.SessionStateParked && !subagents.ContainsKey(sessionID)))
-		// A session that is no longer pollable, or that any surface has
-		// asked to stop or destroy, is being retired on purpose: its feed
-		// will close and the chat must not chase a replacement actor.
-		retiring := !feedExpected || c.dashboard.TransitionFailureKind(conversation.SessionID()) != nil
-		if kind, ok := c.dashboard.SessionOperationKind(conversation.SessionID()); ok {
-			switch kind {
-			case tui.SessionOperationKindSuspending, tui.SessionOperationKindDestroying,
-				tui.SessionOperationKindStopping, tui.SessionOperationKindMoving:
-				retiring = true
-			default:
-			}
-		}
-		conversation.SetSessionRetiring(retiring)
-		// Order matters: an expected feed clears the retiring flag.
-		conversation.SetSessionFeedExpected(feedExpected)
+		c.chats[sessionID].SetWaking(c.dashboard.SessionWaking(sessionID))
 	}
 	preferencesChanged := c.controller.State.ApplyLaunchPreferences(launchPreferences)
 	if !preferencesChanged &&
