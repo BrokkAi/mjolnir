@@ -386,11 +386,14 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 		if err := r.restartFallback(ctx, sessionAdmission, sessionID, intent.OperationID, &loaded, &executor, cancelled); err != nil {
 			// Only older daemons wrote this phase, and its intent is all that
 			// would retry it. A final refusal's guidance replaces that retry,
-			// so the intent ends here; the lifecycle failure keeps the refusal.
+			// so completion retires the intent once it has saved the refusal.
 			if refusal, refused := core.RefusalOf(err); refused && refusal.IsFinal() {
-				if releaseErr := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); releaseErr != nil {
-					slog.Warn("could not retire a refused Restart; the next daemon start retries it", "session_id", sessionID, "error", errorChainText(releaseErr))
-				}
+				withOwner(r, func(owner *runtimeStateOwner) struct{} {
+					if active, ok := owner.lifecycle[sessionID]; ok && active.restartIntent != nil && *active.restartIntent == intent.OperationID {
+						active.retireRefusedRestart = true
+					}
+					return struct{}{}
+				})
 			}
 			return nil, err
 		}

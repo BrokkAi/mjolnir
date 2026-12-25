@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -414,7 +415,8 @@ func TestRestartRecoveryNoticeWordsTheRefusalInEachReadersLanguage(t *testing.T)
 // on a container session, because Restart never replaces a container. Once it
 // is refused with guidance that replaces a retry, it is retired: the refusal
 // stays on the session, and the next daemon start has nothing to replay. One
-// that could not inspect the container is kept for the next start.
+// that could not inspect the container is kept for the next start, and so is
+// one whose daemon shut down before it saved the refusal.
 func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -473,6 +475,45 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 			result.Close()
 		}
 		return recovered
+	}
+
+	// Shutdown stops this daemon after the refusal but before it is saved.
+	loaded, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopping := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: loaded})
+	legacy, err := store.LoadSessionRestart("session-gone")
+	if err != nil || legacy == nil {
+		t.Fatalf("legacy intent = %+v (%v)", legacy, err)
+	}
+	key := "recovery:" + legacy.OperationID
+	started, err := stopping.admitLifecycleMode(t.Context(), "session-gone", lifecycleKindRestart, lifecycleStart{
+		origin:     core.LifecycleOriginAutomatic,
+		requestKey: &key,
+		phase:      lifecyclePhaseExecuting{},
+	}, nil, admissionModeReplay, false, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+		// Shutdown stops the operation without cancelling the work.
+		control.interruptCancelledCleanup()
+		return state.restartAdmittedInner(ctx, &admission, sessionID, control, *legacy, prepared)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started.destroyAdmission.Release()
+	_, stoppedErr := runtimeStateWaitLifecycleResult(t.Context(), started.result)
+	started.result.Close()
+	if refusal, ok := core.RefusalOf(stoppedErr); !ok || !refusal.IsFinal() {
+		t.Fatalf("stopped Restart error = %v, want the final refusal", stoppedErr)
+	}
+	if intent, err := store.LoadSessionRestart("session-gone"); err != nil || !reflect.DeepEqual(intent, legacy) {
+		t.Fatalf("intent after shutdown = %+v (%v), want %+v kept", intent, err, legacy)
+	}
+	if saved, err := store.LoadSessionRecord("session-gone"); err != nil || saved == nil || saved.LastError != nil {
+		t.Fatalf("record after shutdown = %+v (%v), want no recorded failure", saved, err)
+	}
+	if notices, err := store.LoadSessionNotices("session-gone"); err != nil || len(notices) != 0 {
+		t.Fatalf("notices after shutdown = %+v (%v), want none", notices, err)
 	}
 
 	first := startDaemon()
