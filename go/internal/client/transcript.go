@@ -852,7 +852,9 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 	// clip is text as the line shows it. Sanitizing never joins text to the
 	// line after it, so text followed by a line break is sanitized as when
 	// that break follows it. Text that does not fit keeps one character more
-	// than the room left, so the line is still clipped inside it.
+	// than the room left, so the line is still clipped inside it. What it
+	// keeps is copied out of the sanitizer's buffer, which is as large as
+	// the whole output.
 	clip := func(text string, broken bool) string {
 		if broken {
 			text = strings.TrimSuffix(core.SanitizeTerminalText(text+"\n"), "\n")
@@ -861,14 +863,14 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 		}
 		if shown+len(text) <= BrowserLineBytes {
 			shown += len(text)
-			return text
+			return strings.Clone(text)
 		}
 		end := BrowserLineBytes - shown + 1
 		for end < len(text) && !utf8.RuneStart(text[end]) {
 			end++
 		}
 		shown = BrowserLineBytes + 1
-		return text[:end]
+		return strings.Clone(text[:end])
 	}
 	words := l10n.Msg("%s", clip(summary, len(details) > 0))
 	// Each detail is the lines of core.ToolDetail.Message, decided by the
