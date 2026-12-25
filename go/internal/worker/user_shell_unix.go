@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,9 +44,9 @@ func userShellCommand(environment map[string]string, text string) (*exec.Cmd, st
 
 // startUserShell starts command as the leader of a process group of its own,
 // with its output on pipes.
-func startUserShell(command *exec.Cmd) (stdout, stderr *os.File, tree userShellTree, err error) {
+func startUserShell(ctx context.Context, command *exec.Cmd) (stdout, stderr *os.File, tree userShellTree, err error) {
 	setOwnProcessGroup(command)
-	stdout, stderr, err = startWithOutputPipes(command)
+	stdout, stderr, err = startWithOutputPipes(ctx, command)
 	if err != nil {
 		return nil, nil, nil, err
 	}
