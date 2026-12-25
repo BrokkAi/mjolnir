@@ -7404,6 +7404,11 @@
         "internal/cli/daemon_choice.go"
       ]
     },
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Coverage": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -10171,7 +10176,7 @@
     },
     "Imported %s session %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -15398,6 +15403,11 @@
     "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
       "in": [
         "internal/controller/controller.go"
+      ]
+    },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
