@@ -530,9 +530,8 @@ func (p *policy) applySourceScan(intent quotaRefreshIntent, requests []accounts.
 	if _, force := intent.(quotaRefreshIntentForce); force {
 		p.batch.Generation = saturatingAddUint64(p.batch.Generation, 1)
 		p.batch.Profiles = requests
-		p.batch.Refresh = true
+		p.batch.RefreshSequence++
 		p.profilesTx.SendReplace(p.batch.clone())
-		p.batch.Refresh = false
 	} else {
 		replaceSourceRequests(&p.batch, p.profilesTx, slices.Clone(requests))
 	}
@@ -890,7 +889,6 @@ func replaceSourceRequests(batch *QuotaRefreshBatch, profiles *async.WatchSender
 	}
 	batch.Generation = saturatingAddUint64(batch.Generation, 1)
 	batch.Profiles = requests
-	batch.Refresh = false
 	profiles.SendReplace(batch.clone())
 	return true
 }
