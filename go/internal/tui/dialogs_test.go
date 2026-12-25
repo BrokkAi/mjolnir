@@ -722,6 +722,7 @@ func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *tes
 		[]string{"/work/repo — 1 tracked change · 222561 untracked paths"},
 		nil,
 		nil,
+		nil,
 		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false},
 		"/work/repo",
 	)
@@ -750,6 +751,7 @@ func TestImportSafetyKeepsManagedCheckoutChoiceWithoutFileInclusionToggle(t *tes
 
 	dashboard.ShowImportProgress("Chosen session")
 	dashboard.ShowImportBundleConfirmation(
+		nil,
 		nil,
 		nil,
 		nil,
@@ -2163,12 +2165,13 @@ func TestGoldenTuiImportConfirmation(t *testing.T) {
 		[]string{"/work/repo — 1 tracked change · 2 untracked paths"},
 		nil,
 		[]string{"/tmp/mj-golden-scratch"},
+		[]string{"/work/repo-main — the import uses /work/repo"},
 		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true},
 		"/work/repo",
 	)
 	lines := drawn(dashboard, 120, 30)
 	var output strings.Builder
-	appendDialogRender(&output, "scratch repository excluded from workspace", 120, 30, lines)
+	appendDialogRender(&output, "scratch repository and other checkout excluded from workspace", 120, 30, lines)
 	dashboard.ShowImportProgress("Imported session")
 	dashboard.HandleKey(key(tea.KeyEscape))
 	if _, ok := dashboard.mode.(ModeConfirm); !ok {
