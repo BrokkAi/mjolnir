@@ -109,14 +109,27 @@ func interactionsEqual[K comparable](a, b Interaction[K]) bool {
 	return formActionsEqual(actionOf(a), actionOf(b))
 }
 
-// #2633: the owner drops input that a form withholds, so the form must not
-// withhold it from a control because an earlier frame, page or list was drawn.
+// drops reports whether dialog drops event, before it routes the event to a
+// control or as it does, rather than acting on it or passing it on. It asks a
+// copy, so the dialog itself is unchanged.
+func drops(dialog *Dialog[uint8], event tea.Msg) bool {
+	if dialog.WithholdsInput(event) {
+		return true
+	}
+	clone := dialog.Clone()
+	result := clone.Handle(event)
+	return result.Consumed && result.Action == nil
+}
+
+// #2633, #2669: the owner drops input that a form withholds, so the form must
+// not withhold it from a control because an earlier frame, page or list was
+// drawn.
 func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing.T) {
 	const field, button, path = uint8(1), uint8(2), uint8(3)
 	dialog := NewDialog[uint8]()
 	want := func(when string, withheld bool) {
 		t.Helper()
-		if got := dialog.WithholdsInput(key('x')); got != withheld {
+		if got := drops(&dialog, key('x')); got != withheld {
 			t.Fatalf("%s: withheld %t, want %t", when, got, withheld)
 		}
 	}
@@ -141,7 +154,7 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	want("no row", true)
 	declare(field, ControlKindTextField{})
 	want("no row, declared again for the next event", true)
-	if clone := dialog.Clone(); !clone.WithholdsInput(key('x')) {
+	if clone := dialog.Clone(); !drops(&clone, key('x')) {
 		t.Fatal("a copy of the dialog takes the input")
 	}
 	declare(path, ControlKindPathField{})
@@ -170,6 +183,13 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	lastRow := func(viewport FormViewport) uv.Rectangle { return viewport.Row(7, 1) }
 	scroll(body, lastRow)
 	want("scrolled out of a body with rows", false)
+	// The next frame scrolls only to the focus, so a key that acts on the
+	// field without it must not.
+	dialog.Focus(button)
+	if dialog.Shows(path) {
+		t.Fatal("a field scrolled out of the body is shown to a key that acts on it without the focus")
+	}
+	dialog.Focus(path)
 	scroll(uv.Rect(0, 0, 5, 0), lastRow)
 	want("a body without rows", true)
 	scroll(body, func(viewport FormViewport) uv.Rectangle {
@@ -187,11 +207,19 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		want(name, true)
 	}
 
-	// The keys of a control that holds no text may be the dialog's own, so they
-	// pass unless the dialog shows no control at all.
-	for name, kind := range map[string]ControlKind{
-		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2}, "list": ControlKindChoiceList{Len: 2},
+	// The keys that act on the hidden control are dropped. Its other keys may
+	// be the dialog's own, so they pass unless the dialog shows no control at
+	// all.
+	for name, test := range map[string]struct {
+		kind ControlKind
+		acts []rune
+	}{
+		"button":   {ControlKindButton{}, []rune{tea.KeyEnter, ' '}},
+		"checkbox": {ControlKindCheckbox{}, []rune{tea.KeyEnter, ' '}},
+		"tabs":     {ControlKindTabs{Len: 2}, []rune{tea.KeyRight}},
+		"list":     {ControlKindChoiceList{Len: 2}, []rune{tea.KeyEnter, ' ', tea.KeyDown}},
 	} {
+		kind := test.kind
 		for _, other := range []uv.Rectangle{row, noRow} {
 			dialog = NewDialog[uint8]()
 			dialog.BeginFrame()
@@ -199,6 +227,11 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.Register(field, ControlKindTextField{}, other, true)
 			dialog.EndFrame(button)
 			want(fmt.Sprintf("a hidden %s beside a field at %v", name, other), other.Empty())
+			for _, code := range test.acts {
+				if !drops(&dialog, key(code)) {
+					t.Fatalf("a hidden %s beside a field at %v takes %v", name, other, code)
+				}
+			}
 			if dialog.WithholdsInput(key(tea.KeyTab)) || dialog.WithholdsInput(key(tea.KeyEscape)) {
 				t.Fatalf("a hidden %s beside a field at %v withholds Tab or Escape", name, other)
 			}
@@ -220,7 +253,8 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	}
 
 	// A row of buttons scrolls to the focused one, so Tab and Enter work
-	// without a frame between them.
+	// without a frame between them. A button that activating another acts on
+	// stays clipped, so Enter does not press it.
 	buttons := []ButtonSpec[uint8]{{ID: 1, Label: "First", Enabled: true}, {ID: 2, Label: "Second", Enabled: true}}
 	frame := NewFrame(uv.NewBuffer(20, 4))
 	for name, render := range map[string]func(uv.Rectangle){
@@ -232,8 +266,37 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.BeginFrame()
 			render(area)
 			dialog.EndFrame(1)
+			if dialog.Shows(2) {
+				t.Fatalf("a button clipped from a %s of height %d is shown without the focus", name, area.Dy())
+			}
+			redirected := dialog.Clone()
+			redirected.SetActivates(1, 2)
+			if area.Dy() > 0 && !drops(&redirected, key(tea.KeyEnter)) {
+				t.Fatalf("Enter on a button in a %s presses the clipped button it acts on", name)
+			}
 			dialog.Handle(key(tea.KeyTab))
 			want(fmt.Sprintf("Tab to a button in a %s of height %d", name, area.Dy()), area.Dy() == 0)
+			if got := drops(&dialog, key(tea.KeyEnter)); got != (area.Dy() == 0) {
+				t.Fatalf("Enter after Tab to a button in a %s of height %d: dropped %t", name, area.Dy(), got)
+			}
+		}
+	}
+
+	// Enter in a field submits through its button only while the frame shows
+	// the button.
+	const submitting = uint8(4)
+	for width, clipped := range map[int]bool{6: true, 20: false} {
+		dialog = NewDialog[uint8]()
+		dialog.SetSubmit(submitting, 2)
+		dialog.BeginFrame()
+		dialog.Register(submitting, ControlKindTextField{}, row, true)
+		ButtonRowRender(frame, uv.Rect(0, 1, width, 1), buttons, &dialog.Form)
+		dialog.EndFrame(submitting)
+		if area, _ := dialog.ControlArea(2); area.Empty() != clipped {
+			t.Fatalf("the submit button in a row %d wide was drawn at %v", width, area)
+		}
+		if got := drops(&dialog, key(tea.KeyEnter)); got != clipped {
+			t.Fatalf("Enter in a field whose submit button is clipped %t: dropped %t", clipped, got)
 		}
 	}
 }

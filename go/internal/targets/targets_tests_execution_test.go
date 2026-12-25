@@ -488,7 +488,8 @@ func TestSSHAppleContainerClosesTheContainerAndSnapshotOverSSH(t *testing.T) {
 		t.Fatal(remote)
 	}
 	// Hard-won: 946dc3fc0: the close script called `container` inside `sh -c` without the Mac's system PATH.
-	if !strings.HasPrefix(remote, "'/bin/sh' '-c' ") || !strings.Contains(remote, "path_helper") {
+	prefix := core.JoinRemoteCommand(core.WithoutBashOptions([]string{"/bin/sh", "-c"})) + " "
+	if !strings.HasPrefix(remote, prefix) || !strings.Contains(remote, "path_helper") {
 		t.Fatalf("the close script runs under the Mac's system PATH: %s", remote)
 	}
 	if !strings.Contains(remote, "git/sessions/$2") {
