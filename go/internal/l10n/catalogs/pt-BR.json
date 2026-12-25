@@ -4143,6 +4143,7 @@
     "The container filesystem, workspace, and caches are preserved.": "O sistema de arquivos do contêiner, o espaço de trabalho e os caches são preservados.",
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": "O contêiner desta sessão não existe mais, e não há nenhuma cópia de recuperação a partir da qual retomá-la. Inicie uma nova sessão para continuar o trabalho.",
     "The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.": "O contêiner desta sessão não existe mais, então o worker dela não pode ser iniciado. Retome a sessão para continuar a partir da cópia de recuperação mais recente.",
+    "The container of this session still exists, and Restart no longer replaces a container, so an earlier Restart was stopped. Restart the session again to start its agent in that container.": "O contêiner desta sessão ainda existe, e a reinicialização não substitui mais um contêiner, então uma reinicialização anterior foi interrompida. Reinicie a sessão de novo para iniciar o agente dela nesse contêiner.",
     "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": "O contêiner desta sessão ainda existe, mas a reinicialização não pode continuar nele. Retome a sessão para continuar.",
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": "O contêiner deste subagente não existe mais, então o worker dele não pode ser iniciado. Feche o subagente e inicie um novo se ainda precisar dele.",
     "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": "O contêiner ou a instância do EC2 do worker, como o `mj recover scan` o lista. Necessário apenas quando a sessão tem mais de um no destino",
@@ -4358,7 +4359,9 @@
       "other": "Esta sessão e %d subagentes têm turnos em andamento."
     },
     "This session can no longer be moved.": "Esta sessão não pode mais ser movida.",
+    "This session cannot be resumed. Mjolnir kept its container. Start a new session to continue the work.": "Esta sessão não pode ser retomada. O Mjolnir manteve o contêiner dela. Inicie uma nova sessão para continuar o trabalho.",
     "This session changed while Retry launch was waiting. Check its current status.": "Esta sessão mudou enquanto Tentar iniciar novamente aguardava. Verifique o estado atual dela.",
+    "This session failed to start, and Mjolnir is still cleaning up its container, so Restart cannot continue. When the cleanup finishes, the session offers what you can do next.": "Esta sessão não conseguiu iniciar, e o Mjolnir ainda está limpando o contêiner dela, então a reinicialização não pode continuar. Quando a limpeza terminar, a sessão vai oferecer o que você pode fazer em seguida.",
     "This session failed without a recorded error.": "Esta sessão falhou sem um erro registrado.",
     "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": "Esta sessão falhou, então não tem nenhum agente em execução para reiniciar. Retome-a com `mj resume --session %s`.",
     "This session has no checkpoint to restore on the selected target.": "Esta sessão não tem ponto de controle para restaurar no destino selecionado.",
