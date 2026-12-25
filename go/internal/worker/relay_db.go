@@ -36,6 +36,9 @@ type relayDB struct {
 	// #[cfg(test)] field; a Go struct cannot leave a field out of a build, so
 	// only tests set it).
 	fault *relayCommitFault
+	// faultAfter is how many commits succeed before fault fails one. Only
+	// tests set it.
+	faultAfter int
 	// skipVerify turns off relayDBVerifyCommits for this database. Verifying
 	// reloads and compares the whole snapshot, so a test that grows one row to
 	// megabytes over dozens of commits pays quadratic time for it. Only tests
@@ -163,7 +166,12 @@ func (d *relayDB) commitBatchInner(working *core.RelaySnapshot, events []core.Re
 		return relaySnapshotDiff{}, missing
 	}
 	fault := d.fault
-	d.fault = nil
+	if fault != nil && d.faultAfter > 0 {
+		d.faultAfter--
+		fault = nil
+	} else {
+		d.fault = nil
+	}
 	tx, err := d.conn.begin(true)
 	if err != nil {
 		return relaySnapshotDiff{}, relayDBCommitError(err)
