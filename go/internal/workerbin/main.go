@@ -1625,13 +1625,13 @@ func exportError(err error) error {
 }
 
 // pushError turns a checkpoint.PushBranchError into the worker's error: a
-// missing remote and an invalid branch are refusals; a push that ran and
-// failed stays an ordinary error.
+// missing remote, an invalid branch and a folder in no repository are
+// refusals; a push that ran and failed stays an ordinary error.
 func pushError(err checkpoint.PushBranchError) error {
 	switch err := err.(type) {
 	case nil:
 		return nil
-	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch:
+	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch, checkpoint.PushBranchErrorNotInRepository:
 		return exportRefused(err.Error())
 	case checkpoint.PushBranchErrorFailed:
 		return err.Err

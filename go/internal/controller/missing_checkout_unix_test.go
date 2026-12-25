@@ -370,3 +370,299 @@ func TestResumeMissingCheckoutDanglingLink(t *testing.T) {
 		t.Fatal("Resume would advise recreating a directory over an existing link")
 	}
 }
+
+// missingMoveSourceFixture is a cross-target Move in Capturing whose source
+// is closing for it, unsealed, with its working directory deleted. It
+// returns the controller, the worker root, the Move, the deleted path and the
+// advice its failure must give.
+func missingMoveSourceFixture(t *testing.T, kind string) (Controller, string, core.MoveOperation, string, string) {
+	t.Helper()
+	id := "move-" + kind
+	dir := t.TempDir()
+	ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+	path := filepath.Join(dir, "removed")
+	record := ctl.State.Sessions.IndexMut(id)
+	record.ProjectDirectory = &path
+	advice := "Recreate the directory"
+	if strings.HasSuffix(kind, "managed") || kind == "archive" {
+		path = filepath.Join(dir, ".mj", "clones", id)
+		attachLocalManagedClone(record, path, dir)
+		advice = "--history-only"
+		if kind == "archive" {
+			record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar", Sha256: strings.Repeat("a", 64), CreatedAt: record.CreatedAt}
+			advice = "mj resume --session " + id
+		}
+	}
+	requireNoError(t, os.MkdirAll(path, 0700))
+	PersistControllerFixture(&ctl)
+	executor := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(executor, strings.HasPrefix(kind, "parked"), false))
+	requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, core.SuspendRequest{
+		Operation:     attempt.operation,
+		Worker:        core.WorkerIdentity{Pid: 999_999_999, Start: 1},
+		Checkout:      attempt.checkout,
+		ChildSessions: attempt.childSessions,
+	}))
+	op := SourceRecoveryOperation(record)
+	op.OperationID = id
+	if kind == "parked-attached" {
+		op.Error = ctlStr("capture failed")
+	}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	requireNoError(t, os.Remove(path))
+	if kind == "probe" {
+		requireNoError(t, os.Symlink(path, path))
+	}
+	return ctl, root, op, path, advice
+}
+
+// recoverMissingMoveSource runs one Move recovery pass and returns its
+// outcome, the saved Move and session, and whether it restarted the agent.
+func recoverMissingMoveSource(t *testing.T, ctl *Controller, manager *sessionruntime.SessionManagerChannels, op core.MoveOperation, executor core.CommandExecutor, recorder *noticeRecorder) (core.MoveOutcome, core.MoveOperation, *core.SessionRecord, bool) {
+	t.Helper()
+	id := op.Selection.SessionID
+	recorder.notices = nil
+	admission := store.SessionAdmission(id)
+	out, err := ctl.RecoverMoveManagedControlled(t.Context(), &admission, op, executor, &manager.Control, LifecycleWorker{})
+	requireNoError(t, err)
+	saved, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	session, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	restarted := strings.Contains(strings.Join(recorder.notices, " "), "Restarting the source")
+	return out, *saved, session, restarted
+}
+
+// Whether the daemon's Move retry would run this Move again.
+func missingMoveSourceAwaited(t *testing.T, op *core.MoveOperation, session *core.SessionRecord) bool {
+	t.Helper()
+	generation, err := store.LoadSuspendGeneration(op.Selection.SessionID)
+	requireNoError(t, err)
+	return core.MoveAwaitsSourceStopReconciliation(op.InPlace, op.Phase, op.QueueAdmissionStarted, session.State, op.RecoverySession != nil, op.CheckpointRetained(), generation != nil)
+}
+
+// A second pass is one the daemon never makes for a settled Move, so it
+// checks only that the Move stays settled.
+func requireMissingMoveSourceSettled(t *testing.T, pass int, op *core.MoveOperation, session *core.SessionRecord, path, advice string) {
+	t.Helper()
+	if op.IsActive() || op.Phase != core.MovePhaseFailed || op.RecoverySession != nil || session.State != core.SessionStateError {
+		t.Fatalf("pass %d: Move %v, session %v: want a failed Move and an Error source", pass, op.Phase, session.State)
+	}
+	if pass > 1 {
+		return
+	}
+	var text string
+	if session.LastError != nil {
+		text = *session.LastError
+	}
+	if !strings.Contains(text, path) || !strings.Contains(text, advice) {
+		t.Fatalf("last error does not name %s and %q: %s", path, advice, text)
+	}
+}
+
+func TestRecoverMoveMissingCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	for _, kind := range []string{"attached", "managed", "archive", "probe", "parked-managed", "parked-attached"} {
+		t.Run(kind, func(t *testing.T) {
+			ctl, root, op, path, advice := missingMoveSourceFixture(t, kind)
+			executor := &noticeRecorder{}
+			for pass := 1; pass <= 2; pass++ {
+				out, saved, session, restarted := recoverMissingMoveSource(t, &ctl, manager, op, executor, executor)
+				op = saved
+				awaiting := missingMoveSourceAwaited(t, &op, session)
+				if kind == "probe" {
+					// A directory that cannot be inspected is not proven gone.
+					if !awaiting || !restarted || out.Outcome != "interrupted" || session.State != core.SessionStateClosing || op.Phase != core.MovePhaseCapturing {
+						t.Fatalf("pass %d: probe failure must leave the restart pending: %s, %v, %v", pass, out.Outcome, op.Phase, session.State)
+					}
+					continue
+				}
+				if awaiting || restarted {
+					t.Fatalf("pass %d: awaiting=%v restarted=%v", pass, awaiting, restarted)
+				}
+				if kind == "parked-attached" {
+					if session.State != core.SessionStateParked || op.Phase != core.MovePhaseFailed {
+						t.Fatalf("pass %d: %v, %v", pass, session.State, op.Phase)
+					}
+					continue
+				}
+				if pass == 1 && out.Outcome != "failed" {
+					t.Fatalf("outcome %s", out.Outcome)
+				}
+				requireMissingMoveSourceSettled(t, pass, &op, session, path, advice)
+				for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest, core.WorkerLaunchStateFile} {
+					lifecycleCRequireAbsent(t, filepath.Join(root, name), name)
+				}
+			}
+		})
+	}
+	requireNoError(t, manager.Shutdown.Shutdown(t.Context()))
+}
+
+// moveHandoffExecutor closes admission at one yield, as a daemon handoff
+// does: at the end of the yield named `at`, or at the first yield after it
+// when `next` is set.
+type moveHandoffExecutor struct {
+	noticeRecorder
+	at       string
+	next     bool
+	armed    bool
+	shutdown bool
+}
+
+func (e *moveHandoffExecutor) ShutdownInterrupted() bool { return e.shutdown }
+
+func (e *moveHandoffExecutor) CancellationRequestedWithoutDeadline() bool { return e.shutdown }
+
+func (e *moveHandoffExecutor) BeginResumableWork() error {
+	if e.shutdown || e.armed {
+		e.shutdown = true
+		return errors.New("handoff closed admission")
+	}
+	return nil
+}
+
+func (e *moveHandoffExecutor) EndResumableWork(label string) error {
+	if e.shutdown {
+		return errors.New("handoff closed admission")
+	}
+	if label != e.at {
+		return nil
+	}
+	if e.next {
+		e.armed = true
+		return nil
+	}
+	e.shutdown = true
+	return errors.New("handoff closed admission")
+}
+
+// The source's Error and the failed Move are one write: a handoff before it
+// leaves both for the next daemon to decide again, and one after it leaves
+// only the stop's records, which the next stop replaces.
+func TestRecoverMoveMissingCheckoutAcrossHandoff(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	t.Run("before the write", func(t *testing.T) {
+		ctl, root, op, path, advice := missingMoveSourceFixture(t, "managed")
+		handoff := &moveHandoffExecutor{at: "settle stopped worker"}
+		out, saved, session, _ := recoverMissingMoveSource(t, &ctl, manager, op, handoff, &handoff.noticeRecorder)
+		if out.Outcome != "interrupted" || session.State != core.SessionStateClosing || saved.Phase != core.MovePhaseCapturing || !missingMoveSourceAwaited(t, &saved, session) {
+			t.Fatalf("handoff before the write settled: %s, %v, %v", out.Outcome, saved.Phase, session.State)
+		}
+		if !teExists(filepath.Join(root, core.WorkerSuspendAccepted)) {
+			t.Fatal("the next daemon lost the accepted stop")
+		}
+		// The next daemon loads its controller from the store.
+		ctl.State.Sessions.IndexMut(op.Selection.SessionID).State = session.State
+		executor := &noticeRecorder{}
+		for pass := 1; pass <= 2; pass++ {
+			_, saved, session, restarted := recoverMissingMoveSource(t, &ctl, manager, saved, executor, executor)
+			if restarted {
+				t.Fatalf("pass %d restarted the agent", pass)
+			}
+			requireMissingMoveSourceSettled(t, pass, &saved, session, path, advice)
+			lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendAccepted), core.WorkerSuspendAccepted)
+		}
+	})
+	t.Run("after the write", func(t *testing.T) {
+		ctl, root, op, path, advice := missingMoveSourceFixture(t, "managed")
+		handoff := &moveHandoffExecutor{at: "settle stopped worker", next: true}
+		_, saved, session, _ := recoverMissingMoveSource(t, &ctl, manager, op, handoff, &handoff.noticeRecorder)
+		requireMissingMoveSourceSettled(t, 1, &saved, session, path, advice)
+		if missingMoveSourceAwaited(t, &saved, session) {
+			t.Fatal("the daemon would retry a settled Move")
+		}
+		if !teExists(filepath.Join(root, core.WorkerSuspendAccepted)) {
+			t.Fatal("the handoff did not interrupt clearing the stop's records")
+		}
+		executor := core.ProcessExecutor{}
+		stale, err := originDeltaSuspendLoad(&ctl, op.Selection.SessionID, executor)
+		requireNoError(t, err)
+		retry, err := originDeltaSuspendLoad(&ctl, op.Selection.SessionID, executor)
+		requireNoError(t, err)
+		requireNoError(t, retry.accept(executor, false, true))
+		if retry.operation == stale.operation || retry.restart != nil {
+			t.Fatal("a later Suspend reused the stale stop")
+		}
+	})
+	requireNoError(t, manager.Shutdown.Shutdown(t.Context()))
+}
+
+// Releasing a Move's source drops what the Move captured, which may be the
+// only copy of a deleted directory.
+func TestRestartMoveSourceMissingCheckoutKeepsCapture(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	for _, held := range []string{"recovery session", "checkpoint", "snapshot", "generation"} {
+		t.Run(held, func(t *testing.T) {
+			id := "sealed-" + strings.ReplaceAll(held, " ", "-")
+			dir := t.TempDir()
+			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+			record := ctl.State.Sessions.IndexMut(id)
+			path := filepath.Join(dir, ".mj", "clones", id)
+			attachLocalManagedClone(record, path, dir)
+			requireNoError(t, os.MkdirAll(path, 0700))
+			PersistControllerFixture(&ctl)
+			executor := &noticeRecorder{}
+			attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+			requireNoError(t, err)
+			requireNoError(t, attempt.accept(executor, false, false))
+			requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, core.SuspendRequest{
+				Operation:     attempt.operation,
+				Worker:        core.WorkerIdentity{Pid: 999_999_999, Start: 1},
+				Checkout:      attempt.checkout,
+				ChildSessions: attempt.childSessions,
+			}))
+			op := SourceRecoveryOperation(record)
+			op.OperationID = id
+			switch held {
+			case "recovery session":
+				previous := core.DeepClone(*record)
+				op.RecoverySession = &previous
+			case "checkpoint":
+				op.Checkpoint = &core.CheckpointMetadata{ArchivePath: filepath.Join(dir, "move.tar"), Sha256: strings.Repeat("b", 64), CreatedAt: record.CreatedAt}
+			case "snapshot":
+				op.SourceSnapshot = &core.MoveSourceSnapshot{ArchivePath: filepath.Join(dir, "source.tar"), Sha256: strings.Repeat("c", 64)}
+			case "generation":
+				_, err = store.PublishTestGeneration(id, 1, 0, "first", "{}", false)
+				requireNoError(t, err)
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
+			}
+			requireNoError(t, store.SaveMoveOperation(&op))
+			requireNoError(t, os.Remove(path))
+			before := core.DeepClone(op)
+			previous := *ctl.State.Sessions.Index(id)
+			admission := store.SessionAdmission(id)
+			_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
+				return ctl.restartRetainedMoveSource(ctx, &admission, &op, &previous, executor)
+			})
+			var missing *missingMoveSource
+			if errors.As(err, &missing) {
+				t.Fatalf("settled a Move that holds a capture: %v", err)
+			}
+			if (op.RecoverySession == nil) != (before.RecoverySession == nil) || (op.Checkpoint == nil) != (before.Checkpoint == nil) || (op.SourceSnapshot == nil) != (before.SourceSnapshot == nil) {
+				t.Fatal("restart dropped the Move's capture")
+			}
+			generation, err := store.LoadSuspendGeneration(id)
+			requireNoError(t, err)
+			if (generation == nil) != (held != "generation") {
+				t.Fatalf("generation changed: %v", generation)
+			}
+		})
+	}
+}

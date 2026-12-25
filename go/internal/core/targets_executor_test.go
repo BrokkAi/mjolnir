@@ -745,7 +745,8 @@ func TestSSHGzipRoundtripAndRefusalPreserveLargeInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := session.Command().Args[len(session.Command().Args)-1]
-	if !strings.HasPrefix(remote, withStartMarker("sh -c ")) {
+	prefix := JoinRemoteCommand(WithoutBashOptions([]string{"sh", "-c"})) + " "
+	if !strings.HasPrefix(remote, withStartMarker(prefix)) {
 		t.Fatal(remote)
 	}
 	input := bytes.Repeat([]byte{'x'}, 300*1024)

@@ -135,6 +135,11 @@ func (p *CommandPalette) prepare() {
 	}
 	form.SetMenu(true)
 	form.SetListActivation(PaletteControlCommands, chat.ListActivationSingleClick)
+	if !p.sessionOnly {
+		// Enter in the query and on Run runs the command selected in the list.
+		form.SetActivates(PaletteControlQuery, PaletteControlCommands)
+		form.SetActivates(PaletteControlRun, PaletteControlCommands)
+	}
 	if p.sessionOnly {
 		form.EndFrame(PaletteControlCommands)
 	} else {

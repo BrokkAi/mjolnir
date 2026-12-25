@@ -512,6 +512,25 @@ func TestAPrimaryCheckoutIsRecognizedThroughASymlinkedDirectory(t *testing.T) {
 	}
 }
 
+// A bare repository has no main working tree, even when it is stored in
+// `.git`, so its worktree is the project root rather than the plain directory
+// around the repository.
+func TestAWorktreeOfABareDotGitRepositoryIsItsOwnProjectRoot(t *testing.T) {
+	directory := t.TempDir()
+	store.TestGit(directory, []string{"clone", "-q", "--bare", CommittedRepository(t), ".git"})
+	worktree := filepath.Join(directory, "side")
+	store.TestGit(filepath.Join(directory, ".git"), []string{"worktree", "add", "-q", "-b", "side", worktree})
+
+	for _, selected := range []string{worktree, filepath.Join(worktree, "nested")} {
+		root, found, err := resolveGitRoot(core.ManagedWorktreeTargetLocal{}, selected, core.ProcessExecutor{})
+		requireNoError(t, err)
+		if !found {
+			t.Fatalf("%q has no Git root", selected)
+		}
+		wtcRequirePath(t, root, wtcCanonical(t, worktree), "Git root")
+	}
+}
+
 func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T) {
 	repository := CommittedRepository(t)
 	sessionID := wtcSessionID

@@ -96,7 +96,7 @@ type PaneMenu struct {
 
 func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry) {
 	form := chat.NewDialog[int]()
-	form.Register(0, chat.ControlKindChoiceList{Len: len(entries), Selected: 0}, uv.Rectangle{}, true)
+	form.Declare(0, chat.ControlKindChoiceList{Len: len(entries), Selected: 0})
 	form.SetMenu(true)
 	form.SetListActivation(0, chat.ListActivationSingleClick)
 	form.EndFrame(0)
@@ -353,6 +353,11 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 	if key, ok := event.(tea.KeyPressMsg); ok {
 		if code := chat.KeyPressCode(key); code >= '1' && code <= '9' {
 			direct = int(code - '1')
+			// A digit picks the entry on its row, so it waits for a frame
+			// that shows that row.
+			if !menu.form.ShowsRow(0, direct) {
+				return DashboardActionNone{}
+			}
 		}
 	}
 	var interaction chat.Interaction[int]
