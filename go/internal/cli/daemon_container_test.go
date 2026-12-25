@@ -231,19 +231,21 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 
 // On a network that other containers share, they can connect to the daemon's
 // ports (#2615). Docker's default network is one, and so is every bridge network
-// of Podman. An address pool without room must not keep the daemon from starting,
-// and the user hears of the shared network only once the container is on it.
+// of Podman. A network that something else made under the same name can be one
+// too. If Docker creates none, the daemon still starts, and the user hears of the
+// shared network only once the container is on it.
 func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
 	const network = "mj-instance-network"
-	const inspect = "network inspect --format={{.Name}} " + network
+	const inspect = `network inspect --format={{index .Labels "` + containerInstanceLabel + `"}} ` + network
 	const settings = `network inspect --format={{.EnableIPv6}} {{index .Options "com.docker.network.driver.mtu"}} bridge`
 	const create = "network create --label=" + containerInstanceLabel + "=instance "
 	for name, engine := range map[string]struct {
-		runtime         core.DaemonRuntime
-		exists, refuses string
-		settings        string // of Docker's default network; "" when it has none
-		calls           []string
-		fails, notice   bool
+		runtime       core.DaemonRuntime
+		label         string // of the network with that name; "" when there is none
+		refuses       string
+		settings      string // of Docker's default network; "" when it has none
+		calls         []string
+		fails, notice bool
 	}{
 		"Docker, first container": {
 			runtime: core.DaemonRuntimeDocker, settings: "false 1500",
@@ -266,10 +268,18 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
 			calls: []string{inspect, settings, create + network, "run --network=" + network},
 		},
 		"Docker, later container": {
-			runtime: core.DaemonRuntimeDocker, exists: "1", calls: []string{inspect, "run --network=" + network},
+			runtime: core.DaemonRuntimeDocker, label: "instance", calls: []string{inspect, "run --network=" + network},
 		},
 		"Docker, address pool in use": {
 			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: true,
+			calls: []string{inspect, settings, create + network, "run"},
+		},
+		"Docker, unlabelled network has the name": {
+			runtime: core.DaemonRuntimeDocker, label: " ", refuses: "network", notice: true,
+			calls: []string{inspect, settings, create + network, "run"},
+		},
+		"Docker, another owner's network has the name": {
+			runtime: core.DaemonRuntimeDocker, label: "other", refuses: "network", notice: true,
 			calls: []string{inspect, settings, create + network, "run"},
 		},
 		"Docker refuses everything": {
@@ -282,7 +292,7 @@ func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
-			t.Setenv("MJ_TEST_EXISTS", engine.exists)
+			t.Setenv("MJ_TEST_LABEL", engine.label)
 			t.Setenv("MJ_TEST_REFUSES", engine.refuses)
 			t.Setenv("MJ_TEST_SETTINGS", engine.settings)
 			spec := testContainerSpec(nil)
@@ -301,12 +311,12 @@ case "$1 $2" in
     echo "$*" >> calls
     case "$*" in
       *' bridge') [ -n "$MJ_TEST_SETTINGS" ] && echo "$MJ_TEST_SETTINGS" ;;
-      *) [ -n "$MJ_TEST_EXISTS" ] ;;
+      *) [ -n "$MJ_TEST_LABEL" ] && echo "$MJ_TEST_LABEL" ;;
     esac ;;
   'network create')
     echo "$*" >> calls
     case "$MJ_TEST_REFUSES" in
-      *network*) echo 'all predefined address pools have been fully subnetted' >&2; exit 1 ;;
+      *network*) echo 'simulated refusal' >&2; exit 1 ;;
     esac ;;
   'ps '*) ;;
   'rm '*) exit 1 ;;

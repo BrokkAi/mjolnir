@@ -1141,19 +1141,22 @@ func createContainer(ctx context.Context, program string, spec *containerSpec) e
 // container on that to the host alone, but routes between the bridge networks
 // that it creates.
 //
-// It is empty too when Docker cannot create a network, because its address pool
-// has room for about 30. A daemon that others can reach is better than none.
+// It is empty too when Docker cannot create the network: its address pool has
+// room for about 30, and something else can have the name. A daemon that others
+// can reach is better than none.
 // The notice then says so, for the caller to show once the container runs.
 func ensureContainerNetwork(ctx context.Context, program string, spec *containerSpec) (network, notice string, err error) {
 	if spec.engine != core.DaemonRuntimeDocker {
 		return "", "", nil
 	}
 	network = spec.network()
-	existing, err := containerEngine(ctx, program, []string{"network", "inspect", "--format={{.Name}}", network})
+	owner, err := containerEngine(ctx, program, []string{"network", "inspect",
+		`--format={{index .Labels "` + containerInstanceLabel + `"}}`, network})
 	if err != nil {
 		return "", "", err
 	}
-	if existing.Status.Success() {
+	// Docker refuses below to create a network whose name something else has.
+	if owner.Status.Success() && strings.TrimSpace(core.LossyUTF8(owner.Stdout)) == spec.instance {
 		return network, "", nil
 	}
 	create := []string{"network", "create", "--label=" + containerInstanceLabel + "=" + spec.instance}
