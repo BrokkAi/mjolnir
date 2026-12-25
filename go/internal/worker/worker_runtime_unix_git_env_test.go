@@ -77,8 +77,8 @@ func TestInheritedGitConfigParametersKeepTheirMeaningInTheSessionFile(t *testing
 		// Escapes outside the quotes; the three valueless forms beside an
 		// empty value, which a boolean reads as false and a helper as a reset.
 		`'user.name'='Al'\''ice' 'x.y'='a'\!'b' 'core.bare' 'x.z'= 'x.w=' 'x.v'=''`,
-		// `=` and spaces in a subsection; the old form trims its key.
-		`'url.https://a=b c.insteadOf'='v=w' ' a.b =c'`,
+		// `=` and spaces in a subsection.
+		`'url.https://a=b c.insteadOf'='v=w'`,
 		// Git's separators, a multi-line value, a mixed-case subsection, and
 		// characters the file must escape.
 		"'a.b'='multi\nline'\t'Sec.Sub.Key'='v'\r'c.d'='\\x\"y' ",
@@ -118,9 +118,15 @@ func TestInheritedGitConfigParametersKeepTheirMeaningInTheSessionFile(t *testing
 		}
 	}
 
+	// Git trimmed the key of the old form until about 2.51, and refuses it since.
+	got, _ := session(map[string]string{"GIT_CONFIG_PARAMETERS": `' a.b =c'`})
+	if got != "a.b=c\n" {
+		t.Errorf("session file lists %q", got)
+	}
+
 	// A file cannot hold a carriage return in a value, which Git takes from
 	// the environment: only that setting is lost.
-	got, _ := session(map[string]string{"GIT_CONFIG_PARAMETERS": "'a.b'='x\ry' 'c.d'='e'"})
+	got, _ = session(map[string]string{"GIT_CONFIG_PARAMETERS": "'a.b'='x\ry' 'c.d'='e'"})
 	if got != "c.d=e\n" {
 		t.Errorf("session file lists %q", got)
 	}

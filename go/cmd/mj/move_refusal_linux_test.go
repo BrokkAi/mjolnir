@@ -59,3 +59,27 @@ pull_policy = "never"
 		t.Errorf("mj move --json: %s\nstdout: %s\nstderr: %s", scripted.Status, scripted.Stdout, scripted.Stderr)
 	}
 }
+
+func TestMoveJSONYesReportsDroppedSettingsOnStderr(t *testing.T) {
+	session := startStandInSession(t, "move-notice", `
+[targets.destination]
+kind = "bare"
+`, nil)
+	if stopped := session.mj("daemon", "stop"); !stopped.Status.Success() {
+		t.Fatalf("mj daemon stop: %s", stopped.Stderr)
+	}
+	// A Resume onto a bare target leaves the container's mounts saved.
+	source := t.TempDir()
+	db := openSQLite(t, filepath.Join(session.data, "mj.sqlite3"))
+	if _, err := db.Exec(`INSERT INTO session_mounts(session_id, ordinal, source, destination, read_only) VALUES (?, 0, ?, ?, 1)`, session.ID, []byte(source), []byte("/data")); err != nil {
+		t.Fatal(err)
+	}
+	result := session.mj("move", "--session", session.ID, "--target", "destination", "--yes", "--json")
+	var outcome core.MoveOutcome
+	if err := json.Unmarshal(result.Stdout, &outcome); err != nil || !result.Status.Success() || outcome.Outcome != "completed" || outcome.SessionID != session.ID {
+		t.Fatalf("mj move: %s (%v)\nstdout: %s\nstderr: %s", result.Status, err, result.Stdout, result.Stderr)
+	}
+	if !strings.Contains(string(result.Stderr), "This Move drops this session's attached directories "+source+", which don't apply on a bare target.") {
+		t.Errorf("missing dropped settings notice on stderr: %s", result.Stderr)
+	}
+}

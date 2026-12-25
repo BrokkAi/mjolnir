@@ -85,6 +85,10 @@ func (v *CheckpointArchiveSizesRequest) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
+type TargetTestResult struct {
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 type TestTargetRequest struct {
 	TargetID string `json:"target_id"`
 }
@@ -215,9 +219,9 @@ func (c *HttpDaemonClient) CheckpointArchiveSizes(ctx context.Context, paths map
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) TestTarget(ctx context.Context, targetID string) error {
-	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/machines/targets/test", TestTargetRequest{TargetID: targetID})
-	return err
+func (c *HttpDaemonClient) TestTarget(ctx context.Context, targetID string) (TargetTestResult, error) {
+	// Older daemons reply with null, which decodes to the zero result.
+	return HttpPostJSON[TargetTestResult](ctx, c, "/api/v1/machines/targets/test", TestTargetRequest{TargetID: targetID})
 }
 
 func (c *HttpDaemonClient) ProfileLoginStatuses(ctx context.Context) (ProfileLoginStatuses, error) {
