@@ -379,8 +379,8 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 // component, the failed lookup is Unknown. Only a readable directory without
 // that component proves absence. `ls` tells whether the directory can be read.
 // The shell reads its entries, because `ls` can print a name in another form
-// (#2613). It leaves `*` as it is in a directory with no visible entry, so for a
-// component of that name an empty listing decides.
+// (#2613). A pattern that matches nothing stays as it is: the component and a
+// `*`, which is never the component. The caller's script turns globbing on.
 func provePathAbsent(path, answer string) string {
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
@@ -392,7 +392,7 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/* %[1]s/.*; do case ${entry##*/} in %[2]s) [ %[2]s = '*' ] && visible=$(ls -- %[1]s) && [ -z \"$visible\" ] || exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
+		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/%[2]s*; do case ${entry##*/} in %[2]s) exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
 			core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(answer))
 	}
 	return missing.String()
@@ -413,7 +413,8 @@ func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string,
 			"if [ \"$checkout\" ]; then printf 'checkout-partial\\n'; elif [ \"$parent\" ]; then printf 'partial\\n'; " +
 			"elif [ \"$relay\" ]; then printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
 	}
-	script := "root=" + core.PosixQuote(directory) + "; " +
+	// `set +f`: bash takes `noglob` from an exported SHELLOPTS.
+	script := "set +f; root=" + core.PosixQuote(directory) + "; " +
 		"if [ -d \"$root\" ]; then " +
 		"ls -- \"$root\" >/dev/null || exit 1; " + present + " " +
 		"else " + missing + " exit 1; fi"
@@ -495,7 +496,7 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 
 	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
-	script := "path=" + core.PosixQuote(path) + "; " +
+	script := "set +f; path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).

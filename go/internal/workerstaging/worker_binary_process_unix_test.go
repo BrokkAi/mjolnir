@@ -40,12 +40,12 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 }
 
 // Mjolnir gives up what it takes for absent, so a path that is there must not
-// be, however the target's `ls` writes its name (#2613).
-func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheQuotingStyle(t *testing.T) {
-	for _, style := range []string{"literal", "shell-always", "c"} {
-		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden", "*"} {
-			t.Run(style+"/"+name, func(t *testing.T) {
-				t.Setenv("QUOTING_STYLE", style)
+// be, whatever its name and the target's settings for ls and sh (#2613).
+func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheTargetsSettings(t *testing.T) {
+	for _, setting := range [][2]string{{"QUOTING_STYLE", "literal"}, {"QUOTING_STYLE", "shell-always"}, {"QUOTING_STYLE", "c"}, {"SHELLOPTS", "noglob"}} {
+		for _, name := range []string{"plain", "it's \"café\"\\ *", "two\nlines", ".hidden", "*", ".*"} {
+			t.Run(setting[1]+"/"+name, func(t *testing.T) {
+				t.Setenv(setting[0], setting[1])
 				parent := t.TempDir()
 				path := filepath.Join(parent, name)
 				locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: path}
@@ -71,6 +71,10 @@ func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheQuotingStyle(t *testing
 				}
 
 				expect("nothing", "absent", "absent")
+				if err := os.WriteFile(path+"x", nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				expect("a longer name", "absent", "absent")
 				if err := os.Symlink("nowhere", path); err != nil {
 					t.Fatal(err)
 				}
