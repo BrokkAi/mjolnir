@@ -564,7 +564,7 @@ func restartRefusal(session *ViewerSession) *apiError {
 func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, liveConfigOptions []ViewerConfigOption) error {
 	switch typed := action.(type) {
 	case ControllerActionNew:
-		return validateNewAction(typed, snapshot)
+		return newActionHTTPError(validateNewAction(typed, snapshot))
 	case ControllerActionResume:
 		if err := validatePublicID(typed.SessionID); err != nil {
 			return err
@@ -859,6 +859,22 @@ func invalidReviewText(value string) bool {
 	return strings.TrimSpace(value) == "" || len(value) > 256 || strings.ContainsFunc(value, unicode.IsControl)
 }
 
+// New actions and preflight share validation errors. Keep their wording
+// until the HTTP response can use the request's language.
+func newActionHTTPError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var failure *apiError
+	if errors.As(err, &failure) {
+		return failure
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		return apiErrorFromRefusal(http.StatusBadRequest, refusal)
+	}
+	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
+}
+
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {
 	if action.Review != nil {
 		var reviewers []core.SubagentChoice
@@ -982,9 +998,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		return apiErrorBadRequestf("project_directory is required exactly for bare targets")
 	}
 	if directory := action.ProjectDirectory; directory != nil {
-		if core.ValidateAbsoluteInput(*directory) != nil || slices.Contains(core.PathComponents(*directory), "..") {
-			return apiErrorBadRequestf("project_directory must be an absolute safe path")
-		}
+		return core.ValidateAbsoluteInput(*directory)
 	}
 	return nil
 }

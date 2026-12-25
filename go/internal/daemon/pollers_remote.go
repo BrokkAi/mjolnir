@@ -41,7 +41,6 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	}
 	alertSequence := metadata.AlertHighSequence
 	reviews := async.NewWatchCell(metadata.Reviews)
-	notices := async.NewWatchCell(metadata.Notices)
 	// heldDecisionCards is the deck the watch below was last given, kept as a
 	// map so that an update that left the deck alone is told apart from one
 	// that changed it without copying and sorting it.
@@ -52,6 +51,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	if bootstrap.Cursor != nil {
 		incarnation = bootstrap.Cursor.Incarnation
 	}
+	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: incarnation, Notices: metadata.Notices})
 	quotas := async.NewWatchCell(daemonfeed.QuotaPublication{Incarnation: incarnation, Snapshot: metadata.Quotas.IntoInner()})
 	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
 	config := async.NewWatchCell(RuntimeLaunchConfigFrom(metadata))
@@ -231,7 +231,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					publishRuntimeState(state, runtimeStateUpdate(*snapshot, native.ViewsSnapshot()))
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
-					sendIfChanged(notices, metadata.Notices)
+					sendIfChanged(notices, daemonfeed.NoticePublication{Incarnation: snapshot.Incarnation, Notices: metadata.Notices})
 					publishDecisionCards(&heldDecisionCards, snapshot.DecisionCards, decisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, daemonfeed.QuotaPublication{Incarnation: snapshot.Incarnation, Snapshot: metadata.Quotas.IntoInner()})

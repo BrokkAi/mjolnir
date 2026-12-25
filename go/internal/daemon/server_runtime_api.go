@@ -5183,7 +5183,20 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	return created, nil
 }
 
-// Rust: `SubagentBackend::preflight_new`.
+func newPreflightFailure(err error, direct, projectValidation bool) server.PreflightFailure {
+	if direct {
+		return server.PreflightFailureTerminal{Err: err}
+	}
+	var invalidMount *invalidNewMount
+	switch {
+	case errors.As(err, &invalidMount):
+		return server.PreflightFailureInvalidMount{}
+	case projectValidation:
+		return server.PreflightFailureValidation{}
+	}
+	return server.PreflightFailureInvalidRepository{}
+}
+
 // Rust: `SubagentBackend::preflight_new`.
 func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (server.InnerResult[client.PreflightNew, server.PreflightFailure], error) {
 	type preflightResult = server.InnerResult[client.PreflightNew, server.PreflightFailure]
@@ -5201,16 +5214,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 		if err == nil {
 			return server.InnerOk[client.PreflightNew, server.PreflightFailure](preflight)
 		}
-		var invalidMount *invalidNewMount
-		switch {
-		case direct:
-			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureTerminal{Message: errorChainText(err)})
-		case errors.As(err, &invalidMount):
-			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureInvalidMount{})
-		case projectValidation:
-			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureValidation{})
-		}
-		return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureInvalidRepository{Detail: errorChainText(err)})
+		return server.InnerErr[client.PreflightNew, server.PreflightFailure](newPreflightFailure(err, direct, projectValidation))
 	}
 	admitted := admission != nil
 	operation := func(ctx context.Context) (preflightResult, error) {

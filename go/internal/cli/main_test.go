@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // rootHelp is `mj --help` as the command tree renders it.
@@ -320,5 +322,55 @@ func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
 	}
 	if usage.Kind != ErrorKindArgumentConflict {
 		t.Fatalf("%s, want %s: %s", usage.Kind, ErrorKindArgumentConflict, usage.Message)
+	}
+}
+
+// A launch can outlast the daemon it started under. The replacement numbers
+// its notices from one, and its notices about the launched session are still
+// printed, each once.
+func TestLaunchWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
+	snapshot := func(incarnation string, notices ...wiretypes.RuntimeNotice) wiretypes.RuntimeFrame {
+		return wiretypes.RuntimeFrame{
+			Kind:       wiretypes.RuntimeFrameSnapshot,
+			Cursor:     wiretypes.RuntimeCursor{Incarnation: incarnation, Sequence: 1},
+			Projection: &wiretypes.RuntimeProjection{Metadata: wiretypes.RuntimeMetadata{Notices: notices}},
+		}
+	}
+	delta := func(incarnation string, notices ...wiretypes.RuntimeNotice) wiretypes.RuntimeFrame {
+		return wiretypes.RuntimeFrame{
+			Kind:    wiretypes.RuntimeFrameDelta,
+			Cursor:  wiretypes.RuntimeCursor{Incarnation: incarnation, Sequence: 2},
+			Changes: &wiretypes.RuntimeDelta{Metadata: &wiretypes.RuntimeMetadata{Notices: notices}},
+		}
+	}
+	texts := func(notices []wiretypes.RuntimeNotice) []string {
+		var texts []string
+		for _, notice := range notices {
+			texts = append(texts, notice.Text)
+		}
+		return texts
+	}
+	old := []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "launched", Text: "first 1"},
+		{ID: 2, SessionID: "launched", Text: "first 2"},
+		{ID: 3, SessionID: "other", Text: "first 3"},
+	}
+	w := &launchWarnings{notices: wiretypes.RuntimeNoticeCursorAfter("first", old)}
+	if got := w.take(delta("first", old...), "launched"); len(got) != 0 {
+		t.Fatalf("notices present at connect were printed: %q", texts(got))
+	}
+	second := []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "launched", Text: "second 1"},
+		{ID: 2, SessionID: "other", Text: "second 2"},
+	}
+	if got := texts(w.take(snapshot("second", second...), "launched")); !slices.Equal(got, []string{"second 1"}) {
+		t.Fatalf("after the replacement printed %q, want [second 1]", got)
+	}
+	if w.cursor == nil || w.cursor.Incarnation != "second" {
+		t.Fatalf("runtime cursor %+v, want the replacement's", w.cursor)
+	}
+	second = append(second, wiretypes.RuntimeNotice{ID: 3, SessionID: "launched", Text: "second 3"})
+	if got := texts(w.take(delta("second", second...), "launched")); !slices.Equal(got, []string{"second 3"}) {
+		t.Fatalf("the replacement's next delta printed %q, want [second 3]", got)
 	}
 }

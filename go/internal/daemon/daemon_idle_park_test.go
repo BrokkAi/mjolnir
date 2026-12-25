@@ -125,6 +125,16 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 		"unpark": func() error { return state.UnparkSession(ctx, id) },
 	}
 	results := map[string]chan error{}
+	// A person's Restart arrives with the input and the Resume.
+	type admission struct {
+		started startedLifecycle
+		err     error
+	}
+	restarting := make(chan admission, 1)
+	go func() {
+		started, err := state.startRestartSession(ctx, id, false, nil)
+		restarting <- admission{started, err}
+	}()
 	for name, input := range inputs {
 		result := make(chan error, 1)
 		results[name] = result
@@ -140,7 +150,8 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 		t.Fatal("resume with unchanged placement did not join the start")
 	}
 
-	restarted, err := state.startRestartSession(ctx, id, false, nil)
+	restart := <-restarting
+	restarted, err := restart.started, restart.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +159,11 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	defer restarted.result.Close()
 	if !restarted.result.SameChannel(watch) {
 		t.Fatal("restart did not join the start")
+	}
+	// Hard-won: #2678: a person's Restart that had joined the start stayed
+	// queued, and input that found it there was refused instead of joining.
+	if queued := withOwner(state, func(owner *runtimeStateOwner) int { return len(owner.lifecycleIntents[id]) }); queued != 0 {
+		t.Fatalf("%d lifecycle requests are queued, though every one joined the start", queued)
 	}
 
 	stale := "stale-terminal"

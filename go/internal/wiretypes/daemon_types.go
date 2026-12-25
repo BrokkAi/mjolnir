@@ -114,7 +114,9 @@ type RuntimeMaterializedSession struct {
 //
 // Background work has no lifecycle entry to hang a message on, so notices
 // travel with the snapshot and carry an id: a surface reports the ones newer
-// than the last it saw and nothing else, however often it polls.
+// than the last it saw and nothing else, however often it polls. Every
+// daemon numbers its notices from one, so an id compares only within the
+// daemon incarnation that published it (RuntimeNoticeCursor).
 type RuntimeNotice struct {
 	ID        uint64 `json:"id"`
 	SessionID string `json:"session_id"`
@@ -145,6 +147,48 @@ func NoticesIn(notices []RuntimeNotice, l l10n.Localizer) []RuntimeNotice {
 		worded[i] = notice.In(l)
 	}
 	return worded
+}
+
+// RuntimeNoticeCursor is the newest notice a surface has reported, or the
+// newest present when it attached, which it must not replay.
+type RuntimeNoticeCursor struct {
+	incarnation string
+	id          uint64
+}
+
+// RuntimeNoticeCursorAfter starts after every notice incarnation has already
+// published.
+func RuntimeNoticeCursorAfter(incarnation string, notices []RuntimeNotice) RuntimeNoticeCursor {
+	cursor := RuntimeNoticeCursor{incarnation: incarnation}
+	cursor.TakeNew(incarnation, notices)
+	return cursor
+}
+
+// TakeNew is the notices incarnation published that are not yet reported,
+// in order, advancing past them.
+//
+// A notice from another incarnation is new whatever its id: the daemon that
+// published it started counting from one again.
+func (c *RuntimeNoticeCursor) TakeNew(incarnation string, notices []RuntimeNotice) []RuntimeNotice {
+	if incarnation != c.incarnation {
+		*c = RuntimeNoticeCursor{incarnation: incarnation}
+	}
+	var fresh []RuntimeNotice
+	for _, notice := range notices {
+		if notice.ID > c.id {
+			fresh = append(fresh, notice)
+		}
+	}
+	for _, notice := range fresh {
+		c.id = max(c.id, notice.ID)
+	}
+	return fresh
+}
+
+// Reported says whether notice, published by incarnation, is one the cursor
+// has passed.
+func (c RuntimeNoticeCursor) Reported(incarnation string, notice RuntimeNotice) bool {
+	return incarnation == c.incarnation && notice.ID <= c.id
 }
 
 func (v RuntimeNotice) MarshalJSON() ([]byte, error) {
