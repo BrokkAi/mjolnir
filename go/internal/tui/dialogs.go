@@ -776,9 +776,12 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 		Len:      len(dialog.targetIDs),
 		Selected: dialog.targetIndex,
 	})
-	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
+	// Rename, Test and Settings wait for a running test: the dialog on screen
+	// is the only place its result can land, and the only place it can be
+	// cancelled.
+	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.testing == nil)
 	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.testing == nil)
-	form.Declare(DialogControlTargetSettings, chat.ControlKindButton{})
+	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.testing == nil)
 	form.EndFrame(DialogControlTargetList)
 }
 
@@ -1151,7 +1154,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 		case interaction.ID == DialogControlTargetSettings && dialog.testing == nil:
 			d.beginSettingsSection("targets", &targetID)
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetRename:
+		case interaction.ID == DialogControlTargetRename && dialog.testing == nil:
 			parent := dialog
 			d.mode = ModeConfigId{&ConfigIdEditor{
 				kind:     ConfigEntryKindTarget,

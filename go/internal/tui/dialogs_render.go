@@ -797,7 +797,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: true},
+		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetSettings, Label: l10n.T("Settings"), Enabled: dialog.testing == nil},
 	})
