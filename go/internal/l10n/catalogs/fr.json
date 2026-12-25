@@ -2751,6 +2751,8 @@
     "Moving session": "Déplacement de la session",
     "Moving session…": "Déplacement de la session…",
     "Moving the Mjolnir daemon where Settings say...": "Déplacement du démon Mjolnir là où les Paramètres l'indiquent...",
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Go back and choose another profile or a single-repository project.": "Muse Code ne prend en charge qu'une seule racine d'espace de travail : il ne peut donc pas ouvrir un projet à plusieurs dépôts. Revenez en arrière et choisissez un autre profil ou un projet à un seul dépôt.",
+    "Muse Code supports one workspace root, so it cannot use attached directories. Remove the attached directories or go back and choose another profile.": "Muse Code ne prend en charge qu'une seule racine d'espace de travail : il ne peut donc pas utiliser de répertoires attachés. Retirez les répertoires attachés ou revenez en arrière et choisissez un autre profil.",
     "Muse works in one directory, so it cannot use the runtime's writable directories: %s": "Muse travaille dans un seul répertoire et ne peut donc pas utiliser les répertoires accessibles en écriture de l'environnement d'exécution : %s",
     "NAME": "NOM",
     "Name": "Nom",

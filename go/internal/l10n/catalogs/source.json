@@ -12127,6 +12127,16 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Go back and choose another profile or a single-repository project.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use attached directories. Remove the attached directories or go back and choose another profile.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Muse works in one directory, so it cannot use the runtime's writable directories: %s": {
       "in": [
         "internal/workerlaunch/worker_launch.go"
