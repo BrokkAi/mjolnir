@@ -95,17 +95,13 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 				// The main check already reports why sessions are refused.
 				continue
 			}
-			// The main site passed. When the same environment passes under its
-			// system's rules, the system's name rules are the cause.
-			remediation := l10n.T("Make the change named above in the profile's `environment`, or in the target's.")
-			if profile.EnsureReadyAt(id, core.LaunchSite{OS: mainSite.OS, Environment: site.Environment}) == nil {
-				remediation = l10n.T("Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.")
-			}
+			// The main site passed. A launch reads the profile's environment over
+			// the target's, by its system's name rules.
 			checks = append(checks, doctorCheckWarning(
 				fmt.Sprintf("harness.%s.targets", id),
 				l10n.F("Harness profile %s on target %s", id, names),
 				l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, strings.Join(core.ErrorChain(err), ": ")),
-				remediation,
+				l10n.T("Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once."),
 			))
 			continue
 		}
@@ -125,39 +121,34 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 // targetEnvironmentCheck says what a target's own environment changes about
 // how its sessions authenticate, which the profile's own check cannot see and
 // nothing here can verify: the target selecting a Claude cloud provider the
-// profile does not, or setting AWS credentials of its own for a profile that
-// selects Bedrock (Mjolnir forwards none then). False when the target's
-// environment changes neither. The values never appear in the check.
+// profile does not (HarnessProfile.TargetSelectedClaudeProvider), or setting
+// AWS variables for a profile that uses the AWS credential chain, so Mjolnir
+// forwards none there. False when the target's environment changes neither.
+// The values never appear in the check.
 func targetEnvironmentCheck(checkID, title string, profile *core.HarnessProfile, site core.SessionSite) (DoctorCheck, bool) {
 	if len(site.Environment) == 0 {
 		return DoctorCheck{}, false
 	}
 	names := strings.Join(site.TargetIDs, ", ")
-	merged := profile.EnvironmentAt(site.LaunchSite)
-	bearer, _ := core.LookupEnvironmentForTarget(merged, "AWS_BEARER_TOKEN_BEDROCK", site.OS)
-	hasBearer := strings.TrimSpace(bearer) != ""
-	if profile.Kind == core.HarnessKindClaude {
-		selected, selects := core.ClaudeEnvironmentAuthFromForTarget(merged, site.OS)
-		own, owns := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(site.OS), site.OS)
-		if selects && selected.Kind != core.ClaudeEnvironmentAuthToken && !(owns && own == selected) {
-			provider := selected.Provider
-			if selected.Kind == core.ClaudeEnvironmentAuthBedrock {
-				provider = l10n.T("Amazon Bedrock")
-				if hasBearer {
-					return doctorCheckReady(checkID, title, l10n.F(
-						"The environment of target %s selects %s with an API key. A Claude login is not used.", names, provider)), true
-				}
+	hasBearer := profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site.LaunchSite)
+	if selected, ok := profile.TargetSelectedClaudeProvider(site.LaunchSite); ok {
+		provider := selected.Provider
+		if selected.Kind == core.ClaudeEnvironmentAuthBedrock {
+			provider = l10n.T("Amazon Bedrock")
+			if hasBearer {
+				return doctorCheckReady(checkID, title, l10n.F(
+					"The environment of target %s selects %s, and an API key for it is available. A Claude login is not used.", names, provider)), true
 			}
-			return doctorCheckWarning(checkID, title,
-				l10n.F("The environment of target %s selects %s. A Claude login is not used, and Mjolnir neither forwards nor checks credentials for it.", names, provider),
-				l10n.F("Make sure the %s credentials work where sessions on %s run.", provider, names),
-			), true
 		}
+		return doctorCheckWarning(checkID, title,
+			l10n.F("The environment of target %s selects %s. A Claude login is not used, and Mjolnir neither forwards nor checks credentials for it.", names, provider),
+			l10n.F("Make sure the %s credentials work where sessions on %s run.", provider, names),
+		), true
 	}
 	if _, chain := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeAwsCredentialChain); chain && !hasBearer && targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS) {
 		return doctorCheckWarning(checkID, title,
-			l10n.F("This profile uses the AWS credential chain, but the environment of target %s sets its own AWS credentials. Mjolnir forwards none there, and checking the controller's AWS login cannot vouch for them.", names),
-			l10n.F("Make sure the AWS credentials in the environment of target %s work where its sessions run.", names),
+			l10n.F("This profile uses the AWS credential chain, and the environment of target %s sets AWS variables, so Mjolnir forwards no AWS credentials there. Checking this machine's AWS login cannot vouch for the credentials those sessions use.", names),
+			l10n.F("Make sure the AWS credentials that the profile's and the target's environments give sessions on %s work where they run.", names),
 		), true
 	}
 	return DoctorCheck{}, false
@@ -502,7 +493,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor) DoctorCheck {
 	checkID := fmt.Sprintf("harness.%s", id)
 	title := l10n.F("Harness profile %s", id)
-	if token, ok := core.LookupEnvironmentForTarget(profile.EnvironmentAt(site), "AWS_BEARER_TOKEN_BEDROCK", site.OS); ok && strings.TrimSpace(token) != "" {
+	if profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site) {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
 	if err := targets.ProbeAWSIdentity(profile, site.OS, executor); err != nil {

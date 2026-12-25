@@ -49,7 +49,7 @@ func HarnessIsAuthenticatedWithExecutor(profile *core.HarnessProfile, site core.
 // service from a harness at site without a login first.
 //
 // An API-key profile is proven by its harness configuration file, because
-// its key lives in the profile's `environment` rather than in a credential
+// its key lives in the environment (the profile's or site's) rather than in a credential
 // file; HarnessProfile.AuthenticationMarker already names the right file
 // for either case. A harness without a login or a configuration file, such
 // as DSH, is proven by its key alone.

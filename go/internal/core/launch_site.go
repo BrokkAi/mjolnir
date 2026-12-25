@@ -45,3 +45,24 @@ func TargetTemplateEnvironment(template TargetTemplate) map[string]string {
 	}
 	return container.Environment.Resolved(template.HostOS())
 }
+
+// TargetSelectedClaudeProvider is the Claude cloud provider (Amazon Bedrock,
+// Vertex AI or Foundry) that a launch at site uses because the site's own
+// environment selects it: the merged environment selects it and the profile's
+// environment alone selects none or another one. False for another harness,
+// when the launch uses a token or login, and when the profile itself selects
+// the same provider. Selecting a provider says nothing about who supplies its
+// credentials.
+func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnvironmentAuth, bool) {
+	if h.Kind != HarnessKindClaude || len(site.Environment) == 0 {
+		return ClaudeEnvironmentAuth{}, false
+	}
+	selected, selects := ClaudeEnvironmentAuthFromForTarget(h.EnvironmentAt(site), site.OS)
+	if !selects || selected.Kind == ClaudeEnvironmentAuthToken {
+		return ClaudeEnvironmentAuth{}, false
+	}
+	if own, owns := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(site.OS), site.OS); owns && own == selected {
+		return ClaudeEnvironmentAuth{}, false
+	}
+	return selected, true
+}

@@ -466,7 +466,7 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			[]string{"warning harness.agent"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock with an API key", claude(token),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent"}, "selects Amazon Bedrock with an API key"},
+			[]string{"ready harness.agent"}, "an API key for it is available"},
 		{"a target selects Bedrock over the profile's Vertex", claude(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}),
 			map[string]core.TargetTemplate{"box": box(bedrock)}, awsWorks,
 			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
@@ -480,12 +480,15 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 		{"another target does not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
 			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on plain cannot use this profile"},
+		{"a target that spells the key differently", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on other cannot use this profile"},
 		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "An Amazon Bedrock API key is available"},
 		{"a target holds its own AWS credentials", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id"})}, awsWorks,
-			[]string{"warning harness.agent"}, "sets its own AWS credentials"},
+			[]string{"warning harness.agent"}, "sets AWS variables, so Mjolnir forwards no AWS credentials there"},
 		{"a target without them", claude(bedrock), map[string]core.TargetTemplate{"box": plain}, awsWorks,
 			[]string{"ready harness.agent"}, "AWS credential chain is available"},
 	} {
@@ -498,6 +501,10 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			for _, check := range harnessProfileChecks("agent", &tc.profile, &config, tc.executor()) {
 				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
 				details = append(details, check.Detail)
+				// A refusal names both tables a launch reads, never one alone.
+				if check.ID == "harness.agent.targets" && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
+					t.Fatalf("refusal remediation %v", check.Remediation)
+				}
 			}
 			if !slices.Equal(got, tc.want) || !strings.Contains(strings.Join(details, "\n"), tc.detail) {
 				t.Fatalf("got %q with details %q, want %q containing %q", got, details, tc.want, tc.detail)

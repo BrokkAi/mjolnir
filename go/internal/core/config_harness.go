@@ -2810,7 +2810,8 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 // AuthScheme is how this profile proves it may talk to its service.
 //
 // ApiKey means the key is supplied through the named environment variable
-// from the profile's `environment` map, so there is no interactive login and
+// from the environment a launch gives the harness (HarnessProfile.EnvironmentAt;
+// this method asks about the profile alone), so there is no interactive login and
 // no credential file to sync or expire. Bedrock uses the AWS credential
 // chain, and Claude on Vertex AI or Foundry uses that provider's own
 // credentials; local built-in providers need no login. InlineApiKey is a custom
@@ -3506,7 +3507,7 @@ type AuthSchemeInlineApiKey struct{}
 type AuthSchemeAwsCredentialChain struct{}
 
 // AuthSchemeCloudProvider: Claude Code uses the credentials of Provider
-// ("Google Vertex AI"), which the profile's environment selects ahead of any
+// ("Google Vertex AI"), which the launch environment selects ahead of any
 // Claude login or token. Mjolnir has no check for those credentials, so a
 // reader must not report them as present or missing.
 type AuthSchemeCloudProvider struct{ Provider string }

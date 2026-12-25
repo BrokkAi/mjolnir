@@ -1569,27 +1569,37 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		return detail
 	}
 	// The session's host decided which of the profile's variables counted, and
-	// its target's environment can supply or override them. A target whose
-	// environment no longer resolves is advised as the profile alone, as the
-	// launch has already failed for that reason.
-	var site core.LaunchSite
-	if runtime, err := session.TargetRuntimeSettings(config); err != nil {
-		site = core.ProfileOnlySite(session.HostOS(config))
-	} else {
+	// its target's environment can supply or override them. When the target's
+	// environment cannot be read again, which layer the launch used is unknown
+	// and the advice names neither.
+	site := core.ProfileOnlySite(session.HostOS(config))
+	siteKnown := false
+	if runtime, err := session.TargetRuntimeSettings(config); err == nil {
 		site = core.ProfileOnlySite(runtime.HostOS())
 		if launch, err := runtime.LaunchSite(); err == nil {
-			site = launch
+			site, siteKnown = launch, true
 		}
 	}
+	profileSettings := fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
 	// Where to change envKey: the layer that supplies it. The profile's own
 	// entry wins when both do.
 	where := func(envKey string) string {
+		if !siteKnown {
+			return profileSettings + ", or in the target's environment in Settings > Runtimes"
+		}
 		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
 			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
 				return "the target's environment in Settings > Runtimes"
 			}
 		}
-		return fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
+		return profileSettings
+	}
+	// Whose credentials a cloud provider uses: the profile's when it selects
+	// that provider itself; otherwise only where the session runs is known.
+	selectedByTarget, targetSelects := profile.TargetSelectedClaudeProvider(site)
+	used := "used by the profile"
+	if !siteKnown {
+		used = "the session uses"
 	}
 	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
 	var remedy string
@@ -1600,20 +1610,21 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		remedy = fmt.Sprintf("Update the selected provider's experimental_bearer_token in %s",
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
 	case core.AuthSchemeAwsCredentialChain:
-		_, profileSelects := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeAwsCredentialChain)
 		switch {
 		case profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site):
 			remedy = updateKey("AWS_BEARER_TOKEN_BEDROCK")
-		case !profileSelects || targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
-			remedy = "Refresh the AWS credentials the target's environment gives its sessions, in Settings > Runtimes"
+		case targetSelects:
+			remedy = "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"
+		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
+			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"
 		default:
-			remedy = "Refresh the AWS credentials used by the profile"
+			remedy = "Refresh the AWS credentials " + used
 		}
 	case core.AuthSchemeCloudProvider:
-		if _, profileSelects := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeCloudProvider); profileSelects {
-			remedy = fmt.Sprintf("Refresh the %s credentials used by the profile", scheme.Provider)
+		if targetSelects {
+			remedy = fmt.Sprintf("The target's environment selects %[1]s. Refresh the %[1]s credentials where the session runs", selectedByTarget.Provider)
 		} else {
-			remedy = fmt.Sprintf("Refresh the %s credentials the target's environment gives its sessions, in Settings > Runtimes", scheme.Provider)
+			remedy = fmt.Sprintf("Refresh the %s credentials %s", scheme.Provider, used)
 		}
 	case core.AuthSchemeNoAuthentication:
 		return detail

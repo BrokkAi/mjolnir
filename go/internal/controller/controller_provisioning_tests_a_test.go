@@ -1070,6 +1070,20 @@ func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvi
 func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	t.Setenv("MINIMAX_API_KEY", "")
 	bedrock, vertex := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}
+	// A target entry under this name is a reference to a variable nobody sets.
+	const unresolved = "MJ_TEST_UNSET_REFERENCE"
+	t.Setenv(unresolved, "")
+	os.Unsetenv(unresolved)
+	targetEnvironment := func(values map[string]string) core.Environment {
+		sources := map[string]core.EnvironmentValue{}
+		for name, value := range values {
+			sources[name] = core.EnvironmentValueLiteral{Value: value}
+		}
+		if _, ok := values[unresolved]; ok {
+			sources[unresolved] = core.EnvironmentValueFromEnv{Value: unresolved}
+		}
+		return core.EnvironmentFromSources(sources)
+	}
 	for _, tc := range []struct {
 		name            string
 		kind            core.HarnessKind
@@ -1078,11 +1092,15 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	}{
 		{"the target", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
 		{"the profile", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
-		{"a provider the target selects", core.HarnessKindClaude, nil, vertex, "Refresh the Google Vertex AI credentials the target's environment gives its sessions"},
+		{"a provider the target selects", core.HarnessKindClaude, nil, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
+		{"a provider the target selects over the profile's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
+		{"the provider both select", core.HarnessKindClaude, vertex, vertex, "Refresh the Google Vertex AI credentials used by the profile"},
 		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
-		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "Refresh the AWS credentials the target's environment gives its sessions"},
+		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"},
 		{"a Bedrock key in the target", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-target"}, "Update AWS_BEARER_TOKEN_BEDROCK in the target's environment in Settings > Runtimes"},
-		{"AWS credentials of the target's own", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Refresh the AWS credentials the target's environment gives its sessions"},
+		{"AWS variables in the target", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
+		{"an AWS profile in both", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "work"}, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
+		{"a target whose environment cannot be read", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target", unresolved: ""}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode > Environment variables, or in the target's environment in Settings > Runtimes"},
 		{"Bedrock the profile selects", core.HarnessKindClaude, bedrock, nil, "Refresh the AWS credentials used by the profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1091,7 +1109,7 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 			config := core.DefaultConfig()
 			config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
 			config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
-				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.target)}}}
+				Image: "example.test/dev:1", Environment: targetEnvironment(tc.target)}}}
 			session := &core.SessionRecord{LastProfile: "mcode", HarnessKind: profile.Kind, TargetTemplateID: "box"}
 			got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
 			if !strings.Contains(got, tc.want) || strings.Contains(got, "s3cret") {

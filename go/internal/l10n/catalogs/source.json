@@ -5791,6 +5791,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11128,12 +11133,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Make sure the AWS credentials in the environment of target %s work where its sessions run.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Make the change named above in the profile's `environment`, or in the target's.": {
+    "Make sure the AWS credentials that the profile's and the target's environments give sessions on %s work where they run.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -12729,11 +12729,6 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
-      ]
-    },
-    "Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -18684,7 +18679,7 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The environment of target %s selects %s with an API key. A Claude login is not used.": {
+    "The environment of target %s selects %s, and an API key for it is available. A Claude login is not used.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -19492,7 +19487,7 @@
         "internal/targets/aws_sdk.go"
       ]
     },
-    "This profile uses the AWS credential chain, but the environment of target %s sets its own AWS credentials. Mjolnir forwards none there, and checking the controller's AWS login cannot vouch for them.": {
+    "This profile uses the AWS credential chain, and the environment of target %s sets AWS variables, so Mjolnir forwards no AWS credentials there. Checking this machine's AWS login cannot vouch for the credentials those sessions use.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
