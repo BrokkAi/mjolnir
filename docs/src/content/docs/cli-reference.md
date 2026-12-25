@@ -823,12 +823,12 @@ shows `�` in the name and, after it, the options that fetch the entry, such as
 copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
 for a name that itself starts with `mj-fetch-`.
 
-In a directory's zip archive such a digest stands for a name that is not valid
-UTF-8, and for a name that itself has the form of a digest. Each entry whose
-path changes this way has its exact path in the archive, percent-encoded, as its
-comment, which `unzip -l` shows. Symlink targets change in the same way, so that
-links between the archive's files keep working; the link's comment is then its
-exact path, ` -> `, and its exact target.
+In a directory's zip archive a digest stands only for a name that is not valid
+UTF-8. The entry's comment, which `unzip -l` shows, is then the exact name,
+percent-encoded; files inside a renamed directory do not repeat its name. The
+digest also stands for such a name in a symlink's target, so that links between
+the archive's files keep working. The link's comment is then its exact name,
+` -> `, and its exact target.
 
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.
