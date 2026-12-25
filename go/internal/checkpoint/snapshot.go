@@ -5617,6 +5617,58 @@ func restoreSubmodules(runner GitCommandRunner, checkout string, modules []Snaps
 			}
 		}
 	}
+	if len(modules) == 0 {
+		return nil
+	}
+	putBack, err := setUnreadableGitmodulesAside(runner, checkout)
+	if err != nil {
+		return err
+	}
+	updated := updateSubmodules(runner, checkout, modules, notices)
+	if err := putBack(); err != nil {
+		return errors.Join(updated, err)
+	}
+	return updated
+}
+
+// setUnreadableGitmodulesAside moves a .gitmodules that Git cannot read, such
+// as one with conflict markers, into the Git directory. Git then reads the
+// version in the index, which for a conflict is the checkout's own side. The
+// returned function moves the file back as it was, and must be called.
+func setUnreadableGitmodulesAside(runner GitCommandRunner, checkout string) (func() error, error) {
+	path := gitJoin(checkout, ".gitmodules")
+	keep := func() error { return nil }
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return keep, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect .gitmodules: %w", err)
+	}
+	read, err := runGit(runner, checkout, []string{"config", "--file", ".gitmodules", "--null", "--list"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if read.Status == 0 {
+		return keep, nil
+	}
+	located, err := gitPaths(runner, checkout, []string{"mjolnir-restored-gitmodules"})
+	if err != nil {
+		return nil, err
+	}
+	aside := located[0][1]
+	if err := os.Rename(path, aside); err != nil {
+		return nil, fmt.Errorf("set the unreadable .gitmodules aside: %w", err)
+	}
+	return func() error {
+		if err := os.Rename(aside, path); err != nil {
+			return fmt.Errorf("put .gitmodules back: %w", err)
+		}
+		return nil
+	}, nil
+}
+
+// updateSubmodules checks out the saved submodules, each at its saved commit.
+// One that cannot be checked out becomes a notice.
+func updateSubmodules(runner GitCommandRunner, checkout string, modules []SnapshotSubmodule, notices *[]string) error {
 	ordered := slices.Clone(modules)
 	slices.SortStableFunc(ordered, func(left, right SnapshotSubmodule) int {
 		return len(checkpointComponents(left.Path)) - len(checkpointComponents(right.Path))

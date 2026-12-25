@@ -418,25 +418,33 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 	}
 
 	// A live copy taken during a merge restores .gitmodules with its conflict
-	// markers, as it is on disk. Git reads no submodule from it until the
-	// conflict is resolved.
+	// markers, as it is on disk, and still checks out our submodule. Only the
+	// other side registers theirs, so Git cannot check that one out.
 	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, lab.source, filepath.Join(lab.directory, "live"),
 		nil, nil, nil, false, true))(t)
 	live := filepath.Join(lab.directory, "live-restored")
 	git(lab.directory, "clone", "-q", "--no-checkout", lab.origin, live)
-	notices := checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, live))(t)
-	if len(notices) == 0 || !strings.HasPrefix(notices[0], "submodule ours was not initialized") {
-		t.Fatalf("live restore: %q", notices)
+	for _, notice := range checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, live))(t) {
+		if !strings.HasPrefix(notice, "submodule theirs was not initialized") {
+			t.Errorf("live restore: %q", notice)
+		}
 	}
 	for _, relative := range []string{"", "linked"} {
 		from, to := filepath.Join(lab.source, relative), filepath.Join(live, relative)
 		for _, name := range []string{".gitmodules", "plain.txt"} {
 			requireSameFile(t, from, to, name)
 		}
+		if content := readOptional(filepath.Join(to, ".gitmodules")); !strings.Contains(string(content), "<<<<<<<") {
+			t.Errorf("live restore %q: .gitmodules has no conflict markers: %q", relative, content)
+		}
 		listed := []string{"ls-files", "--stage", "--", "ours", "theirs"}
 		if got, want := gitLine(to, listed...), gitLine(from, listed...); got != want {
 			t.Errorf("live restore %q: gitlinks\n%s\nwant\n%s", relative, got, want)
 		}
+		if got, want := gitLine(filepath.Join(to, "ours"), "rev-parse", "HEAD"), gitLine(library, "rev-parse", "HEAD"); got != want {
+			t.Errorf("live restore %q: our submodule is at %s, want %s", relative, got, want)
+		}
+		requireSameFile(t, filepath.Join(from, "ours"), filepath.Join(to, "ours"), "lib.txt")
 	}
 }
 

@@ -1008,7 +1008,8 @@ func restoreRepositoriesFromArchive(
 
 // restoreOriginDeltaRepository restores one origin-delta repository from
 // its snapshot metadata and its pack, spooled out of the archive into a
-// temporary file that is removed afterwards.
+// temporary file that is removed afterwards. The notices are those of the
+// capture, then those of the restore.
 func restoreOriginDeltaRepository(
 	archivePath string,
 	archive *VerifiedArchive,
@@ -1050,10 +1051,11 @@ func restoreOriginDeltaRepository(
 		}
 		path = topLevel
 	}
-	notices, err := RestoreWorkspaceSnapshot(git, snapshot, path)
+	restored, err := RestoreWorkspaceSnapshot(git, snapshot, path)
 	if err != nil {
 		return nil, inRepository(err)
 	}
+	notices := slices.Concat(snapshot.Metadata.Notices, restored)
 	for _, notice := range notices {
 		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}
