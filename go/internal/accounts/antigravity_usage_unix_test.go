@@ -126,17 +126,8 @@ func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 func installFakeAntigravity(t *testing.T, end string) string {
 	t.Helper()
 	root := t.TempDir()
-	const kind = core.HarnessKindAntigravity
-	install := core.ManagedHarnessInstallDir(antigravityTestCacheRoot(root), kind)
-	entrypoint := filepath.Join(install, filepath.FromSlash(core.Pin(kind).CLIEntrypoint))
-	marker := core.HarnessAuthenticationMarker(kind, filepath.Join(root, "home"))
-	for _, directory := range []string{filepath.Dir(entrypoint), filepath.Dir(marker)} {
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	started := filepath.Join(root, "started")
-	core.InstallFakeCommand(filepath.Dir(entrypoint), filepath.Base(entrypoint), fmt.Sprintf(`#!/bin/sh
+	return installFakeAntigravityScript(t, root, fmt.Sprintf(`#!/bin/sh
 trap '' TERM HUP INT
 started=%s
 for name in 1 2 3 4; do
@@ -146,6 +137,22 @@ echo "$PPID $$" > "$started.new"
 mv "$started.new" "$started"
 %s
 `, core.PosixQuote(started), end))
+}
+
+// installFakeAntigravityScript installs script under root as the managed agy,
+// beside a saved login in root's home, and returns root.
+func installFakeAntigravityScript(t *testing.T, root, script string) string {
+	t.Helper()
+	const kind = core.HarnessKindAntigravity
+	install := core.ManagedHarnessInstallDir(antigravityTestCacheRoot(root), kind)
+	entrypoint := filepath.Join(install, filepath.FromSlash(core.Pin(kind).CLIEntrypoint))
+	marker := core.HarnessAuthenticationMarker(kind, filepath.Join(root, "home"))
+	for _, directory := range []string{filepath.Dir(entrypoint), filepath.Dir(marker)} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core.InstallFakeCommand(filepath.Dir(entrypoint), filepath.Base(entrypoint), script)
 	manifest, err := json.Marshal(core.ManagedHarnessManifestForHarness(kind))
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +167,54 @@ mv "$started.new" "$started"
 		}
 	}
 	return root
+}
+
+// The usage probe measures the profile's saved login, so a switch to
+// application default credentials or to an LLM gateway, or another Code
+// Assist server, in this process's environment or the profile's must not
+// reach agy (#2843). The profile's other settings still do.
+func TestTheAntigravityUsageProbeRunsWithoutTheDaemonsOrTheProfilesLoginVariables(t *testing.T) {
+	names := []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "CLOUD_CODE_URL", "MJ_TEST_PROFILE_SETTING"}
+	usage, err := filepath.Abs(filepath.Join("testdata", "tests", "fixtures", "antigravity-usage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report, want []string
+	for _, name := range names {
+		report = append(report, fmt.Sprintf(`%s=${%s-unset}`, name, name))
+		want = append(want, name+"=unset")
+	}
+	want[len(want)-1] = "MJ_TEST_PROFILE_SETTING=kept"
+	for _, from := range []string{"daemon", "profile"} {
+		t.Run(from, func(t *testing.T) {
+			root := t.TempDir()
+			seen := filepath.Join(root, "seen")
+			installFakeAntigravityScript(t, root, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"%s\" > %s\ncat %s\n",
+				strings.Join(report, " "), core.PosixQuote(seen), core.PosixQuote(usage)))
+			t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+			environment := antigravityTestEnvironment(root)
+			environment["MJ_TEST_PROFILE_SETTING"] = "kept"
+			for _, name := range names[:len(names)-1] {
+				if from == "daemon" {
+					t.Setenv(name, "1")
+				} else {
+					environment[name] = "1"
+				}
+			}
+
+			if _, err := AntigravityUsageQuery(t.Context(), filepath.Join(root, "home"), environment); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the fake agy ran: %v", err)
+			}
+			if strings.TrimSpace(string(got)) != strings.Join(want, " ") {
+				t.Fatalf("agy saw %q", got)
+			}
+		})
+	}
 }
 
 func antigravityTestCacheRoot(root string) string {

@@ -343,7 +343,7 @@ func ec2FindRecord(root, host string) (*ec2Record, error) {
 			if record.Target == host && core.HostPathEqual(*machine.SSH.IdentityFile, filepath.Join(directory, "id_ed25519")) {
 				for _, other := range matches {
 					if other != record && other.State != ec2RecordStateCleanedUp {
-						fmt.Fprintln(os.Stderr, l10n.F("Another operation remains; clean it up with mj ec2 destroy %s --region %s.", other.Operation, other.Region))
+						fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Another operation remains; clean it up with mj ec2 destroy %s --region %s.", other.Operation, other.Region)))
 					}
 				}
 				return record, nil
@@ -616,7 +616,7 @@ func ec2Tune(args ec2CommandTune) error {
 		return l10n.Errorf("no ssh machine named %s; check the name with `mj ec2 list`", core.RustDebugString(args.host))
 	}
 	ssh := machine.SSH
-	fmt.Fprintln(os.Stderr, l10n.F("Applying mj's kernel limits to %s (%s).", args.host, ssh.Host))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Applying mj's kernel limits to %s (%s).", args.host, ssh.Host)))
 	if _, err := ec2ExecuteSSH(&ssh, "sudo bash -s", []byte(ec2SysctlScript)); err != nil {
 		return err
 	}
@@ -635,8 +635,8 @@ func ec2Tune(args ec2CommandTune) error {
 		}
 		return "?"
 	}
-	fmt.Fprintln(os.Stderr, l10n.F("%s now allows %s inotify instances and %s kernel keys per user.",
-		args.host, value("fs.inotify.max_user_instances="), value("kernel.keys.maxkeys=")))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("%s now allows %s inotify instances and %s kernel keys per user.",
+		args.host, value("fs.inotify.max_user_instances="), value("kernel.keys.maxkeys="))))
 	return nil
 }
 
