@@ -88,6 +88,7 @@ export function useSystemAttention(): void {
   const [context, setContext] = useState<AttentionContext | null>(null);
   const rows = useSessionStore(state => state.sessionsById);
   const notifications = useSessionStore(state => state.meta?.priority_notifications);
+  const recorded = useSessionStore(state => state.meta?.priority_activity?.high_water_seq ?? 0);
   const pending = useSessionStore(state => state.pendingPriorityActions);
   const cards = useSessionStore(state => state.decisionCards);
   const byId = useMemo(() => new Map(cards.map(card => [card.decision_id, card])), [cards]);
@@ -97,6 +98,8 @@ export function useSystemAttention(): void {
   const { away } = useOperatorAway();
   const lastReport = useRef<string | null>(null);
   const seen = useRef<AttentionBaseline | null>(null);
+  /** Presses made while disconnected, each with the list on screen at the time. */
+  const held = useRef<{ event: NotificationAction; list: PriorityNotifications | undefined }[]>([]);
   useEffect(() => {
     let active = true;
     void bridge?.getAttentionContext().then(value => {
@@ -140,9 +143,9 @@ export function useSystemAttention(): void {
   // live again, so items raised in between still alert.
   useEffect(() => {
     if (!bridge || !context) return;
-    if (auth === 'signed_out') { seen.current = null; return; }
+    if (auth === 'signed_out') { seen.current = null; held.current = []; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !notifications) return;
-    const next = advanceAttention(seen.current, notifications.items, byId, rows);
+    const next = advanceAttention(seen.current, notifications.items, byId, rows, recorded);
     for (const { item, card } of next.changed) {
       const targetSessionId = priorityTargetSessionId(item);
       const shared = {
@@ -163,11 +166,30 @@ export function useSystemAttention(): void {
       }
     }
     seen.current = next.baseline;
-  }, [context, auth, stream, rows, notifications, byId]);
+  }, [context, auth, stream, rows, notifications, byId, recorded]);
   useEffect(() => {
     if (!bridge || !context) return;
-    return bridge.onNotificationAction(event => { void performAction(event, context, seen.current); });
+    return bridge.onNotificationAction(event => {
+      const state = useSessionStore.getState();
+      if (state.auth === 'signed_in' && state.streamStatus !== 'live') {
+        held.current.push({ event, list: state.meta?.priority_notifications });
+        state.requestFreshSnapshot();
+        useUiStore.getState().pushToast('info', t('Mjolnir is not connected. Your notification action will apply when the connection returns.'));
+        return;
+      }
+      void performAction(event, context, seen.current);
+    });
   }, [context]);
+  // The system removes an alert when its button is pressed, so a press made
+  // while disconnected waits here instead of asking for another one. The stream
+  // is live before it delivers anything, so wait for the requested list, which
+  // the effect above has compared: performAction checks that the item still waits.
+  useEffect(() => {
+    if (!context || auth !== 'signed_in' || stream !== 'live') return;
+    const ready = held.current.filter(press => press.list !== notifications);
+    held.current = held.current.filter(press => press.list === notifications);
+    for (const { event } of ready) void performAction(event, context, seen.current);
+  }, [context, auth, stream, notifications]);
   // Opening links also works before an attention context is available.
   useEffect(() => {
     if (!bridge) return;

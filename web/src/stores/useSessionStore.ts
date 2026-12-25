@@ -113,6 +113,8 @@ export interface SessionState {
   boot: () => Promise<void>;
   /** Reconnect the active runtime stream after the desktop window resumes. */
   reconnectAfterResume: () => void;
+  /** Reconnect for a whole snapshot, which replaces every list even when nothing changed. */
+  requestFreshSnapshot: () => void;
   signIn: (code: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** Install a snapshot and start the stream. Public so tests and re-sync can use it. */
@@ -468,6 +470,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   reconnectAfterResume: () => {
     if (get().auth !== 'signed_in' || !stream) return;
     stream.reconnectNow();
+  },
+
+  requestFreshSnapshot: () => {
+    if (get().auth === 'signed_in') stream?.restartFresh();
   },
 
   boot: async () => {

@@ -1063,3 +1063,119 @@ func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
 		}
 	}
 }
+
+// A client decides whether an item is news by its Activity sequence, so a
+// question and finished work must keep theirs while their session cannot list
+// them, and across a daemon restart.
+func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const asked, finished = "asked", "finished"
+	for _, id := range []string{asked, finished} {
+		record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() *RuntimeState {
+		t.Helper()
+		state := testRuntimeStateLoadingTheStore(t)
+		feedInstallConfig(state, runtimeTestConfig())
+		rows, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.initActivity(rows); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	requests := []core.ElicitationRequest{attnRequest("q1", "Which?")}
+	show := func(state *RuntimeState, connected bool) {
+		feedWithOwner(state, func(owner *runtimeStateOwner) {
+			owner.installRelaySessions(attnIDs(asked, finished))
+			for _, id := range []string{asked, finished} {
+				view := readyStartupView()
+				view.Snapshot.Materialized = core.MaterializedSessionEmpty(id)
+				live := view.Snapshot.Operational.Mut()
+				live.SessionID, live.Goal = id, core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+				if id == asked {
+					view.Snapshot.Materialized.PendingElicitations = requests
+				}
+				view.Snapshot.Window = core.ProjectionWindowOf(&view.Snapshot.Materialized)
+				if !connected {
+					view.Connected = false
+					view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+				}
+				owner.publishView(id, view)
+			}
+		})
+	}
+	// list records what the projection holds, as the Activity tracker does, and
+	// returns each listed item's sequence.
+	list := func(state *RuntimeState) (map[string]uint64, uint64) {
+		t.Helper()
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+		p, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := map[string]uint64{}
+		for _, item := range p.PriorityNotifications.Items {
+			listed[item.ID] = item.Seq
+		}
+		return listed, p.PriorityActivity.HighWaterSeq
+	}
+	unlisted := func(state *RuntimeState, when string) uint64 {
+		t.Helper()
+		listed, high := list(state)
+		if len(listed) != 0 {
+			t.Fatalf("%s: listed %v", when, listed)
+		}
+		return high
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: finished, State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}}); err != nil {
+		t.Fatal(err)
+	}
+	state := start()
+	show(state, true)
+	first, _ := list(state)
+	if len(first) != 2 {
+		t.Fatalf("listed %v", first)
+	}
+	for id, seq := range first {
+		if seq == 0 {
+			t.Fatalf("%s has no sequence: %v", id, first)
+		}
+	}
+	show(state, false)
+	unlisted(state, "unreachable")
+	show(state, true)
+	if again, _ := list(state); !reflect.DeepEqual(again, first) {
+		t.Fatalf("after an unreachable worker: %v, want %v", again, first)
+	}
+	state = start()
+	opened := unlisted(state, "restarted")
+	setState := func(next core.SessionState) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut(asked).State, sessions.GetMut(finished).State = next, next
+		})
+	}
+	setState(core.SessionStateCheckpointing)
+	unlisted(state, "checkpointing")
+	setState(core.SessionStateRunning)
+	requests = append(requests, attnRequest("q2", "And this?"))
+	show(state, true)
+	now, _ := list(state)
+	if len(now) != 3 {
+		t.Fatalf("listed %v", now)
+	}
+	for id, seq := range now {
+		if want, before := first[id]; before && seq != want || !before && seq <= opened {
+			t.Fatalf("%s has sequence %d, was %v, newest before it %d", id, seq, first, opened)
+		}
+	}
+}

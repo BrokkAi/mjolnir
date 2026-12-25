@@ -58,17 +58,24 @@ const card = (item: Row, recommended = 'yes'): Row => ({
   decision_id: item.decision_id, session_id: item.session_id, status: 'open', headline: item.id, options: [{ id: recommended, label: recommended, recommended: true }],
 });
 const ids = (...items: Row[]) => items.map(item => item.id);
+/** The item, with the sequence the daemon recorded it at. */
+const at = (seq: number, item: Row): Row => ({ ...item, seq });
+
+const settle = () => new Promise(setImmediate);
 
 let instances = 0;
-async function desktop() {
+/** `recorded` is the daemon's newest recorded event when the app opens. */
+async function desktop(recorded = 0) {
   const alerts: Row[] = [];
   const errors: string[] = [];
   const sent: Row[] = [];
+  let requested = 0;
   let open: string[] = [];
   let act: (event: Row) => void = () => {};
   const state: Row = {
     auth: 'signed_in', streamStatus: 'live', meta: null, sessionsById: {}, decisionCards: [], pendingPriorityActions: {},
     dispatchAction: async (action: Row) => { sent.push(action); },
+    requestFreshSnapshot: () => { requested++; },
   };
   const page = {
     state, hooks: { slots: [], effects: [] as (() => void)[], next: 0, dirty: false },
@@ -93,11 +100,12 @@ async function desktop() {
     } while (page.hooks.dirty);
   };
   render();
-  await new Promise(setImmediate);
+  await settle();
   /** The daemon's next list arrives, and the page has not drawn it yet. */
   const arrive = (rows: Row[], items: Row[], cards = items.filter(item => item.decision_id).map(item => card(item))) => {
+    recorded = Math.max(recorded, ...items.map(item => item.seq ?? 0));
     Object.assign(state, {
-      meta: { priority_notifications: { items, count: items.length } }, decisionCards: cards,
+      meta: { priority_notifications: { items, count: items.length }, priority_activity: { high_water_seq: recorded } }, decisionCards: cards,
       sessionsById: Object.fromEntries(rows.map(row => [row.id, row])),
     });
   };
@@ -105,6 +113,8 @@ async function desktop() {
     errors, sent, arrive,
     /** The items whose alerts may stay on screen. */
     open: () => open,
+    /** How many times the page asked for a whole new list. */
+    requested: () => requested,
     /** Show one daemon list and return the items that alerted. */
     list(rows: Row[], items: Row[], cards?: Row[]): string[] {
       const before = alerts.length;
@@ -112,8 +122,14 @@ async function desktop() {
       render();
       return alerts.slice(before).map(alert => alert.itemId);
     },
+    /** The connection drops, and the last list stays on screen. */
+    disconnect() { state.streamStatus = 'reconnecting'; render(); },
+    /** The connection returns, before any list arrives. */
+    async reconnect() { state.streamStatus = 'live'; render(); await settle(); },
     /** The daemon goes away, and the last list stays on screen until another one starts. */
     restart() { state.streamStatus = 'reconnecting'; render(); state.streamStatus = 'live'; },
+    /** The daemon has recorded events through `seq`, listed or not. */
+    recorded(seq: number) { recorded = seq; },
     /** Sign out, which drops every list, and sign in again. */
     signInAgain() {
       Object.assign(state, { auth: 'signed_out', streamStatus: 'idle', meta: null, sessionsById: {}, decisionCards: [] });
@@ -124,7 +140,7 @@ async function desktop() {
     async press(item: Row, intent: Row) {
       const { itemId, sessionId } = alerts.findLast(alert => alert.itemId === item.id)!;
       act({ context, intent: { itemId, sessionId, ...intent } });
-      await new Promise(setImmediate);
+      await settle();
     },
   };
 }
@@ -201,7 +217,7 @@ test('an item that clears closes only its own alert', async () => {
 });
 
 test('items that waited when the app opened stay quiet as their workers reconnect, and news alerts', async () => {
-  const app = await desktop();
+  const app = await desktop(9);
   const reconnecting = away('asked', 'parent', 'child', 'idle');
   assert.deepEqual(app.list(reconnecting, [decision('before', 'asked')]), []);
   // A session created later is not waiting for its first report, and a stored decision needs no worker.
@@ -211,21 +227,23 @@ test('items that waited when the app opened stay quiet as their workers reconnec
   app.restart();
   assert.deepEqual(app.list(rows, decisions), []);
   const half = [session('asked', 'needs_input'), session('parent', 'needs_input'), ...away('child'), session('idle', 'idle'), session('created', 'needs_input')];
-  const reported = [...decisions, question('asked', 'q1'), question('created', 'q1')];
+  const [asked, waited] = [at(7, question('asked', 'q1')), at(8, question('parent', 'q1', 'child'))];
+  const reported = [...decisions, asked, question('created', 'q1')];
   assert.deepEqual(app.list(half, reported), ids(question('created', 'q1')));
   const all = half.map(row => row.id === 'child' ? session('child', 'needs_input') : row);
-  assert.deepEqual(app.list(all, [...reported, question('parent', 'q1', 'child')]), []);
+  assert.deepEqual(app.list(all, [...reported, waited]), []);
   const news = [question('asked', 'q2'), question('parent', 'q2', 'child'), question('idle', 'q1')];
-  assert.deepEqual(app.list(all, [...reported, question('parent', 'q1', 'child'), ...news]), ids(...news));
+  assert.deepEqual(app.list(all, [...reported, waited, ...news]), ids(...news));
 });
 
 test('signing in again starts a new baseline', async () => {
   const app = await desktop();
   app.list([session('s', 'unknown'), session('t', 'idle')], []);
   app.signInAgain();
-  const waiting = question('s', 'q0');
+  const [waiting, other] = [at(1, question('s', 'q0')), at(2, question('t', 'q1'))];
+  app.recorded(2);
   assert.deepEqual(app.list([session('s', 'needs_input'), session('t', 'unknown')], [waiting]), []);
-  assert.deepEqual(app.list([session('s', 'needs_input'), session('t', 'needs_input')], [waiting, question('s', 'q1'), question('t', 'q1')]), ids(question('s', 'q1')));
+  assert.deepEqual(app.list([session('s', 'needs_input'), session('t', 'needs_input')], [waiting, question('s', 'q1'), other]), ids(question('s', 'q1')));
 });
 
 test('buttons of an alert raised before a restart act on the item that still waits, once', async () => {
@@ -267,4 +285,81 @@ test('buttons refuse an item that was answered or changed, even before the page 
   await app.press(question('gone', 'q1'), { kind: 'mute' });
   assert.deepEqual(app.sent, []);
   assert.deepEqual(app.errors, Array(4).fill('This notification is no longer current.'));
+});
+
+test('a waiting item keeps its one alert while its session is unreachable or failed', async () => {
+  for (const attention of ['unreachable', 'failed']) {
+    const app = await desktop();
+    const live = [session('s', 'needs_input'), session('u', 'idle'), session('parent', 'needs_input'), session('child', 'needs_input', { notifications_ignored: true })];
+    app.list(live, []);
+    const waiting = [at(1, question('s', 'q1')), at(2, complete('u', 'r1')), at(3, question('parent', 'q1', 'child'))];
+    assert.deepEqual(app.list(live, waiting), ids(...waiting));
+    const lost = live.map(row => row.id === 'parent' ? row : session(row.id, attention));
+    assert.deepEqual(app.list(lost, []), [], attention);
+    assert.deepEqual(app.open(), ids(...waiting), attention);
+    // The sessions return with the same items, and only a second question is new.
+    const second = at(4, question('s', 'q2'));
+    assert.deepEqual(app.list(live, [...waiting, second]), ids(second), attention);
+  }
+});
+
+test('an item alerts after the app opens only if the daemon recorded it since', async () => {
+  const app = await desktop(5);
+  assert.deepEqual(app.list(away('s', 't', 'u'), []), []);
+  // One question waited before the app opened; the other came before its session's first report.
+  const [old, raised] = [at(4, question('s', 'old')), at(6, question('s', 'raised'))];
+  assert.deepEqual(app.list([session('s', 'needs_input'), ...away('t', 'u')], [old, raised]), ids(raised));
+  // A lifecycle operation reports the session, with nothing listed, before its worker returns.
+  assert.deepEqual(app.list([session('s', 'needs_input'), session('t', 'working'), session('u', 'working')], [old, raised]), []);
+  const finished = [at(3, question('t', 'q')), at(5, complete('u', 'r'))];
+  const back = [session('s', 'needs_input'), session('t', 'needs_input'), session('u', 'idle')];
+  assert.deepEqual(app.list(back, [old, raised, ...finished]), []);
+  // The daemon lists an item before it records it.
+  const unrecorded = question('t', 'q2');
+  assert.deepEqual(app.list(back, [old, raised, ...finished, unrecorded]), ids(unrecorded));
+  assert.deepEqual(app.list(back, [old, raised, ...finished, at(7, unrecorded)]), []);
+  // Once it stores the answer it cannot say when the question was asked, and the question's ID changes.
+  assert.deepEqual(app.list(back, [old, raised, ...finished, at(7, { ...unrecorded, id: 'elicitation:t:q2:undated' })]), []);
+});
+
+test('a button pressed while the connection is down acts when it returns, on the item that still waits', async () => {
+  const app = await desktop();
+  const rows = [session('d', 'idle'), session('m', 'needs_input')];
+  app.list(rows, []);
+  const [accept, answered, asked] = [decision('accept', 'd'), decision('answered', 'd'), question('m', 'q1')];
+  app.list(rows, [accept, answered, asked]);
+  app.disconnect();
+  await app.press(accept, { kind: 'accept', optionId: 'yes' });
+  await app.press(answered, { kind: 'dismiss-decision' });
+  await app.press(asked, { kind: 'mute' });
+  assert.deepEqual([app.sent, app.errors], [[], []]);
+  // The last list still shows the answered decision when the connection returns.
+  await app.reconnect();
+  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 3]);
+  app.list(rows, [accept, asked]);
+  await settle();
+  assert.deepEqual(app.sent, [
+    { action: 'respond-decision', session_id: 'd', decision_id: 'accept', kind: 'option', option_id: 'yes' },
+    { action: 'set-session-notifications-ignored', session_id: 'm', ignored: true },
+  ]);
+  assert.deepEqual(app.errors, ['This notification is no longer current.']);
+  app.disconnect();
+  await app.reconnect();
+  app.list(rows, [accept, asked]);
+  await settle();
+  assert.deepEqual([app.sent.length, app.errors.length], [2, 1]);
+});
+
+test('signing out drops a held button press without a word', async () => {
+  const app = await desktop();
+  const rows = [session('d', 'idle')];
+  app.list(rows, []);
+  const late = decision('late', 'd');
+  app.list(rows, [late]);
+  app.disconnect();
+  await app.press(late, { kind: 'accept', optionId: 'yes' });
+  app.signInAgain();
+  app.list(rows, [late]);
+  await settle();
+  assert.deepEqual([app.sent, app.errors], [[], []]);
 });
