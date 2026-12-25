@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -769,16 +771,10 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 		if repository.Local == nil {
 			continue
 		}
-		path := *repository.Local
-		if info, err := os.Stat(path); err != nil || !info.IsDir() {
-			return nil, RefusalPreconditionf(
-				"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
-			)
-		}
 		if err := checkRepairRepository(repository, executor); err != nil {
 			var repair LocalRemoteRepair
 			if !errors.As(err, &repair) {
-				return nil, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+				return nil, err
 			}
 			repairs = append(repairs, repair)
 		}
@@ -786,13 +782,31 @@ func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([
 	return repairs, nil
 }
 
+// checkRepairRepository inspects a bundle's local checkout for remote repair.
+// A checkout that is missing, moved or not a directory, or not a repository,
+// is the person's to fix; a filesystem or Git failure is not. Every error but
+// a repair proposal names the repository.
 func checkRepairRepository(repository ProjectRepository, executor CommandExecutor) error {
-	_, err := ResolveLocalRepository(*repository.Local, executor)
+	path := *repository.Local
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	if err != nil || !info.IsDir() {
+		return RefusalPreconditionf(
+			"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
+		)
+	}
+	_, err = ResolveLocalRepository(path, executor)
+	var repair LocalRemoteRepair
 	var absent RepositoryUnavailableNotRepository
-	if errors.As(err, &absent) {
+	switch {
+	case err == nil, errors.As(err, &repair):
+		return err
+	case errors.As(err, &absent):
 		return repositoryNeedsNetworkRemotes(repository.ID).Wrap(err)
 	}
-	return err
+	return fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 }
 
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to

@@ -172,12 +172,19 @@ func TestABrowserPreflightRejectsInapplicableRemoteRepairs(t *testing.T) {
 		PrimaryRepo:  "hel",
 		Repositories: []core.ProjectRepository{{ID: "hel", Local: &repo, Destination: "hel"}},
 	}
+	// A checkout moved away after the repair was proposed.
+	removed := filepath.Join(t.TempDir(), "moved")
+	config.Bundles["gone"] = core.ProjectBundle{
+		PrimaryRepo:  "gone",
+		Repositories: []core.ProjectRepository{{ID: "gone", Local: &removed, Destination: "gone"}},
+	}
 	for _, tc := range []struct {
 		name, target, bundle, path string
 		directory                  *string
 	}{
 		{"outside bundle", "podman", "hel", t.TempDir(), nil},
 		{"already repaired", "podman", "hel", repo, nil},
+		{"removed checkout", "podman", "gone", removed, nil},
 		{"bare target", "raw", "", repo, &repo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
