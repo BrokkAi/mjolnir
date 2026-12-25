@@ -331,16 +331,29 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 			sessionID, targetID, strings.Join(names, ", "))
 	case len(elsewhere) != 0:
 		var workers any
+		commands := make([]string, len(elsewhere))
 		for index := range elsewhere {
-			worker := l10n.Msg("%s (target unknown)", elsewhere[index].Resource())
+			name, target := elsewhere[index].Resource(), targetID
+			worker := l10n.Msg("%s (target unknown)", name)
 			if owner := elsewhere[index].Ownership; owner != nil {
-				worker = l10n.Msg("%s (target %s)", elsewhere[index].Resource(), owner.TargetTemplateID)
+				worker = l10n.Msg("%s (target %s)", name, owner.TargetTemplateID)
 			}
+			if c.listedElsewhere(&elsewhere[index], targetID) {
+				target = elsewhere[index].Ownership.TargetTemplateID
+			}
+			commands[index] = RecoveryDestroyCommand(sessionID, target, &name, allInstances)
 			if index == 0 {
 				workers = worker
 			} else {
 				workers = l10n.Msg("%s, %s", workers, worker)
 			}
+		}
+		// Every worker here has a name, and a destroy removes one only when
+		// the caller names it, so a new --target alone would not do.
+		if removes {
+			return none, core.RefusalPreconditionf(
+				"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s",
+				sessionID, targetID, workers, strings.Join(commands, "\n"))
 		}
 		return none, core.RefusalPreconditionf(
 			"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",
