@@ -127,10 +127,14 @@ Check the controller first:
 gh auth status
 ```
 
-Mjolnir synchronizes the active `gh` token into every live session, including
-raw sessions on this machine, unless the session was created without GitHub
-credentials. It does not copy SSH keys. Authenticate `gh` on the controller,
-wait for the next synchronization, and use HTTPS Git URLs in isolated targets.
+Mjolnir synchronizes a GitHub token into every live session, including raw
+sessions on this machine, unless the session was created without GitHub
+credentials. The token comes from `[github] session_token_path` if set,
+otherwise from `[github.app]` if configured, otherwise from the controller's
+`GH_TOKEN`, `GITHUB_TOKEN`, or `gh` login. Fix whichever source applies (the
+token file, the App's installation, or `gh auth login` on the controller), wait
+for the next synchronization, and use HTTPS Git URLs in isolated targets.
+Mjolnir does not copy SSH keys.
 
 For a repository configured with `local`, isolated sessions resolve its default
 network fetch and push remotes. Check those URLs and the fetch remote's
