@@ -78,9 +78,10 @@ func TestReleaseUpgradeNeverLeavesACompanionMissing(t *testing.T) {
 	requireFileText(t, target, "old")
 }
 
-// #2516, #2527: the next user must be able to lock the lock file that an update
-// creates, which takes write permission on NFS. The modes are those of
-// install.sh. A lock path that is already there can lead to a private file.
+// #2516, #2527, #2544: the next user must be able to lock the lock file that an
+// update creates, which takes write permission on NFS. The modes and groups are
+// those of install.sh. A lock path that is already there can lead to a private
+// file.
 func TestReleaseUpgradeSharesOnlyALockFileItCreates(t *testing.T) {
 	create := func(string, string) error { return nil }
 	for _, lock := range []struct {
@@ -102,19 +103,51 @@ func TestReleaseUpgradeSharesOnlyALockFileItCreates(t *testing.T) {
 				executable, private := filepath.Join(root, "mj"), filepath.Join(root, "private")
 				requireNoError(t, os.WriteFile(executable, []byte("old"), 0o700))
 				requireNoError(t, os.WriteFile(private, []byte("secret"), 0o600))
+				// What the system gives a new file here, before the directory
+				// gets a group that others are in.
+				group := fileGroup(t, private)
+				giveAnotherGroup(t, root)
+				lockGroup := group
+				if lock.mode == 0o664 {
+					lockGroup = fileGroup(t, root)
+				}
 				lockPath := filepath.Join(root, updateLockName)
 				requireNoError(t, lock.place(private, lockPath))
 				_, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", releaseTar(t, []releaseEntry{{"mj", []byte("new")}}))
 				requireNoError(t, err)
 				requireFileText(t, executable, "new")
-				for path, want := range map[string]os.FileMode{lockPath: lock.mode, private: 0o600} {
+				for path, want := range map[string]struct {
+					mode  os.FileMode
+					group uint32
+				}{lockPath: {lock.mode, lockGroup}, private: {0o600, group}} {
 					info, err := os.Stat(path)
 					requireNoError(t, err)
-					if info.Mode().Perm() != want {
-						t.Errorf("%s is %s, want %s", path, info.Mode().Perm(), want)
+					if got := fileGroup(t, path); info.Mode().Perm() != want.mode || got != want.group {
+						t.Errorf("%s is %s of group %d, want %s of group %d", path, info.Mode().Perm(), got, want.mode, want.group)
 					}
 				}
 			})
+		}
+	}
+}
+
+func fileGroup(t *testing.T, path string) uint32 {
+	t.Helper()
+	info, err := os.Stat(path)
+	requireNoError(t, err)
+	return info.Sys().(*syscall.Stat_t).Gid
+}
+
+// giveAnotherGroup gives a directory a group that is not this user's own: one
+// that the user is in as well, or any when the user is root. A user of a single
+// group keeps that one.
+func giveAnotherGroup(t *testing.T, directory string) {
+	t.Helper()
+	groups, err := os.Getgroups()
+	requireNoError(t, err)
+	for _, group := range append(groups, os.Getegid()+1) {
+		if group != os.Getegid() && os.Chown(directory, -1, group) == nil {
+			return
 		}
 	}
 }
