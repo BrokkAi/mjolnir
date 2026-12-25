@@ -466,7 +466,9 @@ func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replace
 	}
 	var result Ec2HostFenceGroupOutcome
 	for _, session := range current {
-		// Manual target loss already recorded the failure and settled mail.
+		// Manual target loss already recorded the failure, revision, and mail
+		// state; detach only the target so concurrent report reconciliation
+		// observing that revision is not invalidated.
 		if session.State != core.SessionStateLost {
 			decision, err := retireEc2FenceMember(tx, session, env, input)
 			if err != nil {
@@ -483,11 +485,6 @@ func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replace
 				if !found {
 					replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
 				}
-			}
-		} else {
-			session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			if _, err := tx.Exec("UPDATE sessions SET updated_at=? WHERE session_id=?", session.UpdatedAt, session.ID); err != nil {
-				return skip, err
 			}
 		}
 		if err := detachEc2FenceTarget(tx, session); err != nil {
