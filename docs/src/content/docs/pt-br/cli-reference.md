@@ -1,7 +1,7 @@
 ---
 title: Referência da CLI
 description: Comandos públicos do mj para o dashboard, a configuração, o diagnóstico, o login, a importação, os pontos de controle, o controle do daemon e a recuperação.
-sourceHash: "1405ffc80b68"
+sourceHash: "e8736811f42c"
 ---
 
 Executar `mj` sem um subcomando inicia o daemon do usuário quando necessário e abre o dashboard no terminal. Se não existir nenhum espaço de trabalho, ele cria um com o nome do diretório atual e o deixa pronto para uma nova sessão explícita. Caso contrário, ele abre o espaço de trabalho pedido ou o espaço de trabalho aberto mais recentemente. A interface do terminal precisa de pelo menos 60 colunas, e de 80 para que a barra lateral Sessões fique ao lado da conversa.
@@ -284,8 +284,10 @@ movimentações entre destinos:
   tamanhos de `$MJ_KEEP_DIR` sem mover nada.
 - `--discard-untracked` consente em descartar os arquivos não rastreados ao
   mover uma cópia de trabalho gerenciada.
-- `--abort-operation` consente em abortar uma operação Git em andamento
-  (merge, rebase, cherry-pick, revert, `am` ou bisect) antes da captura.
+- `--abort-operation` permite continuar a movimentação se houver uma operação
+  do Git em andamento (merge, rebase, cherry-pick, revert, `am` ou bisect).
+  A operação não é mantida. As alterações sem commit em arquivos rastreados
+  são salvas e os conflitos são tratados como alterações comuns.
 - `--skip <path>` omite da transferência um caminho dentro de `$MJ_KEEP_DIR`.
   Repita-a para cada caminho. Os caminhos ignorados são excluídos quando uma
   origem gerenciada é desativada e permanecem no disco em uma cópia de trabalho

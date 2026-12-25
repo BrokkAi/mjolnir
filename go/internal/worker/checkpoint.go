@@ -325,6 +325,8 @@ func RestoreMissingFromSpecFile(path string, seedPath *string) error {
 	return nil
 }
 
+// RestoreFromSpecFile restores a whole checkpoint, then prints the outcome as
+// JSON.
 func RestoreFromSpecFile(path string) error {
 	spec, err := readRestoreSpec(path)
 	if err != nil {
@@ -333,7 +335,16 @@ func RestoreFromSpecFile(path string) error {
 	if err := SettleStandaloneRoot(spec.RelayRoot); err != nil {
 		return err
 	}
-	return checkpoint.RestoreCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{})
+	notices, err := checkpoint.RestoreCheckpointWithNotices(&spec, checkpoint.SystemGit{}, checkpointNativeState{})
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(checkpoint.RestoreCheckpointOutcome{Notices: notices})
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(encoded))
+	return nil
 }
 
 // readRestoreSpec reads the restore spec from path, or from standard input

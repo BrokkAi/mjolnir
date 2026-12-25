@@ -1065,14 +1065,14 @@
         "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
-    "%s: conflict resolution is discarded.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "%s: fetch %s · %s · push %s": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "%ss": {
@@ -3429,7 +3429,7 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
-    "I understand that Git operations in progress across this session will be aborted.": {
+    "I understand that Git operations in progress across this session will not be kept.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
@@ -3444,7 +3444,7 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "I understand these Git operations will be aborted.": {
+    "I understand these Git operations will not be kept.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
@@ -3524,12 +3524,12 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+    "In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.": {
       "in": [
         "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
-    "In-progress Git operations will be aborted": {
+    "In-progress Git operations will not be kept": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
