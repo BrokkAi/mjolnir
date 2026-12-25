@@ -326,3 +326,44 @@ esac
 		})
 	}
 }
+
+// Two containers must not use one data volume, so an earlier container that
+// cannot be removed blocks the launch for as long as it may have processes.
+func TestAnEarlierContainerThatCannotBeRemovedBlocksOnlyWhileItMayRun(t *testing.T) {
+	for name, engine := range map[string]struct {
+		before, after string // the status before and after the failed rm
+		blocks        bool
+	}{
+		"a cut-off stop goes on":    {before: "stopping", after: "stopping", blocks: true},
+		"the stop finished":         {before: "stopping", after: "exited"},
+		"ended":                     {before: "exited", after: "exited"},
+		"status no longer tellable": {before: "exited", after: "frozen", blocks: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			t.Setenv("MJ_TEST_AFTER", engine.after)
+			check(t, os.WriteFile(filepath.Join(root, "status"), []byte(engine.before), 0o600))
+			core.InstallFakeCommand(root, "podman", `
+cd "$MJ_TEST_ENGINE_ROOT" || exit 64
+case "$*" in
+  'ps --all --format={{.Names}} '*) echo earlier ;;
+  'ps '*'{{.State}}'*) printf '%s\tearlier\n' "$(cat status)" ;;
+  'ps '*) printf 'id\tearlier\n' ;;
+  'rm --force earlier')
+    printf '%s' "$MJ_TEST_AFTER" > status
+    echo 'simulated rm failure' >&2
+    exit 125 ;;
+  *) exit 64 ;;
+esac
+`)
+			err := removeIdlePredecessors(context.Background(), "podman", testContainerSpec(nil))
+			if !engine.blocks {
+				check(t, err)
+			} else if err == nil || !strings.Contains(err.Error(), "simulated rm failure") {
+				t.Fatalf("error = %v, want the failed removal", err)
+			}
+		})
+	}
+}

@@ -1018,16 +1018,17 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		if busy {
 			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
-		removed, err := changeContainer(ctx, program, []string{"rm", "--force", id}, nil)
-		if err != nil {
-			return err
+		if err := removeContainer(ctx, program, name); err != nil {
+			// Its processes may still use the volume, so only a container
+			// that has none may stay beside the new one.
+			phase, phaseErr := containerPhaseOf(ctx, program, id)
+			if phaseErr != nil || phase == containerRunning || phase == containerStopping {
+				return err
+			}
+			slog.Warn("could not remove an idle earlier daemon container", "container", name, "error", err)
+			continue
 		}
-		if removed.Status.Success() {
-			slog.Info("removed an idle earlier daemon container", "container", name)
-		} else {
-			slog.Warn("could not remove an idle earlier daemon container",
-				"container", name, "error", strings.TrimSpace(core.LossyUTF8(removed.Stderr)))
-		}
+		slog.Info("removed an idle earlier daemon container", "container", name)
 	}
 	return nil
 }
