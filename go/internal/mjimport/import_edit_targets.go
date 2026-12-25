@@ -3,6 +3,7 @@
 package mjimport
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -190,7 +191,7 @@ func GitRootForPath(path string) (string, bool, error) {
 		return "", false, fmt.Errorf("start git in %s: %w", probe, err)
 	}
 	if !output.Status.Success() {
-		absence, err := core.ReadLocalGitRepositoryAbsence(probe, output.Status.ExitCode(), output.Stderr)
+		absence, err := core.ReadLocalGitRepositoryAbsence(context.Background(), probe, output.Status.ExitCode(), output.Stderr)
 		if err != nil {
 			return "", false, err
 		}

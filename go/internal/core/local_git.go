@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -355,8 +356,9 @@ func (e *UnusableGitDirectoryError) Error() string {
 // the directory is in no repository. So GitRepositoryNone holds only when the
 // nearest .git entry at or above directory, within the file system Git
 // searched, is missing or is a repository Git accepts; one it rejects is an
-// UnusableGitDirectoryError.
-func ReadLocalGitRepositoryAbsence(directory string, status int, stderr []byte) (GitRepositoryAbsence, error) {
+// UnusableGitDirectoryError. Ending ctx stops the Git command that checks an
+// entry.
+func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status int, stderr []byte) (GitRepositoryAbsence, error) {
 	if absence := ReadGitRepositoryAbsence(status, stderr); absence != GitRepositoryNone {
 		return absence, nil
 	}
@@ -376,6 +378,7 @@ func ReadLocalGitRepositoryAbsence(directory string, status int, stderr []byte) 
 			}
 		}
 	}
+	ceilings := gitCeilingDirectories()
 	for {
 		if dir == mountPoint {
 			return GitRepositoryNone, nil
@@ -383,9 +386,9 @@ func ReadLocalGitRepositoryAbsence(directory string, status int, stderr []byte) 
 		entry := filepath.Join(dir, ".git")
 		_, err := os.Stat(entry)
 		if err == nil {
-			// A valid entry can lie above a GIT_CEILING_DIRECTORIES ceiling,
-			// where Git stopped.
-			probe, err := sessionKeepGit(context.Background(), dir, []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
+			// A valid entry can lie where Git did not look, such as a
+			// directory reached through a symbolic link.
+			probe, err := sessionKeepGit(ctx, dir, []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
 			if err != nil {
 				return GitRepositoryNotAbsent, err
 			}
@@ -401,11 +404,36 @@ func ReadLocalGitRepositoryAbsence(directory string, status int, stderr []byte) 
 			return GitRepositoryNotAbsent, err
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir {
+		// Git checks the directory it starts in even when that is a ceiling,
+		// and stops before each parent that is one.
+		if parent == dir || slices.Contains(ceilings, parent) {
 			return GitRepositoryNone, nil
 		}
 		dir = parent
 	}
+}
+
+// gitCeilingDirectories is GIT_CEILING_DIRECTORIES as Git on this computer
+// reads it: absolute entries only, with symbolic links resolved in those
+// before the first empty entry and the rest taken as written. An entry that
+// cannot be resolved is dropped, as Git drops it.
+func gitCeilingDirectories() []string {
+	var ceilings []string
+	resolve := true
+	for _, entry := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+		switch {
+		case entry == "":
+			resolve = false
+		case !filepath.IsAbs(entry):
+		case !resolve:
+			ceilings = append(ceilings, filepath.Clean(entry))
+		default:
+			if resolved, err := Canonicalize(entry); err == nil {
+				ceilings = append(ceilings, resolved)
+			}
+		}
+	}
+	return ceilings
 }
 
 // fromUTF8Lossy is Rust's `String::from_utf8_lossy`.

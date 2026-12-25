@@ -333,7 +333,7 @@ func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)
 		return "", false, err
 	}
 	status := output.Status.ExitCode()
-	absence, err := ReadLocalGitRepositoryAbsence(absolute, status, output.Stderr)
+	absence, err := ReadLocalGitRepositoryAbsence(ctx, absolute, status, output.Stderr)
 	if err != nil {
 		return "", false, err
 	}
@@ -432,7 +432,7 @@ func planGitInfoExclude(ctx context.Context, repository, line string, reading fu
 		return none, err
 	}
 	if !output.Status.Success() {
-		absence, err := ReadLocalGitRepositoryAbsence(repository, output.Status.ExitCode(), output.Stderr)
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, repository, output.Status.ExitCode(), output.Stderr)
 		if err != nil {
 			return none, err
 		}

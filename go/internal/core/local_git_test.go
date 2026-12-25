@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -748,7 +749,7 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 			t.Fatal(err)
 		}
 		status := out.Status.ExitCode()
-		got, err := ReadLocalGitRepositoryAbsence(dir, status, out.Stderr)
+		got, err := ReadLocalGitRepositoryAbsence(context.Background(), dir, status, out.Stderr)
 		if got != want || (bad == "") != (err == nil) {
 			t.Fatalf("%s: git %d %s: got %v, %v, want %v, damaged path %q", dir, status, out.Stderr, got, err, want, bad)
 		}
@@ -775,6 +776,8 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 		{"ancestor", GitRepositoryNotAbsent, true},
 		{"dangling", GitRepositoryNone, false},
 		{"ceiling", GitRepositoryNone, false},
+		{"empty at ceiling", GitRepositoryNone, false},
+		{"empty in starting ceiling", GitRepositoryNotAbsent, true},
 		{"bare", GitRepositoryNotAbsent, false},
 		{"git directory", GitRepositoryNotAbsent, false},
 	} {
@@ -789,11 +792,18 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 			must(os.Mkdir(dir, 0755))
 			entry := filepath.Join(dir, ".git")
 			switch tc.name {
-			case "empty", "ancestor":
+			case "empty", "ancestor", "empty at ceiling", "empty in starting ceiling":
 				must(os.Mkdir(entry, 0755))
-				if tc.name == "ancestor" {
-					dir = filepath.Join(dir, "sub")
-					must(os.Mkdir(dir, 0755))
+				if tc.name != "empty" {
+					if tc.name != "ancestor" {
+						// Git checks the directory it starts in even when
+						// that is a ceiling, and no parent that is one.
+						t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+					}
+					if tc.name != "empty in starting ceiling" {
+						dir = filepath.Join(dir, "sub")
+						must(os.Mkdir(dir, 0755))
+					}
 				}
 			case "junk HEAD", "missing objects", "ceiling", "git directory":
 				runTestGit(t, dir, "init")
@@ -837,7 +847,7 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr := "fatal: not a git repository (or any parent up to mount point " + parent + ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
-	if got, err := ReadLocalGitRepositoryAbsence(mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
+	if got, err := ReadLocalGitRepositoryAbsence(context.Background(), mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
 		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
 	}
 }
