@@ -239,6 +239,22 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 	}
 }
 
+// A repository link names the repository without credentials, which a
+// fetch URL may carry in its userinfo or its query (#2924).
+func TestDisplayRepositoryURLOmitsCredentials(t *testing.T) {
+	for _, test := range []struct{ source, want string }{
+		{"https://ci:secret@gitlab.example.com/acme/lib.git?access_token=secret#top", "https://gitlab.example.com/acme/lib.git"},
+		{"ssh://git@gitlab.example.com:2222/acme/lib.git", "ssh://gitlab.example.com:2222/acme/lib.git"},
+		{"git@gitlab.example.com:acme/lib#1.git", "gitlab.example.com:acme/lib#1.git"},
+		// Unparsable; the fallback still cuts the query.
+		{"https://ci:secret@gitlab.example.com:99999/acme/lib.git?access_token=secret", "https://gitlab.example.com:99999/acme/lib.git"},
+	} {
+		if got := DisplayRepositoryURL(test.source); got != test.want {
+			t.Errorf("DisplayRepositoryURL(%q) = %q, want %q", test.source, got, test.want)
+		}
+	}
+}
+
 // cancelledGit is a fakeGitExecutor whose caller has asked to stop.
 type cancelledGit struct{ fakeGitExecutor }
 
