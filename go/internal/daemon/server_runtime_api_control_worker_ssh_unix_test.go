@@ -24,7 +24,13 @@ import (
 func TestAnSSHWorkerCommandStagesOnlyWhenTheRootsWorkerCouldNotRunIt(t *testing.T) {
 	home := t.TempDir()
 	// The host's sshd runs the command line under sh in the account's home.
-	installWindowsOrderingSSH(t, t.TempDir(), "#!/bin/sh\nfor last; do :; done\ncd \""+home+"\" || exit 255\nexec sh -c \"$last\"\n")
+	// The fake runs through the checked-in dispatcher: a test never execs a
+	// file it has just written (core.InstallFakeCommand).
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	bin := t.TempDir()
+	core.InstallScriptOnlyFake(bin, "ssh", "case \" $* \" in *\" -O check \"*) exit 0 ;; esac\nfor last; do :; done\ncd \""+home+"\" || exit 255\nexec sh -c \"$last\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	layout := controller.SessionExportLayout{
 		Backend: core.TargetsTargetLocator{
 			Kind:      core.TargetsTargetLocatorSshBare,
