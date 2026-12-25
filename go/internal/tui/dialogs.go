@@ -1619,7 +1619,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 		case tea.KeyRight:
 			tabStep = 1
 		}
-		if tabStep != 0 && len(groups) > 1 {
+		if tabStep != 0 && len(groups) > 1 && dialog.form.Shows(DialogControlSessionCpuReportTabs) {
 			current := 0
 			if hasGroup {
 				current = groupIndex
@@ -1648,7 +1648,10 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 		default:
 			hasDelta = false
 		}
-		if hasDelta && hasGroup {
+		// The row keys and Enter act on the session list, so they wait for a
+		// frame with room for it.
+		rows := dialog.form.Shows(DialogControlSessionCpuReportRows)
+		if hasDelta && hasGroup && rows {
 			moveSessionCpuReportSelection(&dialog, &groups[groupIndex], rowDelta)
 			d.recordEventHandled()
 			d.mode = ModeSessionCpuReport{&dialog}
@@ -1666,7 +1669,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 				focused == DialogControlSessionCpuReportHourly ||
 				focused == DialogControlSessionCpuReportRecent):
 			case !isFocused || focused == DialogControlSessionCpuReportRows:
-				if dialog.selectedSessionID != nil {
+				if dialog.selectedSessionID != nil && rows {
 					sessionID := *dialog.selectedSessionID
 					d.recordEventHandled()
 					return d.focusSessionFromCPUReport(sessionID)

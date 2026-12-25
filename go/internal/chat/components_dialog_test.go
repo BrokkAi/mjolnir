@@ -109,14 +109,27 @@ func interactionsEqual[K comparable](a, b Interaction[K]) bool {
 	return formActionsEqual(actionOf(a), actionOf(b))
 }
 
-// #2633: the owner drops input that a form withholds, so the form must not
-// withhold it from a control because an earlier frame, page or list was drawn.
+// drops reports whether dialog drops event, before it routes the event to a
+// control or as it does, rather than acting on it or passing it on. It asks a
+// copy, so the dialog itself is unchanged.
+func drops(dialog *Dialog[uint8], event tea.Msg) bool {
+	if dialog.WithholdsInput(event) {
+		return true
+	}
+	clone := dialog.Clone()
+	result := clone.Handle(event)
+	return result.Consumed && result.Action == nil
+}
+
+// #2633, #2669: the owner drops input that a form withholds, so the form must
+// not withhold it from a control because an earlier frame, page or list was
+// drawn.
 func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing.T) {
 	const field, button, path = uint8(1), uint8(2), uint8(3)
 	dialog := NewDialog[uint8]()
 	want := func(when string, withheld bool) {
 		t.Helper()
-		if got := dialog.WithholdsInput(key('x')); got != withheld {
+		if got := drops(&dialog, key('x')); got != withheld {
 			t.Fatalf("%s: withheld %t, want %t", when, got, withheld)
 		}
 	}
@@ -141,7 +154,7 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 	want("no row", true)
 	declare(field, ControlKindTextField{})
 	want("no row, declared again for the next event", true)
-	if clone := dialog.Clone(); !clone.WithholdsInput(key('x')) {
+	if clone := dialog.Clone(); !drops(&clone, key('x')) {
 		t.Fatal("a copy of the dialog takes the input")
 	}
 	declare(path, ControlKindPathField{})
@@ -187,11 +200,19 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		want(name, true)
 	}
 
-	// The keys of a control that holds no text may be the dialog's own, so they
-	// pass unless the dialog shows no control at all.
-	for name, kind := range map[string]ControlKind{
-		"button": ControlKindButton{}, "checkbox": ControlKindCheckbox{}, "tabs": ControlKindTabs{Len: 2}, "list": ControlKindChoiceList{Len: 2},
+	// The keys that act on the hidden control are dropped. Its other keys may
+	// be the dialog's own, so they pass unless the dialog shows no control at
+	// all.
+	for name, test := range map[string]struct {
+		kind ControlKind
+		acts []rune
+	}{
+		"button":   {ControlKindButton{}, []rune{tea.KeyEnter, ' '}},
+		"checkbox": {ControlKindCheckbox{}, []rune{tea.KeyEnter, ' '}},
+		"tabs":     {ControlKindTabs{Len: 2}, []rune{tea.KeyRight}},
+		"list":     {ControlKindChoiceList{Len: 2}, []rune{tea.KeyEnter, ' ', tea.KeyDown}},
 	} {
+		kind := test.kind
 		for _, other := range []uv.Rectangle{row, noRow} {
 			dialog = NewDialog[uint8]()
 			dialog.BeginFrame()
@@ -199,6 +220,11 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.Register(field, ControlKindTextField{}, other, true)
 			dialog.EndFrame(button)
 			want(fmt.Sprintf("a hidden %s beside a field at %v", name, other), other.Empty())
+			for _, code := range test.acts {
+				if !drops(&dialog, key(code)) {
+					t.Fatalf("a hidden %s beside a field at %v takes %v", name, other, code)
+				}
+			}
 			if dialog.WithholdsInput(key(tea.KeyTab)) || dialog.WithholdsInput(key(tea.KeyEscape)) {
 				t.Fatalf("a hidden %s beside a field at %v withholds Tab or Escape", name, other)
 			}
@@ -234,6 +260,9 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 			dialog.EndFrame(1)
 			dialog.Handle(key(tea.KeyTab))
 			want(fmt.Sprintf("Tab to a button in a %s of height %d", name, area.Dy()), area.Dy() == 0)
+			if got := drops(&dialog, key(tea.KeyEnter)); got != (area.Dy() == 0) {
+				t.Fatalf("Enter after Tab to a button in a %s of height %d: dropped %t", name, area.Dy(), got)
+			}
 		}
 	}
 }

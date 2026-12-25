@@ -1429,6 +1429,8 @@ func TestProjectPickerRetryPreservesQueryAndMultipleRepositorySelection(t *testi
 	}
 	wzRepositories(t, dashboard, "owner/main")
 	dashboard.ApplyProjectDiscovery(retry, discoveredProjects([]core.ProjectEntry{discoveredRepository("owner/shared")}), nil)
+	// The results take the place of the error from the next frame on.
+	wzContains(t, strings.Join(drawProjectPicker(dashboard, terminal), "\n"), "owner/shared")
 	wzAction(t, activateProjectControl(dashboard, WizardControlProjectResults), DashboardActionNone{})
 	wzRepositories(t, dashboard, "owner/main", "owner/shared")
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/main", "owner/shared"}, RequestID: awaitedProject(dashboard)})

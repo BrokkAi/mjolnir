@@ -427,10 +427,15 @@ type scopeControl struct {
 	contents    []string
 	identity    string
 	revision    uint64
-	// hidden is set while the last frame had no room for the control. It is
-	// clear until a frame is drawn with the control in the form, and for a
-	// control that is only scrolled out of view, which input brings back.
+	// hidden is set while the last frame had no room for the control, so a
+	// key or paste must not act on it. It is clear until a frame is drawn
+	// with the control in the form, and for a control that the next frame
+	// scrolls to: one scrolled out of the body, which input brings back, and
+	// a button that its row or column scrolls to when it takes the focus.
 	hidden bool
+	// activates is the control that activating this one acts on, when that
+	// is another control (see [formCore.SetActivates]).
+	activates *any
 }
 
 type pointerOwnerKind uint8
@@ -728,6 +733,10 @@ type formCore struct {
 	viewportReveal    viewportReveal
 	viewportActive    bool
 	viewportPaged     bool
+	// keysNeedRoom drops a key or paste routed to a control that the last
+	// frame had no room for. Dialogs set it; their layouts keep hidden true
+	// only for a control the person cannot see.
+	keysNeedRoom bool
 }
 
 // viewportReveal is what the next layout of the scrolling body brings into
@@ -900,11 +909,14 @@ func (f *formCore) keepsPageKeys(id any) bool {
 	return (control != nil && control.keepsPageKeys) || controlKindIsExpandedComboBox(kind) || controlKindIsExpandedPathField(kind)
 }
 
-// withholdsInput reports whether event would act on what the last frame had no
-// room for: a focused text field, or anything while the form shows no control
-// or its scrolling body has no rows. Tab and Escape still work. The keys of any
-// other control pass, because the dialog may have uses of its own for them; so
-// Enter and Space still act on a hidden button, checkbox or list (#2669).
+// withholdsInput reports whether event may act on what the last frame had no
+// room for, before the dialog has routed it: anything but Tab and Escape while
+// the focused control was hidden and the form showed no control or its
+// scrolling body had no rows, so a key the dialog handles itself, such as
+// Delete, cannot act on what nothing on screen shows. Otherwise the key's
+// target decides: the form drops a key or paste for a hidden control as it
+// routes it, and a dialog that acts on a control itself asks
+// [formCore.Shows].
 func (f *formCore) withholdsInput(event tea.Msg) bool {
 	switch event := event.(type) {
 	case tea.PasteMsg:
@@ -916,15 +928,32 @@ func (f *formCore) withholdsInput(event tea.Msg) bool {
 		return false
 	}
 	id, ok := f.Focused()
-	if !ok {
-		return false
-	}
-	if control := f.control(id); control == nil || !control.hidden {
+	if !ok || f.Shows(id) {
 		return false
 	}
 	shows := func(control scopeControl) bool { return control.active && !control.hidden }
-	return controlKindIsField(f.kind(id)) || !slices.ContainsFunc(f.controls, shows) ||
+	return !slices.ContainsFunc(f.controls, shows) ||
 		f.viewportActive && f.viewport.viewport.areaRect().Dy() == 0
+}
+
+// reaches reports whether the form lets a key or paste take action: its
+// control, or the control an activation acts on, had room in the last frame.
+func (f *formCore) reaches(action formAction) bool {
+	if !f.keysNeedRoom {
+		return true
+	}
+	target := action.id
+	if control := f.control(target); action.kind == actionActivate && control != nil && control.activates != nil {
+		target = *control.activates
+	}
+	return f.Shows(target)
+}
+
+// Shows reports whether a key may act on id: the last frame had room for it,
+// or the next one scrolls to it. A control with no frame yet counts as shown.
+func (f *formCore) Shows(id any) bool {
+	control := f.control(id)
+	return control == nil || !control.hidden
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus
@@ -987,6 +1016,17 @@ func (f *formCore) SetListActivation(id any, activation ListActivation) {
 func (f *formCore) SetListKeepsPageKeys(id any) {
 	if control := f.controlMut(id); control != nil {
 		control.keepsPageKeys = true
+	}
+}
+
+// SetActivates says that activating id acts on target, as a Run button or a
+// search field runs the command selected in a list. Enter then works while
+// the last frame showed target, even if it had no room for id.
+//
+//go:noinline
+func (f *formCore) SetActivates(id any, target any) {
+	if control := f.controlMut(id); control != nil {
+		control.activates = &target
 	}
 }
 
@@ -1055,6 +1095,15 @@ func (f *formCore) RegisterDismiss(area uv.Rectangle, enabled bool) {
 // the scrolling body has scrolled out of view.
 func (f *formCore) scrolledOut(area uv.Rectangle) bool {
 	return f.viewportActive && area.Dx() > 0 && area.Dy() == 0 && area.Min.In(f.viewport.viewport.areaRect())
+}
+
+// scrollsTo records that id, registered this frame without room, is in a row
+// or column of buttons that scrolls to the focused one. Keys act on it, as
+// the next frame shows it once it has the focus.
+func (f *formCore) scrollsTo(id any) {
+	if control := f.controlMut(id); control != nil {
+		control.hidden = false
+	}
 }
 
 // registerControl writes a full registration: what every register_* method
@@ -1456,7 +1505,11 @@ func (f *formCore) handleInner(event tea.Msg) formResult {
 	}
 	if paste, ok := event.(tea.PasteMsg); ok {
 		if id, ok := f.Focused(); ok && controlKindIsField(f.kind(id)) {
-			return formWith(formAction{kind: actionEdit, id: id, edit: FieldEditPaste{Text: paste.Content}})
+			action := formAction{kind: actionEdit, id: id, edit: FieldEditPaste{Text: paste.Content}}
+			if !f.reaches(action) {
+				return formHandled()
+			}
+			return formWith(action)
 		}
 	}
 	return formIgnored()
@@ -1703,6 +1756,23 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 	handled := func() (formResult, bool) {
 		return formHandled(), true
 	}
+	// acts is with for a key that acts on a control rather than moving the
+	// focus: it does nothing while the last frame had no room for what it
+	// acts on.
+	acts := func(action formAction) (formResult, bool) {
+		if !f.reaches(action) {
+			return handled()
+		}
+		return with(action)
+	}
+	selects := func(id any, next int) (formResult, bool) {
+		action := formAction{kind: actionSelect, id: id, index: next}
+		if !f.reaches(action) {
+			return handled()
+		}
+		f.SetSelected(id, next)
+		return with(action)
+	}
 	isPress := !key.IsRepeat
 	mods := componentKeyMods(key.Mod)
 	code := componentKeyCode(key)
@@ -1714,7 +1784,7 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 	// neither survives the modifier gate below.
 	if isPress && hasFocused && controlKindIsPathField(f.kind(focusedID)) &&
 		(code == 0 || (mods == tea.ModCtrl && code == ' ')) {
-		return with(formAction{kind: actionComplete, id: focusedID})
+		return acts(formAction{kind: actionComplete, id: focusedID})
 	}
 	if ordinary && isTab(key) {
 		if hasFocused && controlKindIsExpandedPathField(f.kind(focusedID)) {
@@ -1784,7 +1854,7 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 	}
 	if controlKindIsButton(kind) {
 		if isPress && ordinary && (code == tea.KeyEnter || code == ' ') {
-			return with(formAction{kind: actionActivate, id: id})
+			return acts(formAction{kind: actionActivate, id: id})
 		}
 		if ordinary && (code == tea.KeyLeft || code == tea.KeyRight) {
 			f.focusSibling(id, code == tea.KeyRight, true)
@@ -1796,35 +1866,33 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 	// other key, including letters, stays text so typing keeps editing.
 	if path, ok := kind.(ControlKindPathField); ordinary && ok && path.Expanded {
 		if isPress && code == tea.KeyEnter {
-			return with(formAction{kind: actionPathCommit, id: id, index: path.Selected})
+			return acts(formAction{kind: actionPathCommit, id: id, index: path.Selected})
 		}
 		if !isCharKey(code) {
 			if next, ok := listSelection(code, mods, path.Selected, path.Len); ok {
-				f.SetSelected(id, next)
-				return with(formAction{kind: actionSelect, id: id, index: next})
+				return selects(id, next)
 			}
 		}
 	}
 	if controlKindIsField(kind) {
 		if isPress && ordinary && code == tea.KeyEnter {
-			return with(formAction{kind: actionActivate, id: id})
+			return acts(formAction{kind: actionActivate, id: id})
 		}
-		return with(formAction{kind: actionEdit, id: id, edit: FieldEditKey{Key: press}})
+		return acts(formAction{kind: actionEdit, id: id, edit: FieldEditKey{Key: press}})
 	}
 	if isPress && controlKindIsCheckbox(kind) && ordinary && (code == tea.KeyEnter || code == ' ') {
-		return with(formAction{kind: actionToggle, id: id})
+		return acts(formAction{kind: actionToggle, id: id})
 	}
 	if combo, ok := kind.(ControlKindComboBox); ordinary && ok {
 		if isPress && (code == ' ' || code == tea.KeyEnter) {
 			if combo.Expanded {
-				return with(formAction{kind: actionComboBoxCommit, id: id, index: combo.Selected})
+				return acts(formAction{kind: actionComboBoxCommit, id: id, index: combo.Selected})
 			}
-			return with(formAction{kind: actionActivate, id: id})
+			return acts(formAction{kind: actionActivate, id: id})
 		}
 		if combo.Expanded {
 			if next, ok := listSelection(code, mods, combo.Selected, combo.Len); ok {
-				f.SetSelected(id, next)
-				return with(formAction{kind: actionSelect, id: id, index: next})
+				return selects(id, next)
 			}
 		}
 	}
@@ -1846,9 +1914,9 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 				return handled()
 			}
 			if code == tea.KeyEnter {
-				return with(formAction{kind: actionActivate, id: id})
+				return acts(formAction{kind: actionActivate, id: id})
 			}
-			return with(formAction{kind: actionToggle, id: id})
+			return acts(formAction{kind: actionToggle, id: id})
 		}
 		next, hasNext := f.listSelection(id, code, mods, list.Selected, list.Len)
 		// At either end, arrows leave the list for the surrounding controls.
@@ -1860,18 +1928,16 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 			return handled()
 		}
 		if hasNext {
-			f.SetSelected(id, next)
-			return with(formAction{kind: actionSelect, id: id, index: next})
+			return selects(id, next)
 		}
 	}
 	if tabs, ok := kind.(ControlKindTabs); ordinary && ok {
 		if next, ok := tabSelection(code, tabs.Selected, tabs.Len); ok {
-			f.SetSelected(id, next)
-			return with(formAction{kind: actionSelect, id: id, index: next})
+			return selects(id, next)
 		}
 	}
 	if isPress && ordinary && controlKindIsTabStrip(kind) && code == tea.KeyEnter {
-		return with(formAction{kind: actionActivate, id: id})
+		return acts(formAction{kind: actionActivate, id: id})
 	}
 	return formResult{}, false
 }
@@ -2423,6 +2489,7 @@ func (f *formCore) Clone() formCore {
 	clone.viewportReveal = f.viewportReveal
 	clone.viewportActive = f.viewportActive
 	clone.viewportPaged = f.viewportPaged
+	clone.keysNeedRoom = f.keysNeedRoom
 	// A physical pointer gesture belongs to the original view, never a draft
 	// copy.
 	clone.pointerOwner = nil
@@ -2433,6 +2500,7 @@ func (f *formCore) Clone() formCore {
 		cloned.area = control.area
 		cloned.usesVerticalKeys = control.usesVerticalKeys
 		cloned.keepsPageKeys = control.keepsPageKeys
+		cloned.activates = optionalKey(control.activates)
 		cloned.enabled = control.enabled
 		cloned.active = control.active
 		cloned.hidden = control.hidden

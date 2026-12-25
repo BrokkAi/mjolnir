@@ -1147,6 +1147,139 @@ func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
 	}
 }
 
+// Enter and Space change the search only while the focused control is on
+// screen. The arrows are the dialog's own and switch tabs either way.
+func TestAShortSessionsDialogChangesTheSearchOnlyFromAControlItShows(t *testing.T) {
+	for focus, label := range map[ResumeFocus]string{ResumeFocusSort: "Sort: Best match", ResumeFocusUserOnly: "User messages only"} {
+		seen := map[bool]bool{}
+		for rows := 10; rows <= 20; rows++ {
+			for _, press := range []rune{tea.KeyEnter, ' ', tea.KeyLeft, tea.KeyRight} {
+				dashboard := openedSessions(t)
+				dialog := resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(ResumeFocusSearch)
+				dashboard.HandleKey(key('x'))
+				drawn(dashboard, 100, 40)
+				dialog = resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(focus)
+				shown := strings.Contains(strings.Join(drawn(dashboard, 100, rows), "\n"), label)
+				if dialog.focused() != focus {
+					t.Fatalf("at 100x%d: focus moved from %q to %v", rows, label, dialog.focused())
+				}
+				seen[shown] = true
+				tab, recent, userOnly := dialog.tab, dialog.mostRecent, dialog.userOnly
+				dashboard.HandleKey(key(press))
+				dialog = resumeOpenDialog(t, dashboard)
+				arrow := press == tea.KeyLeft || press == tea.KeyRight
+				if switched := dialog.tab != tab; switched != arrow {
+					t.Fatalf("at 100x%d: %v on %q switched tabs %t, want %t", rows, press, label, switched, arrow)
+				}
+				if changed := dialog.mostRecent != recent || dialog.userOnly != userOnly; changed != (shown && !arrow) {
+					t.Fatalf("at 100x%d: %v on %q changed the search %t, the control was shown %t", rows, press, label, changed, shown)
+				}
+			}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%q was expected on screen at some heights and not at others: %v", label, seen)
+		}
+	}
+}
+
+// At 60x7 the palette shows its list but not its query. The arrows browse the
+// list and Enter runs the selected command, from the query or from Run, while
+// text for the query is dropped.
+func TestAShortPaletteBrowsesTheCommandsItShows(t *testing.T) {
+	for _, focus := range []PaletteControl{PaletteControlQuery, PaletteControlRun} {
+		dashboard := dashboardWithSession(runningSession())
+		dashboard.beginPalette()
+		palette := func() ModePalette { return dashboard.mode.(ModePalette) }
+		before := strings.Join(drawn(dashboard, 60, 7), "\n")
+		palette().form.Focus(focus)
+		selected := palette().selected
+		dashboard.HandleKey(key(tea.KeyDown))
+		after := strings.Join(drawn(dashboard, 60, 7), "\n")
+		if focus == PaletteControlQuery && (palette().selected == selected || after == before) {
+			t.Fatalf("Down did not move the selection from %d:\n%s", selected, after)
+		}
+		if focus == PaletteControlQuery {
+			dashboard.HandleKey(key('x'))
+			dashboard.HandlePaste("y")
+			if query := palette().query.Value(); query != "" {
+				t.Fatalf("the hidden query took %q", query)
+			}
+		}
+		palette().form.Focus(focus)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if _, open := dashboard.mode.(ModePalette); open {
+			t.Fatalf("Enter on %v did not run the command on screen", focus)
+		}
+	}
+}
+
+// A row of buttons scrolls to the focused one, so Enter right after Shift-Tab
+// presses a button that the last frame cut off.
+func TestEnterPressesAButtonTheRowScrollsTo(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dialog := newConfirmDialog(ConfirmationCloseFailed{SessionID: "session-1", Error: "x"})
+	dashboard.mode = ModeConfirm{&dialog}
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyTab))
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyTab))
+	if screen := strings.Join(drawn(dashboard, 60, 8), "\n"); strings.Contains(screen, "Cancel") {
+		t.Fatalf("Cancel was expected out of view:\n%s", screen)
+	}
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if !isDashboardMode(dashboard) {
+		t.Fatalf("Enter did not press Cancel: %T", dashboard.mode)
+	}
+}
+
+// Shortcuts that a dialog handles itself, rather than its form, act only while
+// the last frame showed what they act on: `q` on the Move review toggles the
+// queue checkbox with Move focused, and a digit picks a pane menu entry.
+func TestDialogShortcutsActOnlyOnWhatTheFrameShows(t *testing.T) {
+	cases := map[string]func() (dashboard *DashboardState, press rune, shown func() bool, acted func() bool){
+		"queue": func() (*DashboardState, rune, func() bool, func() bool) {
+			session := runningSession()
+			session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+			dashboard := dashboardWithSession(session)
+			request := openMoveReview(t, dashboard)
+			preparation := movePreparation()
+			preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}}}
+			dashboard.ApplyMovePreparation(request, preparation)
+			wizard := resumeWizard(dashboard)
+			wizard.form.Focus(WizardControlSubmit)
+			before := wizard.discardQueue
+			return dashboard, 'q', func() bool { return wizard.form.Shows(WizardControlDiscardQueue) },
+				func() bool { return resumeWizard(dashboard).discardQueue != before }
+		},
+		"pane menu": func() (*DashboardState, rune, func() bool, func() bool) {
+			dashboard := dashboardWithSession(runningSession())
+			dashboard.beginSupportPaneMenu(SupportPaneQuota)
+			menu := dashboard.paneMenu
+			return dashboard, '3', func() bool { return menu.form.Shows(0) }, func() bool { return dashboard.paneMenu == nil }
+		},
+	}
+	for name, open := range cases {
+		seen := map[bool]bool{}
+		for rows := 5; rows <= 24; rows++ {
+			dashboard, press, shown, acted := open()
+			drawn(dashboard, 60, rows)
+			visible := shown()
+			seen[visible] = true
+			dashboard.HandleKey(key(press))
+			if got := acted(); got != visible {
+				t.Fatalf("%s at 60x%d: %q acted %t, its target was shown %t", name, rows, press, got, visible)
+			}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%s: the target was expected on screen at some heights and not at others: %v", name, seen)
+		}
+	}
+}
+
 func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {
 	for rows := 5; rows <= 12; rows++ {
 		dashboard := setupAt(t)
@@ -1243,5 +1376,14 @@ func TestAShortCpuReportSwitchesTheTabsItShows(t *testing.T) {
 	dashboard.HandleKey(key(tea.KeyLeft))
 	if back := screen(); back != first {
 		t.Fatalf("Left did not switch back:\n%s", back)
+	}
+	// The keys of the list do nothing while it has no row.
+	selected := *dashboard.mode.(ModeSessionCpuReport).selectedSessionID
+	for _, press := range []rune{tea.KeyDown, 'j', tea.KeyEnd, tea.KeyEnter} {
+		dashboard.HandleKey(key(press))
+		report, open := dashboard.mode.(ModeSessionCpuReport)
+		if !open || *report.selectedSessionID != selected {
+			t.Fatalf("%v acted on the hidden list: %#v", press, dashboard.mode)
+		}
 	}
 }
