@@ -250,8 +250,9 @@ func (r *RuntimeState) retireCancelledUpgradeLocked(owner *runtimeStateOwner, se
 
 // retireCancelledUpgrade is the work of a lifecycle that starts in
 // lifecyclePhaseCancellingRestart: like any cancelled Restart, it releases the
-// intent it holds as it ends. The session stays held for that long, because a
-// Nitro host refuses the next upgrade until the last one is released.
+// intent it holds as it ends. The session stays held for that long, so the
+// release reaches a Nitro host before the next upgrade's stage, which replaces
+// the record that the release would remove.
 func retireCancelledUpgrade(intentID string) lifecycleWork {
 	return func(_ context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		if err := state.bindRestartIntent(sessionID, intentID); err != nil {
@@ -469,7 +470,9 @@ func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID strin
 
 // releaseUpgradeImagePin tries once, for a bounded time, to remove the
 // temporary tag of an upgrade's image. A host that cannot be reached must not
-// hold the session, so a failure is reported and the tag is left.
+// hold the session, so a failure is reported and the tag is left. On a Nitro
+// host the next upgrade's stage replaces the record left behind, unless it
+// keeps the old root disk.
 func (r *RuntimeState) releaseUpgradeImagePin(sessionID string, plan *targets.RetainedContainer) {
 	if err := plan.ReleaseImagePin(core.CancellableProcessExecutorWithTimeout(15 * time.Second)); err != nil {
 		slog.Warn("could not remove the container upgrade's temporary image reference", "session_id", sessionID, "error", errorChainText(err))
@@ -738,9 +741,6 @@ func (r *RuntimeState) restartRecreateContainer(ctx context.Context, sessionID s
 		if reconnected {
 			return nil
 		}
-		if record.State == core.SessionStateRunning {
-			return r.reconnectRestartReplacement(ctx, sessionID, controllerArg, executor)
-		}
 		if record.State == core.SessionStateDestroying {
 			current := controllerArg.State.Sessions.GetMut(sessionID)
 			current.State = core.SessionStateClosing
@@ -769,47 +769,6 @@ func (r *RuntimeState) restartRecreateContainer(ctx context.Context, sessionID s
 		return controllerArg.RecoverRemovedRestartContainer(ctx, sessionID, executor)
 	default:
 		return errors.New("legacy upgrade source is unreachable; checkpoint and retained storage kept for recovery")
-	}
-}
-
-func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionID string, controllerArg *controller.Controller, executor core.CommandExecutor) error {
-	// This container was already created from the accepted selection. Its
-	// worker may own work newer than the checkpoint; never recreate or replay it.
-	handle, err := r.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
-	if err != nil {
-		return fmt.Errorf("reconnect Restart replacement; container retained: %w", err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("Restart replacement reconnect cancelled; container retained")
-		}
-		view := handle.CurrentView()
-		if view.Connected && view.Snapshot != nil {
-			operational := view.Snapshot.Operational.Get()
-			if operational.NativeSessionIsReady() {
-				if err := controllerArg.MarkWorkerConnected(ctx, sessionID, operational.NativeSessionID); err != nil {
-					return err
-				}
-				return nil
-			}
-		}
-		if !time.Now().Before(deadline) {
-			return errors.New("Restart replacement worker is not ready; container retained for recovery")
-		}
-		waitCtx, stopWaiting := context.WithTimeout(ctx, 250*time.Millisecond)
-		_, changedErr := handle.Changed(waitCtx)
-		stopWaiting()
-		if changedErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// The pause elapsed: look again. Any other failure is the
-			// session manager stopping.
-			if waitCtx.Err() == nil {
-				return changedErr
-			}
-		}
 	}
 }
 

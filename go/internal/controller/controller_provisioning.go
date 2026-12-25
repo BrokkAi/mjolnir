@@ -1576,13 +1576,17 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
 	case core.AuthSchemeAwsCredentialChain:
 		remedy = "Refresh the AWS credentials used by the profile"
+	case core.AuthSchemeCloudProvider:
+		remedy = fmt.Sprintf("Refresh the %s credentials used by the profile", scheme.Provider)
 	case core.AuthSchemeNoAuthentication:
 		return detail
 	default:
-		var claudeAuth *core.ClaudeEnvironmentAuth
+		// The scheme already answered for a Claude cloud provider, so what the
+		// environment names here is a token.
+		var claudeToken string
 		if profile.Kind == core.HarnessKindClaude {
 			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(target), target); ok {
-				claudeAuth = &auth
+				claudeToken = auth.Token
 			}
 		}
 		storedLogin := fmt.Sprintf("For a stored login, run `mj login --profile %s`", profileID)
@@ -1590,11 +1594,9 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 			storedLogin += fmt.Sprintf(". For a stored setup token, run `mj login --profile %s --setup-token`", profileID)
 		}
 		switch {
-		case claudeAuth != nil && claudeAuth.Kind == core.ClaudeEnvironmentAuthToken:
+		case claudeToken != "":
 			remedy = fmt.Sprintf("If the launch uses %s, refresh it in Settings > Agent Profiles > %s > Environment variables. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
-				claudeAuth.Token, profileID, storedLogin)
-		case claudeAuth != nil && claudeAuth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
-			remedy = "Refresh the credentials for the configured Claude cloud provider"
+				claudeToken, profileID, storedLogin)
 		case profile.Kind == core.HarnessKindClaude:
 			remedy = fmt.Sprintf("%s. For credentials supplied by the profile or target, update ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN where it is set, or refresh the selected Claude cloud provider's credentials", storedLogin)
 		case profile.Kind == core.HarnessKindCodex:

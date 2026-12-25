@@ -1880,6 +1880,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateLifecycleReloaded:
 		c.applyLifecycleReloaded(update.reloaded)
+		// The operation is over: a session that still runs has an actor again.
+		c.syncChatRetirement()
 	case dashboardIoUpdateLifecycleCancellation:
 		if update.err != nil {
 			c.dashboard.SetFailureNotice(l10n.F(
@@ -2178,6 +2180,7 @@ func (c *dashboardContext) applyChatOpened(update dashboardIoUpdateChatOpened) {
 	// The context travelled with the attach, which is asynchronous; anything
 	// the surface learned while it was in flight is handed over now.
 	c.refreshChatContext()
+	c.syncChatRetirement()
 	c.applyRuntimeReviewToChat(sessionID)
 	c.dashboard.ReportChatAttachmentResult(sessionID, nil, conversationOpening)
 	c.acknowledgeVisibleChats()

@@ -79,7 +79,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	defer stop()
 	stdout := limitedOutput{max: maxBytes, stop: stop}
 	stderr := limitedOutput{max: maxBytes, stop: stop}
-	guard := exec.Command(spawnDetachedProgram())
+	guard := exec.Command(RunningProgram())
 	guard.Args = []string{"mj-child-guard", command.Dir}
 	// The command's environment can hold credentials, so it goes through the
 	// pipe and never into the guard's own.

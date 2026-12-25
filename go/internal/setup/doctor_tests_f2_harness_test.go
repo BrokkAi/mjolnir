@@ -343,6 +343,17 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
 	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})
 	checks = append(checks, harnessProfileChecks("dsh", &dsh, &mixedHosts, alwaysFailingExecutor())...)
+	// Claude Code uses Vertex AI or Foundry ahead of a Claude login, so doctor
+	// neither asks for a login nor takes a leftover one as proof.
+	vertex := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	vertex.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"})
+	checks = append(checks, harnessProfileChecks("vertex", &vertex, &mixedHosts, alwaysFailingExecutor())...)
+	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"leftover"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foundry := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	foundry.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"})
+	checks = append(checks, harnessProfileChecks("foundry", &foundry, &mixedHosts, alwaysFailingExecutor())...)
 
 	// The identity probe runs here and must still get the AWS profile that only
 	// a Windows harness reads.
@@ -384,8 +395,9 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
 		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
-		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"fixable harness.claude"}},
-		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"warning harness.claude"}},
+		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.claude"}},
+		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
 		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude"}},
 	} {

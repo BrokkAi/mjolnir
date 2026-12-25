@@ -63,6 +63,10 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, host core.SshHostO
 		// process; there is no harness login file. Doctor probes the chain
 		// separately.
 		return true
+	case core.AuthSchemeCloudProvider:
+		// The harness signs in to the provider itself. Doctor says that
+		// nobody checked those credentials.
+		return true
 	case core.AuthSchemeNativeLoginStore:
 		// OpenCode keeps its logins in its own database, or takes a provider
 		// key from its environment; doctor reports a database it cannot read.

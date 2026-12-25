@@ -162,41 +162,32 @@ func TestAProviderWithoutAQuotaEndpointReportsUsagePricing(t *testing.T) {
 }
 
 // Hard-won: bd326e2b: Bedrock Claude probed subscription quota despite using AWS credentials.
-func TestBedrockClaudeReportsUsagePricingWithoutAnOauthLogin(t *testing.T) {
-	home := t.TempDir()
-	encoded, err := json.Marshal(map[string]any{
-		"kind": "claude",
-		"home": home,
-		"environment": map[string]any{
-			"CLAUDE_CODE_USE_BEDROCK": "1",
-			"PATH":                    home,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var profile core.HarnessProfile
-	if err := json.Unmarshal(encoded, &profile); err != nil {
-		t.Fatal(err)
-	}
-	request := QuotaRefreshRequestForProfile("aws-model", &profile, home)
-	outcome, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
+func TestCloudClaudeReportsUsagePricingWithoutAnOauthLogin(t *testing.T) {
+	for _, provider := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
+		t.Run(provider, func(t *testing.T) {
+			home := t.TempDir()
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{provider: "1", "PATH": home})
+			request := QuotaRefreshRequestForProfile("cloud-model", &profile, home)
+			outcome, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 
-	report := outcome.Report
-	if report.ProfileID != "aws-model" || report.Harness != core.HarnessKindClaude {
-		t.Fatalf("report = %#v", report)
-	}
-	if report.Error != nil {
-		t.Fatalf("error = %q", *report.Error)
-	}
-	if len(report.Windows) != 0 || !report.IsUsagePriced() || report.Compact() != APILabel {
-		t.Fatalf("report = %#v", report)
-	}
-	if outcome.CredentialsChanged {
-		t.Fatal("credentials changed")
-	}
-	if codexClient != nil {
-		t.Fatal("a Codex client for a Claude profile")
+			report := outcome.Report
+			if report.ProfileID != "cloud-model" || report.Harness != core.HarnessKindClaude {
+				t.Fatalf("report = %#v", report)
+			}
+			if report.Error != nil {
+				t.Fatalf("error = %q", *report.Error)
+			}
+			if len(report.Windows) != 0 || !report.IsUsagePriced() || report.Compact() != APILabel {
+				t.Fatalf("report = %#v", report)
+			}
+			if outcome.CredentialsChanged {
+				t.Fatal("credentials changed")
+			}
+			if codexClient != nil {
+				t.Fatal("a Codex client for a Claude profile")
+			}
+		})
 	}
 }
 

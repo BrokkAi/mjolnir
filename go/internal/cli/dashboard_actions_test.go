@@ -102,7 +102,9 @@ func actionsPopulatedDashboard() *tui.DashboardState {
 			UpdatedAt:        "2026-08-14T00:00:00Z",
 		})
 	}
-	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SettleQuotaProvidersForTest()
+	return dashboard
 }
 
 // Stopping a session retires its relay actor, which closes the open chat's
@@ -110,24 +112,24 @@ func actionsPopulatedDashboard() *tui.DashboardState {
 // expected end of a deliberate stop.
 // Hard-won: 66c73159: an intentional stop triggered a misleading feed-loss warning and reconnect loop.
 func TestStoppingTheOpenChatsSessionMarksThatChatRetiring(t *testing.T) {
-	activeChat := actionsOpenChat("session-open")
-	if activeChat.SessionRetiring() {
-		t.Fatal("a new chat is not retiring")
+	c := noticeOperations()
+	c.chats = map[string]*chat.ActiveChat{}
+	for _, id := range []string{"session-1", "session-2"} {
+		record := restLiveSession(id, "2026-08-14T00:00:00Z")
+		record.Target = core.TargetLocatorLocalBare{}
+		c.controller.State.Sessions.Insert(id, record)
+		c.chats[id] = actionsOpenChat(id)
+		if c.chats[id].SessionRetiring() {
+			t.Fatal("a new chat is not retiring")
+		}
 	}
 
-	markActiveChatRetiring(activeChat, "session-open")
+	c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
 
-	if !activeChat.SessionRetiring() {
+	if !c.chats["session-1"].SessionRetiring() {
 		t.Fatal("stopping the open chat's session marks it retiring")
 	}
-}
-
-func TestStoppingAnotherSessionLeavesTheOpenChatAlone(t *testing.T) {
-	activeChat := actionsOpenChat("session-open")
-
-	markActiveChatRetiring(activeChat, "session-other")
-
-	if activeChat.SessionRetiring() {
+	if c.chats["session-2"].SessionRetiring() {
 		t.Fatal("stopping another session leaves the open chat alone")
 	}
 }

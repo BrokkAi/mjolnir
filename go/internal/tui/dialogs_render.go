@@ -588,17 +588,32 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 	form.EndFrame(DialogControlSessionCpuReportClose)
 }
 
-// renderChangedFiles draws the changed-files overlay: the branch line, the
-// totals, then one row per file with its kind and line counts.
+// renderChangedFiles draws the changed-files overlay: the branch line and the
+// totals, then one row per file with its kind and line counts, or why there is
+// nothing to list.
 func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *ChangedFilesDialog, surfaces *chat.FrameSurfaces) {
 	status, present := dashboard.gitStatus[dialog.sessionID]
 	var files []core.ChangedFile
-	if present && status.Err == nil {
+	var message []chat.Line
+	switch {
+	case !present:
+		message = []chat.Line{chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())}
+	case status.Err != nil:
+		message = dialogsMessageLines(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
+	default:
 		files = status.Ok.Changed
 	}
-	popup := centeredModal(frame, surfaces, 80, min(max(len(files)+7, 9), 40), area)
+	text := dialogsParagraph(message).WithWrap(chat.Wrap{Trim: false})
+	// Around the list: the branch line and a blank row above it, a blank row
+	// and the buttons below.
+	const controls = 4
+	height := min(max(len(files)+controls+3, 9), 40)
+	if message != nil {
+		height = max(popupHeight(&text, 80, 1, 2, area), 9)
+	}
+	popup := centeredModal(frame, surfaces, 80, height, area)
 	inner := dialogsInner(popup)
-	if inner.Dy() < 3 {
+	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&dialog.form)
 		return
 	}
@@ -611,72 +626,35 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	// The name gets what the title's own words and the border leave.
 	name = FitSessionName(name, max(popup.Dx()-8-chat.RawLine(l10n.F("Changed files · %s", "")).Width(), 0))
 	title := dismissibleModalTitle(&form.Form, popup, l10n.F("Changed files · %s", name), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
-
-	header := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1)
-	listArea := uv.Rect(inner.Min.X, inner.Min.Y+2, max(inner.Dx()-1, 0), max(inner.Dy()-4, 0))
-	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
-	var headerLine chat.Line
-	switch {
-	case !present:
-		headerLine = chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())
-	case status.Err != nil:
-		headerLine = chat.StyledLine(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
-	default:
-		git := status.Ok
-		added, removed := git.Totals()
-		branch := git.RowText()
-		if branch == "" {
-			branch = git.Branch
-		}
-		headerLine = chat.LineFrom(
-			chat.StyledSpan(branch, chat.Title(true)),
-			chat.StyledSpan(
-				fmt.Sprintf("   %s · +%d −%d", l10n.Count(len(git.Changed), "%d file", "%d files", len(git.Changed)), added, removed),
-				chat.Muted(),
-			),
-		)
-	}
-	frame.RenderWidget(dialogsParagraph([]chat.Line{headerLine}), header)
-
-	if len(files) == 0 {
-		text := ""
-		if present && status.Err == nil {
-			text = l10n.T("Nothing has changed since the last commit.")
-		}
-		frame.RenderWidget(dialogsTextParagraph(text).WithStyle(chat.Muted()), listArea)
+	modal := chat.Modal().WithTitle(title)
+	footer := uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1)
+	if message != nil {
+		body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
+		rows := text.LineCount(max(body.Dx(), 1))
+		viewport := renderScrollingModal(frame, form, popup, modal, body, rows, nil)
+		renderViewportText(frame, viewport, text, 0, rows)
 	} else {
-		// The longest status word is eight cells (`modified`, `conflict`), so
-		// the column is nine: a word that fills it must still leave a space
-		// before the path.
-		const kindWidth = 9
-		const countWidth = 12
-		pathWidth := max(listArea.Dx()-(kindWidth+countWidth+2), 0)
-		scroll := min(dialog.scroll, max(len(files)-listArea.Dy(), 0))
-		end := min(scroll+listArea.Dy(), len(files))
-		rows := make([]chat.Line, 0, end-scroll)
-		for index := scroll; index < end; index++ {
-			file := &files[index]
-			counts := ""
-			if file.Added != nil && file.Removed != nil {
-				counts = fmt.Sprintf("+%d −%d", *file.Added, *file.Removed)
-			}
-			width := min(
-				max(listArea.Dx()-(kindWidth+min(pathWidth, utf8.RuneCountInString(file.Path))), 0),
-				countWidth+2,
-			)
-			rows = append(rows, chat.LineFrom(
-				chat.StyledSpan(fmt.Sprintf("%-*s", kindWidth, file.Kind()), chat.Muted()),
-				chat.RawSpan(truncateToCells(file.Path, pathWidth, TruncatePlain)),
-				chat.StyledSpan(fmt.Sprintf("%*s", width, counts), chat.Muted()),
-			))
+		header, gap := 1, 1
+		if inner.Dy() <= controls {
+			// The list takes the blank rows when it has no other, and on the
+			// shortest terminal the branch line.
+			header, gap = min(max(inner.Dy()-2, 0), 1), 0
 		}
-		frame.RenderWidget(dialogsParagraph(rows), listArea)
+		top := inner.Min.Y + header + gap
+		listArea := uv.Rect(inner.Min.X, top, max(inner.Dx()-1, 0), max(footer.Min.Y-gap-top, 0))
+		viewport := renderScrollingModal(frame, form, popup, modal, listArea, len(files), nil)
+		frame.RenderWidget(changedFilesHeader(&status.Ok), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), header))
+		if len(files) == 0 {
+			frame.RenderWidget(dialogsTextParagraph(l10n.T("Nothing has changed since the last commit.")).WithStyle(chat.Muted()), listArea)
+		}
+		for index := viewport.Offset(); index < min(viewport.Offset()+listArea.Dy(), len(files)); index++ {
+			frame.RenderWidget(changedFileLine(&files[index], listArea.Dx()), viewport.Row(index, 1))
+		}
 		renderSessionScrollbar(
 			frame,
 			uv.Rect(listArea.Max.X, listArea.Min.Y, 1, listArea.Dy()),
 			len(files),
-			scroll,
+			viewport.Offset(),
 			max(listArea.Dy(), 1),
 		)
 	}
@@ -685,6 +663,45 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		{ID: DialogControlChangedFilesClose, Label: l10n.T("Close"), Enabled: true},
 	})
 	form.EndFrame(DialogControlChangedFilesClose)
+}
+
+// changedFilesHeader is the branch and the totals over the list.
+func changedFilesHeader(git *core.SessionGitStatus) chat.Line {
+	added, removed := git.Totals()
+	branch := git.RowText()
+	if branch == "" {
+		branch = git.Branch
+	}
+	return chat.LineFrom(
+		chat.StyledSpan(branch, chat.Title(true)),
+		chat.StyledSpan(
+			fmt.Sprintf("   %s · +%d −%d", l10n.Count(len(git.Changed), "%d file", "%d files", len(git.Changed)), added, removed),
+			chat.Muted(),
+		),
+	)
+}
+
+// changedFileLine is one listed file: its kind, its path and its line counts.
+func changedFileLine(file *core.ChangedFile, listWidth int) chat.Line {
+	// The longest status word is eight cells (`modified`, `conflict`), so
+	// the column is nine: a word that fills it must still leave a space
+	// before the path.
+	const kindWidth = 9
+	const countWidth = 12
+	pathWidth := max(listWidth-(kindWidth+countWidth+2), 0)
+	counts := ""
+	if file.Added != nil && file.Removed != nil {
+		counts = fmt.Sprintf("+%d −%d", *file.Added, *file.Removed)
+	}
+	width := min(
+		max(listWidth-(kindWidth+min(pathWidth, utf8.RuneCountInString(file.Path))), 0),
+		countWidth+2,
+	)
+	return chat.LineFrom(
+		chat.StyledSpan(fmt.Sprintf("%-*s", kindWidth, file.Kind()), chat.Muted()),
+		chat.RawSpan(truncateToCells(file.Path, pathWidth, TruncatePlain)),
+		chat.StyledSpan(fmt.Sprintf("%*s", width, counts), chat.Muted()),
+	)
 }
 
 func renderRenameEditor(frame *chat.Frame, area uv.Rectangle, editor *RenameEditor, surfaces *chat.FrameSurfaces) {

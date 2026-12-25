@@ -145,9 +145,7 @@ func TestLiveGoalCommandsFollowWorkerStateDespiteADamagedProjection(t *testing.T
 		t.Fatalf("/goal resume submitted %#v", action)
 	}
 	for range 2 {
-		if !applySessionView(chat, preparedView{view: activeCloneView(view)}) {
-			t.Fatal("the view keeps the feed open")
-		}
+		applySessionView(chat, preparedView{view: activeCloneView(view)})
 		chat.setInput("/goal finish the work")
 		if prompt, ok := chat.submitInput().(ChatActionPrompt); !ok || prompt.Text != "/goal finish the work" {
 			t.Fatalf("/goal finish the work submitted %#v", prompt)
@@ -611,9 +609,7 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 		started := int64(12_345)
 		operational.CurrentStepStartedAtMs = &started
 	})
-	if !applySessionView(chat, preparedView{view: firstView}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: firstView})
 	if chat.LatestSeq() != 5 {
 		t.Fatalf("latest seq %d", chat.LatestSeq())
 	}
@@ -629,9 +625,7 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 
 	session.AppliedEventOrdinal = 8
 	session.Transcript = append(slices.Clone(session.Transcript), agentTranscriptItem("second", 8))
-	if !applySessionView(chat, preparedView{view: managedView(session)}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: managedView(session)})
 	if chat.LatestSeq() != 8 {
 		t.Fatalf("latest seq %d", chat.LatestSeq())
 	}
@@ -663,9 +657,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "database is busy"},
 	}
 
-	if !applySessionView(chat, preparedView{view: view}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: view})
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Unreachable") {
 		t.Fatalf("title after connection failure = %q", title)
 	}
@@ -695,9 +687,7 @@ func TestAStoreFailureIsNotShownAsAnUnreachableWorker(t *testing.T) {
 	failed := healthy
 	failed.Connected = false
 	failed.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
-	if !applySessionView(chat, preparedView{view: failed}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: failed})
 	if notice, _ := chat.Notice(); notice != "Mjolnir cannot use its database: disk I/O error" {
 		t.Fatalf("notice = %q", notice)
 	}
@@ -710,20 +700,34 @@ func TestAStoreFailureIsNotShownAsAnUnreachableWorker(t *testing.T) {
 	}
 }
 
-func TestAStoppedSessionManagerRetiresItsFeedAndSaysSo(t *testing.T) {
-	chat := activeTestSnapshotChat()
-	chat.setTranscriptLoading(true)
-
-	open := applySessionView(chat, preparedView{err: errors.New("session manager stopped")})
-
-	if open {
-		t.Fatal("a stopped manager retires the feed")
-	}
-	if !chat.transcriptLoading {
-		t.Fatal("the loading row stays")
-	}
-	if notice, _ := chat.Notice(); notice != "connection lost: session manager stopped" {
-		t.Fatalf("notice = %q", notice)
+// The feed of a retired actor closes before the chat learns whether the session
+// was stopped or gets another actor. It must not report a lost connection
+// until it knows that no actor came.
+func TestAClosedFeedIsReportedOnlyWhenARunningSessionGetsNoOtherActor(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stopped=%v", stopped), func(t *testing.T) {
+			fixture := client.NewReplacementSessionTestFixture("session-1", 12)
+			chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
+			connection := chat.activityConnection
+			chat.setTranscriptLoading(true)
+			before, _ := chat.Notice()
+			chat.applySessionView(preparedView{err: errors.New("session manager stopped")})
+			if notice, _ := chat.Notice(); notice != before || chat.activityConnection != connection || !chat.transcriptLoading {
+				t.Fatalf("notice %q, connection %v, was %v, loading %v", notice, chat.activityConnection, connection, chat.transcriptLoading)
+			}
+			if chat.SessionFeedOpen() || !chat.sessionReconnectInFlight {
+				t.Fatal("the chat does not look for another actor")
+			}
+			chat.SetSessionRetiring(stopped)
+			chat.finishSessionReconnect(client.SessionHandle{}, errors.New("session session-1 is not managed"))
+			notice, _ := chat.Notice()
+			if stopped && (notice != before || chat.activityConnection != connection) {
+				t.Fatalf("a stopped session shows %q, connection %v", notice, chat.activityConnection)
+			}
+			if !stopped && (!strings.Contains(notice, "Could not reconnect") || chat.activityConnection != client.RelayUnreachable) {
+				t.Fatalf("a session without an actor shows %q, connection %v", notice, chat.activityConnection)
+			}
+		})
 	}
 }
 
@@ -1352,7 +1356,7 @@ func TestAnActiveRuntimeRecordRearmsAChatAfterItsHandoffTimedOut(t *testing.T) {
 	chat.sessionOpen = false
 	chat.finishSessionReconnect(client.SessionHandle{}, errors.New("session session-resumed is not managed"))
 
-	chat.SetSessionFeedExpected(true)
+	chat.SetSessionRetiring(false)
 	activePumpUntil(t, chat, time.Second, func() bool {
 		return chat.SessionFeedOpen() && !chat.session.IsStopped()
 	}, "the active runtime record restarted the session handoff")
@@ -1388,9 +1392,9 @@ func TestARetiringSessionDoesNotReconnectWhenItsFeedCloses(t *testing.T) {
 
 	// A session that becomes runnable again is expected once more, and the
 	// handoff comes back with it.
-	chat.SetSessionFeedExpected(true)
+	chat.SetSessionRetiring(false)
 	if chat.SessionRetiring() {
-		t.Fatal("an expected feed is not retiring")
+		t.Fatal("a runnable session is not retiring")
 	}
 	if !chat.sessionReconnectInFlight {
 		t.Fatal("the handoff comes back")
@@ -1416,10 +1420,12 @@ func TestARetiringSessionsReconnectFailureIsNotReported(t *testing.T) {
 
 // Hard-won: 79c0a8c: resume reused a sealed chat view and rejected the next prompt
 func TestRetiringTheSessionFeedKeepsAClosingPhaseInPlace(t *testing.T) {
-	chat := activeTestSnapshotChat()
+	fixture := client.NewReplacementSessionTestFixture("session-1", 12)
+	chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
 	chat.phase = core.WorkerPhaseClosed
 
-	if applySessionView(chat, preparedView{err: errors.New("session manager stopped")}) {
+	chat.applySessionView(preparedView{err: errors.New("session manager stopped")})
+	if chat.SessionFeedOpen() {
 		t.Fatal("a stopped manager retires the feed")
 	}
 	if chat.Phase() != core.WorkerPhaseClosed {
@@ -4303,9 +4309,7 @@ func TestToolCallDetailRefetchesExpandedToolsAndRejectsSupersededReplies(t *test
 	}
 
 	activeReviseTool(&full, 2, "intermediate tool output")
-	if !applySessionView(chat, preparedView{view: managedView(compact(full))}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: managedView(compact(full))})
 	intermediate := activePopToolDetailRequest(t, chat)
 	intermediateBody := full.Transcript[0].Body
 	loading := drawnTranscript(chat, 90, 24)
@@ -4318,9 +4322,7 @@ func TestToolCallDetailRefetchesExpandedToolsAndRejectsSupersededReplies(t *test
 
 	// The next update arrives in the same millisecond as the in-flight one.
 	activeReviseTool(&full, 3, "latest tool output")
-	if !applySessionView(chat, preparedView{view: managedView(compact(full))}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: managedView(compact(full))})
 	latest := activePopToolDetailRequest(t, chat)
 	applyChatIoUpdate(chat, reply(&intermediate, detail(&intermediate, intermediateBody)))
 	loading = drawnTranscript(chat, 90, 24)
@@ -4344,9 +4346,7 @@ func TestToolCallDetailIgnoresASessionSwitchReplyForTheSameStableID(t *testing.T
 	clickToolDetail(t, chat, 1)
 	previousGeneration := chat.toolDetailGeneration
 	projection.SessionID = "second"
-	if !applySessionView(chat, preparedView{view: managedView(projection)}) {
-		t.Fatal("the view keeps the feed open")
-	}
+	applySessionView(chat, preparedView{view: managedView(projection)})
 	if len(chat.pendingToolDetailRequests) != 0 {
 		t.Fatal("a session switch drops pending requests")
 	}

@@ -32,6 +32,11 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
+	// A worker that runs its own program again, as `worker stop`, must not run
+	// these tests again instead.
+	if len(os.Args) > 1 && os.Args[1] == "worker" {
+		os.Exit(3)
+	}
 	os.Exit(m.Run())
 }
 

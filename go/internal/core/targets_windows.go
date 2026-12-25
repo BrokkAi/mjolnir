@@ -77,6 +77,12 @@ func (c *targetChild) releaseTree() {
 	}
 }
 
+// outputPipeBuffer is the room an output pipe has for output nobody has read
+// yet: 64 KiB, as a Linux pipe has. With 0 every write depends on a read that
+// waits at that moment, and Git's POSIX tools (the Cygwin runtime) are known
+// not to handle such a pipe.
+const outputPipeBuffer = 64 << 10
+
 // outputPipe is a pipe for a target child's output. The child's end is an
 // ordinary synchronous handle. This process's end is overlapped, so the
 // runtime poller serves it and its reads take deadlines: an anonymous pipe's
@@ -98,7 +104,7 @@ func outputPipe() (read, write *os.File, err error) {
 	server, err := windows.CreateNamedPipe(name16,
 		windows.PIPE_ACCESS_INBOUND|windows.FILE_FLAG_OVERLAPPED|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
-		1, 0, 0, 0, nil)
+		1, 0, outputPipeBuffer, 0, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create output pipe: %w", err)
 	}
