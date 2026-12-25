@@ -1,6 +1,6 @@
 == launch ==
 -- start Podman container with isolated workspace storage: status 0
-out: 0123456789abcdef
+out: id-mj-018f9dd2a3b4-d0f791
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -47,7 +47,7 @@ podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index
 left volume-mj-018f9dd2a3b4-d0f791-workspace
 == launch with a secret ==
 -- start Podman container with isolated workspace storage: status 0
-out: 0123456789abcdef
+out: id-mj-018f9dd2a3b4-d0f791
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -62,7 +62,7 @@ left volume-mj-018f9dd2a3b4-d0f791-tmp
 left volume-mj-018f9dd2a3b4-d0f791-workspace
 == launch with a helper workspace ==
 -- start Podman container with isolated workspace storage: status 0
-out: 0123456789abcdef
+out: id-mj-018f9dd2a3b4-d0f791
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -302,7 +302,7 @@ err: fake container ls failure
 podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 == setup smoke test ==
 -- create disposable setup container: status 0
-out: 0123456789abcdef
+out: id-mj-018f9dd2a3b4-d0f791
 -- execute setup smoke command: status 0
 -- remove disposable setup container: status 0
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]

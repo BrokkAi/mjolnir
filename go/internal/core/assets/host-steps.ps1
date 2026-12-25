@@ -300,7 +300,7 @@ function Stop-MjOwnContainer([string]$Engine, [string]$Container) {
     # A second successful listing must still show the container before it is read.
     switch (Test-MjResource $Engine 'container' $Container) {
         'present' {
-            if (@('running', 'up', 'stopping', 'paused') -ccontains $script:MjState) { Stop-MjStep 1 "$name session container is still running" }
+            if (@('running', 'up', 'stopping', 'paused', 'restarting') -ccontains $script:MjState) { Stop-MjStep 1 "$name session container is still running" }
             if (-not $script:MjState) { Stop-MjStep 1 "could not determine whether the $name session container stopped" }
             return $true
         }

@@ -1574,7 +1574,7 @@ func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor co
 		// The previous root disk is part of the VM, which Destroy removes.
 		return nil
 	}
-	if err := finishContainerRemoval(&host, r.BackupName, sessionID, executor); err != nil {
+	if err := finishContainerRemoval(&host, r.SourceID, sessionID, executor); err != nil {
 		return err
 	}
 	backup, err := inspect(&host, r.BackupName, executor)
@@ -1616,7 +1616,7 @@ func (r *RetainedContainer) Finish(sessionID string, executor core.CommandExecut
 		}
 	} else {
 		// An earlier attempt to retire the source may have been interrupted.
-		if err := finishContainerRemoval(&host, r.BackupName, sessionID, executor); err != nil {
+		if err := finishContainerRemoval(&host, r.SourceID, sessionID, executor); err != nil {
 			return err
 		}
 		backup, err := inspect(&host, r.BackupName, executor)

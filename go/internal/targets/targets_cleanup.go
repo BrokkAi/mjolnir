@@ -697,7 +697,8 @@ esac
 // when an earlier removal was interrupted, and leaves a container in any other
 // state alone. Such a container keeps its name, and Podman can neither start
 // nor inspect it. Named volumes stay. The caller must have the user's consent,
-// or own the interrupted removal.
+// or own the interrupted removal. container is a name, or the full ID when the
+// caller recorded which container it retired.
 func finishContainerRemoval(host *core.ImageHost, container, sessionID string, executor core.CommandExecutor) error {
 	if host.Engine() != "podman" {
 		return nil
@@ -715,6 +716,23 @@ func finishContainerRemoval(host *core.ImageHost, container, sessionID string, e
 	}
 	_, err = CheckOutput(&command, output)
 	return err
+}
+
+// FinishInterruptedRemoval frees the name of the container a restore is about
+// to create, when an earlier removal of this session's container left it taken.
+// Only Podman leaves one; any other target is left alone.
+func FinishInterruptedRemoval(template *core.TargetsTargetTemplate, container, sessionID string, executor core.CommandExecutor) error {
+	var host core.ImageHost
+	switch template.Kind {
+	case core.TargetsTargetTemplateLocalPodman:
+		host = core.ImageHost{Kind: core.ImageHostLocalPodman}
+	case core.TargetsTargetTemplateSshPodman:
+		ssh := template.SSH.Clone()
+		host = core.ImageHost{Kind: core.ImageHostSshPodman, SSH: &ssh}
+	default:
+		return nil
+	}
+	return finishContainerRemoval(&host, container, sessionID, executor)
 }
 
 // cacheSnapshotHostStep is a Windows controller's form of removing a session's

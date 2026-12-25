@@ -36,6 +36,8 @@ shift
 [ "${FAKE_FAIL:-}" != "$verb" ] || { echo "fake $verb failure" >&2; exit 125; }
 last=
 for argument in "$@"; do last=$argument; done
+# A container's ID is its name after "id-".
+last=${last#id-}
 labels() {
     managed= session= name=
     for argument in "$@"; do
@@ -89,8 +91,8 @@ case $verb in
             [ -z "$only" ] || [ "$(cat "$file")" = "$only" ] || continue
             name=${file#"$state/container-"}
             case "$*" in
-                *'|{{.State}}'*) echo "0123456789abcdef $name|$(listed "$(state_of "$name")")" ;;
-                *) echo "0123456789abcdef $name" ;;
+                *'|{{.State}}'*) echo "id-$name $name|$(listed "$(state_of "$name")")" ;;
+                *) echo "id-$name $name" ;;
             esac
         done
         echo "$state matched $(echo "$state"/container-*)" >>"$FAKE_TRACE" ;;
@@ -99,7 +101,7 @@ case $verb in
         now=$(state_of "$last")
         [ "$now" != removing ] || refuse 'layer not known'
         running=false
-        [ "$now" != running ] || running=true
+        case $now in running | restarting) running=true ;; esac
         case "$*" in
             *State.Running*) echo "$running" ;;
             *--format*) cat "$state/container-$last" ;;
@@ -121,10 +123,11 @@ case $verb in
             previous=$argument
         done
         printf '%s' "$managed|$session" >"$state/container-$name"
-        echo 0123456789abcdef ;;
+        echo "id-$name" ;;
     stop)
         case $(state_of "$last") in
             removing | paused) refuse "container $last is running or paused, refusing to clean up" ;;
+            restarting) exit 0 ;; # started again by its restart policy
         esac
         rm -f "$state/state-$last" "$state/process-$last"
         : >"$state/stopped" ;;
@@ -428,6 +431,9 @@ func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
 	installHostTools(t, map[string]string{"podman": fakeHostPodman})
 	upgrade := ContainerUpgradeTestPlan(testSession)
 	upgrade.SourceID = "id-" + upgrade.BackupName
+	// replaced is an upgrade whose backup name another container took.
+	replaced := upgrade
+	replaced.SourceID = "id-of-the-source"
 	workspace := upgrade.Locator.WorkspaceStorage.Name
 	template := containerTemplate("example.test/session:1", core.ImagePullPolicyMissing, nil,
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
@@ -445,6 +451,8 @@ func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
 		{"resume", upgrade.Name, "removing", func() error { return resume(true) }, ""},
 		{"finish beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.Finish(testSession, core.ProcessExecutor{}) }, "running source"},
 		{"destroy beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "running backup"},
+		{"finish beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.Finish(testSession, core.ProcessExecutor{}) }, "layer not known"},
+		{"destroy beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "layer not known"},
 		{"resume over a container that is stopping", upgrade.Name, "stopping", func() error { return resume(true) }, "already exists"},
 		// The startup repair of a shipped recreation has no request by the user.
 		{"repair without the user", upgrade.Name, "removing", func() error { return resume(false) }, "layer not known"},
@@ -582,6 +590,7 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "home directory", commands: homeDirectory},
 		{name: "stop", seed: full, commands: stop},
 		{name: "stop a foreign container", seed: map[string]string{"container-" + name: foreign}, commands: stop},
+		{name: "stop a container that keeps restarting", seed: map[string]string{"container-" + name: ours, "state-" + name: "restarting"}, commands: stop},
 		{name: "stop what is not there", commands: stop},
 		{name: "close", seed: full, commands: closing},
 		{name: "close a foreign container", seed: map[string]string{"container-" + name: foreign, "volume-" + temporary: ours}, commands: closing},
