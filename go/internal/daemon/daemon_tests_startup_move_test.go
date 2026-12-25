@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1075,4 +1077,106 @@ func TestFailedMoveNoticeUsesTheSentenceTheOutcomeCarried(t *testing.T) {
 	}
 	startupTestAccept(submit.Reply, 93)
 	startupTestCancelAndJoin(t, state)
+}
+
+// A queued prompt or startup group refused by a refusal, and a Move that
+// fails before destination delivery, tell each reader why in their language:
+// the refusal inside the notice too, not only the sentence around it. The
+// stored reason keeps the whole English chain.
+func TestStartupRefusalNoticeLanguages(t *testing.T) {
+	for _, path := range []string{"wake", "group", "Move"} {
+		t.Run(path, func(t *testing.T) {
+			if !startupPromptTestStore(t) {
+				return
+			}
+			const id = "session-1"
+			state := durableRuntimeStateWithManager(t, newTestRemoteManager(t, id))
+			saveTopLevel(t, id, core.SessionStateParked)
+			origin := "move-origin"
+			action := queuedPromptAction("question")
+			if path == "Move" {
+				action.MoveOperationID = &origin
+			}
+			payload, err := core.SerdeJSON(store.StartupStepPrompt{Text: action.Text, Prompt: action.Prompt, EncodedDraft: &action.EncodedDraft, MoveOperationID: action.MoveOperationID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := store.StartupDelivery{SessionID: id, CommandID: action.CommandID, StepJSON: string(payload), Phase: "pending"}
+			if path == "group" {
+				step.GroupID = &action.CommandID
+			}
+			steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{step})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusal := core.RefusalPreconditionf("session %s is closing; its worker was not started", id)
+			var reason string
+			switch path {
+			case "group":
+				// Retry a group settlement after the delivery attempt has already ended.
+				failure := fmt.Errorf("configure: %w", refusal)
+				reason = errorChainText(failure)
+				rejected := startupRefusalFrom(failure)
+				if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{refusal: &rejected}); err != nil {
+					t.Fatal(err)
+				}
+			case "wake":
+				// Join a wake whose result carries both diagnostic context and a refusal.
+				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", refusal))
+				reason = errorChainText(&startupWakeFailure{cause: lifecycleResultError(&failure)})
+				finish, result := async.NewWatch(&lifecycleResult{Err: &failure})
+				defer finish.Close()
+				accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
+				defer accepted.Close()
+				withOwner(state, func(owner *runtimeStateOwner) struct{} {
+					owner.lifecycle[id] = &activeLifecycle{kind: lifecycleKindUnpark, phase: lifecyclePhaseExecuting{}, control: NewLifecycleControl(), result: result, acceptance: acceptance}
+					return struct{}{}
+				})
+				if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
+					t.Fatal(err)
+				}
+			case "Move":
+				failure := fmt.Errorf("prepare destination: %w", refusal)
+				reason = "Move failed before destination delivery: " + errorChainText(failure)
+				control := NewLifecycleControl()
+				watch, err := state.admitLifecycle(t.Context(), id, lifecycleKindMove, lifecycleStart{
+					origin: core.LifecycleOriginAutomatic, control: &control,
+					phase: lifecyclePhaseExecuting{}, moveOperationID: &origin,
+				}, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+					return nil, failure
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer watch.Close()
+				if _, err := startupTestWaitResult(t, watch, daemonTestWait); err == nil {
+					t.Fatal("expected Move failure")
+				}
+			}
+			saved, err := store.LoadStartupDelivery(action.CommandID)
+			if err != nil || saved == nil || saved.Error == nil || *saved.Error != reason {
+				t.Fatalf("saved step = %+v (%v), want reason %q", saved, err, reason)
+			}
+			notices := state.notices.Lock()
+			defer state.notices.Unlock()
+			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+				l := l10n.For(lang)
+				words := refusal.Words().In(l)
+				want := l.F("A queued prompt was refused and returned to your draft: %s", words)
+				switch path {
+				case "group":
+					want = l.F("Session startup failed: %s", words)
+				case "Move":
+					want = l.F("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", l.F("Move failed before destination delivery: %s", words))
+				}
+				var got []string
+				for _, entry := range *notices {
+					got = append(got, entry.notice.In(l).Text)
+				}
+				if !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
+					t.Errorf("%s notices = %q, want %q", lang, got, want)
+				}
+			}
+		})
+	}
 }

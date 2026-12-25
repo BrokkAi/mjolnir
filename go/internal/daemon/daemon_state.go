@@ -1261,6 +1261,7 @@ type startupRetry struct {
 	commandID string
 	failures  uint32
 	lastError string
+	lastWords l10n.Message
 	// attempts counts the failures to reach the session or its worker, and
 	// attemptError is the last of them. Only these use up a step: a store that
 	// cannot be read or written proves nothing about the delivery, and could not
@@ -1279,7 +1280,7 @@ type startupRetry struct {
 	// Until its settlement is saved, only the settlement is tried again. A
 	// daemon that restarts before then finds the step as unconfirmed as any
 	// interrupted delivery, and offers it again under its command ID.
-	refusal *l10n.Message
+	refusal *startupRefusal
 	// accepted is the worker's answer, once it has the step. From then on only
 	// saving that answer is tried again.
 	accepted *startupAcceptance
@@ -1341,6 +1342,7 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 		}
 		failing.failures++
 		failing.lastError = errorChainText(err)
+		failing.lastWords = errorChainWords(err)
 		report(sessionID, failing)
 		// The round after the last attempt settles the step, so it does not wait.
 		if exhausted {
@@ -1368,11 +1370,12 @@ func (r *RuntimeState) reportStartupOutage(sessionID string, outage *startupRetr
 // reportStartupFailure reports a failing step twice at most: when it first
 // fails, and when it is still unfinished after its attempts ran out.
 func (r *RuntimeState) reportStartupFailure(sessionID string, retry *startupRetry) {
-	reason := retry.lastError
+	reason, words := retry.lastError, retry.lastWords
 	switch {
 	case retry.failures == 1:
 	case retry.failures == startupStepAttempts+1 && retry.uncertain:
 		reason = "worker acceptance is still unknown; it will keep reconciling with its original command ID: " + reason
+		words = l10n.Msg("worker acceptance is still unknown; it will keep reconciling with its original command ID: %s", words)
 	case retry.failures == startupStepAttempts+1:
 		slog.Error("startup delivery is blocked; still retrying", "session_id", sessionID, "command_id", retry.commandID, "error", reason)
 		return
@@ -1381,9 +1384,9 @@ func (r *RuntimeState) reportStartupFailure(sessionID string, retry *startupRetr
 		return
 	}
 	if retry.sent {
-		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
+		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", words)
 	} else {
-		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.", reason)
+		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.", words)
 	}
 	slog.Warn("durable startup delivery paused; retrying", "session_id", sessionID, "command_id", retry.commandID, "error", reason)
 }
@@ -1848,15 +1851,29 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	return wakeFailed || errors.As(err, &refused)
 }
 
+// Keep the full diagnostic for the store and the refusal for each reader.
+type startupRefusal struct {
+	reason string
+	words  l10n.Message
+}
+
+func startupRefusalWords(words l10n.Message) startupRefusal {
+	return startupRefusal{words.English(), words}
+}
+
+func startupRefusalFrom(err error) startupRefusal {
+	return startupRefusal{errorChainText(err), errorChainWords(err)}
+}
+
 // settleRefusedStartupStep ends a step that will not be delivered: an API
 // group fails so its client's wait answers, a user's prompt goes back to
 // them, a peer message is reported to its sender, and anything else is marked
 // failed. decoded is nil when the payload cannot be read. It reports false,
 // with nothing settled, when a child's worker took work first.
-func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, words l10n.Message) (bool, error) {
-	reason := words.English()
+func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, refusal startupRefusal) (bool, error) {
+	reason, words := refusal.reason, refusal.words
 	if step.GroupID != nil {
-		return r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
+		return r.rejectStartup(ctx, sessionID, *step.GroupID, refusal)
 	}
 	switch decoded.(type) {
 	case nil, store.StartupStepPrompt:
@@ -1871,7 +1888,7 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
 			spawnPendingNoticeDelivery(r, sessionID)
 		} else {
-			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
+			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", words)
 		}
 	case store.StartupStepSessionMessage:
 		if err := r.reportUndeliveredSessionMessage(ctx, sessionID, decoded, step.CommandID, reason); err != nil {
@@ -1895,7 +1912,8 @@ func (r *RuntimeState) isReviewerChild(sessionID string) bool {
 	})
 }
 
-func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, groupID string, reason string) (bool, error) {
+func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, groupID string, refusal startupRefusal) (bool, error) {
+	reason := refusal.reason
 	isInitialChildStartup := withOwner(r, func(owner *runtimeStateOwner) bool {
 		child := owner.controller().State.Subagents.GetShared(sessionID)
 		return child != nil && (child.Kind == core.SubagentKindReviewer ||
@@ -1913,7 +1931,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 				slog.Debug("the create of the rejected child ended with an error", "session_id", sessionID, "error", err)
 			}
 		}
-		failed, err := r.failSubagentStart(ctx, sessionID, groupID, reason)
+		failed, err := r.failSubagentStart(ctx, sessionID, groupID, refusal)
 		if err != nil {
 			return false, err
 		}
@@ -1928,11 +1946,11 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 		}
 	}
 	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
-	r.pushNoticef(sessionID, "Session startup failed: %s", reason)
+	r.pushNoticef(sessionID, "Session startup failed: %s", refusal.words)
 	return true, nil
 }
 
-func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason string) {
+func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason l10n.Message) {
 	if r.isReviewerChild(sessionID) {
 		r.ReviewHost().ChildEnded(sessionID, l10n.Msg("the reviewer's startup failed: %s", reason))
 	}
@@ -2055,9 +2073,9 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	case "cancelling":
 		return r.finishStartupStep(ctx, step, "dismissed")
 	}
-	refuse := func(decoded store.StartupStep, words l10n.Message) error {
-		retry.refusal = &words
-		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, words)
+	refuse := func(decoded store.StartupStep, refusal startupRefusal) error {
+		retry.refusal = &refusal
+		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, refusal)
 		switch {
 		case err != nil || settled:
 			return err
@@ -2072,7 +2090,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if err != nil {
 		// The payload never changes, so no later attempt can read it.
-		settleErr := refuse(nil, l10n.Msg("%s", "invalid durable startup step: "+err.Error()))
+		settleErr := refuse(nil, startupRefusalWords(l10n.Msg("%s", "invalid durable startup step: "+err.Error())))
 		if settleErr == nil {
 			slog.Error("a saved startup step could not be read; it was given up", "session_id", sessionID, "command_id", step.CommandID, "error", err)
 		}
@@ -2087,7 +2105,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		if step.Error != nil {
 			reason = *step.Error
 		}
-		return refuse(decoded, l10n.Msg("%s", reason))
+		return refuse(decoded, startupRefusalWords(l10n.Msg("%s", reason)))
 	}
 	var moveOrigin *string
 	if prompt, ok := decoded.(store.StartupStepPrompt); ok {
@@ -2102,7 +2120,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	}
 	uncertain := workerInitial || startupOutcomeUncertain(step, decoded)
 	if retry.attempts >= startupStepAttempts && !uncertain {
-		return refuse(decoded, l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.attemptError))
+		return refuse(decoded, startupRefusalWords(l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.attemptError)))
 	}
 	var ready *readySession
 	if !workerInitial {
@@ -2115,7 +2133,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 			case errors.As(err, &changed):
 				return nil
 			case step.Phase == "pending" && startupRefused(step, decoded, err):
-				return refuse(decoded, l10n.Msg("%s", errorChainText(err)))
+				return refuse(decoded, startupRefusalFrom(err))
 			}
 			// The wait may have outlasted a message's session or group.
 			if hold, holdErr := r.settleIfSessionMessageCannotDeliver(ctx, sessionID, step, decoded); holdErr != nil || hold == sessionMessageHoldSettled {
@@ -2158,7 +2176,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && ready != nil {
 		hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
 		if hasImage && !ready.operational.AcceptsPromptImages() {
-			return refuse(decoded, l10n.Msg("%s", "the destination harness does not support image prompts"))
+			return refuse(decoded, startupRefusalWords(l10n.Msg("%s", "the destination harness does not support image prompts")))
 		}
 	}
 	claimed, err := blocking(ctx, func() (bool, error) { return store.ClaimStartupDelivery(commandID) })
@@ -2185,7 +2203,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	case cancel.Err() != nil:
 		return cancel.Err()
 	case startupRefused(step, decoded, err):
-		return refuse(decoded, l10n.Msg("%s", errorChainText(err)))
+		return refuse(decoded, startupRefusalFrom(err))
 	default:
 		retry.uncertain = uncertain
 		retry.attempted(err)
@@ -2251,12 +2269,15 @@ func errorChainText(err error) string {
 // otherwise the English chain. Log errorChainText beside it, which keeps every
 // cause.
 func errorChainWords(err error) l10n.Message {
-	if refusal, ok := core.RefusalOf(err); ok {
-		if words := refusal.Words(); !words.IsZero() {
-			return words
-		}
+	refusal, _ := core.RefusalOf(err)
+	return refusalOrDetail(&refusal, errorChainText(err))
+}
+
+func refusalOrDetail(refusal *core.Refusal, detail string) l10n.Message {
+	if refusal != nil && !refusal.Words().IsZero() {
+		return refusal.Words()
 	}
-	return l10n.Msg("%s", errorChainText(err))
+	return l10n.Msg("%s", detail)
 }
 
 // initLocked sets what a lock guards before the lock is shared.

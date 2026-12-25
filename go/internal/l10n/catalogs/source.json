@@ -11824,6 +11824,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Move failed before destination delivery: %s": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "Move failed for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -11952,6 +11957,11 @@
     "Move was cancelled at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move was cancelled before destination delivery": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -28658,6 +28668,11 @@
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "worker acceptance is still unknown; it will keep reconciling with its original command ID: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

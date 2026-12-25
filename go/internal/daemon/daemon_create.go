@@ -721,7 +721,7 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *co
 			}
 			for _, step := range steps {
 				if step.Phase == "failed" && step.Error != nil {
-					r.reportReviewerStartupRejection(childID, *step.Error)
+					r.reportReviewerStartupRejection(childID, l10n.Msg("%s", *step.Error))
 					break
 				}
 			}
