@@ -1877,7 +1877,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
-func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
+func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) (ended error) {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
@@ -2209,6 +2209,15 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return err
 	}
 	suspendSessionID := config.SessionID
+	// Deferred first, so it runs after everything else this body started has
+	// ended, while the worker still owns its root.
+	defer func() {
+		if relay.parkAbandoned.isCancelled() {
+			if err := endAbandonedPark(root, suspendSessionID); err != nil {
+				ended = errors.Join(ended, fmt.Errorf("end the parked session's processes: %w", err))
+			}
+		}
+	}()
 
 	initialStep := "login-resolve"
 	preparationStatus := async.NewWatchCell(preparationSnapshot{

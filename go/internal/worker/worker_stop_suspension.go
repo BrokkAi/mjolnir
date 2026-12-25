@@ -170,7 +170,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			break
 		}
 		slices.Sort(survivors)
-		if cooperative && !slices.Equal(waitingFor, survivors) {
+		if mode.reportsProgress(capture) && !slices.Equal(waitingFor, survivors) {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
 			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
 				return err

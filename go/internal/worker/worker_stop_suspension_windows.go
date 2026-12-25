@@ -159,7 +159,7 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 			}
 			continue
 		}
-		err = drainWindowsSuspendJob(root, capture, job, nil, cooperative)
+		err = drainWindowsSuspendJob(root, capture, job, nil, mode)
 		job.Close()
 		if err != nil {
 			return fmt.Errorf("drain borrowed worker %s: %w", childID, err)
@@ -173,13 +173,13 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 		return errors.New("worker job is missing during checkout quiescence")
 	}
 	defer job.Close()
-	if err := drainWindowsSuspendJob(root, capture, job, &identity, cooperative); err != nil {
+	if err := drainWindowsSuspendJob(root, capture, job, &identity, mode); err != nil {
 		return err
 	}
 	return checkWindowsCheckoutHolders(capture.Checkout)
 }
 
-func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, cooperative bool) error {
+func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, mode suspendDrain) error {
 	var waitingFor []uint32
 	for {
 		ids, err := job.WorkerProcessIDs()
@@ -224,7 +224,7 @@ func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core
 			return nil
 		}
 		slices.Sort(survivors)
-		if cooperative && !slices.Equal(waitingFor, survivors) {
+		if mode.reportsProgress(capture) && !slices.Equal(waitingFor, survivors) {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
 			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
 				return err

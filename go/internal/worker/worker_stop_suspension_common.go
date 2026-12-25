@@ -221,6 +221,12 @@ const (
 	drainLiveParent
 )
 
+// reportsProgress is whether somebody waits for the suspend that the live
+// worker drains for, and reads which processes are left.
+func (d suspendDrain) reportsProgress(capture *core.SuspendCapture) bool {
+	return d != drainCheckpoint && capture.Operation != ""
+}
+
 // quiesceCheckpointCheckout drains the writers of an accepted suspend
 // before the checkpoint-only worker opens the journal, under the same
 // worker-root lock as the journal capture.
@@ -291,4 +297,15 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 		return fmt.Errorf("join worker quiescence: %w", joinErr)
 	}
 	return written
+}
+
+// endAbandonedPark ends every process of the session before a worker that
+// agreed to a park and was not stopped exits. The stop finds processes that
+// left the worker's process group through the running worker only, so after
+// this worker nobody could name them. A child session has a worker of its own,
+// which ends its processes. No suspend is under way: nothing is recorded for
+// one.
+func endAbandonedPark(root, sessionID string) error {
+	sealSuspendSpawns()
+	return terminateSessionProcesses(root, sessionID, &core.SuspendCapture{}, drainLiveParent)
 }

@@ -5,9 +5,12 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -52,12 +55,18 @@ func (p *parkingDaemon) ask(t *testing.T, id string, request core.RelayRequest) 
 // The daemon that parks a session can go away between the worker's agreement
 // and its stop. The worker takes no work any more, so it must not stay. While
 // the daemon's connection is open it does stay, because the daemon's stop also
-// ends processes that only a running worker can still name.
+// ends processes that only a running worker can still name. When it ends itself
+// it ends those too: its harness left one in a session of its own here.
 func TestAWorkerThatAgreedToAParkEndsOnlyWhenNobodyIsLeftToStopIt(t *testing.T) {
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
-	script := filepath.Join(temp, "bridge.py")
-	if err := os.WriteFile(script, []byte(`import json, sys
+	script, detachedPid := filepath.Join(temp, "bridge.py"), filepath.Join(temp, "detached.pid")
+	if err := os.WriteFile(script, []byte(`import json, os, subprocess, sys
+detached = subprocess.Popen(["sleep", "600"], start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open(sys.argv[1] + ".new", "w") as file:
+    file.write(str(detached.pid))
+os.rename(sys.argv[1] + ".new", sys.argv[1])
 for line in sys.stdin:
     request = json.loads(line)
     if request.get("id") is None:
@@ -76,7 +85,7 @@ for line in sys.stdin:
 	config := filepath.Join(temp, "launch.json")
 	writeJSON(t, config, map[string]any{
 		"session_id": stopTestSession, "harness": "claude",
-		"bridge_command": "python3", "bridge_args": []string{script},
+		"bridge_command": "python3", "bridge_args": []string{script, detachedPid},
 		"environment": map[string]any{}, "target_environment": map[string]any{"MJ_INSTANCE": "qa-park-commit"},
 		"cwd": temp, "execution_policy": "configured_approvals", "harness_home": harnessHome,
 	})
@@ -127,6 +136,15 @@ for line in sys.stdin:
 		reservation, _ := daemon.ask(t, "reserve", core.RelayRequestReserveIdle{CommandID: "park-command", Park: &core.IdleParkTerms{}}).(core.RelayResponsePayloadIdleReservation)
 		return reservation.Ordinal != nil
 	})
+	body, err := os.ReadFile(detachedPid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached, err := strconv.Atoi(string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup(t, []int{detached}, nil)
 	var cut *core.RelayCursor
 	until("before the reservation was ready", func() bool {
 		status, _ := daemon.ask(t, "status", core.RelayRequestStatus{}).(core.RelayResponsePayloadStatus)
@@ -145,6 +163,9 @@ for line in sys.stdin:
 	}
 	time.Sleep(300 * time.Millisecond)
 	alive("while the daemon could still stop it")
+	if gone(t, detached) {
+		t.Fatal("the detached process ended before the worker did")
+	}
 	if err := daemon.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +177,17 @@ for line in sys.stdin:
 	if result.err != nil || result.output.Status != 0 {
 		log, _ := os.ReadFile(filepath.Join(root, "worker.log"))
 		t.Fatalf("exit %v %s; log: %s", result.err, result.output.Stderr, log)
+	}
+	// A killed process can take a moment to leave the process table.
+	for deadline := time.Now().Add(ioTimeout); !gone(t, detached); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a detached process of the session outlived its worker")
+		}
+	}
+	for _, name := range []string{core.WorkerSuspendRequest, core.WorkerSuspendAccepted, core.WorkerSuspendProgress, core.WorkerSuspendReceipt} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the worker left %s in its root: %v", name, err)
+		}
 	}
 	acquireAndRelease(t, root)
 }
