@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type parkDeadEc2Host struct{}
@@ -1668,21 +1667,16 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			}
 			defer wake.Close()
 		}
-		if t.supersededRestartIntent != nil {
-			intentID := *t.supersededRestartIntent
-			if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
-				intents, err := store.LoadSessionRestarts()
-				if err != nil {
-					return lifecycleOutcome{err: err}
-				}
-				var plan *targets.RetainedContainer
-				for index := range intents {
-					if intents[index].SessionID == sessionID && intents[index].OperationID == intentID {
-						plan = intents[index].ContainerUpgrade
-						break
-					}
-				}
-				if plan != nil {
+		if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
+			// Destroy deletes the recorded intent with the session, also one that
+			// no lifecycle of this daemon held.
+			intent, err := store.LoadSessionRestart(sessionID)
+			if err != nil {
+				return lifecycleOutcome{err: err}
+			}
+			if intent != nil {
+				t.supersededRestartIntent = &intent.OperationID
+				if plan := intent.ContainerUpgrade; plan != nil {
 					if err := plan.RetireBackupForDestroy(sessionID, core.ProcessExecutor{}); err != nil {
 						if kind != lifecycleKindForceDestroy {
 							return lifecycleOutcome{err: err}
@@ -1692,7 +1686,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 					}
 				}
 			}
-			if err := state.releaseRestartIntent(ctx, sessionID, intentID); err != nil {
+		}
+		if t.supersededRestartIntent != nil {
+			if err := state.releaseRestartIntent(ctx, sessionID, *t.supersededRestartIntent); err != nil {
 				return lifecycleOutcome{err: err}
 			}
 			t.supersededRestartIntent = nil
