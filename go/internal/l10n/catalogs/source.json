@@ -18585,6 +18585,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The deleted worktree had submodules. Mjolnir kept their Git repositories, with any unpushed commits and stashes, in %s. To open one, run Git with `--git-dir=<repository> --work-tree=.`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -19161,6 +19166,11 @@
     "The workspace was renamed, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The worktree at %s is missing, but it is locked in Git. On %s, run `git -C %s worktree unlock %s`, then resume again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.": {

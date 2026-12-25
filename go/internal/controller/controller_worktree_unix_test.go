@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestAManagedWorktreeOnAnSSHHostWithHiddenNestedSubmoduleWorkIsNotClean(t *testing.T) {
@@ -28,6 +29,14 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
+}
+
+func TestRecreatingAWorktreeOnAnSSHHostKeepsItsSubmoduleRepositories(t *testing.T) {
+	if inIsolatedStore(t) {
+		runSSHOnThisComputer(t)
+		target := SSHWorktreeTarget()
+		checkKeepingSubmodulesOfADeletedWorktree(t, target, targets.ManagedTargetSSH(target).Destination+":")
+	}
 }
 
 // `git submodule add` creates the repository before it refuses such a name.
