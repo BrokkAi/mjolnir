@@ -179,6 +179,11 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	transferRequireBytes(t, filepath.Join(world.bConfig, "ec2/x/key"), []byte("ec2 key"))
+	if transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerFile)) || transferExists(filepath.Join(world.bConfig, "ec2", core.Ec2OwnerLockFile)) {
+		t.Fatal("EC2 owner metadata was transferred")
+	}
+	t.Setenv("MJ_DATA_DIR", world.bData)
+	requireNoError(t, CheckEc2RecordsOwner(filepath.Join(world.bConfig, "ec2")))
 	linked := filepath.Join(world.bConfig, "keys/linked")
 	linkedInfo, err := os.Lstat(linked)
 	requireNoError(t, err)

@@ -497,14 +497,14 @@ func CheckEc2RecordsOwner(root string) error {
 		return err
 	}
 	current := canonicalizeMissingPath(path)
-	marker := filepath.Join(root, ".owner")
+	marker := filepath.Join(root, core.Ec2OwnerFile)
 	if body, err := os.ReadFile(marker); err == nil && core.HostPathEqual(strings.TrimSpace(string(body)), current) {
 		return nil
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
-	lock, err := core.AcquireFileLockBlocking(marker + ".lock")
+	lock, err := core.AcquireFileLockBlocking(filepath.Join(root, core.Ec2OwnerLockFile))
 	if err != nil {
 		return err
 	}
