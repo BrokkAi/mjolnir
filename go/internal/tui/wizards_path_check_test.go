@@ -38,7 +38,7 @@ func TestAWizardPathCheckEndsWhenItsDraftChanges(t *testing.T) {
 		if !ok {
 			t.Fatal("no completion")
 		}
-		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), action.Prefix, core.PathCompletion{Insert: &insert})
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), action.Prefix, core.PathCompletion{Insert: &insert}, nil)
 	}
 	retype := func(t *testing.T, dashboard *DashboardState) {
 		readyKey(dashboard, key('x'))

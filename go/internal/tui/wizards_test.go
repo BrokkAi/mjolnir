@@ -2870,7 +2870,7 @@ func directoryCompletionListsEveryCandidateAndSelectsWithKeys(t *testing.T) {
 	}
 	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/", core.PathCompletion{
 		Candidates: slices.Clone(candidates),
-	})
+	}, nil)
 
 	// The popup scrolls, so every candidate the host sent is kept.
 	if completions := newWizard(dashboard).mounts.source.Completions(); len(completions) != len(candidates) {
@@ -4807,7 +4807,7 @@ func TestTheOfferedRepositoryIsTheOneGithubReported(t *testing.T) {
 		if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
 			t.Fatal("no completion")
 		}
-		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/work/fresh", core.PathCompletion{Insert: wzPtr("/work/fresher/")})
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/work/fresh", core.PathCompletion{Insert: wzPtr("/work/fresher/")}, nil)
 		if offered(dashboard) {
 			t.Fatal("the offer outlived the folder that named it")
 		}
@@ -7167,7 +7167,7 @@ func TestProjectDirectoryCompletesOnTheTargetHost(t *testing.T) {
 	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/srv/p", core.PathCompletion{
 		Candidates: []string{"/srv/project/", "/srv/proxy/"},
 		Insert:     wzPtr("/srv/pro"),
-	})
+	}, nil)
 	mode, ok := dashboard.mode.(ModeNew)
 	if !ok {
 		t.Fatal("expected the project directory step")
@@ -7200,7 +7200,7 @@ func TestStaleCompletionReplyIsDropped(t *testing.T) {
 	dashboard.ApplyPathCompletions(context, "/opt", core.PathCompletion{
 		Candidates: []string{"/opt/one/", "/opt/two/"},
 		Insert:     wzPtr("/opt/"),
-	})
+	}, nil)
 	wizard := newWizard(dashboard)
 	if source := wizard.mounts.source.String(); source != "/opte" {
 		t.Fatalf("source %q, want /opte", source)
@@ -7372,7 +7372,7 @@ func TestTheCompletionPopupKeepsOffTheProjectStepsButtonRow(t *testing.T) {
 	})
 	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/srv/pro", core.PathCompletion{
 		Candidates: []string{"/srv/profile/", "/srv/project/"},
-	})
+	}, nil)
 
 	lines := capturedDrawn(dashboard, 140, 40)
 	field := wizardsRowOf(lines, "New session · 2/3 local project") + 4

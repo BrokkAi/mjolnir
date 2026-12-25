@@ -166,7 +166,7 @@ func TestContainerPathCheckEndsWhenItsDirectoryChanges(t *testing.T) {
 				t.Fatal("no completion")
 			}
 			insert := "~/older/"
-			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "~/old", core.PathCompletion{Insert: &insert})
+			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "~/old", core.PathCompletion{Insert: &insert}, nil)
 		},
 		"edited entry removed": func(dashboard *DashboardState) {
 			containerEditor(t, dashboard).form.Focus(ContainerEditFocusMounts)
@@ -445,7 +445,7 @@ func TestContainerEditorCompletesOnTheSessionTarget(t *testing.T) {
 	context := dashboard.PathInputContext()
 	dashboard.ApplyPathCompletions(context, "/opt/c", core.PathCompletion{
 		Candidates: []string{"/opt/cache/", "/opt/config/"},
-	})
+	}, nil)
 	if !containerEditor(t, dashboard).source.IsCompleting() {
 		t.Fatal("the completions open")
 	}
@@ -463,5 +463,27 @@ func TestContainerEditorCompletesOnTheSessionTarget(t *testing.T) {
 	// open so a destination can still be chosen.
 	if len(editor.mounts) != 0 {
 		t.Fatalf("%d mounts", len(editor.mounts))
+	}
+}
+
+// A failed completion is reported and ends the field's wait, so the same
+// text can be completed again.
+func TestFailedPathCompletionCanBeAskedAgain(t *testing.T) {
+	dashboard := dialogsOpenContainerEditor(t)
+	editor := containerEditor(t, dashboard)
+	editor.form.Focus(ContainerEditFocusSource)
+	editor.source.SetValue("/opt/c")
+	editor.prepare()
+	complete := dialogsControlKey(' ')
+	if _, ok := dashboard.HandleKey(complete).(DashboardActionCompletePath); !ok {
+		t.Fatal("the field did not ask for completions")
+	}
+
+	dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt/c", core.PathCompletion{}, errors.New("host unreachable"))
+	if notice, _ := dashboard.Notice(); notice != "Path completion failed: host unreachable" {
+		t.Fatalf("notice %q", notice)
+	}
+	if _, ok := dashboard.HandleKey(complete).(DashboardActionCompletePath); !ok {
+		t.Fatal("the field cannot ask again after a failure")
 	}
 }

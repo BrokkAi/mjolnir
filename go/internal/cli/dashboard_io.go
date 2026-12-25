@@ -698,7 +698,8 @@ type dashboardIoUpdateProjectDiscovery struct {
 }
 
 type dashboardIoUpdatePathCompletions struct {
-	context    string
+	// job is the request that answers, and holds the draft it was asked for.
+	job        *pathInputJob
 	prefix     string
 	completion core.PathCompletion
 	err        error
@@ -2005,11 +2006,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateProjectDiscovery:
 		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
-		if update.err != nil {
-			c.dashboard.SetNotice(l10n.F("Path completion failed: %s", update.err.Error()))
+		if update.job == nil || update.job != c.completionJob {
+			// A newer request or a changed draft cancelled this one, perhaps
+			// after its answer was queued.
+			slog.Debug("ignored the answer to a cancelled path completion", "error", update.err)
 			return
 		}
-		c.dashboard.ApplyPathCompletions(update.context, update.prefix, update.completion)
+		c.completionJob = nil
+		c.dashboard.ApplyPathCompletions(update.job.draft, update.prefix, update.completion, update.err)
 	case dashboardIoUpdateMountValidation:
 		action := c.dashboard.ApplyResolvedMountSource(update.context, update.source, update.resolved, update.forced, update.err)
 		startMovePreparation(c, action)

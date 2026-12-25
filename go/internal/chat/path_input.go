@@ -127,8 +127,7 @@ func (p *PathInput) RequestCompletion() (string, bool) {
 // ApplyCompletion applies a host reply. A reply for text the field no longer
 // holds is dropped and reported as unapplied.
 func (p *PathInput) ApplyCompletion(prefix string, reply core.PathCompletion) bool {
-	p.completion.requested = nil
-	if p.Value() != prefix {
+	if !p.EndCompletion(prefix) {
 		return false
 	}
 	if reply.Insert != nil && *reply.Insert != prefix {
@@ -142,6 +141,13 @@ func (p *PathInput) ApplyCompletion(prefix string, reply core.PathCompletion) bo
 		p.completion.clearPopup()
 	}
 	return true
+}
+
+// EndCompletion ends the wait for a reply about prefix, so the field can ask
+// again for the same text, and reports whether the field still holds it.
+func (p *PathInput) EndCompletion(prefix string) bool {
+	p.completion.requested = nil
+	return p.Value() == prefix
 }
 
 // SelectCompletion moves the popup highlight, clamped to the candidates on
