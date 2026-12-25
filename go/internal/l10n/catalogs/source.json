@@ -658,12 +658,12 @@
           "internal/cli/api_commands.go"
         ]
       },
-      "missing its target": {
+      "connecting": {
         "in": [
           "internal/cli/api_commands.go"
         ]
       },
-      "not attached": {
+      "missing its target": {
         "in": [
           "internal/cli/api_commands.go"
         ]

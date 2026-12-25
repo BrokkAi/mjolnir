@@ -549,7 +549,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.RelayState = nil
 		if view != nil && !view.MaterializedOnly {
-			state := server.RelayStateOf(view.Connected, view.Error)
+			state := server.RelayStateOf(view.Connected, view.Operational != nil, view.Error)
 			session.RelayState = &state
 		}
 		var materialized *wiretypes.RuntimeMaterializedSession

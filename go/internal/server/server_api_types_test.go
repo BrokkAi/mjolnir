@@ -58,13 +58,13 @@ func TestApiSessionExposesALaunchFailureReasonOnlyWhenTheSessionErrored(t *testi
 
 // Hard-won: ce490a90: unusable workers appeared as unexplained wait timeouts.
 func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
-	connected := client.ManagedSessionView{Connected: true, ConnectionGeneration: 1}
+	connected := liveView(t, "flash", []string{"high"})
 	if got, want := RelayHealthFrom(&connected), (RelayHealth{State: RelayStateConnected}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("RelayHealthFrom(connected) = %+v, want %+v", got, want)
 	}
 	// Not yet attached is not the same as a failure.
-	if got := RelayHealthFrom(&client.ManagedSessionView{}).State; got != RelayStateDisconnected {
-		t.Fatalf("state = %q, want disconnected", got)
+	if got := RelayHealthFrom(&client.ManagedSessionView{}).State; got != RelayStateConnecting {
+		t.Fatalf("state = %q, want connecting", got)
 	}
 
 	for _, attempt := range []struct {
@@ -80,7 +80,8 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		// Connected plus an error is what a relay that dropped mid-turn looks
 		// like; the error is the thing the caller needs.
 		viewError := attempt.err
-		view := client.ManagedSessionView{Connected: true, ConnectionGeneration: 1, Error: &viewError}
+		view := liveView(t, "flash", []string{"high"})
+		view.Error = &viewError
 		want := RelayHealth{State: attempt.expected, Detail: &detail}
 		if got := RelayHealthFrom(&view); !reflect.DeepEqual(got, want) {
 			t.Fatalf("RelayHealthFrom(%s) = %+v, want %+v", attempt.expected, got, want)
@@ -90,7 +91,7 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 	// the detail says what failed.
 	storeFailed := wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "database disk image is malformed"}
 	detail := storeFailed.Detail()
-	if got, want := RelayHealthFrom(&client.ManagedSessionView{Error: &storeFailed}), (RelayHealth{State: RelayStateDisconnected, Detail: &detail}); !reflect.DeepEqual(got, want) {
+	if got, want := RelayHealthFrom(&client.ManagedSessionView{Error: &storeFailed}), (RelayHealth{State: RelayStateConnecting, Detail: &detail}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("RelayHealthFrom(store_failed) = %+v, want %+v", got, want)
 	}
 }

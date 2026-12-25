@@ -805,10 +805,11 @@ response = json.loads(result.stdout)
   send a prompt while that field is present.
 - `relay` describes the daemon's live view of this session, when a live actor
   holds it: `{ "state": "unreachable", "detail": "ssh: connection refused" }`.
-  `state` is `connected`, `disconnected` (attaching, or between tries),
-  `unreachable`, `target_missing`, or `projection_integrity`; `detail` is the
-  view's own description of the problem. When the daemon cannot use its own
-  database, `state` is `disconnected` and `detail` says what failed. It is on
+  `state` is `connected`, `connecting` (the daemon has not reached the worker
+  yet), `unreachable` (the worker could not be reached, or the connection was
+  lost), `target_missing`, `projection_integrity`, or `unverified_events`;
+  `detail` is the view's own description of the problem. When the daemon cannot
+  use its own database, `state` is `connecting` and `detail` says what failed. It is on
   every wait response, and it never changes the outcome — it is how a `timeout`
   tells "the turn is still working" from "the daemon cannot see the worker". A
   session with no live actor carries no `relay` field rather than an invented
