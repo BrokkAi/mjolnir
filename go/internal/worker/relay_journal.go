@@ -305,9 +305,9 @@ func (r *DurableRelay) countJournalAppend(event *core.RelayEvent) {
 // relayEventBatch stages events that commit in one transaction, so neither
 // a live reader nor a reopened relay can hold some of them without the rest.
 type relayEventBatch struct {
-	// staged is the snapshot after the last staged event, or the relay's own
-	// before the first.
-	staged core.RelaySnapshot
+	// base is the relay's own snapshot, borrowed read-only: staging clones
+	// before it applies an event, so a batch that fails leaves it as it was.
+	base   *core.RelaySnapshot
 	events []core.RelayEvent
 	// after holds the snapshot each event leaves, for publication.
 	after []core.RelaySnapshot
@@ -317,22 +317,31 @@ type relayEventBatch struct {
 }
 
 func (r *DurableRelay) newRelayEventBatch() relayEventBatch {
-	return relayEventBatch{staged: r.snapshot.Clone()}
+	return relayEventBatch{base: &r.snapshot}
+}
+
+// current is the snapshot after the last staged event, or the base before
+// the first. Readers must not change it.
+func (b *relayEventBatch) current() *core.RelaySnapshot {
+	if len(b.after) == 0 {
+		return b.base
+	}
+	return &b.after[len(b.after)-1]
 }
 
 // stageRelayEvent adds an event to the batch and returns its ordinal.
 func (r *DurableRelay) stageRelayEvent(batch *relayEventBatch, commandID *string, observation core.RelayObservation) (uint64, error) {
-	event, err := r.prepareRelayEventOn(&batch.staged, commandID, observation, leaseAckNone)
+	current := batch.current()
+	event, err := r.prepareRelayEventOn(current, commandID, observation, leaseAckNone)
 	if err != nil {
 		return 0, err
 	}
-	next, err := stageRelayEvent(&batch.staged, &event)
+	next, err := stageRelayEvent(current, &event)
 	if err != nil {
 		return 0, err
 	}
 	batch.events = append(batch.events, event)
 	batch.after = append(batch.after, next)
-	batch.staged = next
 	return event.Ordinal, nil
 }
 

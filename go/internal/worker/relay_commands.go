@@ -1565,7 +1565,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	batch := r.newRelayEventBatch()
 	acceptedOrdinal, err := r.stageRelayEvent(&batch, &commandID, observation)
 	var settle func() error
-	if err == nil && (core.RelayCommandIsRelayLocal(command) || isRelayLocalInterrupt(&batch.staged, commandID)) {
+	if err == nil && (core.RelayCommandIsRelayLocal(command) || isRelayLocalInterrupt(batch.current(), commandID)) {
 		settle, err = r.stageRelayLocalFinish(&batch, commandID)
 	}
 	if err == nil {
@@ -1705,13 +1705,13 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 // relay-local command, from its dispatch record in the batch. The returned
 // settle, when set, runs once the batch is durable.
 func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID string) (func() error, error) {
-	if handled, ok := batch.staged.HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
+	if handled, ok := batch.current().HandledCommands[commandID]; ok && handled.TerminalOrdinal != nil {
 		return nil, nil
 	}
 	var settle func() error
-	if isQueuedRecoveryCancel(&batch.staged, commandID) {
-		target := *batch.staged.CancellingPromptID
-		if batch.staged.HandledCommands[target].TerminalOrdinal == nil {
+	if isQueuedRecoveryCancel(batch.current(), commandID) {
+		target := *batch.current().CancellingPromptID
+		if batch.current().HandledCommands[target].TerminalOrdinal == nil {
 			var err error
 			settle, err = r.stageInterruption(batch, target, core.OutcomeReasonRequestedCancellation,
 				l10n.Msg("User cancelled queued restart recovery"))
@@ -1720,7 +1720,7 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 			}
 		}
 	}
-	if isRelayLocalInterrupt(&batch.staged, commandID) {
+	if isRelayLocalInterrupt(batch.current(), commandID) {
 		kind := core.RelayCommandKindCancelTurn
 		_, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
 			CommandID: commandID,
@@ -1729,7 +1729,7 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 		})
 		return settle, err
 	}
-	dispatch, ok := batch.staged.Dispatches[commandID]
+	dispatch, ok := batch.current().Dispatches[commandID]
 	if !ok {
 		return nil, fmt.Errorf("unknown relay-local command %s", commandID)
 	}
@@ -1770,15 +1770,15 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 	removedCommandIDs := []string{}
 	switch command := command.(type) {
 	case core.RelayCommandRecordLocalHandback:
-		removedCommandIDs = core.RecordLocalHandback(&batch.staged, &command.Handback, false).Withdraw
+		removedCommandIDs = core.RecordLocalHandback(batch.current(), &command.Handback, false).Withdraw
 	case core.RelayCommandRemoveQueuedPrompt:
-		if slices.ContainsFunc(batch.staged.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
+		if slices.ContainsFunc(batch.current().QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == command.QueuedCommandID
 		}) {
 			removedCommandIDs = append(removedCommandIDs, command.QueuedCommandID)
 		}
 	case core.RelayCommandClearQueuedPrompts:
-		removedCommandIDs = batch.staged.ClearedQueuedPrompts(commandID)
+		removedCommandIDs = batch.current().ClearedQueuedPrompts(commandID)
 	default:
 	}
 	var outcome core.RelayCommandOutcome
@@ -1804,7 +1804,7 @@ func (r *DurableRelay) stageRelayLocalFinish(batch *relayEventBatch, commandID s
 	default:
 		outcome = core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removedCommandIDs}
 	}
-	current := batch.staged.Dispatches[commandID].Command
+	current := batch.current().Dispatches[commandID].Command
 	kind := core.RelayCommandKindOf(current)
 	if _, err := r.stageRelayEvent(batch, &commandID, core.RelayObservationCommandCompleted{
 		BarrierCommandID: checkpointBarrierOf(current),
@@ -2904,11 +2904,11 @@ func interruptionDecision(snapshot *core.RelaySnapshot, commandID string, reason
 // durable.
 func (r *DurableRelay) stageInterruption(batch *relayEventBatch, commandID string, reason core.OutcomeReason, words l10n.Message) (func() error, error) {
 	message := words.English()
-	recorded, terminal, err := interruptionDecision(&batch.staged, commandID, reason, message, &words)
+	recorded, terminal, err := interruptionDecision(batch.current(), commandID, reason, message, &words)
 	if err != nil || terminal != nil {
 		return nil, err
 	}
-	command := core.RelayCommandKindOf(batch.staged.Dispatches[commandID].Command)
+	command := core.RelayCommandKindOf(batch.current().Dispatches[commandID].Command)
 	if _, err := r.stageRelayEvent(batch, &commandID, recorded); err != nil {
 		return nil, err
 	}
