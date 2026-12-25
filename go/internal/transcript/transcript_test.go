@@ -723,7 +723,7 @@ func TestCodexMjolnirMCPTitle(t *testing.T) {
 	call := newTranscriptTestCall("spawn", "mj_agents: spawn_worker").kind(acp.ToolKindExecute).
 		rawInput(`{"server":"mj_agents","tool":"spawn_worker","arguments":{"task_name":"check"}}`).build()
 	presentation := ToolCallPresentation(call)
-	if presentation.Summary != "mj_spawn_worker" || presentation.Source.Text() != "mj_spawn_worker" {
+	if presentation.Summary != "mj_spawn_worker check" || presentation.Source.Text() != "mj_spawn_worker check" {
 		t.Fatalf("presentation %q from %q", presentation.Summary, presentation.Source.Text())
 	}
 

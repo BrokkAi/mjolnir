@@ -795,11 +795,19 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // bare target opens a directory instead of a bundle, so the daemon refuses
   // At and the history limit that depends on it there.
   const exactCheckoutUnavailable = requiresProjectDirectory;
-  // Registration reads the bundle this preflight read, and gives only a
-  // single-repository bundle the history limit: the other repositories would
-  // start with their whole history.
-  const multiRepository =
-    preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 1;
+  // How many repositories registration finds in the bundle. It gives only a
+  // single-repository bundle the history limit (the other repositories would
+  // start with their whole history), and refuses Muse Code over ACP more than
+  // one. The preflight read is live, but it lists none while it runs or while
+  // Git tracking needs repairs; the bundle choice answers then, so a person
+  // learns of a restriction before repairing checkouts. A bare target opens
+  // a directory, not a bundle.
+  const repositoryCount = requiresProjectDirectory
+    ? 0
+    : preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 0
+      ? preflight.remote_repositories.length
+      : (selectedBundle?.repositories.length ?? 0);
+  const multiRepository = repositoryCount > 1;
   const historyLimitUnavailable = exactCheckoutUnavailable || multiRepository;
   const sendsAt = !exactCheckoutUnavailable && Boolean(at.trim());
   const sendsHistoryLimit = sendsAt && noLaterHistory && !historyLimitUnavailable;
@@ -807,7 +815,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // The history limit leaves the workspace no remote branches or tags, so the
   // daemon takes only a full commit ID as Diff base then.
   const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
-  const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // A bare target hides the mounts and sends none, so their rows cannot block it.
+  const mountsIncomplete = !requiresProjectDirectory && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // Registration refuses Muse Code over ACP a second workspace root: a
+  // multi-repository project or an attached directory. A bare target opens
+  // one directory and sends no mounts. Any mount row warns, so an unfinished
+  // row is not first asked to be finished. Auto (Primary) picks the account
+  // at launch, so its harness is unknown here.
+  const museProfile = !providerPending && launchProfile?.harness === 'muse';
+  const museMultiRepository = museProfile && multiRepository;
+  const museMounts = museProfile && !requiresProjectDirectory && mounts.length > 0;
 
   const canLaunch =
     !loading &&
@@ -818,6 +835,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     dirtyAcknowledged &&
     !needsModel &&
     !mountsIncomplete &&
+    !museMultiRepository &&
+    !museMounts &&
     !atInvalid &&
     !baseInvalid &&
     !allocationError &&
@@ -1329,6 +1348,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         <ProfilePicker picker={picker} profileId={profileId} primary={options?.primary_configured} />
         {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
         {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}
+        {museMultiRepository && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.')}
+          </p>
+        )}
+        {museMounts && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.')}
+          </p>
+        )}
       </Section>
 
       <details className="rounded-xl border border-line bg-surface p-4">
@@ -1622,7 +1651,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ))}
           </div>
         )}
-        {preflightFresh && !dirtyRepositories.length && pendingRepairs.length === 0 && (
+        {/* Launch's own condition decides readiness, so this never contradicts a disabled Launch. */}
+        {canLaunch && !dirtyRepositories.length && (
           <p className="text-sm text-ok">{t('Preflight passed. This project is ready to launch.')}</p>
         )}
         {launchError && (
@@ -1641,15 +1671,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         </button>
         {!canLaunch && !launching && (
           <p className="text-center text-xs text-muted">
-            {preflight?.remote_repairs?.length
-              ? t('Repair Git tracking before launching.')
-              : dirtyRepositories.length && !dirtyAcknowledged
-                ? t('Acknowledge every repository with uncommitted changes.')
-                : atInvalid || baseInvalid
-                  ? t('Correct the Git start point above.')
-                  : allocationError || mountsIncomplete || !preflightFresh
-                    ? t('Finish the project and resource choices above.')
-                    : ''}
+            {/* An account that cannot open the chosen project and mounts comes
+                first: no Git repair, acknowledgement or correction of those
+                choices makes them launch. */}
+            {museMultiRepository || museMounts
+              ? t('Choose another account, or change the project or mounts above.')
+              : preflight?.remote_repairs?.length
+                ? t('Repair Git tracking before launching.')
+                : dirtyRepositories.length && !dirtyAcknowledged
+                  ? t('Acknowledge every repository with uncommitted changes.')
+                  : atInvalid || baseInvalid
+                    ? t('Correct the Git start point above.')
+                    : allocationError || mountsIncomplete || !preflightFresh
+                      ? t('Finish the project and resource choices above.')
+                      : ''}
           </p>
         )}
       </Section>

@@ -2469,6 +2469,7 @@
       "in": [
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
         "internal/core/transcript.go",
@@ -2522,6 +2523,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_move_session_finish.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
@@ -3657,7 +3659,7 @@
     },
     "%s.": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/core/refusal.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {
@@ -6153,11 +6155,6 @@
     "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
-      ]
-    },
-    "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
@@ -16751,6 +16748,11 @@
         "internal/daemon/pollers_credential_sync.go"
       ]
     },
+    "Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.": {
+      "in": [
+        "internal/daemon/pollers_lifecycle.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -20151,6 +20153,11 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20179,6 +20186,11 @@
     "This session's worker was started by an older Mjolnir, which has no terminal. It is replaced with the current build by itself the next time the session is idle; open the terminal again then.": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "This session's working directory is missing or is no longer a Git repository. Restore it": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This setting cannot be changed that way here.": {

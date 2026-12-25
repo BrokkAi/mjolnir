@@ -203,10 +203,9 @@ func HistorySpawnParams(raw json.RawMessage) json.RawMessage {
 	if d.Decode(&v) != nil || v == nil {
 		return nil
 	}
-	if obj, ok := v.(map[string]any); ok && obj["server"] != nil && obj["tool"] != nil {
-		if args, found := obj["arguments"]; found {
-			v = args
-		}
+	v = UnwrapMjolnirMCPArguments(v)
+	if v == nil {
+		return nil
 	}
 	b, _ := json.Marshal(RedactHistoryJSONValue(v))
 	return b
