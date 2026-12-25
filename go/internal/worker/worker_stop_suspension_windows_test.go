@@ -78,55 +78,13 @@ func TestWindowsSuspendJobProcesses(t *testing.T) {
 	case "worker":
 		testWindowsSuspendJobWorker(t, exe, root)
 		return
-	case "abandoned park":
-		testWindowsAbandonedPark(t, exe, root)
-		return
 	}
-	for _, role := range []string{"worker", "abandoned park"} {
-		cmd := exec.Command(exe, "-test.run=^TestWindowsSuspendJobProcesses$", "-test.v")
-		cmd.Env = append(os.Environ(), "MJ_SUSPEND_JOB_ROLE="+role, "MJ_SUSPEND_JOB_ROOT="+t.TempDir())
-		output, err := core.RunWithInput(cmd, nil)
-		if err != nil || !output.Status.Success() {
-			t.Fatalf("%s fixture: %v\n%s\n%s", role, err, output.Stdout, output.Stderr)
-		}
-	}
-}
-
-// A worker that ends itself after it agreed to a park ends the detached
-// processes of its job first and records no suspend.
-func testWindowsAbandonedPark(t *testing.T, exe, root string) {
-	t.Helper()
-	identity, err := core.CurrentWorkerIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	core.EnableWindowsWorkerSpawnGate()
-	child, err := startSuspendTestChild(exe, root, "detached", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_ = child.Wait() // It is killed, so it reports a failure.
-	}()
-	if err := planParkEnd(root, "test-session")(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-ended:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the detached process outlived the drain")
-	}
-	if ids, err := job.WorkerProcessIDs(); err != nil || len(ids) != 1 || ids[0] != identity.Pid {
-		t.Fatalf("the job still holds %v: %v", ids, err)
-	}
-	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
-		t.Fatalf("the drain left %v in the root: %v", entries, err)
+	root = t.TempDir()
+	cmd := exec.Command(exe, "-test.run=^TestWindowsSuspendJobProcesses$", "-test.v")
+	cmd.Env = append(os.Environ(), "MJ_SUSPEND_JOB_ROLE=worker", "MJ_SUSPEND_JOB_ROOT="+root)
+	output, err := core.RunWithInput(cmd, nil)
+	if err != nil || !output.Status.Success() {
+		t.Fatalf("worker fixture: %v\n%s\n%s", err, output.Stdout, output.Stderr)
 	}
 }
 

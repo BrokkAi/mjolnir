@@ -91,34 +91,7 @@ func disappeared(err error) error {
 	return err
 }
 
-// planParkEnd records the session's processes and answers what ends them before
-// a worker that agreed to a park and was not stopped exits. A stop finds a
-// process that left the worker's group through the running worker only, so
-// after this worker nobody could name it. On macOS the worker itself could not
-// either once the harness has ended: the process has another parent then, and
-// the system can hide its session marker. A child session has a worker of its
-// own, which ends its processes. No suspend is under way: nothing is recorded
-// for one.
-func planParkEnd(root, sessionID string) func() error {
-	table, listErr := processTableList()
-	if listErr != nil {
-		listErr = fmt.Errorf("list the processes before the shutdown: %w", listErr)
-	}
-	known := stopTreeOfThisProcess(table)
-	return func() error {
-		sealSuspendSpawns()
-		return errors.Join(listErr, drainSessionProcesses(root, sessionID, &core.SuspendCapture{}, drainLiveParent, known))
-	}
-}
-
 func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
-	return drainSessionProcesses(root, sessionID, capture, mode, stopTree{})
-}
-
-// drainSessionProcesses ends the processes that carry the session's marker,
-// those of known that are still the same processes with what descends from them
-// and, for a live worker, its descendants.
-func drainSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain, known stopTree) error {
 	cooperative := mode != drainCheckpoint
 	if !cooperative {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
@@ -166,7 +139,7 @@ func drainSessionProcesses(root string, sessionID string, capture *core.SuspendC
 	}
 	owns := func(entry *processEntry) bool {
 		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(entry.pid, id) }) ||
-			(cooperative && treeContains(entry)) || known.holds(entry)
+			(cooperative && treeContains(entry))
 	}
 
 	var waitingFor []uint32
@@ -182,7 +155,6 @@ func drainSessionProcesses(root string, sessionID string, capture *core.SuspendC
 		if err != nil {
 			return err
 		}
-		known = known.refreshed(table)
 		var survivors []uint32
 		for i := range table {
 			entry := &table[i]
@@ -198,7 +170,7 @@ func drainSessionProcesses(root string, sessionID string, capture *core.SuspendC
 			break
 		}
 		slices.Sort(survivors)
-		if mode.reportsProgress(capture) && !slices.Equal(waitingFor, survivors) {
+		if cooperative && !slices.Equal(waitingFor, survivors) {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
 			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
 				return err

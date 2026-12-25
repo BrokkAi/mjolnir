@@ -221,12 +221,6 @@ const (
 	drainLiveParent
 )
 
-// reportsProgress is whether somebody waits for the suspend that the live
-// worker drains for, and reads which processes are left.
-func (d suspendDrain) reportsProgress(capture *core.SuspendCapture) bool {
-	return d != drainCheckpoint && capture.Operation != ""
-}
-
 // quiesceCheckpointCheckout drains the writers of an accepted suspend
 // before the checkpoint-only worker opens the journal, under the same
 // worker-root lock as the journal capture.

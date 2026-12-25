@@ -371,21 +371,22 @@ func (r *DurableRelay) parkScanBlocker(learned *parkScan) string {
 }
 
 // parkAbandonment is the end of a worker that agreed to a park and has nobody
-// left to stop it. It is cancelled when the worker must end.
+// left to stop it. It is cancelled when the worker must end by itself.
 type parkAbandonment struct {
 	*cancellationToken
 	once sync.Once
-	// endProcesses ends what the session still runs once the worker has shut
-	// everything down. It is set before the cancellation.
-	endProcesses func() error
 }
 
-// abandon has the worker end. It first records the session's processes, as a
-// stop does before it signals any: the shutdown that follows can end the parent
-// that shows whose a process is.
-func (p *parkAbandonment) abandon(root, sessionID string) {
+// abandon has the worker stopped, as the daemon that parked it would have. A
+// stop never answers the worker it ends, so whatever comes back leaves a worker
+// that still runs and takes no work: it then ends by itself.
+func (p *parkAbandonment) abandon(root string) {
 	p.once.Do(func() {
-		p.endProcesses = planParkEnd(root, sessionID)
-		p.cancel()
+		go func() {
+			if err := stopThisWorker(root); err != nil {
+				slog.Error("the stop of this parked worker failed; the worker ends by itself, and processes its session detached can stay", "error", err.Error())
+			}
+			p.cancel()
+		}()
 	})
 }

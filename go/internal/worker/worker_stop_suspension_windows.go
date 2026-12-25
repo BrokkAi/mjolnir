@@ -159,7 +159,7 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 			}
 			continue
 		}
-		err = drainWindowsSuspendJob(root, capture, job, nil, mode)
+		err = drainWindowsSuspendJob(root, capture, job, nil, cooperative)
 		job.Close()
 		if err != nil {
 			return fmt.Errorf("drain borrowed worker %s: %w", childID, err)
@@ -173,23 +173,13 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 		return errors.New("worker job is missing during checkout quiescence")
 	}
 	defer job.Close()
-	if err := drainWindowsSuspendJob(root, capture, job, &identity, mode); err != nil {
+	if err := drainWindowsSuspendJob(root, capture, job, &identity, cooperative); err != nil {
 		return err
 	}
 	return checkWindowsCheckoutHolders(capture.Checkout)
 }
 
-// planParkEnd answers what ends the session's processes before a worker that
-// agreed to a park and was not stopped exits. The worker's job names them,
-// whatever became of their parents, so nothing is recorded now.
-func planParkEnd(root, sessionID string) func() error {
-	return func() error {
-		sealSuspendSpawns()
-		return terminateSessionProcesses(root, sessionID, &core.SuspendCapture{}, drainLiveParent)
-	}
-}
-
-func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, mode suspendDrain) error {
+func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, cooperative bool) error {
 	var waitingFor []uint32
 	for {
 		ids, err := job.WorkerProcessIDs()
@@ -234,7 +224,7 @@ func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core
 			return nil
 		}
 		slices.Sort(survivors)
-		if mode.reportsProgress(capture) && !slices.Equal(waitingFor, survivors) {
+		if cooperative && !slices.Equal(waitingFor, survivors) {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
 			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
 				return err

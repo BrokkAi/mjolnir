@@ -5,8 +5,6 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
-	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -56,16 +54,22 @@ func (p *parkingDaemon) ask(t *testing.T, id string, request core.RelayRequest) 
 // and its stop. The worker takes no work any more, so it must not stay. While
 // the daemon's connection is open it does stay, because the daemon's stop also
 // ends processes that only a running worker can still name. When it ends itself
-// it ends those too: its harness left one here in a session of its own, without
-// the marker of the Mjolnir session, which macOS can hide from the worker.
+// it runs that stop on itself, although an upgrade replaced its program. Its
+// harness left two processes here in sessions of their own, without the marker
+// of the Mjolnir session, which macOS can hide from the worker. One of them
+// cleans up when it is asked to end, so it must be asked before it is killed.
 func TestAWorkerThatAgreedToAParkEndsOnlyWhenNobodyIsLeftToStopIt(t *testing.T) {
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	script, detachedPid := filepath.Join(temp, "bridge.py"), filepath.Join(temp, "detached.pid")
+	cleaner, cleaned := filepath.Join(temp, "cleaner"), filepath.Join(temp, "cleaned")
 	if err := os.WriteFile(script, []byte(`import json, os, subprocess, sys
 environment = {name: value for name, value in os.environ.items() if name != "MJ_SESSION_ID"}
 detached = subprocess.Popen(["sleep", "600"], start_new_session=True, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.Popen(["sh", "-c", "trap 'echo 1 > cleaned; exit 0' TERM; echo $$ > cleaner; while :; do sleep 0.05; done"],
+                 cwd=os.path.dirname(sys.argv[1]), start_new_session=True, env=environment,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(sys.argv[1] + ".new", "w") as file:
     file.write(str(detached.pid))
 os.rename(sys.argv[1] + ".new", sys.argv[1])
@@ -98,7 +102,22 @@ for line in sys.stdin:
 			t.Logf("worker log: %s", log)
 		}
 	})
-	running := executeInBackground(core.NewCommandSpec(workerExecutable, publishTestLaunch(t, root, config)), 3*ioTimeout)
+	program := filepath.Join(temp, "mj-worker")
+	installWorker := func() {
+		t.Helper()
+		data, err := os.ReadFile(workerExecutable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(program+".new", data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(program+".new", program); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installWorker()
+	running := executeInBackground(core.NewCommandSpec(program, publishTestLaunch(t, root, config)), 3*ioTimeout)
 	t.Cleanup(func() {
 		// Nothing is left to stop unless the test failed.
 		if _, err := runControlScript(core.NewBoundedProcessExecutor(ioTimeout), targets.StopWorkerDaemonScript(root)); err != nil {
@@ -146,7 +165,8 @@ for line in sys.stdin:
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanup(t, []int{detached}, nil)
+	cleanup(t, []int{detached}, []string{cleaner})
+	waitFor(t, cleaner)
 	var cut *core.RelayCursor
 	until("before the reservation was ready", func() bool {
 		status, _ := daemon.ask(t, "status", core.RelayRequestStatus{}).(core.RelayResponsePayloadStatus)
@@ -168,6 +188,7 @@ for line in sys.stdin:
 	if gone(t, detached) {
 		t.Fatal("the detached process ended before the worker did")
 	}
+	installWorker()
 	if err := daemon.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -186,10 +207,8 @@ for line in sys.stdin:
 			t.Fatal("a detached process of the session outlived its worker")
 		}
 	}
-	for _, name := range []string{core.WorkerSuspendRequest, core.WorkerSuspendAccepted, core.WorkerSuspendProgress, core.WorkerSuspendReceipt} {
-		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the worker left %s in its root: %v", name, err)
-		}
+	if _, err := os.Stat(cleaned); err != nil {
+		t.Errorf("the other detached process was not asked to end before it was killed: %v", err)
 	}
 	acquireAndRelease(t, root)
 }

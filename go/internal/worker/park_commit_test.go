@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,29 @@ func TestAParkIsNotAgreedAfterTheSessionDidSomething(t *testing.T) {
 				if len(claimed) != 1 || claimed[0].CommandID != "prompt-command" {
 					t.Fatalf("claimed %#v", claimed)
 				}
+			}
+		})
+	}
+}
+
+// A worker that agreed to a park takes no more work, so it must also end when
+// the stop it runs on itself does not end it. That stop is this test program
+// here, which refuses to be a worker.
+func TestAnAbandonedParkEndsTheWorkerWhenItsStopFails(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		root string
+	}{
+		{name: "the stop ends and leaves the worker running", root: t.TempDir()},
+		{name: "the stop cannot start", root: filepath.Join(t.TempDir(), "gone")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			park := parkAbandonment{cancellationToken: newCancellationToken()}
+			park.abandon(row.root)
+			select {
+			case <-park.cancelled():
+			case <-time.After(20 * time.Second):
+				t.Fatal("the worker stays")
 			}
 		})
 	}

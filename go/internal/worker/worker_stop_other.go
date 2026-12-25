@@ -15,3 +15,7 @@ import (
 func WorkerStopStop(string, time.Duration) error {
 	return errors.New("workers run on Linux and macOS hosts only")
 }
+
+func stopThisWorker(string) error {
+	return errors.New("workers run on Linux and macOS hosts only")
+}
