@@ -1130,7 +1130,12 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 			t.Fatalf("%v %v", current, err)
 		}
 
-		if err := plan.Finish(session, engine); err != nil {
+		if failing == "" {
+			err = plan.Release(session, engine)
+		} else {
+			err = plan.Finish(session, engine)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		vm := engine.vm
@@ -1139,6 +1144,50 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 		}
 		if vm.labels["dev.mj.container-upgrade"] != "op1" {
 			t.Fatalf("%v", vm.labels)
+		}
+	}
+}
+
+func TestReleaseRetiresOnlyAnInstalledReplacementsBackup(t *testing.T) {
+	const session = "session-1"
+	for _, kind := range []core.TargetsTargetLocatorKind{core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker} {
+		for _, installed := range []bool{false, true} {
+			plan := ContainerUpgradeTestPlan(session)
+			plan.Locator.Kind = kind
+			plan.ImagePinReserved = true
+			removed, untagged := false, false
+			engine := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				args := cmd.Args
+				switch args[0] {
+				case "-c":
+				case "container":
+					id := plan.SourceID
+					if args[2] == plan.Name && installed {
+						id = "replacement"
+					} else if args[2] == plan.Name || removed {
+						return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, nil
+					}
+					return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`[{"Id":%q,"Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":%q,"dev.mj.container-upgrade":%q}}}]`, id, session, plan.OperationID))}, nil
+				case "rm":
+					removed = slices.Equal(args, []string{"rm", plan.SourceID})
+				case "image":
+					if args[1] == "inspect" {
+						return core.CommandOutput{Stdout: []byte(*plan.PreparedImage)}, nil
+					}
+					untagged = args[1] == "rm"
+				case "untag":
+					untagged = true
+				default:
+					t.Fatal(args)
+				}
+				return core.CommandOutput{}, nil
+			}}
+			if err := plan.Release(session, engine); err != nil {
+				t.Fatal(err)
+			}
+			if removed != installed || !untagged {
+				t.Errorf("%v installed=%v removed=%v untagged=%v", kind, installed, removed, untagged)
+			}
 		}
 	}
 }

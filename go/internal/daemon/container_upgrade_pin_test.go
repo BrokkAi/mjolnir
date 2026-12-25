@@ -30,6 +30,14 @@ case "$*" in
         if [ -f unreachable ]; then echo "connection refused" >&2; exit 125; fi
         if [ ! -f pin ]; then echo "image not known" >&2; exit 125; fi
         echo sha256:target ;;
+    "container inspect "*)
+        [ -f backup ] || { echo "no such container" >&2; exit 1; }
+        case "$3" in
+            *-upgrade-upgrade-test|source-container) id=source-container ;;
+            *) id=replacement ;;
+        esac
+        echo '[{"Id":"'"$id"'","Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1","dev.mj.container-upgrade":"upgrade-test"}}}]' ;;
+    "rm source-container") rm backup ;;
     "untag "*) rm pin ;;
     "container ls "*|"volume ls "*|"rm --force "*|info*) ;;
     *) echo "no such container" >&2; exit 1 ;;
@@ -150,6 +158,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		case "restarted":
 			must(store.RequestSessionRestartCancel(id, operation))
 		case "committed":
+			must(os.WriteFile(path("backup"), nil, 0600))
 			outcome, err := store.TryCommitContainerUpgrade(id, operation, nil)
 			must(err)
 			if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
@@ -219,8 +228,11 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 			t.Errorf("the interrupted suspend lost its saved generation: %v, %v", generation, err)
 		}
 	}
+	if exists("backup") {
+		t.Error("backup survived committed upgrade cleanup")
+	}
 	notices := strings.Join(resumeNoticeTexts(state), "\n")
-	for _, failure := range []string{"temporary image reference", "could not"} {
+	for _, failure := range []string{"what the upgrade left on the host", "could not"} {
 		if strings.Contains(notices, failure) != unreachable {
 			t.Errorf("notices: %q", notices)
 		}

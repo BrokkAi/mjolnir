@@ -6516,7 +6516,7 @@
         "internal/cli/image_commands.go"
       ]
     },
-    "Container upgrade cleanup could not remove its temporary image reference: %s": {
+    "Container upgrade cleanup could not remove what the upgrade left on the host: %s": {
       "in": [
         "internal/daemon/daemon_restart.go"
       ]

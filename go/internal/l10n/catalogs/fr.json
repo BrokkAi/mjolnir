@@ -1610,7 +1610,7 @@
     "Container size and mounts apply to container targets only.": "La taille et les montages du conteneur ne s'appliquent qu'aux cibles avec conteneur.",
     "Container storage cleanup failed; the stopped session retains its target for retry.": "Le nettoyage du stockage du conteneur a échoué ; la session arrêtée conserve sa cible pour une nouvelle tentative.",
     "Container target whose configured image supplies the base": "Cible de conteneur dont l'image configurée fournit la base",
-    "Container upgrade cleanup could not remove its temporary image reference: %s": "Le nettoyage de la mise à niveau du conteneur n'a pas pu retirer sa référence d'image temporaire : %s",
+    "Container upgrade cleanup could not remove what the upgrade left on the host: %s": "Le nettoyage de la mise à niveau du conteneur n'a pas pu supprimer ce que la mise à niveau a laissé sur l'hôte : %s",
     "Container upgrade pending; waiting for accepted work": "Mise à niveau du conteneur en attente ; attente du travail accepté",
     "Container upgrade pending; waiting for accepted work. Cancel through the session operation.": "Mise à niveau du conteneur en attente ; attente du travail accepté. Annulez-la via l'opération de la session.",
     "Container upgrade reattaches the existing workspace and build cache mounts.": "La mise à niveau du conteneur rattache les montages existants de l'espace de travail et du cache de compilation.",
