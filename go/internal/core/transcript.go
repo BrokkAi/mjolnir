@@ -1503,6 +1503,10 @@ type ChatEntry struct {
 	// Words holds the row's Rich text in pieces when Mjolnir wrote part of it
 	// (ToolSummary when set, otherwise Text). It is never sent.
 	Words *l10n.Message `json:"-"`
+	// LastLineWords is the words of Text's last line when Mjolnir wrote that
+	// line (how a terminal ended), so a reader of another language has that
+	// line worded without the output above it being kept twice. Never sent.
+	LastLineWords *l10n.Message `json:"-"`
 	// ToolPresentation is the selected bounded source retained so partial
 	// ACP updates can preserve a raw-command-derived summary without
 	// retaining arbitrary raw JSON.

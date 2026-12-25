@@ -98,6 +98,9 @@ type BrowserTranscriptEntry struct {
 	ToolTitle string `json:"tool_title,omitempty"`
 	// ToolTitleWords supplies the inline title only for an invalid call.
 	ToolTitleWords *l10n.Message `json:"-"`
+	// LastLineWords words the last of Lines, which Mjolnir wrote (how a
+	// terminal ended). Never sent.
+	LastLineWords *l10n.Message `json:"-"`
 	// ToolPreview is the clipped head and tail an inline tool row shows
 	// before it is opened. Nil outside the inline layout or when the call has
 	// no output to show.
@@ -142,6 +145,10 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 			}
 		}
 		e.ToolPreview = &preview
+	}
+	if e.LastLineWords != nil && len(e.Lines) > 0 {
+		e.Lines = slices.Clone(e.Lines)
+		e.Lines[len(e.Lines)-1] = TruncateBrowserLine(core.SanitizeTerminalText(e.LastLineWords.In(l)))
 	}
 	if e.Words == nil || e.Words.IsZero() {
 		return e

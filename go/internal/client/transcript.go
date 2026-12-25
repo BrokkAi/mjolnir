@@ -707,12 +707,17 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 			}
 		}
 	case core.TranscriptBodyTerminalOutput:
-		message := transcript.TerminalOutputDetail(&body.Record).Message()
+		detail := transcript.TerminalOutputDetail(&body.Record)
+		message := detail.Message()
 		if body.FirstErrorLine != nil {
 			message = l10n.Msg("%s\n%s", *body.FirstErrorLine, message)
 		}
-		words = &message
 		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, core.SanitizeTerminalText(message.In(l)))
+		// How the terminal ended is the last line, unless an escape sequence
+		// the output left open swallowed it when the text was sanitized.
+		if status := core.SanitizeTerminalText(detail.Words.In(l)); entry.Text == status || strings.HasSuffix(entry.Text, "\n"+status) {
+			entry.LastLineWords = &detail.Words
+		}
 		// Output no tool call refers to is a whole block per command. A
 		// command that ended cleanly says nothing the decluttered feed
 		// needs, so only the raw transcript carries it; anything abnormal
@@ -833,6 +838,21 @@ func toolDisplaySource(entry *core.ChatEntry) string {
 	return entry.ToolPresentation.Source.Text()
 }
 
+// browserToolWords is a tool row's words for the browser, or nil when its
+// Rich text is longer than a browser line. The line is clipped at its end,
+// where Mjolnir's own line is, so nothing shown needs wording, and the row
+// does not keep a second copy of a large output.
+func browserToolWords(entry *core.ChatEntry) *l10n.Message {
+	text := entry.Text
+	if entry.ToolSummary != nil {
+		text = *entry.ToolSummary
+	}
+	if len(text) > BrowserLineBytes {
+		return nil
+	}
+	return entry.Words
+}
+
 func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
 	display = display.normalized()
 	var role, label string
@@ -931,6 +951,9 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		}
 	}
 	words := entry.Words
+	if entry.Role == core.ChatRoleTool {
+		words = browserToolWords(entry)
+	}
 	if decisionReceipt {
 		words = core.DecisionResponseWords(entry.IncomingMessage)
 	}
@@ -970,6 +993,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		ToolStatus:        toolStatus,
 		ToolTitle:         toolTitle,
 		ToolTitleWords:    titleWords,
+		LastLineWords:     entry.LastLineWords,
 		ToolPreview:       toolPreview,
 		Diffstats:         diffstats,
 	}
@@ -1651,6 +1675,7 @@ func releaseRawViewDetail(entries []core.ChatEntry) {
 		if entries[i].Role != core.ChatRoleTool {
 			continue
 		}
+		entries[i].Words = browserToolWords(&entries[i])
 		entries[i].ToolContent = nil
 		entries[i].ToolInput = nil
 		entries[i].ToolError = nil
@@ -1760,6 +1785,7 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		previous.ToolTitle == next.ToolTitle &&
 		reflect.DeepEqual(previous.Words, next.Words) &&
 		reflect.DeepEqual(previous.ToolTitleWords, next.ToolTitleWords) &&
+		reflect.DeepEqual(previous.LastLineWords, next.LastLineWords) &&
 		browserToolPreviewEqual(previous.ToolPreview, next.ToolPreview) &&
 		slices.Equal(previous.Diffstats, next.Diffstats)
 }

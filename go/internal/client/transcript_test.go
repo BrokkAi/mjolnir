@@ -882,6 +882,39 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 		}
 	})
 
+	// A row keeps the words of Mjolnir's own line, never a second copy of a
+	// large output, and words only what the browser shows.
+	t.Run("large output", func(t *testing.T) {
+		large := strings.Repeat("x", BrowserLineBytes)
+		session := core.MaterializedSessionEmpty("large")
+		session.Transcript = []*core.TranscriptItem{
+			transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain(large), ExitCode: new(uint32(1))}}}),
+			transcriptItem(2, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "b", Output: core.PackedTextPlain("one\n" + large + "\nexited 2"), ExitCode: new(uint32(2))})),
+			// An escape the output leaves open swallows the status line.
+			transcriptItem(3, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "c", Output: core.PackedTextPlain("two\x1b["), ExitCode: new(uint32(3))})),
+		}
+		session.AppliedEventOrdinal = 3
+		projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
+		if len(projected.Entries) != 3 {
+			t.Fatalf("rows %v", projected.Entries)
+		}
+		fallback, terminal, swallowed := projected.Entries[0], projected.Entries[1], projected.Entries[2]
+		if fallback.Words != nil || !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
+			t.Errorf("clipped fallback row keeps words %v or is reworded", fallback.Words)
+		}
+		if terminal.Words != nil || terminal.LastLineWords == nil || terminal.LastLineWords.English() != "exited 2" {
+			t.Fatalf("terminal row words %v, last line %v", terminal.Words, terminal.LastLineWords)
+		}
+		fr := terminal.WordedIn(l10n.For("fr")).Lines
+		last := len(fr) - 1
+		if !slices.Equal(fr[:last], terminal.Lines[:last]) || fr[last] != "code de sortie 2" || fr[last-1] != "exited 2" {
+			t.Errorf("French terminal row %q", fr)
+		}
+		if swallowed.LastLineWords != nil || !slices.Equal(swallowed.WordedIn(l10n.For("fr")).Lines, swallowed.Lines) {
+			t.Errorf("swallowed status reworded: %q", swallowed.WordedIn(l10n.For("fr")).Lines)
+		}
+	})
+
 	session := core.MaterializedSessionEmpty("inline-tools")
 	session.Transcript = append(session.Transcript,
 		transcriptItem(1, core.TranscriptBodyThought{
