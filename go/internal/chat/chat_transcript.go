@@ -2280,6 +2280,32 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 		return false
 	}
 	target := s.transcriptClickTargets[index]
+	anchor, hasRowAnchor := s.anchor.(TranscriptAnchorRow)
+	var anchoredTool *toolRowRange
+	var anchoredOffset int
+	var anchoredAfterTools bool
+	var standaloneToolMatch bool
+	if hasRowAnchor && target.Disclosure == nil && anchor.Entry < len(s.renderCache.entries) {
+		if cached := s.renderCache.entries[anchor.Entry]; cached != nil {
+			if len(cached.tools) == 0 {
+				standaloneToolMatch = s.entries.At(anchor.Entry).StartSeq == target.StartSeq
+			} else {
+				for i := range cached.tools {
+					item := cached.tools[i]
+					if anchor.Row >= item.start && anchor.Row < item.end {
+						anchoredTool = &item
+						if item.startSeq != target.StartSeq || item.toggle != target.GroupToggle {
+							anchoredOffset = anchor.Row - item.start
+						}
+						break
+					}
+				}
+				if anchoredTool == nil && anchor.Row >= cached.tools[len(cached.tools)-1].end {
+					anchoredAfterTools = true
+				}
+			}
+		}
+	}
 	if key := target.Disclosure; key != nil {
 		if s.expandedDisclosures == nil {
 			s.expandedDisclosures = map[TranscriptDisclosureId]struct{}{}
@@ -2342,16 +2368,39 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 		}
 	}
 
-	// Keep a scrolled tool body anchored to its header when it closes.
-	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && target.Disclosure == nil && anchor.Entry < len(s.renderCache.entries) {
+	// Resolve a scrolled anchor against the rows that remain visible after the toggle.
+	if standaloneToolMatch {
+		anchor.Row = 0
+		s.anchor = anchor
+	} else if (anchoredTool != nil || anchoredAfterTools) && s.renderCache.width > 0 {
+		s.prepareEntryRows()
+		cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
 		if cached := s.renderCache.entries[anchor.Entry]; cached != nil {
-			if len(cached.tools) == 0 && s.entries.At(anchor.Entry).StartSeq == target.StartSeq {
-				anchor.Row = 0
-			}
-			for _, item := range cached.tools {
-				if item.startSeq == target.StartSeq && item.toggle == target.GroupToggle && anchor.Row >= item.start && anchor.Row < item.end {
-					anchor.Row = item.start
+			if anchoredTool != nil {
+				resolved := 0
+				matched := false
+				for _, item := range cached.tools {
+					if item.startSeq == anchoredTool.startSeq && item.toggle == anchoredTool.toggle {
+						resolved = min(item.start+anchoredOffset, max(item.end-1, item.start))
+						matched = true
+						break
+					}
 				}
+				if !matched {
+					for _, item := range cached.tools {
+						if item.toggle {
+							resolved = item.start
+							matched = true
+							break
+						}
+					}
+					if !matched && len(cached.tools) > 0 {
+						resolved = cached.tools[0].start
+					}
+				}
+				anchor.Row = resolved
+			} else {
+				anchor.Row = min(anchor.Row, max(len(cached.lines)-1, 0))
 			}
 			s.anchor = anchor
 		}

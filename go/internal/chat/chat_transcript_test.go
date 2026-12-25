@@ -2403,3 +2403,87 @@ func TestScrolledApprovalAnchorStaysOnToolAfterResolution(t *testing.T) {
 		t.Fatalf("expected resolved approval to remain visible at scrolled anchor: %#v", after)
 	}
 }
+
+func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
+	chat := newTranscriptChat()
+	thought := core.ChatEntryPlain(1, core.ChatRoleThought, "thought line 1\nthought line 2\nthought line 3")
+	entries := []core.ChatEntry{thought}
+	for seq := uint64(2); seq <= 13; seq++ {
+		tool := completedTool(seq, fmt.Sprintf("tool-%02d", seq))
+		if seq == 3 {
+			tool.ToolContent = []core.ToolDetail{{Text: strings.Repeat("rolled-out detail line\n", 14)}}
+		}
+		entries = append(entries, tool)
+	}
+	entries = append(entries, core.ChatEntryPlain(14, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.entries.Append(entries...)
+	// Tool seq 3 rolled out of the latest 6 (seq 8..13) but stays visible because it is expanded.
+	chat.expandedToolCalls = map[uint64]struct{}{3: {}}
+
+	// Measure rendered layout from the top of the group so we can scroll inside tool seq 3's body.
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
+	drawnTranscript(chat, 60, 15)
+	cached := chat.renderCache.entries[0]
+	var toggleRow, bodyRow int
+	for _, item := range cached.tools {
+		if item.toggle {
+			toggleRow = item.start
+		}
+		if !item.toggle && item.startSeq == 3 {
+			bodyRow = item.start + 5
+		}
+	}
+	if bodyRow <= toggleRow {
+		t.Fatalf("expected expanded rolled-out body below toggle (toggle=%d, body=%d)", toggleRow, bodyRow)
+	}
+
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: bodyRow}
+	before := drawnTranscript(chat, 60, 15)
+	if !shows(before, "rolled-out detail line") {
+		t.Fatalf("expected rolled-out tool body visible before close: %#v", before)
+	}
+
+	target := findClickTarget(t, chat, 3, "rolled-out tool body is clickable")
+	if !chat.toggleTranscriptAt(target.Rect.Min.X, target.Rect.Min.Y) {
+		t.Fatal("expected click on rolled-out tool body to close it")
+	}
+
+	after := drawnTranscript(chat, 60, 15)
+	if !shows(after, "▸ 6 earlier tool calls") || !shows(after, "tool-08") || !shows(after, "tool-13") {
+		t.Fatalf("expected viewport to land on the collapsed list toggle and latest 6 tools: %#v", after)
+	}
+	if got, ok := chat.anchor.(TranscriptAnchorRow); !ok || got.Entry != 0 || got.Row != toggleRow {
+		t.Fatalf("expected anchor on toggle row %d of entry 0, got %#v", toggleRow, chat.anchor)
+	}
+
+	// Also verify the case where a rolled-out call sits past an earlier open call
+	// (so closing the earlier call moves the toggle row and keeps the second open call visible),
+	// and closing the first call when no toggle row existed before close.
+	chat.expandedToolCalls = map[uint64]struct{}{2: {}, 6: {}}
+	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+		es[1].ToolContent = []core.ToolDetail{{Text: strings.Repeat("first-tool detail\n", 14)}}
+		return es
+	})
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
+	drawnTranscript(chat, 60, 15)
+	cached = chat.renderCache.entries[0]
+	var firstBodyRow int
+	for _, item := range cached.tools {
+		if !item.toggle && item.startSeq == 2 {
+			firstBodyRow = item.start + 5
+		}
+	}
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: firstBodyRow}
+	drawnTranscript(chat, 60, 15)
+	firstTarget := findClickTarget(t, chat, 2, "first rolled-out tool body is clickable")
+	if !chat.toggleTranscriptAt(firstTarget.Rect.Min.X, firstTarget.Rect.Min.Y) {
+		t.Fatal("expected click on first rolled-out tool body to close it")
+	}
+	afterFirstClose := drawnTranscript(chat, 60, 15)
+	if !shows(afterFirstClose, "▸ 4 earlier tool calls") || !shows(afterFirstClose, "tool-06") {
+		t.Fatalf("expected updated toggle and remaining open call tool-06 after closing tool-02: %#v", afterFirstClose)
+	}
+	if got, ok := chat.anchor.(TranscriptAnchorRow); !ok || got.Entry != 0 || got.Row != toggleRow {
+		t.Fatalf("expected anchor on newly created toggle row %d, got %#v", toggleRow, chat.anchor)
+	}
+}
