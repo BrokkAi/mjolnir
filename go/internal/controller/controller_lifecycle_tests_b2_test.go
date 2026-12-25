@@ -103,7 +103,7 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	if !inChild {
 		t.Parallel()
 		testName := t.Name()
-		for _, name := range []string{"reject", "commit"} {
+		for _, name := range []string{"reject", "commit", "handoff"} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				directory := t.TempDir()
@@ -158,6 +158,9 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	executor := &closingChildClosingExecutor{}
 	var beforeCloseCalls atomic.Int64
 	rejectClose := caseName == "reject"
+	consent := core.SuspendConsent{Interrupt: true}
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	session.State = core.SessionStateClosing
 	beforeClose := func(context.Context) error {
 		if calls := beforeCloseCalls.Add(1) - 1; calls != 0 {
 			panic(fmt.Sprintf("before_close ran %d times before", calls))
@@ -167,6 +170,23 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 		}
 		if slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
 			panic("close must commit before any worker stop")
+		}
+		if caseName == "handoff" {
+			// Release the session updates a daemon would have consumed.
+			channels.Updates.Wake.Close()
+			for {
+				if _, ok := channels.Updates.PopPending(); !ok {
+					break
+				}
+			}
+			gate := core.UpgradeGate()
+			gate.BeginDraining()
+			if !gate.TryClose() {
+				return fmt.Errorf("upgrade admission held by %v", core.UpgradeActiveLabels())
+			}
+			work, err := gate.EnterAfterDraining("continue parent suspend after children")
+			work.Release()
+			return err
 		}
 		if rejectClose {
 			return errors.New("close rejected before escalation")
@@ -183,6 +203,21 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	}
 	if _, statErr := os.Stat(filepath.Join(data, "relay/cancellation-accepted")); statErr != nil {
 		t.Fatalf("the cancellation was not accepted: %v", statErr)
+	}
+	if caseName == "handoff" {
+		shutdownLatchSessionManager(ctx, t, channels)
+		reason, _ := core.RefusalOf(err)
+		if code, _ := reason.Code(); code != core.HandoffRefusalCode {
+			t.Fatalf("expected handoff refusal, got %v", err)
+		}
+		live, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		saved, err := store.LoadClosingConsent(core.LatchRelaySession)
+		requireNoError(t, err)
+		if live.State != core.SessionStateClosing || !reflect.DeepEqual(live.Target, originalTarget) || !reflect.DeepEqual(saved, &consent) {
+			t.Fatalf("interrupted child close: state=%v target=%v consent=%+v", live.State, live.Target, saved)
+		}
+		return
 	}
 	if rejectClose {
 		if err == nil {
@@ -1104,6 +1139,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		nil,
 		nil,
 		SuspendSettlementSuspend,
+		CheckpointRetryWithoutCheckpoint,
 	)
 	if suspendCtx.Err() != nil {
 		t.Fatalf("suspend must finish: %v", log.Events())

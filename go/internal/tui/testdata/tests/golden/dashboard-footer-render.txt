@@ -23,6 +23,31 @@
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Transient dashboard message
+=== clipped notice points to history (60x24) ===
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+│ default                                                ≡ │
+╰──────────────────────────────────────────────────────────╯
+╭ Sessions ───────────────────────────────────────── ▁   ▄ ╮
+│ Create   Open                                            │
+│  Priority — nothing needs you                            │
+│No sessions yet                                           │
+╰──────────────────────────────────────────────────────────╯
+╭ Conversation ────────────────────────────────────────────╮
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ No live session ─────────────────────────────────────────╮
+│No live session in this workspace.                        │
+│Press ctrl+b c to create a session or ctrl+b g to find    │
+╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM             Add machine │
+╰──────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                 ▐
+│ + refreshing…                                            ▐
+│OPENAI                                                    │
+╰──────────────────────────────────────────────────────────╯
+Cannot open the selected sessi… · ctrl+b : › Recent messages
 === footer hints after notice (120x24) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │

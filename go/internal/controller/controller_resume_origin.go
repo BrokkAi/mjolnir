@@ -105,7 +105,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 			if err != nil {
 				return nil, err
 			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, sessionruntime.ProjectGithubRepositories(project))
+			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, project.GithubRepositories())
 			if selection != nil {
 				return nil, selection.IntoError()
 			}
@@ -141,7 +141,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 	if archived == nil {
 		return nil, fmt.Errorf("checkpoint does not contain repository %s", core.RustDebugString(repositoryID))
 	}
-	missingCommit, missing, err := checkpointSourceMissingCommit(&replacementSource, replacementNetwork, archived, executor, githubToken)
+	missingCommit, missing, err := checkpointSourceMissingCommit(&replacementSource, replacementNetwork, archived, executor, fixedGithubToken(githubToken))
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func (s *SavedResumeOrigin) checkRemaining(controller *Controller, executor core
 		s.verified,
 		&repositoryID,
 		false,
-		s.githubToken,
+		fixedGithubToken(s.githubToken),
 		executor,
 	)
 }
@@ -429,7 +429,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 	}, nil
 }
 
-func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken *string) (string, bool, error) {
+func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken githubTokenSource) (string, bool, error) {
 	staging, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return "", false, fmt.Errorf("create repository source preflight: %w", err)

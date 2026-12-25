@@ -125,6 +125,22 @@ func combinedFooterText(dashboard *DashboardState, width int) string {
 	return chat.FooterItemsText(groups, func(item chat.FooterItem[CommandId]) string { return item.Text })
 }
 
+func (d *DashboardState) noticeHint() string {
+	if !d.CommandAllowedNow(CommandIdNoticeLog) {
+		return ""
+	}
+	label := spec(CommandIdNoticeLog).label.T()
+	if key, ok := d.FirstKeyLabel(CommandIdNoticeLog); ok {
+		return key + " " + label
+	}
+	// A bare ? is a pane shortcut and types text in the composer.
+	keys := commandActionLabels(d.Keybinds(), CommandIdPalette, core.KeyActionPalette, false)
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0] + " " + chat.ThemeGlyphs().Navigate + " " + label
+}
+
 // renderFooter draws the shared footer row.
 //
 // A notice replaces the hints while one is showing, the same way the
@@ -142,6 +158,7 @@ func renderFooter(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 	groups := fittedFooterGroups(dashboard, area.Dx())
 	var line chat.Line
 	if hasNotice {
+		notice = chat.FitNotice(notice, area.Dx(), dashboard.noticeHint())
 		line = chat.StyledLine(notice, chat.Style{}.Foreground(chat.ThemePalette().Warning))
 	} else {
 		line = chat.Hints(combinedFooterText(dashboard, area.Dx()))

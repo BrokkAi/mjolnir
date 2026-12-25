@@ -169,6 +169,81 @@ func (s *ProjectBundleSnapshot) Name() string {
 	return strings.Join(names, " + ")
 }
 
+// NetworkSource is the network source the project accepted for repository
+// id; nil when it accepted none or there is no project.
+func (s *ProjectBundleSnapshot) NetworkSource(id string) *NetworkGitSource {
+	if s == nil {
+		return nil
+	}
+	source, found := s.NetworkSources[id]
+	if !found {
+		return nil
+	}
+	return &source
+}
+
+// GithubRepository is a GitHub owner and repository name, spelled as the
+// project's source spells them.
+type GithubRepository struct {
+	Owner      string
+	Repository string
+}
+
+// GithubRepositories is the GitHub repositories of an accepted project,
+// from what it recorded: a repository's GitHub source, else its network
+// source, else the identity resolved where the project was accepted. The
+// sources come first because an origin repair on resume rewrites them and
+// keeps the identity. A local path is never read: a directory project's
+// path is on the session's host, which may be another machine with another
+// repository at the same path here (#2671). A nil project has none.
+func (s *ProjectBundleSnapshot) GithubRepositories() []GithubRepository {
+	var repositories []GithubRepository
+	add := func(source string) {
+		if owner, name, ok := GithubOwnerRepo(source); ok {
+			repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
+		}
+	}
+	if s == nil {
+		return SortedGithubRepositories(repositories)
+	}
+	for index := range s.Bundle.Repositories {
+		repository := &s.Bundle.Repositories[index]
+		if repository.Github != nil {
+			add(*repository.Github)
+			continue
+		}
+		if source, found := s.NetworkSources[repository.ID]; found {
+			add(source.FetchURL)
+			continue
+		}
+		switch identity := s.Identities[repository.ID].(type) {
+		case RepositoryIdentityGithub:
+			repositories = append(repositories, GithubRepository{Owner: identity.Owner, Repository: identity.Repository})
+		case RepositoryIdentityNetwork:
+			// GitHub over ssh.github.com or an explicit port.
+			add(identity.URL)
+		case RepositoryIdentityLocal, RepositoryIdentityRemoteDirectory, nil:
+		}
+	}
+	return SortedGithubRepositories(repositories)
+}
+
+// SortedGithubRepositories sorts repositories by owner, then name, and
+// drops duplicates. It never returns nil.
+func SortedGithubRepositories(repositories []GithubRepository) []GithubRepository {
+	slices.SortFunc(repositories, func(a, b GithubRepository) int {
+		if c := strings.Compare(a.Owner, b.Owner); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Repository, b.Repository)
+	})
+	repositories = slices.Compact(repositories)
+	if repositories == nil {
+		repositories = []GithubRepository{}
+	}
+	return repositories
+}
+
 // RepositoryIdentity is a sealed interface over RepositoryIdentityGithub,
 // RepositoryIdentityNetwork, RepositoryIdentityLocal and
 // RepositoryIdentityRemoteDirectory. A nil value means Rust's None. It

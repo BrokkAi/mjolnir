@@ -757,6 +757,9 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	if lastError := saved.State.Sessions.GetShared(id).LastError; lastError == nil || !strings.Contains(*lastError, "Restore the repository") {
 		t.Fatalf("last error = %v", lastError)
 	}
+	if kind := saved.State.Sessions.GetShared(id).FailureKind(); kind != core.SessionFailureArchiveRecovery {
+		t.Fatalf("the stored refusal has kind %q", kind)
+	}
 	resumeMust(t, os.MkdirAll(filepath.Join(source, ".mj/worktrees", id), 0o777))
 	err = state.archiveStoppedSession(ctx, resumeArchiveCandidate(t, id))
 	if err == nil || refusalCode(err) != controller.ArchiveRecoveryRefusal {
@@ -826,6 +829,17 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	resumeMust(t, loaded.GuardStoppedArchiveRecovery(id, core.ProcessExecutor{}))
 	if lastError := loadSessions().State.Sessions.GetShared(id).LastError; lastError != nil {
 		t.Fatalf("last error = %q after the branch returned", *lastError)
+	}
+	// Words alone are not the refusal: a passing check keeps another failure
+	// that begins with them.
+	lookalike := "Archive kept this session and its recovery data because of an unrelated failure"
+	other := *loadSessions().State.Sessions.GetShared(id)
+	other.SetLastFailure("", lookalike)
+	resumeSaveLifecycleSession(t, &other)
+	loaded = loadSessions()
+	resumeMust(t, loaded.GuardStoppedArchiveRecovery(id, core.ProcessExecutor{}))
+	if lastError := loadSessions().State.Sessions.GetShared(id).LastError; lastError == nil || *lastError != lookalike {
+		t.Fatalf("last error = %v after a passing check, want the unrelated failure kept", lastError)
 	}
 }
 
@@ -1642,6 +1656,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 	session := store.CheckpointTestSession("retired-destroy")
 	session.State = core.SessionStateDestroying
 	resumeSaveSession(t, &session)
+	checkRemoved := commitUpgradeForDestroy(t, session.ID)
 	resumeMust(t, store.RetireTestHarness(session.ID))
 	state := testRuntimeStateLoadingTheStore(t)
 	committed, err := store.SubscribeCommittedState()
@@ -1679,6 +1694,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 	if _, err := waitStartedLifecycle(ctx, started); err != nil {
 		t.Fatal(err)
 	}
+	checkRemoved()
 	retained, err = store.LoadRetiredHarnessSession(session.ID)
 	resumeMust(t, err)
 	if retained != nil {

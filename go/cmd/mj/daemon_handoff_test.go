@@ -378,7 +378,7 @@ func TestAHandoffDoesNotWaitForASessionwikiSyncInFlight(t *testing.T) {
 	// shutting down. Keep the sync parked until that process has exited.
 	oldExited := false
 	for {
-		if !processExists(old.Pid) {
+		if !client.ProcessIsAlive(old.Pid) {
 			oldExited = true
 			break
 		}
@@ -690,7 +690,7 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 		t.Fatal(output)
 	}
 	pid := storedDaemonPID(t, data)
-	if !processExists(pid) {
+	if !client.ProcessIsAlive(pid) {
 		t.Fatal("the daemon is not running")
 	}
 	identity, err := os.ReadFile(filepath.Join(data, "instance-identity"))
@@ -708,7 +708,7 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 	if !strings.Contains(output, "Fenced the store") {
 		t.Fatal(output)
 	}
-	if processExists(pid) {
+	if client.ProcessIsAlive(pid) {
 		t.Fatal("fence left the daemon running")
 	}
 

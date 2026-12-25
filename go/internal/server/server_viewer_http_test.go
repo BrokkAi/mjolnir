@@ -609,6 +609,54 @@ func TestAResumePreflightForAnUnknownSessionIsRefusedWithoutTheController(t *tes
 	}
 }
 
+// A browser reads why a session cannot resume there in its own language, and
+// a check the controller could not finish as just that, without the details
+// of why: a host path, Git's output or an SSH diagnostic.
+func TestAResumePreflightWordsItsRefusalAndHidesWhyItCouldNotCheck(t *testing.T) {
+	const diagnostic = "fatal: could not read /home/private/project: ssh: connect to host unreachable.invalid port 22: Connection refused"
+	for _, test := range []struct {
+		name   string
+		answer InnerResult[PreflightResume, PreflightFailure]
+		status int
+		want   map[string]any
+	}{
+		{
+			name: "refused",
+			answer: InnerOk[PreflightResume, PreflightFailure](PreflightResumeUnavailable{
+				Detail: diagnostic,
+				Words:  l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", "/srv/project", "dev@builder"),
+			}),
+			status: http.StatusOK,
+			want:   map[string]any{"kind": "unavailable", "detail": "cette session ouvre /srv/project sur dev@builder ; reprenez-la sur une cible bare de cet hôte"},
+		},
+		{
+			name:   "could not check",
+			answer: InnerErr[PreflightResume, PreflightFailure](PreflightFailureController{Message: diagnostic}),
+			status: http.StatusServiceUnavailable,
+			want:   map[string]any{"error": "le contrôleur n'a pas pu vérifier cette copie de travail"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := newPlainViewerApp(t)
+			done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume",
+				map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": "fr"},
+				`{"session_id":"session-1","target_id":"podman"}`)
+			call := receiveCall(t, app.preflights, "the controller to be asked")
+			if call.resume == nil {
+				t.Fatalf("expected a resume preflight, got %+v", call)
+			}
+			call.resume.reply.Send(test.answer)
+			response := awaitResponse(t, done)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
+			}
+			if got := jsonValue(t, response.Body.String()); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("body = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestABarePreflightValidationFailureIsActionableWithoutItsDetails(t *testing.T) {
 	app := newPlainViewerApp(t)
 	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -707,10 +708,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err := VerifyLaunchPlacement(ctx, owner, locator, workerRoot); err != nil {
 		return err
 	}
-	executable := workerRoot + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
-		executable = targets.WindowsWorkerBinary(workerRoot)
-	}
+	executable := launchfence.InstalledWorker(locator, workerRoot)
 	build, err := InstalledWorkerBuildID(executor, locator, executable)
 	if err != nil {
 		return err

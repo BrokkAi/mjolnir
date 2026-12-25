@@ -597,6 +597,36 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Fix AWS access") {
 		t.Fatalf("%v", err)
 	}
+	// A query AWS did not answer is the controller's failure, not a reason
+	// for the person; an answer that the instance still runs is one.
+	if _, refused := core.RefusalOf(err); refused {
+		t.Fatalf("a failed AWS query was a refusal: %v", err)
+	}
+	running := "running"
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
+		t.Fatalf("a running instance answered %v", err)
+	}
+	// A running instance does not show that a probe which failed on this side
+	// would have found the host unreachable.
+	probeFails := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("injected probe failure")
+	}}
+	_, err = ClassifyTargetLoss(controller, session.ID, probeFails)
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("a failed probe of a running instance answered %v", err)
+	}
+	// A record that cannot be decoded may still name a running instance, so
+	// it is no reason the person can act on.
+	resources := filepath.Join(operation, "resources.json")
+	recorded, err := os.ReadFile(resources)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(resources, []byte("{"), 0o666))
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "invalid EC2 record") {
+		t.Fatalf("an unreadable EC2 record answered %v", err)
+	}
+	requireNoError(t, os.WriteFile(resources, recorded, 0o666))
 	if state := durableState(); state != core.SessionStateRunning {
 		t.Fatalf("%v", state)
 	}
@@ -1204,5 +1234,99 @@ func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
 	requireNoError(t, c.CleanupPreparedMoveDestination(permit.ScopeBlocking(t.Context()), &op, newControlledExecutor(nil, false)))
 	if _, released := op.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
 		t.Fatalf("expected Released after reclaimed retry, got %#v", op.PreparedDestination.State)
+	}
+}
+
+func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
+	for _, mode := range []string{"stopped", "retired"} {
+		t.Run(mode, func(t *testing.T) { testDestroySSHUpgrade(t, mode) })
+	}
+}
+
+func TestForceDestroyRemovedPlacementAttemptsUpgradeCleanup(t *testing.T) {
+	testDestroySSHUpgrade(t, "removed")
+}
+
+func testDestroySSHUpgrade(t *testing.T, mode string) {
+	retired := mode == "retired"
+	removed := mode == "removed"
+	if !isolatedEnvironmentChild(t, "MJ_TEST_DESTROY_TERMINATED_EC2_UPGRADE") {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("e", 32)
+	key := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	session := boxSession(t)
+	session.State, session.Checkpoint = core.SessionStateStopped, nil
+	const host = "box.example.test"
+	plan := targets.ContainerUpgradeTestPlan(session.ID)
+	plan.ImagePinReserved = true
+	plan.Locator.Kind = core.TargetsTargetLocatorSshPodman
+	connection := core.SshConnection{Host: host}
+	if !removed {
+		connection.IdentityFile = &key
+	}
+	ssh := core.SshTargetFromSshConnection(&connection)
+	plan.Locator.SSH = &ssh
+	session.Target = core.TargetLocatorSshPodman{
+		Host: host, ContainerID: plan.Name,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: plan.Locator.WorkspaceStorage.Name},
+	}
+	session.TargetRuntime = &core.TargetRuntimeSettings{
+		Kind:            core.LocatorKindName(session.Target),
+		Connection:      core.TargetConnectionSsh{SSH: connection},
+		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	if !removed {
+		requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone"}))
+	}
+	_, err := store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), plan, nil)
+	requireNoError(t, err)
+	outcome, err := store.TryCommitContainerUpgrade(session.ID, "upgrade-test", nil)
+	requireNoError(t, err)
+	if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+		t.Fatalf("commit = %#v", outcome)
+	}
+	if retired {
+		requireNoError(t, store.RetireTestHarness(session.ID))
+	}
+	ctrl, err := ControllerLoad()
+	requireNoError(t, err)
+	var commands []string
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if !removed {
+			t.Errorf("unexpected command on terminated host: %v", cmd.Program)
+		}
+		commands = append(commands, strings.Join(cmd.Args, " "))
+		return core.CommandOutput{}, errors.New("host unreachable")
+	}}
+	err = store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+		if removed {
+			loss, ok := RemovedPlacementLoss(&session, &ctrl.Config)
+			if !ok {
+				return errors.New("expected removed placement")
+			}
+			result, err := ctrl.ForceDestroySessionWithLoss(ctx, session.ID, executor, BranchDispositionKeep, &loss)
+			if err == nil {
+				text := strings.Join(commands, "\n")
+				if !strings.Contains(text, plan.SourceID) || !strings.Contains(text, "mj-container-upgrade/") || !strings.Contains(strings.Join(result.Warnings, " "), "retained container upgrade") {
+					t.Errorf("cleanup commands %v, warnings %v", commands, result.Warnings)
+				}
+			}
+			return err
+		}
+		if retired {
+			_, err := ctrl.ForceDestroySession(ctx, session.ID, executor, BranchDispositionKeep)
+			return err
+		}
+		_, _, err := ctrl.DestroySessionControlledWithCheckoutAndLoss(ctx, session.ID, executor, BranchDispositionKeep, CheckoutDispositionRemove, nil)
+		return err
+	})
+	requireNoError(t, err)
+	intent, err := store.LoadSessionRestart(session.ID)
+	requireNoError(t, err)
+	if intent != nil {
+		t.Error("destroy left the container upgrade intent")
 	}
 }

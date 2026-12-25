@@ -1407,6 +1407,16 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "At (commit) must be a full commit ID.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "At least %v.": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
@@ -1565,6 +1575,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Branch and Diff base apply only with an isolated managed checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Branch name": {
@@ -1882,6 +1897,11 @@
     "Choose an option and confirm. Decline refuses this call once; Cancel stops the turn.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Choose another account, or change the project or mounts above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Choose where the session runs.": {
@@ -2211,6 +2231,11 @@
     "Copy-on-write": {
       "in": [
         "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Correct the Git start point above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Could not apply notification action: %s": {
@@ -3690,6 +3715,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Keep only commits reachable from At and Diff base applies only to a single-repository project.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Keep queued": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
@@ -4252,6 +4282,16 @@
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Mute": {
@@ -7750,6 +7790,11 @@
     "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": {
       "in": [
         "web/src/features/notifications/operatorPresence.ts"
+      ]
+    },
+    "With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Withhold GitHub credentials": {

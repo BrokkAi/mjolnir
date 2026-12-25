@@ -321,15 +321,17 @@ def run(lab, args):
         prompt = "queued before the closing session's harness fault"
         mail = "accepted mail before the closing session's harness fault"
         finish_close_without_harness("with-prompt", deliver_while_opening)
-        # This Resume should also send the waiting prompt, but the close drops
-        # it (#2411). When that is fixed, wait here for the prompt to reach the
-        # bridge, as the first Resume above does.
         cli("resume", "--session", session, "--queue", "start")
         lab.wait_snapshot(
             lambda snapshot: (row := lab.session(snapshot, session) or {}).get("state") == "running"
-            and not row.get("operation"),
+            and not row.get("operation")
+            and any(prompt in json.dumps(request) for request in bridge_requests()
+                    if request["method"] == "session/prompt"),
             "Resume to start the harness from the sealed copy",
         )
+        restored_prompts = [request for request in bridge_requests() if request["method"] == "session/prompt"]
+        assert sum(prompt in json.dumps(request) for request in restored_prompts) == 1, restored_prompts
+        assert any(mail in json.dumps(request) for request in restored_prompts), restored_prompts
         lab.record_action("resume-after-closing-without-harness")
         finish_close_without_harness("idle")
         cli("destroy", "--session", session)

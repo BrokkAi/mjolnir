@@ -23,6 +23,8 @@ import socket
 import subprocess
 import time
 
+from reliability_lab import process_is_running
+
 NODE_SQL = """
 import { DatabaseSync } from "node:sqlite";
 const [path, sql, params] = process.argv.slice(1);
@@ -128,13 +130,6 @@ effort = "low"
             time.sleep(0.5)
         raise RuntimeError(f"timed out: {label}")
 
-    def alive(pid):
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            return False
-        return not stat.rsplit(")", 1)[1].split()[0].startswith("Z")
-
     def daemon_pids():
         found = []
         for entry in Path("/proc").iterdir():
@@ -219,7 +214,7 @@ After spawning, end your turn with a one-line status. Each time a message from M
         print("REPORT TEXT THE PARENT RECEIVED:\n" + "\n".join(lines[max(0, first - 3):first + 18]), flush=True)
         print(f"PASS ({args.harness}): the report listed the detached sleep and the untracked file together", flush=True)
     finally:
-        if sleep_pid and alive(sleep_pid):
+        if sleep_pid and process_is_running(sleep_pid):
             os.kill(sleep_pid, 9)
         for session in (child, parent):
             if session:

@@ -36,6 +36,10 @@ type viewerCompletePathCall struct {
 	reply  *oneshotSender[InnerResult[core.PathCompletion, string]]
 }
 
+type viewerResumePreflightCall struct {
+	reply *oneshotSender[InnerResult[PreflightResume, PreflightFailure]]
+}
+
 type viewerDiscoverProjectsCall struct {
 	// ctx ends when the request that asked is abandoned.
 	ctx   context.Context
@@ -45,6 +49,7 @@ type viewerDiscoverProjectsCall struct {
 // viewerPreflightCall is Rust's `PreflightCall`: exactly one member is set.
 type viewerPreflightCall struct {
 	newSession   *viewerNewPreflightCall
+	resume       *viewerResumePreflightCall
 	completePath *viewerCompletePathCall
 	discover     *viewerDiscoverProjectsCall
 }
@@ -103,6 +108,15 @@ func (b *callBackend) PreflightNew(ctx context.Context, request client.NewSessio
 	}
 	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[client.PreflightNew, PreflightFailure]]) viewerPreflightCall {
 		return viewerPreflightCall{newSession: &viewerNewPreflightCall{additionalMounts: request.AdditionalMounts, reply: reply}}
+	})
+}
+
+func (b *callBackend) PreflightResume(ctx context.Context, _, _ string) (InnerResult[PreflightResume, PreflightFailure], error) {
+	if b.preflights == nil {
+		return InnerResult[PreflightResume, PreflightFailure]{}, apiErrorControllerUnavailable()
+	}
+	return captureViewerCall(ctx, *b.preflights, func(reply *oneshotSender[InnerResult[PreflightResume, PreflightFailure]]) viewerPreflightCall {
+		return viewerPreflightCall{resume: &viewerResumePreflightCall{reply: reply}}
 	})
 }
 

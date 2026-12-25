@@ -96,3 +96,22 @@ func TestReadWorkerRootWithLayoutDoesNotSelectAgain(t *testing.T) {
 		t.Fatalf("legacy fenced=%v err=%v commands=%v", fenced, err, executor.commands)
 	}
 }
+
+// A container engine that cannot run a command exits 1, as the absence probe
+// does, so only the probe's own answer may report the worker as absent.
+func TestReadInstalledKeepsAStoppedContainerAnError(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "c"}
+	stopped := core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container c is not running")}
+	executor := &windowsExecutor{outputs: []core.CommandOutput{stopped, stopped}}
+	_, installed, err := ReadInstalled(executor, locator, "/root/worker")
+	if err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("installed %v, error %v", installed, err)
+	}
+	if len(executor.commands) != 2 {
+		t.Fatalf("commands: %q", executor.commands)
+	}
+	executor = &windowsExecutor{outputs: []core.CommandOutput{stopped, {Status: 1, Stdout: []byte("absent\n")}}}
+	if _, installed, err := ReadInstalled(executor, locator, "/root/worker"); err != nil || installed {
+		t.Fatalf("absent worker: installed %v, error %v", installed, err)
+	}
+}

@@ -364,6 +364,11 @@ type lifecycleHolder struct {
 // order a cancel and the predecessor's completion against that decision.
 var lifecycleAdmissionPassStarted func(sessionID string)
 
+// lifecycleCommitDecided, when a test sets it, runs under the owner lock just
+// before a new lifecycle decides whether it starts committed. It lets a test
+// cancel a caller-held control after admission's own cancel check.
+var lifecycleCommitDecided func(sessionID string)
+
 // Arrival order lives with the lifecycle registry (`lifecycle_intents`): a
 // request queues its ticket, the first ticket may be admitted, and a
 // destroy goes ahead of ordinary first-come requests.
@@ -734,15 +739,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			return startedLifecycle{}, err
 		}
 	}
-	if completedOtherRequest {
-		if mode != admissionModeHousekeepingPark {
-			removed := lifecycle[sessionID]
-			delete(lifecycle, sessionID)
-			if kind != lifecycleKindUpgradeContainer {
-				supersededRestartIntent = removed.restartIntent
-			}
-		}
-	}
 	if active := lifecycle[sessionID]; active != nil && !completedOtherRequest {
 		if err := active.checkRequest(sessionID, kind, requestKey, resumeWorkspaceID, childClose, permanentClose); err != nil {
 			return startedLifecycle{}, err
@@ -879,35 +875,53 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		held.add(work.Release)
 		admitted = work
 	}
-	if completedOtherRequest && mode == admissionModeHousekeepingPark {
-		// A deferral must leave the old result and its durable
-		// Restart owner intact. All Park admission checks have
-		// passed, so this locked decision can supersede it now.
-		removed := lifecycle[sessionID]
-		delete(lifecycle, sessionID)
-		supersededRestartIntent = removed.restartIntent
-	}
 	var destroyAdmission *core.UpgradeWork
 	if kind == lifecycleKindForceDestroy && admitted != nil {
 		destroyAdmission = admitted.Clone()
 		held.add(destroyAdmission.Release)
 	}
 	upgradeWork := async.NewMutex(admitted)
+	var moveGuard *sessionruntime.MoveMutationGuard
+	if kind == lifecycleKindMove {
+		guard, err := sessionruntime.ReserveMoveMutation(sessionID)
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		moveGuard = guard
+		held.add(guard.Close)
+	}
 	var operationControl LifecycleControl
 	if control != nil {
 		operationControl = *control
 	} else {
 		operationControl = NewLifecycleControl()
 	}
-	// Decided under the owner lock, before anyone else can see the
-	// control, so a cancel can never be accepted first.
+	// The last refusal: past this point the lifecycle is registered. A
+	// caller that holds its control can cancel at any time without the
+	// owner lock, so the commit is what decides between the two. A cancel
+	// accepted first refuses admission, as one accepted before `decide`'s
+	// check does, and nothing has been changed for it.
+	if lifecycleCommitDecided != nil {
+		lifecycleCommitDecided(sessionID)
+	}
 	_, retiring := phase.(lifecyclePhaseRetiringContainer)
 	if lifecycleStartsCommitted(kind, durable) ||
 		// Automatic teardown completes an already accepted stop;
 		// there is no rollback once it owns the environment.
 		(origin == core.LifecycleOriginAutomatic && kind.isTeardown()) ||
 		(kind == lifecycleKindUpgradeContainer && retiring) {
-		operationControl.GrantCommit()
+		if !(operationControl.GrantCommit() || operationControl.isCommitted()) {
+			return startedLifecycle{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
+		}
+	}
+	if completedOtherRequest {
+		// Superseded only now, so a refusal above leaves the old result
+		// and its durable Restart owner intact.
+		removed := lifecycle[sessionID]
+		delete(lifecycle, sessionID)
+		if kind != lifecycleKindUpgradeContainer && !kind.isTeardown() {
+			supersededRestartIntent = removed.restartIntent
+		}
 	}
 	cancelled := operationControl.Cancelled
 	resultTx, resultRx := async.NewWatch[*lifecycleResult](nil)
@@ -926,14 +940,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	var stallProgressChanged *async.Notify
 	if watchCreateStall || kind == lifecycleKindUnpark {
 		stallProgressChanged = async.NewNotify()
-	}
-	var moveGuard *sessionruntime.MoveMutationGuard
-	if kind == lifecycleKindMove {
-		guard, err := sessionruntime.ReserveMoveMutation(sessionID)
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		moveGuard = guard
 	}
 	progress := newLifecycleProgress()
 	progress.stallProgressChanged = stallProgressChanged
@@ -1395,7 +1401,10 @@ func (t *lifecycleTask) run() {
 		default:
 		}
 	}
-	if failed && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
+	// A destroy is accepted once BeginSessionDestroy (or a retired-harness
+	// destroy's own acceptance) committed. One that failed before then left
+	// the session as it was, so startup must not finish it as a destroy.
+	if failed && lifecycleWasAccepted && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
 		state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 	}
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {
@@ -1523,17 +1532,18 @@ func (t *lifecycleTask) run() {
 	})
 	if restoreFailedMove && t.moveOperationID != nil {
 		moveOrigin := *t.moveOperationID
-		var reason string
+		words := l10n.Msg("Move was cancelled before destination delivery")
+		reason := words.English()
 		if failed {
 			reason = "Move failed before destination delivery: " + failure.detail
-		} else {
-			reason = "Move was cancelled before destination delivery"
+			detail := refusalOrDetail(failure.refusal, failure.detail)
+			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
 		_, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		if err == nil {
-			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", reason)
+			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		} else {
@@ -1720,26 +1730,6 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 				return lifecycleOutcome{err: core.OperationCancelled("wake execution was abandoned")}
 			}
 			defer wake.Close()
-		}
-		if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
-			// Destroy deletes the recorded intent with the session, also one that
-			// no lifecycle of this daemon held.
-			intent, err := store.LoadSessionRestart(sessionID)
-			if err != nil {
-				return lifecycleOutcome{err: err}
-			}
-			if intent != nil {
-				t.supersededRestartIntent = &intent.OperationID
-				if plan := intent.ContainerUpgrade; plan != nil {
-					if err := plan.RetireBackupForDestroy(sessionID, core.ProcessExecutor{}); err != nil {
-						if kind != lifecycleKindForceDestroy {
-							return lifecycleOutcome{err: err}
-						}
-						slog.Warn("Destroy could not remove retained container upgrade resources", "session_id", sessionID, "error", errorChainText(err))
-						state.pushPublicNoticef(sessionID, "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", sessionID)
-					}
-				}
-			}
 		}
 		if t.supersededRestartIntent != nil {
 			if err := state.releaseRestartIntent(ctx, sessionID, *t.supersededRestartIntent); err != nil {

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1075,4 +1077,142 @@ func TestFailedMoveNoticeUsesTheSentenceTheOutcomeCarried(t *testing.T) {
 	}
 	startupTestAccept(submit.Reply, 93)
 	startupTestCancelAndJoin(t, state)
+}
+
+// A queued prompt refused by a refusal, a startup group whose setting the
+// agent does not offer, and a Move that fails before destination delivery tell
+// each reader why in their language: the reason inside the notice too, not
+// only the sentence around it. The stored reason keeps the whole English chain.
+func TestStartupRefusalNoticeLanguages(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		if !startupPromptTestStore(t) {
+			return
+		}
+		const id, commandID = "session-1", "required-setting"
+		manager := newTestRemoteManager(t, id)
+		state := testRuntimeStateWithManager(t, manager)
+		insertStartingSession(t, state, "")
+		view := readyStartupView()
+		operational := *view.Snapshot.Operational.Get()
+		operational.ConfigOptions = []schema.SessionConfigOption{startupStoreChoice("model", "model-b")}
+		view.Snapshot.Operational = core.NewSharedSnapshot(operational)
+		startupTestPublish(t, manager, id, view)
+		group := commandID
+		payload, err := core.SerdeJSON(store.StartupStepConfigure{Key: "model", Value: "model-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: id, CommandID: commandID, GroupID: &group, StepJSON: string(payload), Phase: "pending"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := store.LoadStartupDelivery(commandID)
+		if err != nil || saved == nil || saved.Error == nil ||
+			!strings.HasPrefix(*saved.Error, "startup configuration model=model-a for session session-1 (") ||
+			!strings.HasSuffix(*saved.Error, ") failed: this agent does not offer model-a as a model") {
+			t.Fatalf("saved step = %+v (%v), want the English reason", saved, err)
+		}
+		context := state.startupConfigurationContext(id, "model", "model-a")
+		if !strings.HasPrefix(*saved.Error, context.English()+": ") {
+			t.Fatalf("saved reason %q does not start with %q", *saved.Error, context.English())
+		}
+		for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+			l := l10n.For(lang)
+			want := l.F("Session startup failed: %s", l.F("%s: %s", context.In(l), l.F("this agent does not offer %s as a %s", "model-a", "model")))
+			got := noticeTextsIn(state, l)
+			if !slices.Contains(got, want) || strings.Contains(want, "this agent does not offer") || strings.Contains(want, "startup configuration") {
+				t.Errorf("%s notices = %q, want %q", lang, got, want)
+			}
+		}
+	})
+	for _, path := range []string{"wake", "Move"} {
+		t.Run(path, func(t *testing.T) {
+			if !startupPromptTestStore(t) {
+				return
+			}
+			const id = "session-1"
+			state := durableRuntimeStateWithManager(t, newTestRemoteManager(t, id))
+			saveTopLevel(t, id, core.SessionStateParked)
+			origin := "move-origin"
+			action := queuedPromptAction("question")
+			if path == "Move" {
+				action.MoveOperationID = &origin
+			}
+			payload, err := core.SerdeJSON(store.StartupStepPrompt{Text: action.Text, Prompt: action.Prompt, EncodedDraft: &action.EncodedDraft, MoveOperationID: action.MoveOperationID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := store.StartupDelivery{SessionID: id, CommandID: action.CommandID, StepJSON: string(payload), Phase: "pending"}
+			steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{step})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusal := core.RefusalPreconditionf("session %s is closing; its worker was not started", id)
+			var reason string
+			switch path {
+			case "wake":
+				// Join a wake whose result carries both diagnostic context and a refusal.
+				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", refusal))
+				reason = errorChainText(&startupWakeFailure{cause: lifecycleResultError(&failure)})
+				finish, result := async.NewWatch(&lifecycleResult{Err: &failure})
+				defer finish.Close()
+				accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
+				defer accepted.Close()
+				withOwner(state, func(owner *runtimeStateOwner) struct{} {
+					owner.lifecycle[id] = &activeLifecycle{kind: lifecycleKindUnpark, phase: lifecyclePhaseExecuting{}, control: NewLifecycleControl(), result: result, acceptance: acceptance}
+					return struct{}{}
+				})
+				if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
+					t.Fatal(err)
+				}
+			case "Move":
+				failure := fmt.Errorf("prepare destination: %w", refusal)
+				reason = "Move failed before destination delivery: " + errorChainText(failure)
+				control := NewLifecycleControl()
+				watch, err := state.admitLifecycle(t.Context(), id, lifecycleKindMove, lifecycleStart{
+					origin: core.LifecycleOriginAutomatic, control: &control,
+					phase: lifecyclePhaseExecuting{}, moveOperationID: &origin,
+				}, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+					return nil, failure
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer watch.Close()
+				if _, err := startupTestWaitResult(t, watch, daemonTestWait); err == nil {
+					t.Fatal("expected Move failure")
+				}
+			}
+			saved, err := store.LoadStartupDelivery(action.CommandID)
+			if err != nil || saved == nil || saved.Error == nil || *saved.Error != reason {
+				t.Fatalf("saved step = %+v (%v), want reason %q", saved, err, reason)
+			}
+			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+				l := l10n.For(lang)
+				words := refusal.Words().In(l)
+				want := l.F("A queued prompt was refused and returned to your draft: %s", words)
+				if path == "Move" {
+					want = l.F("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", l.F("Move failed before destination delivery: %s", words))
+				}
+				got := noticeTextsIn(state, l)
+				if !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
+					t.Errorf("%s notices = %q, want %q", lang, got, want)
+				}
+			}
+		})
+	}
+}
+
+// noticeTextsIn is every notice the daemon holds, worded in l's language.
+func noticeTextsIn(state *RuntimeState, l l10n.Localizer) []string {
+	notices := state.notices.Lock()
+	defer state.notices.Unlock()
+	var texts []string
+	for _, entry := range *notices {
+		texts = append(texts, entry.notice.In(l).Text)
+	}
+	return texts
 }

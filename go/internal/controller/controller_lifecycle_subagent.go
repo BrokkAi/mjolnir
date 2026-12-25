@@ -170,9 +170,7 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 	if beforeClose != nil {
 		if err := beforeClose(ctx); err != nil {
 			if barrier != nil && relay != nil {
-				if err := c.restoreChildAfterUncommittedClose(ctx, admission, sessionID, &previous, &relay); err != nil {
-					return false, err
-				}
+				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, executor, err)
 			}
 			return false, err
 		}
@@ -336,10 +334,7 @@ func (c *Controller) openChildCloseBarrier(ctx context.Context, admission *core.
 			return nil, err
 		}
 		if rejected, ok := recovery.(barrierRecoveryOutcomeCloseRejected); ok {
-			if err := c.restoreChildAfterUncommittedClose(ctx, admission, sessionID, previous, relay); err != nil {
-				return nil, err
-			}
-			return nil, rejected.value
+			return nil, c.rejectChildClose(ctx, admission, sessionID, previous, relay, executor, rejected.value)
 		}
 		restartedWorker = true
 	}
@@ -366,7 +361,18 @@ func dropSubagentCloseRelay(relay controllerRelayLease) {
 	}
 }
 
-func (c *Controller) restoreChildAfterUncommittedClose(ctx context.Context, admission *core.SessionAdmission, sessionID string, previous *core.SessionRecord, relay *controllerRelayLease) error {
+// ErrCloseCancelledBeforeCommit records a cancellation that won before
+// shutdown. Interrupting its cleanup cannot turn it into a resumable close.
+var ErrCloseCancelledBeforeCommit = core.OperationCancelled("operation cancelled before the session began to stop")
+
+func (c *Controller) rejectChildClose(ctx context.Context, admission *core.SessionAdmission, sessionID string, previous *core.SessionRecord, relay *controllerRelayLease, executor core.CommandExecutor, rejection error) error {
+	// Leave Closing and its consent for startup. The deferred lease drop
+	// disconnects the relay and releases the abandoned barrier.
+	reason, _ := core.RefusalOf(rejection)
+	code, _ := reason.Code()
+	if code == core.HandoffRefusalCode || (executor.ShutdownInterrupted() && !errors.Is(rejection, ErrCloseCancelledBeforeCommit)) {
+		return rejection
+	}
 	if err := controllerRelayLeaseCancelAbandonedBarrier(ctx, relay, admission); err != nil {
 		return fmt.Errorf("release the barrier of a sub-agent whose close did not commit: %w", err)
 	}
@@ -374,5 +380,8 @@ func (c *Controller) restoreChildAfterUncommittedClose(ctx context.Context, admi
 	record := c.State.Sessions.GetMut(sessionID)
 	record.State = stateAfterUnsealedClose(previous)
 	record.UpdatedAt = now()
-	return c.persistSessionTransitionOrRestore(sessionID, &closing, "restore a sub-agent whose close did not commit")
+	if err := c.persistSessionTransitionOrRestore(sessionID, &closing, "restore a sub-agent whose close did not commit"); err != nil {
+		return err
+	}
+	return rejection
 }

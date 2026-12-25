@@ -266,14 +266,7 @@ func (p *GithubAppTokenProvider) TokenForOwner(ctx context.Context, owner string
 	return p.TokenForInstallation(ctx, installationID, nil, p.config.TokenPermissions)
 }
 
-// GithubRepository is an owner and repository name (Rust's `(String,
-// String)`).
-type GithubRepository struct {
-	Owner      string
-	Repository string
-}
-
-func (p *GithubAppTokenProvider) TokenForRepositories(ctx context.Context, repositories []GithubRepository) (string, error) {
+func (p *GithubAppTokenProvider) TokenForRepositories(ctx context.Context, repositories []core.GithubRepository) (string, error) {
 	scope, selectionErr := p.resolveRepositoryScope(ctx, nil, repositories)
 	if selectionErr != nil {
 		return "", selectionErr.IntoError()
@@ -290,11 +283,11 @@ func (p *GithubAppTokenProvider) InstallationForRepo(ctx context.Context, owner 
 
 // TokenForOwnerRepoPairs selects the one App installation the bundle's
 // repositories resolve to; nil scope when none is GitHub's.
-func (p *GithubAppTokenProvider) TokenForOwnerRepoPairs(ctx context.Context, bundleID string, repositories []GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
+func (p *GithubAppTokenProvider) TokenForOwnerRepoPairs(ctx context.Context, bundleID string, repositories []core.GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
 	return p.resolveRepositoryScope(ctx, &bundleID, repositories)
 }
 
-func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bundleID *string, repositories []GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
+func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bundleID *string, repositories []core.GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
 	selected := map[uint64][]string{}
 	for _, repository := range repositories {
 		installationID, err := p.InstallationForRepo(ctx, repository.Owner, repository.Repository)
@@ -872,27 +865,6 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 	return &token, nil
 }
 
-// TokenForRepositoryPreflight: repository source preflight only needs a token
-// when the accepted bundle contains a GitHub repository. Preserve the legacy
-// path's lazy lookup so unrelated resumes do not spawn `gh auth token`.
-func TokenForRepositoryPreflight(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
-	hasGithubRepository := false
-	if session := state.Sessions.GetShared(sessionID); session != nil {
-		if bundle := session.ProjectBundle(config); bundle != nil {
-			for index := range bundle.Repositories {
-				if bundle.Repositories[index].Github != nil {
-					hasGithubRepository = true
-					break
-				}
-			}
-		}
-	}
-	if !hasGithubRepository {
-		return nil, nil
-	}
-	return TokenForSession(ctx, config, state, sessionID)
-}
-
 func AppTokenForSession(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
 	app := config.Github.App
 	if app == nil {
@@ -906,9 +878,9 @@ func AppTokenForSession(ctx context.Context, config *core.Config, state *core.St
 	if bundle == nil {
 		return nil, nil
 	}
-	var repositories []GithubRepository
+	var repositories []core.GithubRepository
 	if session.Project != nil {
-		repositories = ProjectGithubRepositories(session.Project)
+		repositories = session.Project.GithubRepositories()
 	} else {
 		var err error
 		if repositories, err = githubRepositories(bundle, core.ProcessExecutor{}); err != nil {
@@ -982,8 +954,8 @@ func sessionTokenOverride(ctx context.Context, github *core.GithubConfig) (*stri
 
 // githubRepositories is the GitHub repositories of a configured bundle. Its
 // local paths are on this machine, so their remotes are read here.
-func githubRepositories(bundle *core.ProjectBundle, executor core.CommandExecutor) ([]GithubRepository, error) {
-	var repositories []GithubRepository
+func githubRepositories(bundle *core.ProjectBundle, executor core.CommandExecutor) ([]core.GithubRepository, error) {
+	var repositories []core.GithubRepository
 	for index := range bundle.Repositories {
 		repository := &bundle.Repositories[index]
 		source := repository.Github
@@ -994,65 +966,14 @@ func githubRepositories(bundle *core.ProjectBundle, executor core.CommandExecuto
 			}
 			source = &resolved.FetchURL
 		}
-		if source != nil {
-			repositories = appendGithubRepository(repositories, *source)
-		}
-	}
-	return sortedGithubRepositories(repositories), nil
-}
-
-// ProjectGithubRepositories is the GitHub repositories of an accepted
-// project, from what it recorded: a repository's GitHub source, else its
-// network source, else the identity resolved where the project was
-// accepted. A local path is never read: a directory project's path is on
-// the session's host, which may be another machine with another repository
-// at the same path here (#2671). A nil project has none.
-func ProjectGithubRepositories(project *core.ProjectBundleSnapshot) []GithubRepository {
-	var repositories []GithubRepository
-	if project == nil {
-		return sortedGithubRepositories(repositories)
-	}
-	for index := range project.Bundle.Repositories {
-		repository := &project.Bundle.Repositories[index]
-		if repository.Github != nil {
-			repositories = appendGithubRepository(repositories, *repository.Github)
+		if source == nil {
 			continue
 		}
-		if source, found := project.NetworkSources[repository.ID]; found {
-			repositories = appendGithubRepository(repositories, source.FetchURL)
-			continue
-		}
-		switch identity := project.Identities[repository.ID].(type) {
-		case core.RepositoryIdentityGithub:
-			repositories = append(repositories, GithubRepository{Owner: identity.Owner, Repository: identity.Repository})
-		case core.RepositoryIdentityNetwork:
-			// GitHub over ssh.github.com or an explicit port.
-			repositories = appendGithubRepository(repositories, identity.URL)
-		case core.RepositoryIdentityLocal, core.RepositoryIdentityRemoteDirectory, nil:
+		if owner, name, ok := core.GithubOwnerRepo(*source); ok {
+			repositories = append(repositories, core.GithubRepository{Owner: owner, Repository: name})
 		}
 	}
-	return sortedGithubRepositories(repositories)
-}
-
-func appendGithubRepository(repositories []GithubRepository, source string) []GithubRepository {
-	if owner, name, ok := core.GithubOwnerRepo(source); ok {
-		repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
-	}
-	return repositories
-}
-
-func sortedGithubRepositories(repositories []GithubRepository) []GithubRepository {
-	slices.SortFunc(repositories, func(a, b GithubRepository) int {
-		if c := strings.Compare(a.Owner, b.Owner); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Repository, b.Repository)
-	})
-	repositories = slices.Compact(repositories)
-	if repositories == nil {
-		repositories = []GithubRepository{}
-	}
-	return repositories
+	return core.SortedGithubRepositories(repositories), nil
 }
 
 // installationLookupError is why an installation lookup failed: NotFound, or

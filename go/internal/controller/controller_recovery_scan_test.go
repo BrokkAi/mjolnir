@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -988,7 +989,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		if test.resource != "" {
 			resource = &test.resource
 		}
-		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false, false)
+		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false, false, engine)
 		switch test.chosen {
 		case "":
 			if err == nil {
@@ -1036,10 +1037,8 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 			t.Errorf("%s: a destroy without --resource stopped a worker (%t): %v", name, stopped, err)
 			continue
 		}
-		for _, words := range test.refusal {
-			if !strings.Contains(err.Error(), words) {
-				t.Errorf("%s: the destroy refusal does not say %q: %v", name, words, err)
-			}
+		if !strings.Contains(err.Error(), "only when --resource names it") {
+			t.Errorf("%s: the destroy refusal does not ask for --resource: %v", name, err)
 		}
 		again, scanErr := controller.ScanOrphanWorkersOnTarget(destroyOn, engine, true)
 		requireNoError(t, scanErr)
@@ -1047,7 +1046,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 			if command := RecoveryDestroyCommand(sessionID, destroyOn, &container, false); !strings.Contains(err.Error(), command) {
 				t.Errorf("%s: the refusal does not give %q: %v", name, command, err)
 			}
-			if chosen, err := controller.chooseOrphan(&again, sessionID, destroyOn, &container, false, true); err != nil || chosen.Resource() != container {
+			if chosen, err := controller.chooseOrphan(&again, sessionID, destroyOn, &container, false, true, engine); err != nil || chosen.Resource() != container {
 				t.Errorf("%s: the suggested command for %q chooses %q: %v", name, container, chosen.Resource(), err)
 			}
 		}
@@ -1351,7 +1350,7 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		// The suggested command must be one that `recover destroy` acts on.
 		scan, err := controller.ScanOrphanWorkersOnTarget(request.TargetID, engine, true)
 		requireNoError(t, err)
-		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances, true); err != nil || chosen.Resource() != test.destroys {
+		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances, true, engine); err != nil || chosen.Resource() != test.destroys {
 			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
 		}
 	}
@@ -2072,13 +2071,14 @@ aws_secret_access_key = fixture
 
 	template := core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "small", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePrivateIP}
 	large, named, admin, public, dns := template, template, template, template, template
-	alias, other, west, key := template, template, template, template
+	alias, other, west, key, aliasAdmin := template, template, template, template, template
 	large.LaunchTemplate = "large"
 	named.AWSProfile = ctlStr("default")
 	admin.SSHUser = "admin"
 	public.AddressSource = core.AwsAddressSourcePublicIP
 	dns.AddressSource = core.AwsAddressSourcePublicDNS
 	alias.AWSProfile = ctlStr("alias")
+	aliasAdmin.AWSProfile, aliasAdmin.SSHUser = ctlStr("alias"), "admin"
 	other.AWSProfile = ctlStr("other")
 	west.Region = "us-west-2"
 	key.IdentityFile = ctlStr("old-key")
@@ -2089,10 +2089,13 @@ aws_secret_access_key = fixture
 		describes, reads        int
 		failLogin, denyDescribe string
 		hidden, namedScan       bool
-		duplicateInstance       bool
-		marker, address         string
-		unmarked                bool
-		others                  []string
+		// asks says that a command for target "a" without a resource asks
+		// target "b"'s own scan whether it lists the worker.
+		asks              bool
+		duplicateInstance bool
+		marker, address   string
+		unmarked          bool
+		others            []string
 		// refusal is what a command for target "a" without a resource says about
 		// the worker it can see; empty when it acts on that one.
 		refusal string
@@ -2101,10 +2104,11 @@ aws_secret_access_key = fixture
 		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", refusal: "(target unknown)"},
 		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7", refusal: "(target unknown)"},
 		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key", refusal: "(target unknown)"},
-		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true, refusal: "(target b)"},
+		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true, asks: true, refusal: "(target b)"},
 		{name: "first profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 1, denyDescribe: "Credential=fixture/"},
-		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/", refusal: "(target b)"},
-		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2, refusal: "(target b)"},
+		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/", asks: true},
+		{name: "second login cannot read the marker", targets: []core.TargetTemplateAwsEc2{template, aliasAdmin}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "admin@", asks: true},
+		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2, asks: true},
 		{name: "different regions", targets: []core.TargetTemplateAwsEc2{template, west}, rows: []string{"a", "b"}, describes: 2, reads: 2},
 		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}, refusal: "(target unknown)"},
 		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7", refusal: "(target unknown)"},
@@ -2115,7 +2119,15 @@ aws_secret_access_key = fixture
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
+			// stall holds every listing until its caller gives up.
+			var stall atomic.Bool
 			api := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
+				if stall.Load() {
+					// The server sees the client go only once the body is read.
+					_, _ = io.Copy(io.Discard, r.Body)
+					<-r.Context().Done()
+					return
+				}
 				response.Header().Set("Content-Type", "text/xml")
 				if action := r.FormValue("Action"); action != "DescribeInstances" {
 					t.Errorf("unexpected AWS action %q", action)
@@ -2200,29 +2212,76 @@ aws_secret_access_key = fixture
 			if !strings.Contains(test.denyDescribe, "fixture") {
 				named, err := controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
 				requireNoError(t, err)
-				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false)
-				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) {
+				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, hosts.executor(t))
+				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) || err == nil && chosen.Resource() != named.Candidates[0].Resource() {
 					t.Errorf("without a resource: chose %+v, want the refusal %q: %v", chosen, test.refusal, err)
 				}
+				// A command that names the resource asks no other target, so it
+				// needs no executor.
+				// A cancelled command stops while it asks the other target,
+				// instead of taking that target to list nothing.
+				if test.asks {
+					stall.Store(true)
+					cancelled := hosts.executor(t)
+					cancelled.cancelled = func() bool { return true }
+					_, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, cancelled)
+					stall.Store(false)
+					if !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) {
+						t.Errorf("a cancelled command asking target b: %v", err)
+					}
+				}
+				// A cancel or a deadline that cuts short b's marker read, after b
+				// listed its instances, is no answer that b lacks the marker.
+				for _, deadline := range []bool{false, true} {
+					if !test.asks || test.denyDescribe != "" {
+						break
+					}
+					var stopped atomic.Bool
+					cut := hosts.executor(t)
+					listed := cut.execute
+					cut.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+						if strings.Contains(strings.Join(command.Args, " "), "ownership.json") {
+							stopped.Store(true)
+							return core.CommandOutput{}, errors.New("the marker read was cut short")
+						}
+						return listed(command)
+					}
+					want := core.ErrOperationCancelled
+					if deadline {
+						cut.expired, want = stopped.Load, context.DeadlineExceeded
+					} else {
+						cut.cancelled = stopped.Load
+					}
+					chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, cut)
+					if !stopped.Load() || !errors.Is(err, want) || chosen.Locator != nil {
+						t.Errorf("a command stopped (deadline %t) while target b read the marker chose %+v: %v", deadline, chosen, err)
+					}
+				}
 				resource := named.Candidates[0].Resource()
-				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, false); err != nil || chosen.Resource() != resource {
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, false, nil); err != nil || chosen.Resource() != resource {
 					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)
 				}
 				// A destroy removes the instance only when the caller names it,
 				// and gives the command through this target, which reached it:
 				// the one its marker names can have another account or lack
-				// access (#2659).
-				if test.refusal == "" || strings.HasPrefix(test.refusal, "(target ") {
-					err := store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
-						_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
-						return err
-					})
-					if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), test.refusal) {
-						t.Errorf("a destroy without --resource did not say %q and give %q: %v", test.refusal, command, err)
-					}
-					if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, true); err != nil || chosen.Resource() != resource {
-						t.Errorf("the suggested destroy of %q chooses %+v: %v", resource, chosen, err)
-					}
+				// access (#2659). Whatever that one would answer, the destroy
+				// refuses alike, so it lists through this target alone.
+				before := described.Load()
+				err = store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
+					_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
+					return err
+				})
+				if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), "only when --resource names it") {
+					t.Errorf("a destroy without --resource did not give %q: %v", command, err)
+				}
+				if listed := described.Load() - before; listed != 1 {
+					t.Errorf("a destroy without --resource listed %d times", listed)
+				}
+				if _, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, true, nil); err == nil || !strings.Contains(err.Error(), "only when --resource names it") {
+					t.Errorf("a destroy without --resource chose a worker: %v", err)
+				}
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, true, nil); err != nil || chosen.Resource() != resource {
+					t.Errorf("the suggested destroy of %q chooses %+v: %v", resource, chosen, err)
 				}
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {

@@ -991,9 +991,10 @@ func (BundleFailureController) isBundleFailure()    {}
 // repository content comes from. PreflightResumeConvertingRawCheckout means
 // this resume moves a local checkout into an isolated workspace, and carries
 // the preview the person has to confirm. PreflightResumeUnavailable reports
-// why the conversion cannot be planned, in the plan's own words, because that
-// message says what to do about it (add a remote, commit a submodule) and the
-// browser has no other way to learn it.
+// why the session cannot resume there, in the words of the refusal that says
+// what to do about it (choose another target, add a remote, commit a
+// submodule), because the browser has no other way to learn it. A check that
+// could not complete is not such a reason: it is PreflightFailureController.
 //
 // Wire form: serde's internally tagged enum, `tag = "kind"`, kebab-case;
 // DecodePreflightResume reads it.
@@ -1010,6 +1011,9 @@ type PreflightResumeConvertingRawCheckout struct {
 }
 type PreflightResumeUnavailable struct {
 	Detail string `json:"detail"`
+	// Words is Detail for the reader's language to word where the answer is
+	// delivered.
+	Words l10n.Message `json:"-"`
 }
 
 func (PreflightResumeReady) isPreflightResume()                 {}

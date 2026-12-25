@@ -113,3 +113,14 @@ func TestAWorkerIsAliveWhileAThreadOutlivesItsLeaderAndGoneAsAZombie(t *testing.
 		t.Fatalf("the exited, unreaped worker reads state %q", state)
 	}
 }
+
+// testProcStat is pid's stat, or false once the process is gone. Tests ask
+// its Zombie, not its State, whether the process has exited.
+func testProcStat(t *testing.T, pid int) (ProcStat, bool) {
+	t.Helper()
+	stat, found, err := ReadProcStat(uint32(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stat, found
+}

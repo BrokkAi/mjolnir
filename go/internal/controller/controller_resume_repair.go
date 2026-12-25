@@ -1407,15 +1407,8 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if plainDirectory {
 		return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
 	}
-	var githubToken *string
-	token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if found {
-		githubToken = &token
-	}
-	preflight, err := c.preflightRepositorySourcesWithSource(sessionID, record.TargetTemplateID, false, githubToken, executor, selection)
+	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
+	preflight, err := c.preflightRepositorySourcesWithSource(sessionID, record.TargetTemplateID, false, sourceToken, executor, selection)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1744,6 +1737,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			if err != nil {
 				return core.MaterializedSession{}, err
 			}
+			var needsToken bool
 			existingRepositories := map[string]struct{}{}
 			for _, repository := range bundle.Repositories {
 				dotGit := core.Join(core.Join(livePath(recovery.Restore.WorkspaceRoot), repository.Destination), ".git")
@@ -1753,6 +1747,15 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 				}
 				if present {
 					existingRepositories[repository.Destination] = struct{}{}
+				} else if repository.URL != nil && core.IsGithubHTTPSURL(*repository.URL) {
+					needsToken = true
+				}
+			}
+			var githubToken *string
+			if needsToken {
+				githubToken, err = sourceToken()
+				if err != nil {
+					return core.MaterializedSession{}, err
 				}
 			}
 			plan, err := targets.RecoverCheckoutPlan(

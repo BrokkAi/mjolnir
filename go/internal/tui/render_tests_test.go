@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1866,64 +1867,66 @@ func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
 	}
 }
 
-// A default candidate whose engine is missing (the user has no Docker and
-// wrote no `docker` target) is not listed in the host row. A target the
-// user wrote whose engine is missing stays, marked unavailable. The config
-// the dashboard installs comes off the runtime feed, which does not
-// serialize Config.DefaultTargets. The origin travels beside the config, so
-// a host without Docker lists no `docker` the user never wrote, while a
-// `[targets.docker]` the user wrote stays, marked unavailable.
+// A standard target whose engine is missing (the user has no Docker and
+// configured no `docker` target) is not listed in the host row, and neither
+// is a `[targets.docker]` that repeats the standard one word for word
+// (#2865). A target the user changed whose engine is missing stays, marked
+// unavailable, unless it is switched off. The config the dashboard installs
+// comes off the runtime feed, which does not serialize
+// Config.DefaultTargets; the origin travels beside the config.
 //
 // Hard-won: 9a81ac2b: The runtime-fed dashboard could not distinguish a synthesized Docker candidate and showed it as unavailable on hosts without Docker.
 func TestFeedInstalledConfigHidesMissingDefaultAndSwitchedOffDocker(t *testing.T) {
-	dockerMissingRow := func(configuredDockerEnabled *bool) string {
-		daemonConfig := core.DefaultConfig()
-		if configuredDockerEnabled != nil {
-			docker := core.DefaultConfig().WithLocalTargets().Targets["docker"]
-			if local, ok := docker.(core.TargetTemplateLocalDocker); ok {
-				local.ContainerTemplate.Image = "example.test/own:latest"
-				docker = local
+	_, standard := setup.LocalRuntimeTarget(setup.RuntimeKindDocker, core.DefaultSessionImage)
+	custom := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "example.test/own:1"}}
+	for _, tc := range []struct {
+		name        string
+		docker      core.TargetTemplate
+		disabled    bool
+		unavailable bool
+	}{
+		{name: "omitted"},
+		{name: "copy", docker: standard},
+		{name: "customized", docker: custom, unavailable: true},
+		{name: "disabled", docker: custom, disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemonConfig := core.DefaultConfig()
+			if tc.docker != nil {
+				daemonConfig.Targets["docker"] = tc.docker
 			}
-			daemonConfig.Targets["docker"] = docker
-			if !*configuredDockerEnabled {
-				if daemonConfig.DisabledTargets == nil {
-					daemonConfig.DisabledTargets = map[string]struct{}{}
+			if tc.disabled {
+				daemonConfig.DisabledTargets = map[string]struct{}{"docker": {}}
+			}
+			daemonConfig = daemonConfig.WithLocalTargets()
+			sent := wiretypes.RuntimeMetadata{
+				DefaultTargets: daemonConfig.DefaultTargets,
+				Config:         core.NewSharedSnapshot(daemonConfig),
+			}
+			encoded, err := json.Marshal(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var received wiretypes.RuntimeMetadata
+			if err := json.Unmarshal(encoded, &received); err != nil {
+				t.Fatal(err)
+			}
+			dashboard := NewDashboardState(received.InstalledConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+			target := testCapacityTarget()
+			target.TargetIDs = []string{"docker", "localhost"}
+			dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
+			answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
+				return availabilityAnswer(dashboard, []string{"docker"}, nil)
+			})
+			row := drawnDashboard(dashboard, 160)
+			if tc.unavailable {
+				if !strings.Contains(row, "docker (unavailable)") {
+					t.Fatalf("expected docker (unavailable) in Targets row:\n%s", row)
 				}
-				daemonConfig.DisabledTargets["docker"] = struct{}{}
+			} else if strings.Contains(row, "docker") {
+				t.Fatalf("expected docker to be hidden:\n%s", row)
 			}
-		}
-		daemonConfig = daemonConfig.WithLocalTargets()
-		sent := wiretypes.RuntimeMetadata{
-			DefaultTargets: daemonConfig.DefaultTargets,
-			Config:         core.NewSharedSnapshot(daemonConfig),
-		}
-		encoded, err := json.Marshal(sent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var received wiretypes.RuntimeMetadata
-		if err := json.Unmarshal(encoded, &received); err != nil {
-			t.Fatal(err)
-		}
-		dashboard := NewDashboardState(received.InstalledConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
-		target := testCapacityTarget()
-		target.TargetIDs = []string{"docker", "localhost"}
-		dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
-		answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
-			return availabilityAnswer(dashboard, []string{"docker"}, nil)
 		})
-		return drawnDashboard(dashboard, 160)
-	}
-
-	enabled, disabled := true, false
-	if defaultOnly := dockerMissingRow(nil); strings.Contains(defaultOnly, "docker") {
-		t.Fatal(defaultOnly)
-	}
-	if userWritten := dockerMissingRow(&enabled); !strings.Contains(userWritten, "docker (unavailable)") {
-		t.Fatal(userWritten)
-	}
-	if switchedOff := dockerMissingRow(&disabled); strings.Contains(switchedOff, "docker") {
-		t.Fatal(switchedOff)
 	}
 }
 
@@ -3984,6 +3987,8 @@ func TestGoldenDashboardFooterRender(t *testing.T) {
 	dashboard.SetWorkspaceName("personal")
 	dashboard.SetNotice("Transient dashboard message")
 	renderAppendDashboardGolden(&output, "notice takes over the one-row footer", 120, 24, dashboard)
+	dashboard.SetNotice("Cannot open the selected session because the server is unavailable. Try again later.")
+	renderAppendDashboardGolden(&output, "clipped notice points to history", 60, 24, dashboard)
 	dashboard.notices.ClearAny()
 	renderAppendDashboardGolden(&output, "footer hints after notice", 120, 24, dashboard)
 

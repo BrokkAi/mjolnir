@@ -114,7 +114,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		names := strings.Join(site.TargetIDs, ", ")
 		// A site gets one check at most, and a target is at one site, so its
 		// first target names the check (#2772).
-		checkID := fmt.Sprintf("harness.%s.targets.%s", id, site.TargetIDs[0])
+		checkID := doctorCheckID("harness.profile.target", id, site.TargetIDs[0])
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -190,7 +190,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 	if profile.Kind != core.HarnessKindClaude {
 		return nil
 	}
-	checkID := fmt.Sprintf("harness.%s.setup-token", id)
+	checkID := doctorCheckID("harness.setup-token", id)
 	title := l10n.F("Claude setup token for profile %s", id)
 	path := core.ClaudeOauthTokenPath(id)
 	_, stored, err := core.ReadClaudeOauthToken(path)
@@ -313,7 +313,7 @@ func profileSkillChecks(id string, profile core.HarnessProfile) []DoctorCheck {
 	if len(details) == 0 {
 		return nil
 	}
-	return []DoctorCheck{doctorCheckWarning("harness."+id+".skills",
+	return []DoctorCheck{doctorCheckWarning(doctorCheckID("harness.skills", id),
 		l10n.F("Skills for profile %s", id), strings.Join(details, " "),
 		l10n.T("Give skills distinct names even when ignoring case and check that their paths are accessible."))}
 }
@@ -329,7 +329,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	if !profile.Enabled {
 		return nil
 	}
-	checkID := fmt.Sprintf("harness.%s.aws-scope", id)
+	checkID := doctorCheckID("harness.aws-scope", id)
 	title := l10n.F("AWS credentials for profile %s", id)
 	role := profile.AWS
 	// Sessions run, without scoping; they are not refused.
@@ -398,7 +398,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		)}
 	}
 	var checks []DoctorCheck
-	targetCheckID := func(targetID string) string { return fmt.Sprintf("%s.%s", checkID, targetID) }
+	targetCheckID := func(targetID string) string { return doctorCheckID("harness.aws-scope.target", id, targetID) }
 	targetTitle := func(targetIDs string) string {
 		return l10n.F("AWS credentials for profile %s on target %s", id, targetIDs)
 	}
@@ -516,7 +516,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(failures)) {
 		checks = append(checks, DoctorCheckFixable(
-			fmt.Sprintf("harness.%s.login", id),
+			doctorCheckID("harness.login", id),
 			l10n.F("Harness profile %s login", id),
 			failures[id],
 			l10n.F("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
@@ -531,7 +531,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 // of the saved configuration).
 func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
-	checkID := fmt.Sprintf("harness.%s", id)
+	checkID := doctorCheckID("harness.profile", id)
 	if !profile.Enabled {
 		return doctorCheckReady(
 			checkID,
@@ -627,7 +627,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 // site's environment settles it; the probe runs on this machine and reads only
 // the profile's, never the target's.
 func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
-	checkID := fmt.Sprintf("harness.%s", id)
+	checkID := doctorCheckID("harness.profile", id)
 	title := l10n.F("Harness profile %s", id)
 	if profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site) {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
@@ -726,7 +726,7 @@ func profileQuotaSource(profile *core.HarnessProfile) string {
 // and read by agents diagnosing a setup, so a credential in it travels with
 // it. `secrets.toml` beside it is read only when a reference names one of
 // its entries and is never copied with the configuration.
-func secretChecks(config configStatus, configPath string) []DoctorCheck {
+func secretChecks(config, runtimes configStatus, configPath string) []DoctorCheck {
 	var checks []DoctorCheck
 	secrets := core.SecretsPathBeside(configPath)
 	// Rust's `Path::exists`: false for anything that cannot be inspected.
@@ -762,11 +762,10 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 	}
 	// A profile's own references are reported with the rest of its
 	// readiness, in its harness check.
-	targetIDs := slices.Sorted(maps.Keys(cfg.Targets))
-	for _, id := range targetIDs {
-		if err := cfg.Targets[id].EnsureReady(id); err != nil {
+	for _, id := range sortedTargetIDs(runtimes.Value) {
+		if err := runtimes.Value.Targets[id].EnsureReady(id); err != nil {
 			checks = append(checks, DoctorCheckFixable(
-				fmt.Sprintf("targets.%s.environment", id),
+				doctorCheckID("targets.environment", id),
 				l10n.F("Target %s environment", id),
 				strings.Join(core.ErrorChain(err), ": "),
 				l10n.T("Make the change named above. Sessions on this target are refused until then."),
@@ -775,16 +774,17 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 	}
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		if check, ok := plainTextCredentialCheck(fmt.Sprintf("profiles.%s", id), &profile.Environment, secrets); ok {
+		if check, ok := plainTextCredentialCheck(doctorCheckID("profiles.secrets", id), fmt.Sprintf("profiles.%s", id), &profile.Environment, secrets); ok {
 			checks = append(checks, check)
 		}
 	}
-	for _, id := range targetIDs {
+	// Plaintext credentials remain on disk even for switched-off runtimes.
+	for _, id := range sortedTargetIDs(cfg) {
 		container := cfg.Targets[id].Container()
 		if container == nil {
 			continue
 		}
-		if check, ok := plainTextCredentialCheck(fmt.Sprintf("targets.%s", id), &container.Environment, secrets); ok {
+		if check, ok := plainTextCredentialCheck(doctorCheckID("targets.secrets", id), fmt.Sprintf("targets.%s", id), &container.Environment, secrets); ok {
 			checks = append(checks, check)
 		}
 	}
@@ -793,7 +793,7 @@ func secretChecks(config configStatus, configPath string) []DoctorCheck {
 
 // A warning naming each literal environment value under `owner` whose
 // variable name suggests a credential.
-func plainTextCredentialCheck(owner string, environment *core.Environment, secrets string) (DoctorCheck, bool) {
+func plainTextCredentialCheck(checkID, owner string, environment *core.Environment, secrets string) (DoctorCheck, bool) {
 	sources := environment.Sources()
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
@@ -806,7 +806,7 @@ func plainTextCredentialCheck(owner string, environment *core.Environment, secre
 	}
 	example := names[0]
 	return doctorCheckWarning(
-		fmt.Sprintf("%s.secrets", owner),
+		checkID,
 		l10n.T("Credentials in config.toml"),
 		l10n.F(
 			"[%s.environment] holds %s as plain text; config.toml is copied into isolated instances and read as ordinary configuration",
@@ -879,14 +879,15 @@ func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites
 func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool, platform *targets.ApplePlatform) []DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
 	var effective configStatus
+	var local core.Config
 	explicit := false
 	if gap != nil {
 		effective = harnessStatusOf(nil, gap)
 	} else {
-		local := cfg.WithLocalTargets()
+		local = cfg.WithLocalTargets()
 		effective = harnessStatusOf(&local, nil)
-		for _, entry := range localPodmanTargets(cfg) {
-			if cfg.ConfiguresTarget(entry.V0) {
+		for _, entry := range localPodmanTargets(&local) {
+			if !local.IsDefaultTarget(entry.V0) {
 				explicit = true
 				break
 			}
@@ -902,7 +903,7 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	if preflightPassed {
 		for _, entry := range podmanImageChecks(effective, executor, smoke) {
-			checks = append(checks, builtinImageCheck(config, entry.V0, entry.V1, smoke))
+			checks = append(checks, builtinImageCheck(local.IsDefaultTarget(entry.V0), entry.V0, entry.V1, smoke))
 		}
 	}
 	return checks
@@ -911,14 +912,10 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 // An image check for a standard local target the user never configured.
 // The dashboard downloads that image itself when it starts, so a missing
 // image is a warning rather than a fault.
-func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
-	explicit := false
-	if cfg, gap := harnessStatusConfig(config); gap == nil {
-		explicit = cfg.ConfiguresTarget(targetID)
-	}
+func builtinImageCheck(builtin bool, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
 	// A requested smoke test that fails is a runtime fault, not a missing
 	// image the dashboard would download (#1152).
-	if smoke || explicit || check.Status != CheckStatusFixable {
+	if smoke || !builtin || check.Status != CheckStatusFixable {
 		return check
 	}
 	remediation := ""
@@ -943,7 +940,7 @@ func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, 
 // dashboard's Targets pane marks it, rather than as a fault to fix: nobody
 // asked for it. A target the user configured keeps the fixable result; a
 // block that only repeats a standard target does not count as configured
-// ([`Config::configures_target`]).
+// (core.Config.IsDefaultTarget).
 func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, targetID string) DoctorCheck {
 	if explicit || check.Status != CheckStatusFixable {
 		return check
@@ -1032,6 +1029,9 @@ func LocalPodmanRuntimeCheck(executor core.CommandExecutor, platform *targets.Ap
 	}
 }
 
+// The `local-podman` runtimes a session can use, in id order. One the user
+// switched off is left out: it neither makes Podman a configured engine nor
+// needs its image (#2901).
 func localPodmanTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1040,8 +1040,8 @@ func localPodmanTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalPodman); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalPodman); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string
@@ -1074,7 +1074,7 @@ func podmanImageChecks(config configStatus, executor core.CommandExecutor, smoke
 }
 
 func podmanImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := fmt.Sprintf("runtime.podman.image.%s", id)
+	checkID := doctorCheckID("runtime.podman.image", id)
 	title := l10n.F("Podman image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{
@@ -1199,15 +1199,15 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 			l10n.F("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
 		)}
 	}
+	effective := cfg.WithLocalTargets()
+	dockerTargets := localDockerTargets(&effective)
 	explicit := false
-	for _, entry := range localDockerTargets(cfg) {
-		if cfg.ConfiguresTarget(entry.V0) {
+	for _, entry := range dockerTargets {
+		if !effective.IsDefaultTarget(entry.V0) {
 			explicit = true
 			break
 		}
 	}
-	effective := cfg.WithLocalTargets()
-	dockerTargets := localDockerTargets(&effective)
 	if len(dockerTargets) == 0 {
 		return []DoctorCheck{doctorCheckUnsupported(
 			"runtime.docker",
@@ -1227,7 +1227,7 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	for _, entry := range dockerTargets {
 		checks = append(checks, builtinImageCheck(
-			config,
+			effective.IsDefaultTarget(entry.V0),
 			entry.V0,
 			dockerImageCheck(entry.V0, entry.V1.Image, executor, smoke),
 			smoke,
@@ -1263,6 +1263,8 @@ func LocalDockerRuntimeCheck(executor core.CommandExecutor) DoctorCheck {
 	return check.withPreflightWarnings(preflight.Warnings)
 }
 
+// The `local-docker` runtimes a session can use, in id order, as
+// localPodmanTargets.
 func localDockerTargets(config *core.Config) []struct {
 	V0 string
 	V1 *core.ContainerTemplate
@@ -1271,8 +1273,8 @@ func localDockerTargets(config *core.Config) []struct {
 		V0 string
 		V1 *core.ContainerTemplate
 	}
-	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-		if template, ok := config.Targets[id].(core.TargetTemplateLocalDocker); ok {
+	for id, target := range config.EnabledTargets() {
+		if template, ok := target.(core.TargetTemplateLocalDocker); ok {
 			container := template.ContainerTemplate
 			found = append(found, struct {
 				V0 string
@@ -1284,7 +1286,7 @@ func localDockerTargets(config *core.Config) []struct {
 }
 
 func dockerImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := fmt.Sprintf("runtime.docker.image.%s", id)
+	checkID := doctorCheckID("runtime.docker.image", id)
 	title := l10n.F("Docker image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{

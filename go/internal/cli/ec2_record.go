@@ -7,7 +7,6 @@ import (
 
 type ec2Record = controller.Ec2Record
 type ec2LaunchSpec = controller.Ec2LaunchSpec
-type ec2RecordState = controller.Ec2RecordState
 type ec2Attempt = controller.Ec2Attempt
 
 const (

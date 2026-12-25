@@ -199,7 +199,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			preflightPublishManifest(t, sessionID, 2, "two", &manifest)
 			_, err = controller.PreflightResumeRepositorySourcesWithToken(
 				sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
-			if err == nil || !strings.Contains(alternateErrorText(err), "no recorded network origin") {
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "no recorded network origin") {
 				t.Fatalf("%v", err)
 			}
 

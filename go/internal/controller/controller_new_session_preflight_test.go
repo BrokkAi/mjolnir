@@ -306,3 +306,34 @@ func TestPreflightNormalizesLocalSSHAndHTTPSGithubURLsToOneForm(t *testing.T) {
 		}
 	}
 }
+
+// The checkout is read once: a second read could fail where the first did
+// not, and a Git failure is the controller's to report, not a refusal (#2876).
+func TestPreflightReadsALocalCheckoutOnce(t *testing.T) {
+	repository := CommittedRepository(t)
+	store.TestGit(repository, []string{"remote", "add", "origin", "https://example.com/repo.git"})
+	controller := remoteController()
+	controller.Config.Bundles["project"] = store.LocalBundle(repository)
+	executor := newRemoteExecutor()
+	reads := 0
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if slices.Contains(command.Args, "--show-current") {
+			reads++
+			if reads > 1 {
+				return core.CommandOutput{}, errors.New("git: signal: killed")
+			}
+		}
+		return executor.run(command)
+	}
+	result, err := controller.PreflightNewSession("project", "podman", nil, executor)
+	if refusal, refused := core.RefusalOf(err); refused {
+		t.Fatalf("a Git failure was refused with %q: %v", refusal.Message(), err)
+	}
+	requireNoError(t, err)
+	if reads != 1 {
+		t.Fatalf("checkout reads = %d, want 1", reads)
+	}
+	if len(result.RemoteRepositories) != 1 || result.RemoteRepositories[0].FetchURL != "https://example.com/repo.git" {
+		t.Fatalf("remote repositories = %v", result.RemoteRepositories)
+	}
+}

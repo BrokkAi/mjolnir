@@ -193,7 +193,7 @@ func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		// A Windows session has no `gh` rules to check.
 		if reachable && !ssh.Os.IsWindows() {
 			found = append(found, githubAccessCheck(
-				"github.ssh-bare."+id,
+				doctorCheckID("github.ssh-bare", id),
 				l10n.F("GitHub access from target %s", id),
 				bareHostSsh{value: &ssh},
 				executor,
@@ -212,12 +212,12 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 	// `localhost` is usually a default target rather than a saved one.
 	withLocal := loaded.WithLocalTargets()
 	found := []DoctorCheck{}
-	for _, id := range sortedTargetIDs(&withLocal) {
-		if _, ok := withLocal.Targets[id].(core.TargetTemplateLocalBare); !ok {
+	for id, target := range withLocal.EnabledTargets() {
+		if _, ok := target.(core.TargetTemplateLocalBare); !ok {
 			continue
 		}
 		found = append(found, githubAccessCheck(
-			"github.local-bare."+id,
+			doctorCheckID("github.local-bare", id),
 			l10n.F("GitHub access from target %s", id),
 			bareHostLocal{},
 			executor,
@@ -228,7 +228,7 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 
 // The SSH access check, and whether the host answered.
 func sshBareCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) (DoctorCheck, bool) {
-	checkID := "runtime.ssh-bare." + id
+	checkID := doctorCheckID("runtime.ssh-bare", id)
 	title := l10n.F("SSH access for target %s", id)
 	switch connectivity := SSHConnectivity(ssh, executor).(type) {
 	case SshConnectivityReachable:
@@ -287,7 +287,7 @@ func sshPodmanChecks(config configStatus, executor core.CommandExecutor, smoke b
 // The Podman check for one target, paired with whether the host answered SSH
 // at all: the caller skips its follow-up probes when it did not.
 func sshPodmanCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) (DoctorCheck, bool) {
-	checkID := "runtime.ssh-podman." + id
+	checkID := doctorCheckID("runtime.ssh-podman", id)
 	title := l10n.F("Remote Podman for target %s", id)
 	// Connectivity first: a remote Podman probe on an unreachable host reports
 	// a Podman problem the user does not have.
@@ -513,7 +513,7 @@ func (h *hostLimits) inotifySentence(destination string) string {
 // target still works when they cannot be read, so an unreadable host is a
 // warning with a manual command, never a `fixable` runtime failure.
 func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) DoctorCheck {
-	checkID := "runtime.ssh-podman." + id + ".limits"
+	checkID := doctorCheckID("runtime.ssh-podman.limits", id)
 	title := l10n.F("Host limits for target %s", id)
 	destination := ssh.Destination
 	manual := func() string {
@@ -587,7 +587,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	// measure is one host's check, or false when the host is left to its
 	// access check.
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
-		checkID := "storage." + target.ID
+		checkID := doctorCheckID("storage", target.ID)
 		title := l10n.F("Free space on %s", target.Host)
 		unmeasured := func(detail string, remediation string) (DoctorCheck, bool) {
 			return doctorCheckWarning(checkID, title, l10n.F("Could not measure free space: %s", detail), remediation), true
@@ -676,6 +676,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 
 // One check per SSH or EC2 machine that no runtime runs on: no session can
 // use such a machine, and the check says what probing it found instead.
+// Use the original configuration because a switched-off runtime still belongs to its machine.
 func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
@@ -694,7 +695,7 @@ func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []
 
 func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 	id := probe.MachineID
-	checkID := fmt.Sprintf("machine.%s", id)
+	checkID := doctorCheckID("machine", string(id))
 	title := l10n.F("Runtimes for machine %s", id)
 	switch outcome := probe.Outcome.(type) {
 	case MachineProbeOutcomeUnreachable:
@@ -765,7 +766,7 @@ func sshDockerChecks(config configStatus, executor core.CommandExecutor, smoke b
 }
 
 func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := "runtime.ssh-docker." + id
+	checkID := doctorCheckID("runtime.ssh-docker", id)
 	title := l10n.F("Remote Docker for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
@@ -859,7 +860,7 @@ func sshAppleContainerChecks(config configStatus, executor core.CommandExecutor,
 }
 
 func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := "runtime.ssh-apple-container." + id
+	checkID := doctorCheckID("runtime.ssh-apple-container", id)
 	title := l10n.F("Remote Apple container for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
@@ -946,7 +947,7 @@ func sshNitroChecks(config configStatus, executor core.CommandExecutor, smoke bo
 }
 
 func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := "runtime.ssh-nitro." + id
+	checkID := doctorCheckID("runtime.ssh-nitro", id)
 	title := l10n.F("Nitro sandboxes for target %s", id)
 	destination := ssh.Destination
 	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {

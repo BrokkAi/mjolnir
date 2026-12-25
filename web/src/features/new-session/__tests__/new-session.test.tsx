@@ -549,6 +549,220 @@ describe('new session wizard', () => {
     ]);
   });
 
+  describe('Muse Code', () => {
+    // Registration refuses Muse Code over ACP a second workspace root.
+    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    const MULTI = {
+      id: 'b2',
+      primary_repository: 'app',
+      repositories: [
+        { id: 'app', github: 'owner/app', destination: 'app' },
+        { id: 'lib', github: 'owner/lib', destination: 'lib' },
+      ],
+    };
+    let bodies: Record<string, unknown>[];
+    let selects: Record<string, unknown>[];
+    let preflights: { bundle_id: string; additional_mounts?: unknown[] }[];
+    // With `repairs`, the multi-repository bundle's checkouts need Git
+    // tracking repairs, and the preflight then lists no repositories.
+    const serve = (repairs = false) => {
+      bodies = [];
+      selects = [];
+      preflights = [];
+      mockFetch({
+        '/api/v1/options': () => jsonResponse({
+          ...LAUNCH_OPTIONS,
+          profiles: [{ id: 'p1', harness: 'claude' }, { id: 'm1', harness: 'muse' }, { id: 'n1', harness: 'muse-native' }],
+          bundles: [...LAUNCH_OPTIONS.bundles, MULTI],
+          targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
+          default: { profile_id: 'm1', target_id: 't1' },
+        }),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
+        '/api/v1/profiles/select': (_url, init) => {
+          selects.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return jsonResponse('m1');
+        },
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+        '/api/v1/preflight/new': (_url, init) => {
+          const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
+          preflights.push(request);
+          const ids = request.project_directory ? [] : request.bundle_id === 'b2' ? ['app', 'lib'] : ['app'];
+          if (repairs && request.bundle_id === 'b2') {
+            return jsonResponse(preflight({
+              local_changes_excluded: true,
+              remote_repairs: [{
+                path: '/home/me/lib',
+                branch: 'main',
+                missing_remote: 'upstream',
+                replacement_remote: 'origin',
+                fetch_url: 'https://github.com/owner/lib.git',
+                push_urls: ['https://github.com/owner/lib.git'],
+              }],
+            }));
+          }
+          return jsonResponse(preflight({
+            remote_repositories: ids.map(id => ({
+              id,
+              fetch_url: `https://github.com/owner/${id}.git`,
+              default_branch: 'main',
+              push_urls: [`https://github.com/owner/${id}.git`],
+            })),
+          }));
+        },
+        '/api/v1/actions': (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response('', { status: 202 });
+        },
+      });
+    };
+    const multiRepositoryAlert = () => screen.queryByText(
+      'Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.',
+    );
+    const mountsAlert = () => screen.queryByText(
+      'Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.',
+    );
+    const reason = () => screen.queryByText('Choose another account, or change the project or mounts above.');
+    const ready = () => screen.queryByText('Preflight passed. This project is ready to launch.');
+    const repairReason = () => screen.queryByText('Repair Git tracking before launching.');
+    const repairPanel = () => screen.queryByText('Git tracking needs repair before this project can launch.');
+    // Waits until the preflight for the current choices has answered.
+    const preflightAnswered = async (matches: (request: (typeof preflights)[number]) => boolean) => {
+      await waitFor(() => expect(preflights.some(matches)).toBe(true), { timeout: 3000 });
+      await waitFor(() => expect(screen.queryByText('Checking this project…')).not.toBeInTheDocument(), { timeout: 3000 });
+    };
+    const addMount = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+      fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/data' } });
+      fireEvent.change(screen.getByLabelText('Mount destination 1'), { target: { value: '/workspace/data' } });
+    };
+
+    beforeEach(() => {
+      useSessionStore.setState(state => ({
+        meta: state.meta && {
+          ...state.meta,
+          profiles: [viewerProfile('p1'), viewerProfile('m1', { harness_kind: 'muse' }), viewerProfile('n1', { harness_kind: 'muse-native' })],
+          targets: [viewerTarget('t1'), viewerTarget('t2', BARE)],
+          bundles: [...(state.meta.bundles ?? []), { id: 'b2', primary_repository: 'app', repositories: [] }],
+        },
+      }));
+    });
+
+    it('blocks a multi-repository project until the project or the account changes', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      expect(ready()).toBeInTheDocument();
+
+      // The bundle's own list answers before the preflight does.
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      expect(multiRepositoryAlert()).toBeInTheDocument();
+      expect(multiRepositoryAlert()).toHaveAttribute('role', 'alert');
+      expect(launchButton()).toBeDisabled();
+      await preflightAnswered(request => request.bundle_id === 'b2');
+      expect(reason()).toBeInTheDocument();
+      expect(multiRepositoryAlert()).toBeInTheDocument();
+      expect(ready()).not.toBeInTheDocument();
+
+      // Muse Code through its own `muse acp` takes several roots.
+      fireEvent.click(screen.getByRole('button', { name: 'n1 (muse-native)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'm1 (muse)' }));
+      await waitFor(() => expect(multiRepositoryAlert()).toBeInTheDocument(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ profile_id: 'p1', bundle_id: 'b2' });
+    });
+
+    it('blocks additional mounts and keeps them while the account or target changes', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      // An empty row already warns, before it asks to be finished.
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+      expect(mountsAlert()).toBeInTheDocument();
+      expect(screen.getByText('Choose another account, or change the project or mounts above.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
+      expect(mountsAlert()).not.toBeInTheDocument();
+      addMount();
+      expect(mountsAlert()).toBeInTheDocument();
+      expect(mountsAlert()).toHaveAttribute('role', 'alert');
+      expect(launchButton()).toBeDisabled();
+      await preflightAnswered(request => (request.additional_mounts?.length ?? 0) > 0);
+      expect(reason()).toBeInTheDocument();
+      expect(ready()).not.toBeInTheDocument();
+
+      // A bare target sends no mounts, so Muse Code opens its one directory,
+      // and an unfinished row it hides does not block it either.
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/app' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(mountsAlert()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/data');
+      expect(screen.getByLabelText('Mount source 2')).toHaveValue('');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove mount 2' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(mountsAlert()).not.toBeInTheDocument();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({
+        profile_id: 'p1',
+        additional_mounts: [{ source: '/host/data', destination: '/workspace/data', read_only: true }],
+      });
+    });
+
+    it('names the multi-repository restriction before asking for Git tracking repairs', async () => {
+      serve(true);
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      await waitFor(() => expect(repairPanel()).toBeInTheDocument(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).toBeInTheDocument();
+      // No repair makes Muse Code open this project, so the account comes first.
+      expect(reason()).toBeInTheDocument();
+      expect(repairReason()).not.toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      await waitFor(() => expect(repairReason()).toBeInTheDocument(), { timeout: 3000 });
+      expect(repairPanel()).toBeInTheDocument();
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      expect(reason()).not.toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+    });
+
+    it('blocks a provider choice once it resolves to Muse Code over ACP', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
+      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
+      addMount();
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Auto (Muse)' }));
+      await waitFor(() => expect(selects).toHaveLength(1));
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(launchButton()).toBeDisabled();
+      expect(bodies).toHaveLength(0);
+    });
+  });
+
   describe('container size', () => {
     let bodies: Record<string, unknown>[];
     const publish = (sequence: number, target: Partial<ViewerTarget> = {}) =>
@@ -795,5 +1009,265 @@ describe('new session wizard', () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0].dirty_ack).toEqual(['repo-a', 'repo-b']);
+  });
+
+  describe('Git start point', () => {
+    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    // Full commit IDs: registration refuses a shorter At, and a shorter Diff
+    // base with the history limit.
+    const AT = '0123456789abcdef0123456789abcdef01234567';
+    const BASE = 'fedcba9876543210fedcba9876543210fedcba98';
+    let bodies: Record<string, unknown>[];
+    const serve = (
+      worktree: PreflightNew['managed_worktree'],
+      bundles: LaunchOptions['bundles'] = LAUNCH_OPTIONS.bundles,
+      repositories: (bundleId: string) => string[] = () => ['app'],
+    ) => {
+      bodies = [];
+      mockFetch({
+        '/api/v1/options': () => jsonResponse({
+          ...LAUNCH_OPTIONS,
+          bundles,
+          targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
+        }),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+        '/api/v1/preflight/new': (_url, init) => {
+          const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
+          return jsonResponse(
+            request.project_directory
+              ? preflight({ managed_worktree: worktree })
+              : preflight({
+                remote_repositories: repositories(request.bundle_id).map(id => ({
+                  id,
+                  fetch_url: `https://github.com/owner/${id}.git`,
+                  default_branch: 'main',
+                  push_urls: [`https://github.com/owner/${id}.git`],
+                })),
+              }),
+          );
+        },
+        '/api/v1/actions': (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response('', { status: 202 });
+        },
+      });
+    };
+    const typeStartPoint = () => {
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: AT } });
+      fireEvent.click(screen.getByLabelText('Keep only commits reachable from At and Diff base'));
+      fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'topic' } });
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: BASE } });
+    };
+    const hint = () => screen.queryByText('Branch and Diff base apply only with an isolated managed checkout.');
+    const atHint = () =>
+      screen.queryByText('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.');
+    const historyLimit = () => screen.getByLabelText('Keep only commits reachable from At and Diff base');
+    const singleRepositoryHint = () =>
+      screen.queryByText('Keep only commits reachable from At and Diff base applies only to a single-repository project.');
+    const atError = () => screen.queryByText('At (commit) must be a full commit ID.');
+    const baseError = () =>
+      screen.queryByText('With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.');
+    const expectAtDisabledButKept = () => {
+      expect(screen.getByLabelText('At (commit)')).toBeDisabled();
+      expect(screen.getByLabelText('At (commit)')).toHaveValue(AT);
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeDisabled();
+      // It shows that the launch has no history limit.
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).not.toBeChecked();
+      expect(atHint()).toBeInTheDocument();
+    };
+
+    beforeEach(() => {
+      useSessionStore.setState(state => ({
+        meta: state.meta && { ...state.meta, targets: [viewerTarget('t1'), viewerTarget('t2', BARE)] },
+      }));
+    });
+
+    it('sends them on a container target, which checks them out whatever the managed checkout says', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeEnabled();
+      expect(screen.getByLabelText('Branch')).toBeEnabled();
+      expect(screen.getByLabelText('Diff base')).toBeEnabled();
+      expect(hint()).not.toBeInTheDocument();
+      expect(atHint()).not.toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({
+        target_id: 't1',
+        at: AT,
+        no_later_history: true,
+        branch: 'topic',
+        base: BASE,
+      });
+      expect(bodies[0]).not.toHaveProperty('create_managed_worktree');
+    });
+
+    it('disables them on a bare target without a managed checkout and leaves them out of the launch', async () => {
+      serve({ available: true, default_create: true });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      const checkout = screen.getByLabelText('Create an isolated managed checkout');
+      await waitFor(() => expect(checkout).toBeChecked(), { timeout: 3000 });
+      expect(screen.getByLabelText('Branch')).toBeEnabled();
+      expect(hint()).not.toBeInTheDocument();
+      // Registration refuses At without a project bundle, which a bare
+      // target never sends, managed checkout or not.
+      expectAtDisabledButKept();
+
+      // Turning the checkout off keeps what was typed for when it comes back.
+      fireEvent.click(checkout);
+      expect(screen.getByLabelText('Branch')).toBeDisabled();
+      expect(screen.getByLabelText('Diff base')).toBeDisabled();
+      expect(screen.getByLabelText('Branch')).toHaveValue('topic');
+      expect(hint()).toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't2', project_directory: '/home/me/app', create_managed_worktree: false });
+      expect(bodies[0]).not.toHaveProperty('branch');
+      expect(bodies[0]).not.toHaveProperty('base');
+      expect(bodies[0]).not.toHaveProperty('at');
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+    });
+
+    it('disables them on a bare target where a managed checkout is unavailable', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(screen.getByLabelText('Create an isolated managed checkout')).toBeDisabled();
+      expect(screen.getByLabelText('Branch')).toBeDisabled();
+      expect(screen.getByLabelText('Diff base')).toBeDisabled();
+      expect(hint()).toBeInTheDocument();
+      expectAtDisabledButKept();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't2', create_managed_worktree: false });
+      expect(bodies[0]).not.toHaveProperty('branch');
+      expect(bodies[0]).not.toHaveProperty('base');
+      expect(bodies[0]).not.toHaveProperty('at');
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+    });
+
+    it('brings back what was typed when switching from a bare target to a container target', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expectAtDisabledButKept();
+
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeEnabled();
+      expect(screen.getByLabelText('Keep only commits reachable from At and Diff base')).toBeChecked();
+      expect(atHint()).not.toBeInTheDocument();
+      expect(hint()).not.toBeInTheDocument();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({
+        target_id: 't1',
+        at: AT,
+        no_later_history: true,
+        branch: 'topic',
+        base: BASE,
+      });
+    });
+
+    it('blocks the launch until At, and Diff base with the history limit, are full commit IDs', async () => {
+      serve({ available: false, default_create: false });
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: 'abc1234' } });
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+      expect(atError()).toBeInTheDocument();
+      expect(baseError()).toBeInTheDocument();
+      expect(screen.getByLabelText('At (commit)')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText('Diff base')).toHaveAttribute('aria-invalid', 'true');
+      expect(launchButton()).toBeDisabled();
+      expect(screen.getByText('Correct the Git start point above.')).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('At (commit)'), { target: { value: ` ${AT.toUpperCase()} ` } });
+      expect(atError()).not.toBeInTheDocument();
+      expect(baseError()).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+
+      // Without the history limit any revision names Diff base.
+      fireEvent.click(historyLimit());
+      expect(baseError()).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Diff base')).not.toHaveAttribute('aria-invalid');
+      expect(launchButton()).toBeEnabled();
+
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 't1', at: AT.toUpperCase(), branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+    });
+
+    it('disables the history limit for a multi-repository project and keeps it for a single-repository one', async () => {
+      serve(
+        { available: false, default_create: false },
+        [...LAUNCH_OPTIONS.bundles, {
+          id: 'b2',
+          primary_repository: 'app',
+          repositories: [
+            { id: 'app', github: 'owner/app', destination: 'app' },
+            { id: 'lib', github: 'owner/lib', destination: 'lib' },
+          ],
+        }],
+        bundleId => (bundleId === 'b2' ? ['app', 'lib'] : ['app']),
+      );
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      typeStartPoint();
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: 'HEAD~1' } });
+      expect(baseError()).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      await waitFor(() => expect(historyLimit()).toBeDisabled(), { timeout: 3000 });
+      expect(historyLimit()).not.toBeChecked();
+      expect(singleRepositoryHint()).toBeInTheDocument();
+      expect(atHint()).not.toBeInTheDocument();
+      expect(screen.getByLabelText('At (commit)')).toBeEnabled();
+      // Without the history limit the short Diff base is fine.
+      expect(baseError()).not.toBeInTheDocument();
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ bundle_id: 'b2', at: AT, branch: 'topic', base: 'HEAD~1' });
+      expect(bodies[0]).not.toHaveProperty('no_later_history');
+
+      // A bare target says only why At is unavailable.
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await waitFor(() => expect(atHint()).toBeInTheDocument(), { timeout: 3000 });
+      expect(singleRepositoryHint()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(singleRepositoryHint()).toBeInTheDocument(), { timeout: 3000 });
+
+      fireEvent.click(screen.getByRole('option', { name: /^App/ }));
+      await waitFor(() => expect(historyLimit()).toBeEnabled(), { timeout: 3000 });
+      expect(historyLimit()).toBeChecked();
+      expect(singleRepositoryHint()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Diff base'), { target: { value: BASE } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(2));
+      expect(bodies[1]).toMatchObject({ bundle_id: 'b1', at: AT, no_later_history: true, branch: 'topic', base: BASE });
+    });
   });
 });

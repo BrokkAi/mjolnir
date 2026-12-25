@@ -5,6 +5,7 @@ All worker roots, homes and sockets are created in temporary directories.
 """
 
 import worker_launch
+from reliability_lab import process_is_running
 
 import argparse
 import json
@@ -274,7 +275,7 @@ class Worker:
                 pid = item['pid']
                 try:
                     stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
-                    if stat[19] == item['start'] and stat[0] != 'Z':
+                    if stat[19] == item['start'] and process_is_running(pid):
                         survivors.append(pid)
                 except (FileNotFoundError, ProcessLookupError, IndexError):
                     continue

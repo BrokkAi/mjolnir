@@ -7,6 +7,7 @@ package worker
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -477,6 +478,20 @@ func TestLiveSyncFieldsCarriesActiveMailboxWakeMail(t *testing.T) {
 		Body:        core.MailboxEventBodyOperatorAway{Request: "child report payload"},
 	}
 	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: wakeEvent})
+	root := t.TempDir()
+	promoted := holdConfigured(t, root)
+	submitRelay(promoted, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: wakeEvent})
+	rtMust(promoted.ClaimPendingCommands(false))
+	promoted.Shutdown()
+	checkpoint := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	pending := rtMust(checkpoint.liveSyncFields())
+	if pending.ActivePromptID != nil || len(*pending.QueuedPrompts) != 1 {
+		t.Fatalf("expected queued wake, got %+v", pending)
+	}
+	wake := (*pending.QueuedPrompts)[0]
+	if len(wake.Content) == 0 || !reflect.DeepEqual(pending.Mailbox.WakePrompts[wake.CommandID], wake.Content) || pending.Mailbox.Mailbox.PromptContexts[wake.CommandID] != "" {
+		t.Fatalf("pending wake mail = %+v", pending.Mailbox)
+	}
 	claimed, err := relay.ClaimPendingCommands(true)
 	if err != nil {
 		t.Fatal(err)
@@ -554,5 +569,293 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	}
 	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown {
 		t.Fatalf("restored reply: %+v", snapshot)
+	}
+}
+
+func TestLiveSyncFieldsPendingDuringStartup(t *testing.T) {
+	root := t.TempDir()
+	relay := holdConfigured(t, root)
+	submitRelay(relay, "prompt-mail", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key: "mail-1", Source: "peer", CreatedAtMs: 1, Body: core.MailboxEventBodyOperatorAway{Request: "check this"},
+	}})
+	queuePrompt(t, relay, "prompt-first", "work")
+	queuePrompt(t, relay, "prompt-second", "follow-up")
+	if claimed := rtMust(relay.ClaimPendingCommands(false)); len(claimed) != 0 {
+		t.Fatal(claimed)
+	}
+	live := rtMust(relay.liveSyncFields())
+	if live.ActivePromptID == nil || *live.ActivePromptID != "prompt-first" || len(*live.QueuedPrompts) != 1 || (*live.QueuedPrompts)[0].CommandID != "prompt-second" {
+		t.Fatalf("live capture = %+v", live)
+	}
+	relay.Shutdown()
+	relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	if active := relay.snapshot.ActivePrompt; active == nil || active.CommandID != "prompt-first" || relay.snapshot.Dispatches["prompt-first"].State != core.RelayDispatchStatePending {
+		t.Fatalf("active = %+v", active)
+	}
+	fields := rtMust(relay.liveSyncFields())
+	queue := *fields.QueuedPrompts
+	if fields.ActivePromptID != nil || len(queue) != 2 || queue[0].CommandID != "prompt-first" ||
+		queue[0].QueuedAtMs != relay.snapshot.ActivePrompt.CreatedAtMs || len(queue[0].Content) != 1 || !strings.Contains(string(queue[0].Content[0]), "work") ||
+		queue[1].CommandID != "prompt-second" || len(fields.Mailbox.Mailbox.PendingEvents) != 1 {
+		t.Errorf("active = %v, queue = %+v, mail = %+v", fields.ActivePromptID, queue, fields.Mailbox.Mailbox.PendingEvents)
+	}
+
+	root = t.TempDir()
+	relay = holdConfigured(t, root)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtMust(relay.ClaimPendingCommands(false))
+	submitRelay(relay, "prompt-cancel", relay.OperationalState().TurnControls.Interrupt)
+	relay.Shutdown()
+	relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+	if id := relay.snapshot.CancellingPromptID; id == nil || *id != "prompt-first" || relay.snapshot.Dispatches[*id].State != core.RelayDispatchStatePending {
+		t.Fatal("expected pending prompt with accepted cancellation")
+	}
+	fields = rtMust(relay.liveSyncFields())
+	if fields.ActivePromptID == nil || *fields.ActivePromptID != "prompt-first" || len(*fields.QueuedPrompts) != 0 {
+		t.Fatalf("cancelled capture = %+v", fields)
+	}
+}
+
+// relayWithQueuedRecovery is a reopened relay whose restart recovery of
+// "original-turn", with the frozen context it inherited, is queued ahead of
+// "later-prompt". It returns the published interrupt, or the legacy cancel.
+func relayWithQueuedRecovery(t *testing.T, root string, legacy bool) (*DurableRelay, core.RelayCommand) {
+	t.Helper()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	rtNoErr(relay.InstallPromptContext("frozen handoff"))
+	submitRelay(relay, "original-turn", prompt("first task"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("second task"))
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	target := core.RestartContinuationID("original-turn")
+	if relay.snapshot.FrozenPromptContexts[target] == "" {
+		t.Fatalf("the recovery inherited no frozen context: %+v", relay.snapshot.FrozenPromptContexts)
+	}
+	interrupt := relay.OperationalState().TurnControls.Interrupt
+	rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+		Target: core.TurnInterruptTargetQueuedRestart{CommandID: target},
+	}))
+	if legacy {
+		interrupt = core.RelayCommandCancelTurn{}
+	}
+	return relay, interrupt
+}
+
+// A relay-local command is accepted and finished in one commit: whichever
+// commit fails, the live relay, its capture and a reopen of its journal hold
+// either the whole command or none of it.
+func TestRelayLocalCommandIsAcceptedWithItsFinish(t *testing.T) {
+	// The work the relay will run, in order: the active prompt, then the
+	// queue.
+	liveWork := func(relay *DurableRelay) []string {
+		ids := []string{}
+		if active := relay.snapshot.ActivePrompt; active != nil {
+			ids = append(ids, active.CommandID)
+		}
+		for _, queued := range relay.snapshot.QueuedPrompts {
+			ids = append(ids, queued.CommandID)
+		}
+		return ids
+	}
+	capturedWork := func(fields core.SyncWorkerFields) []string {
+		ids := []string{}
+		if fields.ActivePromptID != nil {
+			ids = append(ids, *fields.ActivePromptID)
+		}
+		for _, queued := range *fields.QueuedPrompts {
+			ids = append(ids, queued.CommandID)
+		}
+		return ids
+	}
+	recovery := core.RestartContinuationID("original-turn")
+	type scenario struct {
+		name string
+		// open returns the relay and the command under test.
+		open func(t *testing.T, root string) (*DurableRelay, core.RelayCommand)
+		// before and after are the work without and with the command.
+		before, after []string
+	}
+	queuedWork := func(command core.RelayCommand) func(*testing.T, string) (*DurableRelay, core.RelayCommand) {
+		return func(t *testing.T, root string) (*DurableRelay, core.RelayCommand) {
+			relay := rtMust(openRelay(t, root, session, "test"))
+			submitRelay(relay, "active-prompt", prompt("active-prompt"))
+			submitRelay(relay, "queued-prompt-1", prompt("queued-prompt-1"))
+			submitRelay(relay, "queued-prompt-2", prompt("queued-prompt-2"))
+			return relay, command
+		}
+	}
+	scenarios := []scenario{
+		{"remove", queuedWork(core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "queued-prompt-1"}), []string{"active-prompt", "queued-prompt-1", "queued-prompt-2"}, []string{"active-prompt", "queued-prompt-2"}},
+		{"clear", queuedWork(core.RelayCommandClearQueuedPrompts{}), []string{"active-prompt", "queued-prompt-1", "queued-prompt-2"}, []string{"active-prompt"}},
+		{"cancel queued recovery", func(t *testing.T, root string) (*DurableRelay, core.RelayCommand) {
+			return relayWithQueuedRecovery(t, root, false)
+		}, []string{recovery, "later-prompt"}, []string{"later-prompt"}},
+		{"legacy cancel of queued recovery", func(t *testing.T, root string) (*DurableRelay, core.RelayCommand) {
+			return relayWithQueuedRecovery(t, root, true)
+		}, []string{recovery, "later-prompt"}, []string{"later-prompt"}},
+	}
+	for _, scenario := range scenarios {
+		// Enough commits to fail every write the command could make.
+		for succeeding := range 4 {
+			t.Run(fmt.Sprintf("%s/fail after %d commits", scenario.name, succeeding), func(t *testing.T) {
+				root := t.TempDir()
+				relay, command := scenario.open(t, root)
+				relay.injectCommitWriteFaultAfter(succeeding)
+				response := relay.Handle(relayRequest("request-relay-local", core.RelayRequestSubmit{CommandID: "relay-local-command", Command: command}))
+				relay.clearCommitFault()
+				// The submit makes one commit: when it fails nothing is
+				// accepted; when it succeeds the command is finished, even if
+				// a later write fails.
+				committed := succeeding > 0
+				checkReceipt := func(where string, snapshot *core.RelaySnapshot) {
+					handled, accepted := snapshot.HandledCommands["relay-local-command"]
+					if accepted != committed || (committed && handled.TerminalOrdinal == nil) {
+						t.Errorf("%s: committed=%v, but accepted=%v receipt=%+v", where, committed, accepted, handled)
+					}
+				}
+				want := scenario.before
+				if committed {
+					want = scenario.after
+				} else if _, refused := response.Body.(core.RelayResponseBodyError); !refused {
+					t.Errorf("a submit whose commit failed answered %#v", response.Body)
+				}
+				checkReceipt("live", &relay.snapshot)
+				// A prompt queued after the command is never removed by it.
+				submitRelay(relay, "prompt-after-command", prompt("after the command"))
+				want = append(slices.Clone(want), "prompt-after-command")
+				live := liveWork(relay)
+				captured := capturedWork(rtMust(relay.liveSyncFields()))
+				relay.Shutdown()
+				reopened := rtMust(openRelayForCheckpoint(t, root, session, "test"))
+				defer reopened.Shutdown()
+				checkReceipt("reopened", &reopened.snapshot)
+				final := capturedWork(rtMust(reopened.liveSyncFields()))
+				if !reflect.DeepEqual(live, want) || !reflect.DeepEqual(captured, want) || !reflect.DeepEqual(final, want) {
+					t.Errorf("want %v; live %v, captured %v, reopened %v", want, live, captured, final)
+				}
+			})
+		}
+	}
+}
+
+// A journal from a worker that committed the cancel of a queued restart
+// recovery before finishing it, and stopped between the two, is finished
+// when the relay opens: the recovery never runs, and the finished cancel
+// keeps its inherited input, as a normal cancel does.
+func TestLegacyUnfinishedQueuedRecoveryCancelIsFinishedOnOpen(t *testing.T) {
+	target := core.RestartContinuationID("original-turn")
+	acceptedAlone := func(t *testing.T, legacy bool) string {
+		root := t.TempDir()
+		relay, interrupt := relayWithQueuedRecovery(t, root, legacy)
+		id := "interrupt-recovery"
+		rtMust(relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{CommandID: id, Command: interrupt, CreatedAtMs: 1}))
+		relay.Shutdown()
+		return root
+	}
+	for _, legacy := range []bool{false, true} {
+		relay := rtMust(openRelayForCheckpoint(t, acceptedAlone(t, legacy), session, "test"))
+		fields := rtMust(relay.liveSyncFields())
+		ids := []string{}
+		for _, queued := range *fields.QueuedPrompts {
+			ids = append(ids, queued.CommandID)
+		}
+		if fields.ActivePromptID != nil || !reflect.DeepEqual(ids, []string{"later-prompt"}) {
+			t.Errorf("legacy=%v: queue=%v active=%v", legacy, ids, fields.ActivePromptID)
+		}
+		if fields.PendingPromptContext == nil || strings.Count(*fields.PendingPromptContext, "frozen handoff") != 1 {
+			t.Errorf("legacy=%v: context=%v", legacy, fields.PendingPromptContext)
+		}
+		if _, cancelled := relay.snapshot.HandledCommands["interrupt-recovery"].Outcome.(core.RelayCommandOutcomeCancelled); !cancelled ||
+			relay.snapshot.HandledCommands[target].TerminalOrdinal == nil {
+			t.Errorf("legacy=%v: the cancel is unfinished: %+v", legacy, relay.snapshot.HandledCommands["interrupt-recovery"])
+		}
+		relay.Shutdown()
+
+		// A claim runs the next prompt; neither the recovery nor the cancel
+		// starts.
+		relay = rtMust(openRelay(t, acceptedAlone(t, legacy), session, "test"))
+		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 || claimed[0].CommandID != "later-prompt" {
+			t.Errorf("legacy=%v: claimed %+v", legacy, claimed)
+		}
+		for _, event := range retainedEvents(relay) {
+			if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok &&
+				(started.CommandID == target || started.CommandID == "interrupt-recovery") {
+				t.Errorf("legacy=%v: %s started", legacy, started.CommandID)
+			}
+		}
+		relay.Shutdown()
+	}
+}
+
+// A configuration change leaves the queue when it starts but never becomes
+// the active prompt, so a capture taken before it applies must queue it.
+func TestLiveSyncFieldsQueuesStartedConfigurationChange(t *testing.T) {
+	queueOf := func(fields core.SyncWorkerFields) []string {
+		var entries []string
+		for _, entry := range *fields.QueuedPrompts {
+			entries = append(entries, fmt.Sprintf("%s %q %s=%s", entry.CommandID, entry.Kind.Kind, entry.Kind.Key, entry.Kind.Value))
+		}
+		return entries
+	}
+	want := []string{`config-model "set_config" model=opus`, `prompt-after "" =`}
+	for _, claimed := range []bool{false, true} {
+		root := t.TempDir()
+		relay := holdConfigured(t, root)
+		submitRelay(relay, "config-model", core.RelayCommandSetConfig{Key: "model", Value: "opus"})
+		queuePrompt(t, relay, "prompt-after", "work")
+		rtMust(relay.ClaimPendingCommands(claimed))
+		state := core.RelayDispatchStatePending
+		if claimed {
+			state = core.RelayDispatchStateInFlight
+		}
+		if got := relay.snapshot.Dispatches["config-model"].State; got != state {
+			t.Fatalf("claimed=%v: state = %s", claimed, got)
+		}
+		live := rtMust(relay.liveSyncFields())
+		if got := queueOf(live); live.ActivePromptID != nil || !slices.Equal(got, want) {
+			t.Errorf("claimed=%v: live capture active=%v queue=%q", claimed, live.ActivePromptID, got)
+		}
+		relay.Shutdown()
+		if claimed {
+			continue
+		}
+		// Final Suspend and Move capture from a worker that cannot apply it.
+		relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+		fields := rtMust(relay.liveSyncFields())
+		if got := queueOf(fields); fields.ActivePromptID != nil || !slices.Equal(got, want) {
+			t.Errorf("checkpoint-only capture active=%v queue=%q", fields.ActivePromptID, got)
+		}
+	}
+}
+
+// A Clear that a worker predating this change accepted but did not finish,
+// and that then queued more prompts, removes at open only what was queued
+// before the Clear.
+func TestLegacyUnfinishedClearKeepsLaterPromptsOnOpen(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	submitRelay(relay, "active-prompt", prompt("active"))
+	submitRelay(relay, "queued-prompt-1", prompt("q1"))
+	submitRelay(relay, "queued-prompt-2", prompt("q2"))
+	id := "clear-queued-prompts"
+	rtMust(relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{CommandID: id, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1}))
+	submitRelay(relay, "prompt-after-clear", prompt("after the clear"))
+	relay.Shutdown()
+
+	reopened := rtMust(openRelayForCheckpoint(t, root, session, "test"))
+	defer reopened.Shutdown()
+	ids := []string{}
+	for _, queued := range reopened.snapshot.QueuedPrompts {
+		ids = append(ids, queued.CommandID)
+	}
+	if !reflect.DeepEqual(ids, []string{"prompt-after-clear"}) {
+		t.Errorf("queue after open = %v", ids)
+	}
+	completed, ok := reopened.snapshot.HandledCommands[id].Outcome.(core.RelayCommandOutcomeQueueChanged)
+	if !ok || !reflect.DeepEqual(completed.RemovedCommandIds, []string{"queued-prompt-1", "queued-prompt-2"}) {
+		t.Errorf("clear outcome = %#v", reopened.snapshot.HandledCommands[id].Outcome)
 	}
 }

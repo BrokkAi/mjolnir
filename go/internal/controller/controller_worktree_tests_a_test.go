@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -1111,16 +1112,7 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 
 	checkout := session.RecordCheckout()
 	_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
-	if err == nil {
-		t.Fatal("a plain directory was planned into a workspace")
-	}
-	detail = err.Error()
-	if !strings.Contains(detail, "without a committed Git checkout") {
-		t.Fatalf("%s", detail)
-	}
-	if !strings.Contains(detail, "cannot move into a target") {
-		t.Fatalf("%s", detail)
-	}
+	requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
 }
 
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
@@ -1275,4 +1267,192 @@ func TestProjectRootLookupReportsGitFailuresInsteadOfTreatingThemAsNonGit(t *tes
 			t.Errorf("%s: root = %q, %v, %v", gone, root, found, err)
 		}
 	}
+}
+
+func requireWorkspaceRefusal(t *testing.T, err error, kind core.RefusalKind, want string) {
+	t.Helper()
+	r, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("%v is not a refusal", err)
+	}
+	if r.Kind() != kind || !r.IsFinal() || r.Error() != want {
+		t.Fatalf("kind %v final %v: %q, want kind %v final: %q", r.Kind(), r.IsFinal(), r.Error(), kind, want)
+	}
+}
+
+func TestRawToWorkspaceRefusals(t *testing.T) {
+	for _, name := range []string{"subdirectory", "two repositories", "changed origin", "missing source", "non-Git source", "damaged source"} {
+		t.Run(name, func(t *testing.T) {
+			repo, _, _ := CheckoutWithNetworkRemote(t)
+			project, err := mjimport.Snapshot(&core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &repo, Destination: "project"}}}, core.ProcessExecutor{}, false)
+			requireNoError(t, err)
+			session := RawSessionOn("local-bare", repo)
+			kind := core.RefusalKindUnusable
+			var want string
+			switch name {
+			case "subdirectory":
+				sub := filepath.Join(repo, "sub")
+				requireNoError(t, os.Mkdir(sub, 0755))
+				session.ProjectDirectory = &sub
+				want = "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target."
+			case "two repositories":
+				other := CommittedRepository(t)
+				project.Bundle.Repositories = append(project.Bundle.Repositories, core.ProjectRepository{ID: "other", Local: &other, Destination: "other"})
+				want = "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target."
+			case "changed origin":
+				store.TestGit(repo, []string{"remote", "set-url", "origin", "https://different.example.test/project.git"})
+				kind = core.RefusalKindPrecondition
+				want = `Repository "project" now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.`
+			default:
+				session = ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+				session.ManagedWorktree.SourceRepository = repo
+				git := filepath.Join(repo, ".git")
+				if name == "missing source" {
+					requireNoError(t, os.RemoveAll(repo))
+				} else {
+					requireNoError(t, os.RemoveAll(git))
+					if name == "damaged source" {
+						requireNoError(t, os.Mkdir(git, 0755))
+					}
+				}
+				kind = core.RefusalKindPrecondition
+				want = fmt.Sprintf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", repo)
+			}
+			_, err = planRawToWorkspaceWithCheckout(session.RecordCheckout(), &project, false, core.ProcessExecutor{})
+			if name == "damaged source" {
+				if _, ok := core.RefusalOf(err); ok || err == nil {
+					t.Fatalf("expected internal error, got %v", err)
+				}
+				return
+			}
+			requireWorkspaceRefusal(t, err, kind, want)
+		})
+	}
+}
+
+func acceptedRawSession(t *testing.T, path string) core.SessionRecord {
+	t.Helper()
+	project, err := mjimport.Snapshot(&core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &path, Destination: "project"}}}, core.ProcessExecutor{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return core.SessionRecord{Project: &project, ProjectDirectory: &path}
+}
+
+func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
+	for _, part := range []string{"directory", ".git", "damaged"} {
+		t.Run(part, func(t *testing.T) {
+			path, _, _ := CheckoutWithNetworkRemote(t)
+			accepted := acceptedRawSession(t, path)
+			// An older record has no accepted project and reads its bundle
+			// from configuration.
+			older := core.SessionRecord{BundleID: "bundle", ProjectDirectory: &path}
+			config := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": accepted.Project.Bundle}}
+			removed := path
+			if part != "directory" {
+				removed = filepath.Join(path, ".git")
+			}
+			if err := os.RemoveAll(removed); err != nil {
+				t.Fatal(err)
+			}
+			if part == "damaged" {
+				requireNoError(t, os.Mkdir(removed, 0700))
+			}
+			cases := map[string]struct {
+				session  *core.SessionRecord
+				checkout func(*core.SessionRecord) core.Checkout
+			}{
+				"attached": {&accepted, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+				"borrowed": {&accepted, func(s *core.SessionRecord) core.Checkout {
+					return core.CheckoutBorrowed{OwnerRecord: s, Checkout: s.RecordCheckout()}
+				}},
+				"older attached": {&older, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+			}
+			for name, c := range cases {
+				t.Run(name, func(t *testing.T) {
+					_, err := planRawToWorkspaceForSession(c.session, c.checkout(c.session), &config, core.ProcessExecutor{})
+					refusal, ok := core.RefusalOf(err)
+					if part == "damaged" {
+						if err == nil || ok {
+							t.Fatalf("want internal error for damaged .git, got %v", err)
+						}
+						return
+					}
+					if !ok || refusal.IsFinal() || strings.Contains(refusal.Message(), path) {
+						t.Fatalf("want retryable refusal without checkout path, got %v", err)
+					}
+					if fr := refusal.Words().In(l10n.For("fr")); fr == "" || fr == refusal.Message() || strings.Contains(fr, path) {
+						t.Errorf("unexpected French refusal %q", fr)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
+	path, _, _ := CheckoutWithNetworkRemote(t)
+	const origin = "https://example-user:password@example.test/repo.git"
+	store.TestGit(path, []string{"remote", "set-url", "origin", origin})
+	session := acceptedRawSession(t, path)
+	project, err := mjimport.Snapshot(&session.Project.Bundle, core.ProcessExecutor{}, true)
+	requireNoError(t, err)
+	session.Project = &project
+	conversion, err := planRawHistoryOnlyMirror(&session, &core.Config{}, core.ProcessExecutor{})
+	requireNoError(t, err)
+	source := conversion.source
+	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
+		t.Fatalf("unexpected redacted source %+v", source)
+	}
+	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
+		t.Fatal("planning modified the recorded push URLs")
+	}
+}
+
+// A configured GitHub source replaces the archived origin it names, so its
+// credentials are dropped as well.
+func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
+	const configured = "ssh://git:secret@github.com/owner/repo.git"
+	repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+	identity := core.RepositoryIdentityFromRemote(configured)
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{
+		Identities:     map[string]core.RepositoryIdentity{"project": identity},
+		Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}}
+	metadata := core.RepositoryMetadata{ID: "project", Origin: "ssh://git@github.com/owner/repo.git", ReviewRefsMetadataOnly: true}
+	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
+	requireNoError(t, err)
+	want := "ssh://git@github.com/owner/repo.git"
+	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+		t.Fatalf("unexpected planned source %+v", source)
+	}
+}
+
+func TestRawConversionRefusesMultipleRepositories(t *testing.T) {
+	bundle := core.ProjectBundle{PrimaryRepo: "a", Repositories: []core.ProjectRepository{{ID: "a"}, {ID: "b"}}}
+	cfg := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": bundle}}
+	legacy := core.SessionRecord{BundleID: "bundle"}
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{Bundle: bundle}}
+	metadata := core.RepositoryMetadata{ID: "a", Origin: FixtureFetchURL, ReviewRefsMetadataOnly: true}
+	executor := core.ProcessExecutor{}
+	requireRawRefusal := func(t *testing.T, err error) {
+		t.Helper()
+		refusal, ok := core.RefusalOf(err)
+		if !ok || !refusal.IsFinal() || strings.Contains(refusal.Message(), "bare target") {
+			t.Fatalf("want final refusal without bare target advice, got %v", err)
+		}
+	}
+	t.Run("config", func(t *testing.T) {
+		_, err := planRawToWorkspaceFromMetadata(&legacy, &metadata, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
+	t.Run("snapshot", func(t *testing.T) {
+		_, err := planRawToWorkspaceFromMetadata(&session, &metadata, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
+	t.Run("mirror", func(t *testing.T) {
+		_, err := planRawHistoryOnlyMirror(&session, &cfg, executor)
+		requireRawRefusal(t, err)
+	})
 }

@@ -206,7 +206,7 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 
-	action := dashboard.GoLaunchAction("workspace", expected, true)
+	action := dashboard.GoLaunchAction(*simple.WorkspaceID, expected, true)
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok {
 		t.Fatalf("simple mode should create a session directly: %#v", action)
@@ -287,8 +287,10 @@ func TestSimpleModeWorksInAFolderWithoutACommitAndReopensThatConversation(t *tes
 
 // `mj simple` also opens the saved `mj go` workspaces. A launch keeps the
 // mode it began in when the dashboard switches workspaces before it is
-// prepared: only a simple launch asks for a worktree when available, and a
-// saved recipe keeps its explicit worktree choice (#2838).
+// prepared: only a simple launch asks for a worktree when available, turns
+// review off and is not remembered as the folder's `mj go` recipe; a saved
+// recipe keeps its explicit worktree choice and the review settings, and is
+// remembered for its own workspace (#2838, #2890).
 func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	simple := goTestSimpleMode()
@@ -316,21 +318,43 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 	if !ok || !began.Simple || began.WorkspaceID != simpleID {
 		t.Fatalf("launch = %#v, want a simple launch in %q", began, simpleID)
 	}
-	for _, saved := range []GoMode{local, container} {
-		dashboard.SetActiveWorkspace(saved.WorkspaceID)
+	saved := []GoMode{local, container}
+	var launches []DashboardActionGoLaunch
+	for _, mode := range saved {
+		dashboard.SetActiveWorkspace(mode.WorkspaceID)
 		launch, ok := dashboard.DispatchCommand(CommandIdNewSessionWizard).(DashboardActionGoLaunch)
-		want := DashboardActionGoLaunch{WorkspaceID: *saved.WorkspaceID, Directory: saved.Directory, Recipe: *saved.Recipe}
+		want := DashboardActionGoLaunch{WorkspaceID: *mode.WorkspaceID, Directory: mode.Directory, Recipe: *mode.Recipe}
 		if !ok || !reflect.DeepEqual(launch, want) {
 			t.Fatalf("launch = %#v, want %#v", launch, want)
 		}
-		create := dashboard.GoLaunchAction(launch.WorkspaceID, launch.Recipe, launch.Simple).(DashboardActionCreateSession)
-		if create.ManagedWorktreeWhenAvailable || !reflect.DeepEqual(create.CreateManagedWorktree, saved.Recipe.CreateManagedWorktree) {
-			t.Fatalf("%s: create = %#v, want the saved worktree choice", *saved.WorkspaceID, create)
-		}
+		launches = append(launches, launch)
 	}
-	// The simple launch is prepared after the switch.
+	// The simple launch is prepared while a saved workspace is selected.
 	create := dashboard.GoLaunchAction(began.WorkspaceID, began.Recipe, began.Simple).(DashboardActionCreateSession)
 	if !create.ManagedWorktreeWhenAvailable || create.CreateManagedWorktree != nil || create.WorkspaceID != simpleID {
 		t.Fatalf("create = %#v, want a worktree when available in %q", create, simpleID)
+	}
+	if create.Review == nil {
+		t.Fatal("a simple launch turns review off")
+	}
+	if remembered := dashboard.RememberGoLaunch(create); remembered != nil {
+		t.Fatalf("remembered = %#v, want a simple launch left out of the folder's recipe", remembered)
+	}
+	// The saved launches are prepared after a switch back to the simple
+	// workspace.
+	dashboard.SetActiveWorkspace(&simpleID)
+	for i, launch := range launches {
+		mode := saved[i]
+		create := dashboard.GoLaunchAction(launch.WorkspaceID, launch.Recipe, launch.Simple).(DashboardActionCreateSession)
+		if create.ManagedWorktreeWhenAvailable || !reflect.DeepEqual(create.CreateManagedWorktree, mode.Recipe.CreateManagedWorktree) {
+			t.Fatalf("%s: create = %#v, want the saved worktree choice", *mode.WorkspaceID, create)
+		}
+		if create.Review != nil {
+			t.Fatalf("%s: review = %#v, want the saved settings to decide", *mode.WorkspaceID, *create.Review)
+		}
+		remembered := dashboard.RememberGoLaunch(create)
+		if remembered == nil || remembered.Directory != mode.Directory || !reflect.DeepEqual(remembered.Recipe, *mode.Recipe) {
+			t.Fatalf("%s: remembered = %#v, want the launch remembered for %q", *mode.WorkspaceID, remembered, mode.Directory)
+		}
 	}
 }
