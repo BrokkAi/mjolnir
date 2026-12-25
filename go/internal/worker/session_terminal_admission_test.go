@@ -207,7 +207,11 @@ func closeSessionTerminalsDuringAStart(t *testing.T, terminals *SessionTerminals
 		defer close(closed)
 		terminals.Close()
 	}()
-	for began := false; !began; time.Sleep(time.Millisecond) {
+	for deadline, began := time.Now().Add(60*time.Second), false; !began; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("Close did not begin")
+			return
+		}
 		terminals.mu.Lock()
 		began = terminals.closed
 		terminals.mu.Unlock()
