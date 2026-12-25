@@ -1150,3 +1150,46 @@ func TestCommitConfirmedTargetLossSQLiteOnlySetsTargetMissing(t *testing.T) {
 		t.Fatalf("SQLite-only EC2 loss recorded failure kind %q, want %q", reloaded.FailureKind(), core.SessionFailureTargetMissing)
 	}
 }
+
+func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_LOSS_WORKERS") {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := boxSession(t)
+	requireNoError(t, store.SaveSession(&owner))
+	child := owner
+	child.ID = "22222222222222222222222222222222"
+	child.Target = core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/workspace/" + child.ID}
+	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: child.ID, ParentSessionID: owner.ID, TaskName: "loss", ProfileID: "codex", InitialPrompt: "work", RequestKey: "loss", CreatedAt: owner.CreatedAt}
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	env, err := store.SessionEnvironment(owner.ID)
+	requireNoError(t, err)
+	checkWorkers := func(want ...string) {
+		t.Helper()
+		got, err := LossAffectedWorkers(owner.ID)
+		requireNoError(t, err)
+		if !slices.Equal(got, want) {
+			t.Fatalf("workers=%v want %v", got, want)
+		}
+	}
+	checkNoOwner := func(id string) {
+		t.Helper()
+		op := sampleCurrentOp(core.MovePhaseCapturing)
+		op.Selection.SessionID = id
+		op.PreparedDestination = &core.PreparedMoveDestination{State: core.PreparedDestinationStateAdopted{Target: owner.Target}}
+		c := Controller{Config: core.DefaultConfig()}
+		err := c.CleanupPreparedMoveDestination(t.Context(), &op, newControlledExecutor(nil, false))
+		if err == nil || !strings.Contains(err.Error(), "no durable environment owner") {
+			t.Fatalf("rollback for %s: %v", id, err)
+		}
+	}
+	checkWorkers(owner.ID, child.ID)
+	checkNoOwner(child.ID)
+	_, _, err = store.BeginEnvironmentRetirement(env.ID)
+	requireNoError(t, err)
+	checkWorkers(owner.ID, child.ID)
+	requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
+	checkWorkers(owner.ID)
+	checkNoOwner(owner.ID)
+}

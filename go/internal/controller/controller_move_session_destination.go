@@ -34,13 +34,13 @@ func (c *Controller) CleanupPreparedMoveDestination(ctx context.Context, operati
 	destination := *operation.PreparedDestination
 	var environment store.EnvironmentRecord
 	if adopted, ok := destination.State.(core.PreparedDestinationStateAdopted); ok {
-		environments, err := store.WorkerEnvironments(operation.Selection.SessionID)
+		environments, err := store.UnreclaimedWorkerEnvironments(operation.Selection.SessionID)
 		if err != nil {
 			return err
 		}
 		index := slices.IndexFunc(environments, func(environment store.EnvironmentRecord) bool {
 			stored := environment.Placement.Target
-			return stored != nil && stored.SameResource(adopted.Target)
+			return environment.OwnerSessionID == operation.Selection.SessionID && stored != nil && stored.SameResource(adopted.Target)
 		})
 		if index < 0 {
 			return errors.New("adopted Move destination has no durable environment owner")
