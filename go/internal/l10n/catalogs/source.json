@@ -6110,6 +6110,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Claude setup token for profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Claude subscription quota": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -9451,6 +9456,11 @@
     "For more information, try '--help'.": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Forecast / Models": {
@@ -16885,7 +16895,17 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Sessions of this profile have %s set, which keeps them from using the stored setup token.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Sessions on %s have %s set, which keeps them from using the stored setup token.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
