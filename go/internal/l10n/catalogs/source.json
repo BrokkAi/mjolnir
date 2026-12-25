@@ -2323,7 +2323,7 @@
     },
     "%d working sub-agent will be stopped; the session is told which when it resumes.": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/core/state_session_move.go"
       ],
       "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
     },
@@ -19954,11 +19954,6 @@
     "Untracked files were not copied and remain in %s: %s": {
       "in": [
         "internal/controller/controller_resume_session.go"
-      ]
-    },
-    "Untracked files: %d, nested repositories: %d, untracked stashes: %d": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Untracked items": {

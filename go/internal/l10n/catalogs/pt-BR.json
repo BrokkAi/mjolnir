@@ -4354,7 +4354,6 @@
     "Unpublished work in recovery copy": "Trabalho não publicado na cópia de recuperação",
     "Unreachable": "Inacessível",
     "Untracked files were not copied and remain in %s: %s": "Os arquivos não rastreados não foram copiados e permanecem em %s: %s",
-    "Untracked files: %d, nested repositories: %d, untracked stashes: %d": "Arquivos não rastreados: %d, repositórios aninhados: %d, stashes não rastreados: %d",
     "Untracked items": "Itens não rastreados",
     "Untracked submodule registration": "Registro de submódulo não rastreado",
     "Up to %d at once": "Até %d ao mesmo tempo",

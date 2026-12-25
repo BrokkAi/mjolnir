@@ -874,9 +874,9 @@ type ReviewWizardView struct {
 	destinationChecksPending bool
 	sourceUnavailable        bool
 	sourceRecovery           *core.MoveRecoveryNotice
-	// stoppedSubagents is the sub-agents the Move stops that had not handed
-	// back; idle ones are stopped without a word, as a suspend stops them.
-	stoppedSubagents        int
+	// stoppedSubagents warns of the working sub-agents the Move stops; empty
+	// when it stops none (core.MovePreparation.StoppedSubagentsWarning).
+	stoppedSubagents        string
 	subagents               *SubagentDraft
 	clearResourceAllocation bool
 	queue                   *reviewWizardQueue
@@ -978,16 +978,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			muted,
 		))
 	}
-	if moving && view.stoppedSubagents > 0 {
-		lines = append(lines, blank, chat.StyledLine(
-			l10n.Count(
-				view.stoppedSubagents,
-				"%d working sub-agent will be stopped; the session is told which when it resumes.",
-				"%d working sub-agents will be stopped; the session is told which when it resumes.",
-				view.stoppedSubagents,
-			),
-			warning,
-		))
+	if moving && view.stoppedSubagents != "" {
+		lines = append(lines, blank, chat.StyledLine(view.stoppedSubagents, warning))
 	}
 	if moving && view.activeInterruption && view.preparationError == nil {
 		interruption := l10n.T("Active work will be interrupted; the session is restored into a fresh environment.")
@@ -1675,9 +1667,9 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if wizard.subagentChoiceApplies(dashboard) {
 		subagents = wizard.subagents
 	}
-	stoppedSubagents := 0
-	if wizard.moving && preparation != nil && preparation.StopsSubagents {
-		stoppedSubagents = dashboard.verdict(wizard.sessionID).UnfinishedChildren
+	var stoppedSubagents string
+	if wizard.moving && preparation != nil {
+		stoppedSubagents, _ = preparation.StoppedSubagentsWarning(dashboard.verdict(wizard.sessionID).UnfinishedChildren)
 	}
 	activeInterruption := wizard.moving
 	if preparation != nil {

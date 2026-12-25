@@ -519,6 +519,22 @@ func (p *MovePreparation) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(p))
 }
 
+// StoppedSubagentsWarning is what a person is told before this Move stops
+// the session's sub-agents. unfinishedChildren is the session verdict's
+// count of sub-agents that have not handed back; idle ones are stopped
+// without a word, as a suspend stops them. False when the Move keeps its
+// sub-agents or none of them is working. It is in the interface's language;
+// the terminal and the command line show it.
+func (p *MovePreparation) StoppedSubagentsWarning(unfinishedChildren int) (string, bool) {
+	if !p.StopsSubagents || unfinishedChildren <= 0 {
+		return "", false
+	}
+	return l10n.Count(unfinishedChildren,
+		"%d working sub-agent will be stopped; the session is told which when it resumes.",
+		"%d working sub-agents will be stopped; the session is told which when it resumes.",
+		unfinishedChildren), true
+}
+
 // MoveRecoveryNotice names the recovery copy a Move restores a lost source
 // from: when it was taken, and whether it is a live checkpoint rather than a
 // checkpoint archive.
