@@ -195,7 +195,20 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	waitPhase := func(phase core.Ec2HostReplacementPhase) {
 		t.Helper()
-		pollDaemonTest(t, 8*time.Second, string(phase), func() bool { row := load(); return row != nil && row.Phase == phase })
+		// Recovery can cross several phases and write multiple times per
+		// phase. Windows CI has taken 1–1.5s per SQLite write (#2680).
+		var last core.Ec2HostReplacementPhase
+		pollDaemonTest(t, 30*time.Second, string(phase), func() bool {
+			row := load()
+			if row == nil {
+				return false
+			}
+			if row.Phase != last {
+				last = row.Phase
+				t.Logf("replacement reached %s", last)
+			}
+			return last == phase
+		})
 	}
 	checks := func() int { fake.mu.Lock(); defer fake.mu.Unlock(); return fake.confirmAttempts }
 	if mode == "blocked" || mode == "zero-mirror-handoff" || mode == "speculative-failure" {

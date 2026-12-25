@@ -4183,6 +4183,15 @@ func (r *SessionRecord) ExecutionEnforcement(config *Config) (ExecutionEnforceme
 	return r.HarnessKind.ResolveExecutionEnforcement(settings.ExecutionPolicy, choices)
 }
 
+// RuntimeWithPlacement resolves legacy borrowers that recorded a runtime
+// only on their environment. A moved owner cannot identify the old target.
+func (r *SessionRecord) RuntimeWithPlacement(ownerID string, target TargetLocator, runtime *TargetRuntimeSettings) *TargetRuntimeSettings {
+	if r.TargetRuntime == nil && ownerID != r.ID && r.Target != nil && target != nil && target.SameResource(r.Target) {
+		return runtime
+	}
+	return r.TargetRuntime
+}
+
 // TargetRuntimeSettings is the target access settings this session's
 // commands use: the ones recorded when its target was selected, with the
 // machine's current ssh options while they still reach the same host, user,

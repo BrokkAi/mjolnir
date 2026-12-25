@@ -254,7 +254,7 @@ func windowsCleanupHostsFor(ctx context.Context, sessionID string, descendants, 
 				}
 				pending = append(pending, children...)
 			}
-			environments, err := store.WorkerEnvironments(id)
+			environments, err := store.UnreclaimedWorkerEnvironments(id)
 			if err != nil {
 				return nil, err
 			}

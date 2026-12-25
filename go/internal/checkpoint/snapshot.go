@@ -2808,6 +2808,9 @@ type originTracking struct {
 type TrackingRefFilter struct {
 	selected [][]string
 	others   [][]string
+	// unmapped are the remotes without a fetch refspec, selected or not.
+	selectedUnmapped []string
+	othersUnmapped   []string
 }
 
 // ReadTrackingRefFilter reads the fetch refspecs of selected and of every
@@ -2820,6 +2823,9 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			return TrackingRefFilter{}, err
 		}
 		filter.selected = append(filter.selected, specs)
+		if len(specs) == 0 {
+			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
+		}
 	}
 	for _, remote := range remotes {
 		if slices.Contains(selected, remote) {
@@ -2830,6 +2836,9 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			return TrackingRefFilter{}, err
 		}
 		filter.others = append(filter.others, specs)
+		if len(specs) == 0 {
+			filter.othersUnmapped = append(filter.othersUnmapped, remote)
+		}
 	}
 	return filter, nil
 }
@@ -2864,6 +2873,41 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 		}
 	}
 	return !contested, contested
+}
+
+// Owns tells whether destination, a ref under `refs/remotes/`, is a selected
+// remote's: a fetch refspec of a selected remote maps it from a branch, a tag,
+// the remote's HEAD or a shorthand name, none maps it from another ref such as
+// a pull request's, which a clone does not fetch, and no refspec of another
+// remote maps it. Git, too, takes a tracking ref as a remote's by its
+// refspecs, and refuses to track one that several remotes map. A remote
+// without a fetch refspec owns the refs under `refs/remotes/<name>/` by name,
+// unless another such remote's name also covers them.
+func (f TrackingRefFilter) Owns(destination string) bool {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false
+	}
+	maps := func(specs []string) bool { return len(mappedFetchSources(specs, destination)) > 0 }
+	if slices.ContainsFunc(f.others, maps) {
+		return false
+	}
+	eligible := func(source string) bool {
+		return source == "HEAD" || !strings.HasPrefix(source, "refs/") ||
+			strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
+	}
+	mapped := false
+	for _, specs := range f.selected {
+		sources := mappedFetchSources(specs, destination)
+		if slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) }) {
+			return false
+		}
+		mapped = mapped || len(sources) > 0
+	}
+	if mapped {
+		return true
+	}
+	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
+	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {

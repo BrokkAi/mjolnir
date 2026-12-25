@@ -177,6 +177,21 @@ func TestWindowsCleanupInventoryUsesRecordedHost(t *testing.T) {
 			t.Fatalf("removed=%v hosts=%+v err=%v", removed, hosts, err)
 		}
 	}
+	// Leave only the physical inventory, without a launch record.
+	movesMust(t, store.RetireTestHarness(session.ID))
+	env, err := store.SessionEnvironment(session.ID)
+	movesMust(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(env.ID)
+	movesMust(t, err)
+	hosts, err := windowsCleanupHosts(t.Context(), session.ID)
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("retiring hosts=%+v err=%v", hosts, err)
+	}
+	movesMust(t, store.FinishEnvironmentRetirement(env.ID))
+	hosts, err = windowsCleanupHosts(t.Context(), session.ID)
+	if err != nil || len(hosts) != 0 {
+		t.Fatalf("reclaimed hosts=%+v err=%v", hosts, err)
+	}
 }
 
 func (e *pausedWindowsCleanupProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
