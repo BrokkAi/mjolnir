@@ -8540,17 +8540,17 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the checkpoint archive taken at %s.": {
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
     },
-    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again to restore from the live checkpoint taken at %s.": {
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
     },
-    "EC2 host %s is not terminated but is unreachable. Restore access, or terminate it in AWS if it is no longer needed, then run the command again.": {
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the live checkpoint taken at %s": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
@@ -16120,7 +16120,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again.": {
+    "SSH host %s is unreachable and not confirmed gone. Restore access to it": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
@@ -19074,6 +19074,11 @@
         "internal/client/settings_hidden.go"
       ]
     },
+    "The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -19285,7 +19290,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "The recorded EC2 instance is not terminated. Restore access, or terminate it before retrying.": {
+    "The recorded EC2 instance is not terminated. Restore access to it, or terminate it": {
       "in": [
         "internal/controller/controller_environment.go"
       ]

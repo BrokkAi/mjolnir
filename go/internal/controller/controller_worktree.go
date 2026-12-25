@@ -1459,10 +1459,10 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 
 // Plan a fresh workspace from the recorded origin of a history-only mirror.
 func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	const lostCheckout = "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+	lostCheckout := core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
 	bundle := session.ProjectBundle(config)
 	if bundle == nil {
-		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if len(bundle.Repositories) != 1 {
 		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
@@ -1482,7 +1482,7 @@ func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, 
 		return rawToWorkspaceConversion{}, err
 	}
 	if !found {
-		return rawToWorkspaceConversion{}, errors.New(lostCheckout)
+		return rawToWorkspaceConversion{}, lostCheckout
 	}
 	if checkpoint.OriginContainsCredentials(source.FetchURL) {
 		return rawToWorkspaceConversion{}, errors.New("recorded origin contains credentials")

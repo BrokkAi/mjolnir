@@ -604,9 +604,20 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	}
 	running := "running"
 	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
-	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() || !strings.Contains(refusal.Message(), "EC2 host box is not terminated but is unreachable") {
 		t.Fatalf("a running instance answered %v", err)
 	}
+	// A record that cannot be decoded may still name a running instance, so
+	// it is no reason the person can act on.
+	resources := filepath.Join(operation, "resources.json")
+	recorded, err := os.ReadFile(resources)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(resources, []byte("{"), 0o666))
+	_, err = ClassifyTargetLoss(controller, session.ID, awsFake(t, &running))
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "invalid EC2 record") {
+		t.Fatalf("an unreadable EC2 record answered %v", err)
+	}
+	requireNoError(t, os.WriteFile(resources, recorded, 0o666))
 	if state := durableState(); state != core.SessionStateRunning {
 		t.Fatalf("%v", state)
 	}

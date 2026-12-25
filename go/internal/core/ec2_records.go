@@ -12,6 +12,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -235,6 +236,11 @@ func LookupEc2HostForIdentity(identity, root string) (Ec2InstanceRef, bool) {
 	ref, ok, _ := LookupEc2HostForIdentityChecked(identity, root)
 	return ref, ok
 }
+
+// ErrEc2RecordInactive marks an EC2 record that was read and names no active
+// instance: it is still being prepared or was cleaned up.
+var ErrEc2RecordInactive = errors.New("EC2 record is not active")
+
 func LookupEc2HostForIdentityChecked(identity, root string) (Ec2InstanceRef, bool, error) {
 	components, operation, ok := ec2IdentityOperation(identity, root)
 	if !ok {
@@ -245,8 +251,14 @@ func LookupEc2HostForIdentityChecked(identity, root string) (Ec2InstanceRef, boo
 		return Ec2InstanceRef{}, false, fmt.Errorf("read EC2 record %s: %w", operation, err)
 	}
 	record, ok := decodeEc2StoredRecord(data)
-	if !ok || record.operation != operation || record.state != ec2StoredStateActive || record.instanceID == nil || *record.instanceID == "" {
-		return Ec2InstanceRef{}, false, fmt.Errorf("invalid or inactive EC2 record %s", operation)
+	if !ok || record.operation != operation {
+		return Ec2InstanceRef{}, false, fmt.Errorf("invalid EC2 record %s", operation)
+	}
+	if record.state != ec2StoredStateActive {
+		return Ec2InstanceRef{}, false, fmt.Errorf("EC2 record %s: %w", operation, ErrEc2RecordInactive)
+	}
+	if record.instanceID == nil || *record.instanceID == "" {
+		return Ec2InstanceRef{}, false, fmt.Errorf("invalid EC2 record %s", operation)
 	}
 	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, Spot: record.spot}, true, nil
 }

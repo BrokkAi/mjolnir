@@ -140,11 +140,17 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			controller.Config.Targets[name] = target
 		}
 		// A host that answers, or that SSH reports unreachable, is a reason
-		// with a next step; a probe that could not run is not.
-		for status, want := range map[int]string{0: "is reachable", 255: "is unreachable and not confirmed gone"} {
-			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(status))
-			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), want) {
-				t.Fatalf("status %d: %v", status, err)
+		// with a next step; a probe that could not run is not. Restoring access
+		// to an unreachable host lets the same request succeed, so only that
+		// refusal asks for a retry.
+		for _, probe := range []struct {
+			status int
+			want   string
+			final  bool
+		}{{0, "is reachable", true}, {255, "is unreachable and not confirmed gone", false}} {
+			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(probe.status))
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() != probe.final || !strings.Contains(refusal.Message(), probe.want) {
+				t.Fatalf("status %d: %v", probe.status, err)
 			}
 		}
 		unrunnable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {

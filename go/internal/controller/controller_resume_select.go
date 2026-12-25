@@ -725,7 +725,8 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 			return fmt.Errorf("retained checkout host is unreachable: %w", err)
 		}
 		if output.Status != 0 {
-			return noRemote
+			// A failed command is no answer about the checkout.
+			return fmt.Errorf("check retained checkout: git rev-parse exited with status %d: %s", output.Status, core.LossyUTF8(output.Stderr))
 		}
 		return nil
 	}
