@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,11 +272,8 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 	if !probe.forced {
 		t.Fatal("the force flag does not reach the poller")
 	}
-	if len(probe.requests) != 1 {
-		t.Fatalf("probe requests = %+v, want one", probe.requests)
-	}
-	if probe.requests[0].ProfileID != "dsh" {
-		t.Fatalf("probe profile = %q, want dsh", probe.requests[0].ProfileID)
+	if !slices.Equal(probe.profileIDs, []string{"dsh"}) {
+		t.Fatalf("probe profiles = %q, want dsh", probe.profileIDs)
 	}
 	api.Stop(t)
 }

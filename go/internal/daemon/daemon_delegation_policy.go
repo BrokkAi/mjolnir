@@ -78,6 +78,17 @@ type policy struct {
 	notices     CredentialSyncNotices
 	// Sequence of the last named forced probe published in the batch.
 	nextForcedProbe uint64
+	// Profiles named for a one-off probe that the next source scan admits,
+	// each with whether the asker forced it.
+	probeAsks map[string]bool
+}
+
+// quotaSources is what a source scan builds from one configuration: the
+// requests of the enabled profiles and of the disabled ones named for a
+// one-off probe.
+type quotaSources struct {
+	profiles []accounts.QuotaRefreshRequest
+	extra    []accounts.QuotaRefreshRequest
 }
 
 // quotaSourceScan is Rust's `QuotaSourceScan`; its default is `Idle`, which a
@@ -418,6 +429,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 		signals:            CredentialSyncSignalTracker{},
 		notices:            CredentialSyncNotices{},
 		nextForcedProbe:    0,
+		probeAsks:          map[string]bool{},
 	}
 	built.Sync(false)
 	return built
@@ -467,10 +479,7 @@ func (p *policy) Refresh(first quotaRefreshIntent) {
 	}
 	force := false
 	reconcile := false
-	var probes []struct {
-		V0 accounts.QuotaRefreshRequest
-		V1 bool
-	}
+	probes := map[string]bool{}
 	faultProbes := map[string]uint64{}
 	for _, intent := range intents {
 		switch intent := intent.(type) {
@@ -485,11 +494,8 @@ func (p *policy) Refresh(first quotaRefreshIntent) {
 				faultProbes[intent.profileID] = intent.failedAtEpochSeconds
 			}
 		case quotaRefreshIntentProbeProfiles:
-			for _, request := range intent.requests {
-				probes = append(probes, struct {
-					V0 accounts.QuotaRefreshRequest
-					V1 bool
-				}{request, intent.forced})
+			for _, id := range intent.profileIDs {
+				probes[id] = probes[id] || intent.forced
 			}
 		}
 	}
@@ -517,51 +523,66 @@ func (p *policy) probeOnFault(probes map[string]uint64) {
 // publication stays until the profile's identity changes. A forced one is
 // a person asking to refresh that row now: it probes even a fresh
 // in-batch report, and re-probes an extra it already answered.
-func (p *policy) probeProfiles(requests []struct {
-	V0 accounts.QuotaRefreshRequest
-	V1 bool
-}) {
-	for _, item := range requests {
-		request, force := item.V0, item.V1
-		if force {
-			// A new sequence per request, retained in the batch: the
-			// poller answers every sequence it has not seen, however many
-			// publishes the watch channel coalesced in between.
-			p.nextForcedProbe++
-			if p.batch.ForcedProbes == nil {
-				p.batch.ForcedProbes = map[string]uint64{}
-			}
-			p.batch.ForcedProbes[request.ProfileID] = p.nextForcedProbe
-		}
-		if slices.ContainsFunc(p.batch.Profiles, func(current accounts.QuotaRefreshRequest) bool {
-			return current.ProfileID == request.ProfileID
+//
+// A forced probe of a profile the poller checks on its schedule needs no
+// new request. Every other name waits for a source scan, the only builder
+// of requests: a request built from an older configuration or older files
+// would otherwise become the profile's identity (#2766).
+func (p *policy) probeProfiles(probes map[string]bool) {
+	stamped := false
+	asked := false
+	for _, id := range slices.Sorted(maps.Keys(probes)) {
+		if probes[id] && slices.ContainsFunc(p.batch.Profiles, func(current accounts.QuotaRefreshRequest) bool {
+			return current.ProfileID == id
 		}) {
+			p.stampForcedProbe(id)
+			stamped = true
 			continue
 		}
-		if index := slices.IndexFunc(p.batch.Extra, func(current accounts.QuotaRefreshRequest) bool {
-			return current.ProfileID == request.ProfileID
-		}); index >= 0 {
-			p.batch.Extra[index] = request
-		} else {
-			p.batch.Extra = append(p.batch.Extra, request)
-		}
+		p.probeAsks[id] = p.probeAsks[id] || probes[id]
+		asked = true
 	}
-	p.batch.Generation = saturatingAddUint64(p.batch.Generation, 1)
-	p.profilesTx.SendReplace(p.batch.clone())
-	p.reconcilePublications(slices.Clone(p.batch.Profiles))
+	if stamped {
+		p.batch.Generation = saturatingAddUint64(p.batch.Generation, 1)
+		p.profilesTx.SendReplace(p.batch.clone())
+	}
+	if asked {
+		quotaSourceScanRequest(&p.quotaSources, quotaRefreshIntentReconcileSources{})
+	}
 }
 
-// StartQuotaSourceScan starts the scan that is owed now, if any. The
-// delegation loop asks at every turn, and its tick makes a turn at least
-// every 250 ms, which is when a retry that came due starts.
-func (p *policy) StartQuotaSourceScan() (core.Config, bool) {
+// stampForcedProbe gives a profile a new forced-probe sequence, retained in
+// the batch: the poller answers every sequence it has not seen, however
+// many publishes the watch channel coalesced in between.
+func (p *policy) stampForcedProbe(id string) {
+	p.nextForcedProbe++
+	if p.batch.ForcedProbes == nil {
+		p.batch.ForcedProbes = map[string]uint64{}
+	}
+	p.batch.ForcedProbes[id] = p.nextForcedProbe
+}
+
+// StartQuotaSourceScan starts the scan that is owed now, if any, with the
+// configuration and the profiles named for one-off probes it builds
+// requests for: the extras the batch holds and those asked about since. A
+// name asked about while the scan runs owes another scan, which replaces
+// this one. The delegation loop asks at every turn, and its tick makes a
+// turn at least every 250 ms, which is when a retry that came due starts.
+func (p *policy) StartQuotaSourceScan() (core.Config, []string, bool) {
 	config := withOwner(p.state, func(owner *runtimeStateOwner) core.Config {
 		return owner.controller().Config
 	})
 	if quotaSourceScanStart(&p.quotaSources, config, time.Now()) == nil {
-		return core.Config{}, false
+		return core.Config{}, nil, false
 	}
-	return config, true
+	probed := map[string]struct{}{}
+	for _, request := range p.batch.Extra {
+		probed[request.ProfileID] = struct{}{}
+	}
+	for id := range p.probeAsks {
+		probed[id] = struct{}{}
+	}
+	return config, slices.Sorted(maps.Keys(probed)), true
 }
 
 func (p *policy) QuotaSourceTaskStarted(task uint64) {
@@ -572,7 +593,7 @@ func (p *policy) IsQuotaSourceTask(task uint64) bool {
 	return policyQuotaSourceScanRunning(p.quotaSources, task)
 }
 
-func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]accounts.QuotaRefreshRequest]) {
+func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[quotaSources]) {
 	currentConfig := withOwner(p.state, func(owner *runtimeStateOwner) core.Config {
 		return owner.controller().Config
 	})
@@ -618,19 +639,50 @@ func (p *policy) refreshAll() {
 	p.profilesTx.SendReplace(p.batch.clone())
 }
 
-func (p *policy) applySourceScan(intent quotaRefreshIntent, requests []accounts.QuotaRefreshRequest) {
+// applySourceScan installs what a scan of the current configuration built.
+// An extra stays while its identity is the one already probed. A profile
+// asked about that is not held yet is admitted with a forced-probe
+// sequence, so a re-admitted identity the poller once answered is read
+// again; a held one gets a sequence only when the asker forced it.
+func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources) {
+	extra := []accounts.QuotaRefreshRequest{}
+	stamped := false
+	for _, request := range sources.extra {
+		forced, asked := p.probeAsks[request.ProfileID]
+		held := slices.ContainsFunc(p.batch.Extra, func(current accounts.QuotaRefreshRequest) bool {
+			return current.ProfileID == request.ProfileID && current.CacheIdentity() == request.CacheIdentity()
+		})
+		if !asked && !held {
+			continue
+		}
+		extra = append(extra, request)
+		if asked && (forced || !held) {
+			p.stampForcedProbe(request.ProfileID)
+			stamped = true
+		}
+	}
+	for _, request := range sources.profiles {
+		if p.probeAsks[request.ProfileID] {
+			p.stampForcedProbe(request.ProfileID)
+			stamped = true
+		}
+	}
+	clear(p.probeAsks)
 	if _, force := intent.(quotaRefreshIntentForce); force {
-		p.batch.Profiles = requests
+		p.batch.Profiles, p.batch.Extra = sources.profiles, extra
 		p.refreshAll()
 	} else {
-		replaceSourceRequests(&p.batch, p.profilesTx, slices.Clone(requests))
+		replaceSourceRequests(&p.batch, p.profilesTx, sources.profiles, extra, stamped)
 	}
-	p.reconcilePublications(slices.Clone(p.batch.Profiles))
+	p.reconcilePublications()
 }
 
-func (p *policy) reconcilePublications(requests []accounts.QuotaRefreshRequest) {
+// reconcilePublications gives each listed profile a publication with the
+// identity of the request the poller checks: its scanned request, or
+// failing that its grant request, which only carries the login error.
+func (p *policy) reconcilePublications() {
 	desired := map[string]string{}
-	for _, group := range [][]accounts.QuotaRefreshRequest{requests, p.batch.Grants, p.batch.Extra} {
+	for _, group := range [][]accounts.QuotaRefreshRequest{p.batch.Grants, p.batch.Profiles, p.batch.Extra} {
 		for _, request := range group {
 			desired[request.ProfileID] = request.CacheIdentity()
 		}
@@ -869,7 +921,7 @@ func (p *policy) syncGrantOnlyProfiles() {
 	if !quotaRequestsEqual(grants, p.batch.Grants) {
 		p.batch.Grants = grants
 		p.profilesTx.SendReplace(p.batch.clone())
-		p.reconcilePublications(slices.Clone(p.batch.Profiles))
+		p.reconcilePublications()
 	}
 }
 
@@ -973,13 +1025,16 @@ func scheduleObservedCredentialSyncs(signals *CredentialSyncSignalTracker, crede
 	}
 }
 
-func replaceSourceRequests(batch *QuotaRefreshBatch, profiles *async.WatchSender[QuotaRefreshBatch], requests []accounts.QuotaRefreshRequest) bool {
-	if quotaRequestsEqual(requests, batch.Profiles) {
+// replaceSourceRequests publishes a scan's requests when they, or the
+// forced-probe sequences, changed.
+func replaceSourceRequests(batch *QuotaRefreshBatch, publisher *async.WatchSender[QuotaRefreshBatch], profiles []accounts.QuotaRefreshRequest, extra []accounts.QuotaRefreshRequest, stamped bool) bool {
+	if !stamped && quotaRequestsEqual(profiles, batch.Profiles) && quotaRequestsEqual(extra, batch.Extra) {
 		return false
 	}
 	batch.Generation = saturatingAddUint64(batch.Generation, 1)
-	batch.Profiles = requests
-	profiles.SendReplace(batch.clone())
+	batch.Profiles = profiles
+	batch.Extra = extra
+	publisher.SendReplace(batch.clone())
 	return true
 }
 
