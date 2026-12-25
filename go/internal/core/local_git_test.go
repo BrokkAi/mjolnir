@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -358,6 +359,21 @@ func TestResolverHonorsBranchPushRemoteAndMultiplePushURLs(t *testing.T) {
 		!slices.Equal(source.PushURLs, []string{"ssh://git@example.com/one.git", "ssh://git@example.com/two.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
+
+	const private = "../private-publish"
+	runTestGit(t, directory, "config", "--add", "remote.publish.pushurl", private)
+	runTestGit(t, directory, "config", "remote.fetch.pushurl", private)
+	for _, remote := range []string{"publish", "fetch"} {
+		if remote == "fetch" {
+			runTestGit(t, directory, "config", "--unset", "branch.main.pushRemote")
+		}
+		_, err := ResolveLocalRepository(directory, ProcessExecutor{})
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.Kind() != RefusalKindUnusable || !strings.Contains(refusal.Message(), "remote."+remote+".pushurl") ||
+			strings.Contains(refusal.Message(), private) || !strings.Contains(fmt.Sprint(errors.Unwrap(err)), private) {
+			t.Errorf("push remote %s: refusal %v, cause %v", remote, err, errors.Unwrap(err))
+		}
+	}
 }
 
 func TestResolverUsesRemotePushDefaultWhenBranchHasNoPushRemote(t *testing.T) {
@@ -428,6 +444,20 @@ func TestResolverReportsMissingAndAmbiguousRemoteSelection(t *testing.T) {
 	_, err = ResolveLocalRepository(ambiguous, ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "multiple Git remotes") {
 		t.Fatalf("error = %v", err)
+	}
+
+	for _, setting := range []string{"branch.main.remote", "branch.main.pushRemote", "remote.pushDefault"} {
+		runTestGit(t, ambiguous, "config", "branch.main.remote", "first")
+		for _, value := range []string{"../private-missing", ".", "bad name", ""} {
+			runTestGit(t, ambiguous, "config", setting, value)
+			_, err := ResolveLocalRepository(ambiguous, ProcessExecutor{})
+			refusal, ok := RefusalOf(err)
+			if !ok || refusal.Kind() != RefusalKindUnusable || !strings.Contains(refusal.Message(), setting) ||
+				strings.Contains(refusal.Message(), "private-missing") || !strings.Contains(fmt.Sprint(errors.Unwrap(err)), debugString(value)) {
+				t.Errorf("%s = %q: refusal %v, cause %v", setting, value, err, errors.Unwrap(err))
+			}
+		}
+		runTestGit(t, ambiguous, "config", "--unset", setting)
 	}
 }
 

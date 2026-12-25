@@ -9547,6 +9547,16 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Git setting %s must name a network remote. Choose an existing remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "Git setting %s names a remote that is not configured. Choose an existing network remote or unset this setting.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": {
       "in": [
         "internal/targets/targets_provision.go"
@@ -10469,11 +10479,6 @@
     "Interrupting…": {
       "in": [
         "internal/chat/chat_active_render.go"
-      ]
-    },
-    "Invalid Git remote selection. Set branch.<name>.remote, branch.<name>.pushRemote or remote.pushDefault to an existing network remote or unset the invalid setting.": {
-      "in": [
-        "internal/core/local_git.go"
       ]
     },
     "Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence": {
@@ -18891,6 +18896,11 @@
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "The recovery copy did not restore these repositories: %s.": {

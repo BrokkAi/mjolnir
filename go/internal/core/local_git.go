@@ -634,7 +634,8 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	default:
 		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
 	}
-	configured, err := gitConfig(path, fmt.Sprintf("branch.%s.remote", defaultBranch), executor)
+	setting := fmt.Sprintf("branch.%s.remote", defaultBranch)
+	configured, err := gitConfig(path, setting, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -642,7 +643,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	if configured != nil {
 		remote = *configured
 	}
-	if err := ensureRemoteName(remote, "default branch"); err != nil {
+	if err := ensureRemoteName(remote, setting); err != nil {
 		return nil, err
 	}
 	if !containsString(remotes, remote) {
@@ -846,8 +847,10 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		return NetworkGitSource{}, err
 	}
 	var branchRemote *string
+	var fetchSetting string
 	if branch != nil {
-		branchRemote, err = gitConfig(path, fmt.Sprintf("branch.%s.remote", *branch), executor)
+		fetchSetting = fmt.Sprintf("branch.%s.remote", *branch)
+		branchRemote, err = gitConfig(path, fetchSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
@@ -860,7 +863,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	var fetchRemote string
 	if selected != nil {
 		remote := *selected
-		if err := ensureRemoteName(remote, "current branch"); err != nil {
+		if err := ensureRemoteName(remote, fetchSetting); err != nil {
 			return NetworkGitSource{}, err
 		}
 		if !containsString(remotes, remote) {
@@ -881,7 +884,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 					PushURLs:          DisplayNetworkURLs(source.PushURLs),
 				}
 			}
-			return NetworkGitSource{}, RefusalUnusablef(invalidRemoteSelection).Wrap(fmt.Errorf("current branch names Git remote %s, but that remote is not configured", debugString(remote)))
+			return NetworkGitSource{}, missingRemote(fetchSetting, remote)
 		}
 		fetchRemote = remote
 	} else {
@@ -891,29 +894,31 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		}
 	}
 
-	var pushRemote string
+	var pushSetting string
 	var configured *string
 	if branch != nil {
-		configured, err = gitConfig(path, fmt.Sprintf("branch.%s.pushRemote", *branch), executor)
+		pushSetting = fmt.Sprintf("branch.%s.pushRemote", *branch)
+		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
 	}
 	if configured == nil {
-		configured, err = gitConfig(path, "remote.pushDefault", executor)
+		pushSetting = "remote.pushDefault"
+		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
 	}
-	pushRemote = fetchRemote
+	pushRemote := fetchRemote
 	if configured != nil {
 		pushRemote = *configured
-	}
-	if err := ensureRemoteName(pushRemote, "push"); err != nil {
-		return NetworkGitSource{}, err
-	}
-	if !containsString(remotes, pushRemote) {
-		return NetworkGitSource{}, RefusalUnusablef(invalidRemoteSelection).Wrap(fmt.Errorf("push configuration names Git remote %s, but that remote is not configured", debugString(pushRemote)))
+		if err := ensureRemoteName(pushRemote, pushSetting); err != nil {
+			return NetworkGitSource{}, err
+		}
+		if !containsString(remotes, pushRemote) {
+			return NetworkGitSource{}, missingRemote(pushSetting, pushRemote)
+		}
 	}
 
 	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
@@ -931,7 +936,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	for _, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
-			return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusablef(localRemoteURL), detail)
+			return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", pushRemote, pushRemote).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
@@ -1093,11 +1098,15 @@ func parseLines(output []byte, kind string) ([]string, error) {
 	return lines, nil
 }
 
-const invalidRemoteSelection = "Invalid Git remote selection. Set branch.<name>.remote, branch.<name>.pushRemote or remote.pushDefault to an existing network remote or unset the invalid setting."
+func missingRemote(setting, name string) error {
+	return RefusalUnusablef("Git setting %s names a remote that is not configured. Choose an existing network remote or unset this setting.", setting).
+		Wrap(fmt.Errorf("%s names unconfigured Git remote %s", setting, debugString(name)))
+}
 
-func ensureRemoteName(name string, role string) error {
+func ensureRemoteName(name, setting string) error {
 	if name == "" || name == "." || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
-		return RefusalUnusablef(invalidRemoteSelection).Wrap(fmt.Errorf("%s Git remote selection is empty or refers to the local repository", role))
+		return RefusalUnusablef("Git setting %s must name a network remote. Choose an existing remote or unset this setting.", setting).
+			Wrap(fmt.Errorf("%s has invalid Git remote name %s", setting, debugString(name)))
 	}
 	return nil
 }
