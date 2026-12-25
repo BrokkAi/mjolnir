@@ -2229,6 +2229,25 @@ aws_secret_access_key = fixture
 						t.Errorf("a cancelled command asking target b: %v", err)
 					}
 				}
+				// A cancel that cuts short b's marker read, after b listed its
+				// instances, is no answer that b lacks the marker.
+				if test.asks && test.denyDescribe == "" {
+					var stopped atomic.Bool
+					cancelled := hosts.executor(t)
+					listed := cancelled.execute
+					cancelled.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+						if strings.Contains(strings.Join(command.Args, " "), "ownership.json") {
+							stopped.Store(true)
+							return core.CommandOutput{}, core.OperationCancelled("operation cancelled while reading the marker")
+						}
+						return listed(command)
+					}
+					cancelled.cancelled = stopped.Load
+					_, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false, cancelled)
+					if !stopped.Load() || !errors.Is(err, core.ErrOperationCancelled) {
+						t.Errorf("a command cancelled while target b read the marker: %v", err)
+					}
+				}
 				resource := named.Candidates[0].Resource()
 				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, false, nil); err != nil || chosen.Resource() != resource {
 					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)

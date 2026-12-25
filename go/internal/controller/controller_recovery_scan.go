@@ -1722,7 +1722,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 			if listErr != nil {
 				err = listErr
 			} else {
-				return sshBareCandidates(group, template, []byte(strings.Join(markers, "\n")), executor, sessionID), nil
+				return sshBareCandidates(group, template, []byte(strings.Join(markers, "\n")), executor, sessionID)
 			}
 		} else {
 			var output core.CommandOutput
@@ -1730,7 +1730,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 				sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
 				"scan bare SSH worker markers")
 			if err == nil {
-				return sshBareCandidates(group, template, output.Stdout, executor, sessionID), nil
+				return sshBareCandidates(group, template, output.Stdout, executor, sessionID)
 			}
 		}
 	default:
@@ -1744,9 +1744,26 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	}
 	for index := range candidates {
 		marker, marked := readRecoveryOwnership(template, &candidates[index], executor)
+		if err := scanStopped(executor); err != nil {
+			return nil, err
+		}
 		applyRecoveryOwnership(&candidates[index], marker, marked, group)
 	}
 	return candidates, nil
+}
+
+// scanStopped is the error for a scan whose executor was stopped, checked after
+// each marker read: a read that the stop cut short found no marker, and must
+// not count as a worker without one.
+func scanStopped(executor core.CommandExecutor) error {
+	switch {
+	case !executor.CancellationRequested():
+		return nil
+	case executor.CancellationRequestedWithoutDeadline():
+		return core.OperationCancelled("recovery scan cancelled")
+	default:
+		return fmt.Errorf("recovery scan timed out: %w", context.DeadlineExceeded)
+	}
 }
 
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
@@ -1785,7 +1802,7 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 // so the same for every target of group. When that is refused too,
 // the locator's workspace is empty until settleBareWorkspaces reports the
 // worker.
-func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor, filterSessionID string) []core.RecoveryCandidate {
+func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor, filterSessionID string) ([]core.RecoveryCandidate, error) {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
@@ -1808,6 +1825,9 @@ func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdo
 			continue
 		}
 		marker, recorded, marked := readRecoveryMarker(&host, core.SshBareWorkerRoot(ssh.Os, sessionID), sessionID, executor)
+		if err := scanStopped(executor); err != nil {
+			return nil, err
+		}
 		var workspace string
 		var ignored *string
 		if recorded != nil {
@@ -1840,7 +1860,7 @@ func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdo
 		applyRecoveryOwnership(&candidate, marker, marked, group)
 		candidates = append(candidates, candidate)
 	}
-	return candidates
+	return candidates, nil
 }
 
 // configuredBareWorkspace is the workspace a session created on this target
