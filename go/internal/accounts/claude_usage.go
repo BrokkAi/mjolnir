@@ -1496,6 +1496,9 @@ func runClaudeUsage(ctx context.Context, environment map[string]string, executor
 	command := core.NewCommandSpec(program.command, []string{"-p", "/usage", "--no-session-persistence"}).UntilOwnerExits()
 	command.Purpose = purpose
 	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
+	// The saved login's usage is wanted, and a token or a cloud provider
+	// switch would make Claude Code answer for that instead (#2824).
+	command.EnvRemove = slices.Clone(core.ClaudeEnvironmentLoginVariables)
 	type executed struct {
 		output core.CommandOutput
 		err    error
@@ -1539,6 +1542,10 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 	program := held.program
 	command := core.NewCommandSpec(program.command, []string{"auth", "login"})
 	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
+	// The exchange renews the saved login, so no token or cloud provider
+	// switch may stand in for it (#2824). The refresh token's own variables
+	// are not among them.
+	command.EnvRemove = slices.Clone(core.ClaudeEnvironmentLoginVariables)
 	source.confineCommand(&command)
 	command.Purpose = "refresh Claude login"
 	command.SensitiveOutput = true
