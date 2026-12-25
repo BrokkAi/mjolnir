@@ -134,11 +134,18 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 			commit(t, app, "local")
 		}},
+		// Git allows any whitespace but an ASCII space in a ref name, here a
+		// no-break space inside the name and at its end.
+		{name: "closer ref whose name holds a no-break space", base: "origin/feat\u00a0ure\u00a0", prepare: func(t *testing.T, app string) {
+			commit(t, app, "feature1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/feat\u00a0ure\u00a0", "HEAD")
+			commit(t, app, "local")
+		}},
 		{name: "unrelated history", refusal: "shares no history", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
 			commit(t, app, "local")
 		}},
-		{name: "no remote-tracking refs", refusal: "fetch its remote first", prepare: func(t *testing.T, app string) {
+		{name: "no remote-tracking refs", refusal: "fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/origin/*", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
 		}},
 		{name: "no remote of the source", refusal: "has no remote that fetches its selected network source", prepare: func(t *testing.T, app string) {

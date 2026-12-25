@@ -696,7 +696,9 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 	if err != nil || ok {
 		return base, err
 	}
-	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch its remote first", path)
+	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
+	// branches (#2726), so a fetch with the same refspec would not help.
+	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
 }
 
 // nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
@@ -705,10 +707,13 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 // clone of the source has it. A branch with no commit has no history to
 // share, so it takes the newest ref. False when there is no such ref.
 func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
-	// The type and name of the ref's object, then those of the object a tag
-	// points at, which are empty for any other object.
-	listed, err := gitText(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
-		"--format=%(if)%(symref)%(then)%(else)%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)%(end)",
+	// The type and name of the ref's object, those of the object a tag
+	// points at, which are empty for any other object, and the ref's name
+	// last. A ref name holds no ASCII space but can hold any other
+	// whitespace and need not be UTF-8, so the output is split on spaces
+	// alone and never trimmed.
+	listed, err := gitOutput(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
+		"--format=%(if)%(symref)%(then)%(else)%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)%(end)",
 		"refs/remotes/")
 	if err != nil {
 		return "", false, err
@@ -717,21 +722,21 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 	newest := ""
 	contested := false
 	for _, line := range importLines(listed) {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
+		fields := strings.SplitN(line, " ", 5)
+		if len(fields) != 5 {
 			continue
 		}
-		usable, overlapping := filter.Classify(fields[0])
+		usable, overlapping := filter.Classify(fields[4])
 		contested = contested || overlapping
 		if !usable {
 			continue
 		}
 		var commit string
 		switch {
-		case fields[1] == "commit":
-			commit = fields[2]
-		case fields[1] == "tag" && len(fields) == 5 && fields[3] == "commit":
-			commit = fields[4]
+		case fields[0] == "commit":
+			commit = fields[1]
+		case fields[0] == "tag" && fields[2] == "commit":
+			commit = fields[3]
 		default:
 			continue
 		}
@@ -805,6 +810,19 @@ func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, 
 // gitText runs `git <arguments>` in cwd with input on its standard input and
 // returns its trimmed output; an error when Git fails.
 func gitText(cwd string, input []byte, arguments ...string) (string, error) {
+	output, err := gitOutput(cwd, input, arguments...)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.ValidString(output) {
+		return "", errors.New("decode Git output: invalid utf-8 sequence")
+	}
+	return strings.TrimSpace(output), nil
+}
+
+// gitOutput runs `git <arguments>` in cwd with input on its standard input
+// and returns its output as it is; an error when Git fails.
+func gitOutput(cwd string, input []byte, arguments ...string) (string, error) {
 	output, err := runGit(cwd, input, arguments...)
 	if err != nil {
 		return "", err
@@ -812,10 +830,7 @@ func gitText(cwd string, input []byte, arguments ...string) (string, error) {
 	if !output.Status.Success() {
 		return "", fmt.Errorf("git %s in %s failed: %s", strings.Join(arguments, " "), cwd, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 	}
-	if !utf8.Valid(output.Stdout) {
-		return "", errors.New("decode Git output: invalid utf-8 sequence")
-	}
-	return strings.TrimSpace(string(output.Stdout)), nil
+	return string(output.Stdout), nil
 }
 
 // gitOptionalText runs `git <arguments>` in cwd and returns its trimmed
