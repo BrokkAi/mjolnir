@@ -164,6 +164,35 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it('describes checkout conversion without calling the move a resume', async () => {
+    const prepared: MovePreparation = {
+      ...preparation([]),
+      conversion: {
+        checkout: '/home/me/app',
+        destination: '/workspace/app',
+        branch: 'feature/raw',
+        fetch_url: 'https://github.com/owner/app.git',
+        push_urls: ['https://github.com/owner/app.git'],
+        default_branch: 'main',
+        unpushed_commits: 3,
+        staged_files: 1,
+        unstaged_files: 2,
+        untracked_files: 4,
+        untracked_bytes: 2048,
+        host_checkout_retained: true,
+      },
+    };
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse(prepared),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+
+    const preview = (await screen.findByText(/Unpushed commits/)).closest('div');
+    expect.soft(preview).not.toHaveTextContent(/resume/i);
+    expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
+  });
+
   it('preserves pinned models, applies checkbox dependencies and omits a reverted edit', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: {
       mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,

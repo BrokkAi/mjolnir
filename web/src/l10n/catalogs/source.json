@@ -7097,6 +7097,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "This local checkout will move into an isolated workspace.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
     "This message is truncated.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -7136,11 +7141,6 @@
     "This request offers no one-time rejection.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
-      ]
-    },
-    "This resume converts a local checkout into an isolated workspace.": {
-      "in": [
-        "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
     "This resume keeps the session's checkout where it is.": {

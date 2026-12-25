@@ -28,7 +28,7 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
   const dirty = preview.staged_files + preview.unstaged_files + preview.untracked_files;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
-      <p className="font-medium text-warn">{t('This resume converts a local checkout into an isolated workspace.')}</p>
+      <p className="font-medium text-warn">{t('This local checkout will move into an isolated workspace.')}</p>
       <p className="text-fg">
         {preview.branch
           ? tf(
