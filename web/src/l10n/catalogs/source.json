@@ -1126,11 +1126,6 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
-    "A bare target cannot attach directories. The session loses its saved directories: %s.": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
-    },
     "A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -2662,11 +2657,6 @@
       ]
     },
     "Destination checks": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
-    },
-    "Destination defaults": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
@@ -6366,11 +6356,6 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
-    "Source sizing retained": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
-    },
     "Speech": {
       "in": [
         "desktop/electron/main.ts"
@@ -7284,11 +7269,6 @@
     "This session no longer exists.": {
       "in": [
         "web/src/stores/useSessionStore.ts"
-      ]
-    },
-    "This target does not use container sizing; the session's allocation is cleared.": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": {
