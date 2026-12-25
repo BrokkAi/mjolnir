@@ -17,6 +17,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -539,6 +540,11 @@ func MaterializedChatEntry(item *core.TranscriptItem, frontier uint64) core.Chat
 	return MaterializedChatEntryWithDiffstats(item, frontier, nil)
 }
 
+// MaterializedChatEntryIn renders a single stored item for a particular reader.
+func MaterializedChatEntryIn(item *core.TranscriptItem, frontier uint64, l l10n.Localizer) core.ChatEntry {
+	return MaterializedChatEntryWithOutputs(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), frontier, nil, l)
+}
+
 // ItemUpdateOrdinal is the latest relay ordinal at which this item's
 // rendered form can have changed. It is the entry's update cursor, so a
 // remote viewer polling with `after_seq` receives an entry again only when
@@ -573,7 +579,7 @@ func ItemUpdateOrdinal(item *core.TranscriptItem, frontier uint64) uint64 {
 // MaterializedChatEntryWithDiffstats converts one item. exactDiffstats nil
 // is Rust's None: the diffstats come from the call's own content.
 func MaterializedChatEntryWithDiffstats(item *core.TranscriptItem, frontier uint64, exactDiffstats *[]string) core.ChatEntry {
-	return MaterializedChatEntryWithOutputs(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), frontier, exactDiffstats)
+	return MaterializedChatEntryWithOutputs(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), frontier, exactDiffstats, l10n.Current())
 }
 
 // decodeToolCall is the stored call decoded, or nil, with a warning logged,
@@ -616,13 +622,15 @@ func toolRawOnly(call *acp.ToolCall, outputs []core.TerminalOutputRecord) bool {
 	return true
 }
 
-func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
+// MaterializedChatEntryWithOutputs renders a stored item with its associated terminal records.
+func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string, l l10n.Localizer) core.ChatEntry {
 	var entry core.ChatEntry
+	words := core.TranscriptBodyWords(item.Body)
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		text := core.MaterializedContentText(body.Content)
-		if words := core.TranscriptBodyWords(body); words != nil {
-			text = words.In(l10n.Current())
+		if words != nil {
+			text = words.In(l)
 		}
 		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
 	case core.TranscriptBodyMessage:
@@ -638,7 +646,7 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyTool:
 		terminalOutputs := outputs.ForTool(item.StableID)
 		call := decodeToolCall(item, &body.Call)
-		title := "[invalid tool call]"
+		var title string
 		status := core.ToolStatusPending
 		if call != nil {
 			title = call.Title
@@ -647,6 +655,9 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 				callStatus = *call.Status
 			}
 			status = core.ToolStatusOf(callStatus)
+		} else {
+			words = &transcript.InvalidToolCallWords
+			title = words.In(l)
 		}
 		stableID := item.StableID
 		entry = core.ChatEntryTool(item.Position, title, &stableID, status)
@@ -682,27 +693,31 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 				details := entry.ToolContent
 				entry.ToolContent = nil
 				if len(details) > 0 {
-					joined := strings.Join(details, "\n")
-					entry.Text += "\n" + joined
-					// Raw keeps the provider title plus its captured output
-					// in Text. Rich/browser need the same failed-call detail
-					// while reading the compact presentation field, so append
-					// it only to this display value; the cached parser
-					// metadata remains the clean command summary above.
-					if entry.ToolSummary != nil {
-						extended := *entry.ToolSummary + "\n" + joined
-						entry.ToolSummary = &extended
+					joined := details[0].Message()
+					for _, d := range details[1:] {
+						joined = l10n.Msg("%s\n%s", joined, d.Message())
 					}
+					// Raw keeps the provider title. Rich uses the command summary.
+					entry.Text += "\n" + core.SanitizeTerminalText(joined.In(l))
+					rich := l10n.Msg("%s\n%s", summary, joined)
+					words = &rich
+					extended := core.SanitizeTerminalText(rich.In(l))
+					entry.ToolSummary = &extended
 				}
 			}
 		}
 	case core.TranscriptBodyTerminalOutput:
 		detail := transcript.TerminalOutputDetail(&body.Record)
-		text := detail
+		message := detail.Message()
 		if body.FirstErrorLine != nil {
-			text = *body.FirstErrorLine + "\n" + detail
+			message = l10n.Msg("%s\n%s", *body.FirstErrorLine, message)
 		}
-		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, core.SanitizeTerminalText(text))
+		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, core.SanitizeTerminalText(message.In(l)))
+		// How the terminal ended is one line, and sanitizing never lets the
+		// output above it run into it, so it is the last line. A copy, so
+		// the row does not keep the output alive.
+		status := detail.Words
+		entry.LastLineWords = &status
 		// Output no tool call refers to is a whole block per command. A
 		// command that ended cleanly says nothing the decluttered feed
 		// needs, so only the raw transcript carries it; anything abnormal
@@ -726,11 +741,12 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 		entry = core.ChatEntryPlain(item.Position, core.ChatRolePlanProposal, body.Plan)
 	case core.TranscriptBodySystem:
 		text := body.Text
-		if words := core.TranscriptBodyWords(body); words != nil {
-			text = words.In(l10n.Current())
+		if words != nil {
+			text = words.In(l)
 		}
 		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, text)
 	}
+	entry.Words = words
 	entry.Seq = ItemUpdateOrdinal(item, frontier)
 	recordedAt := item.CreatedAtMs
 	entry.RecordedAtMs = &recordedAt
@@ -820,6 +836,21 @@ func toolDisplaySource(entry *core.ChatEntry) string {
 		return transcript.ToolDisplayTitle(entry.Text)
 	}
 	return entry.ToolPresentation.Source.Text()
+}
+
+// browserToolWords is a tool row's words for the browser, or nil when its
+// Rich text is longer than a browser line. The line is clipped at its end,
+// where Mjolnir's own line is, so nothing shown needs wording, and the row
+// does not keep a second copy of a large output.
+func browserToolWords(entry *core.ChatEntry) *l10n.Message {
+	text := entry.Text
+	if entry.ToolSummary != nil {
+		text = *entry.ToolSummary
+	}
+	if len(text) > BrowserLineBytes {
+		return nil
+	}
+	return entry.Words
 }
 
 func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
@@ -919,16 +950,20 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 			diffstats = append(diffstats, stat)
 		}
 	}
-	var words *l10n.Message
-	if item := entry.Source.Item; item != nil {
-		words = core.TranscriptBodyWords(item.Body)
+	words := entry.Words
+	if entry.Role == core.ChatRoleTool {
+		words = browserToolWords(entry)
 	}
 	if decisionReceipt {
 		words = core.DecisionResponseWords(entry.IncomingMessage)
 	}
+	var titleWords *l10n.Message
 	var toolTitle string
 	var toolPreview *BrowserToolPreview
 	if entry.Role == core.ChatRoleTool && display.Layout == core.ToolOutputInline {
+		if entry.ToolSummary == nil {
+			titleWords = words
+		}
 		toolTitle = core.SanitizeTerminalText(strings.TrimSpace(toolDisplaySource(entry)))
 		sourceLines := ToolInlinePreviewLines(entry)
 		if previewFor != nil {
@@ -957,6 +992,8 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		Tone:              EntryTone(entry),
 		ToolStatus:        toolStatus,
 		ToolTitle:         toolTitle,
+		ToolTitleWords:    titleWords,
+		LastLineWords:     entry.LastLineWords,
 		ToolPreview:       toolPreview,
 		Diffstats:         diffstats,
 	}
@@ -1638,6 +1675,7 @@ func releaseRawViewDetail(entries []core.ChatEntry) {
 		if entries[i].Role != core.ChatRoleTool {
 			continue
 		}
+		entries[i].Words = browserToolWords(&entries[i])
 		entries[i].ToolContent = nil
 		entries[i].ToolInput = nil
 		entries[i].ToolError = nil
@@ -1745,6 +1783,9 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		optionalStringEqual(previous.ToolStatus, next.ToolStatus) &&
 		previous.ToolDetailTrimmed == next.ToolDetailTrimmed &&
 		previous.ToolTitle == next.ToolTitle &&
+		reflect.DeepEqual(previous.Words, next.Words) &&
+		reflect.DeepEqual(previous.ToolTitleWords, next.ToolTitleWords) &&
+		reflect.DeepEqual(previous.LastLineWords, next.LastLineWords) &&
 		browserToolPreviewEqual(previous.ToolPreview, next.ToolPreview) &&
 		slices.Equal(previous.Diffstats, next.Diffstats)
 }

@@ -369,9 +369,10 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			return false, core.MaterializedSession{}, err
 		}
 		if verified {
-			if err := executor.EndResumableWork("restart parent after checkout recovery"); err != nil {
-				return false, core.MaterializedSession{}, err
-			}
+			// The swap is this lifecycle's only admission from the
+			// reservation until the replacement launches durably. Taking
+			// lifecycle admission again here would wait for a drain that
+			// cannot end while the swap is held.
 			intent, err := store.LoadWorkerRestart(sessionID)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
