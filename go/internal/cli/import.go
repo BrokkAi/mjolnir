@@ -455,6 +455,9 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 		return nil, err
 	}
 	fmt.Println(importSuccessMessage(&imported))
+	if len(imported.UnverifiedSources) > 0 {
+		fmt.Fprintln(os.Stderr, importWarning(imported.UnverifiedSources))
+	}
 	if notice != nil {
 		if err := writeStartNotice(os.Stderr, *notice); err != nil {
 			return nil, err
@@ -473,6 +476,27 @@ func importReview(config *core.Config, review core.SessionReview) (core.SessionR
 	}
 	notice := off.Notice()
 	return review, &notice
+}
+
+func importWarning(sources []mjimport.UnverifiedImportSource) string {
+	named := make([]string, 0, len(sources))
+	for _, source := range sources {
+		named = append(named, source.RepositoryID+" ("+source.Source+")")
+	}
+	return l10n.F("Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.", strings.Join(named, ", "))
+}
+
+// importedNotice is the dashboard's one notice for a finished import. The
+// bar is one line, so the caveat leads and the repository list ends it.
+func importedNotice(harness string, nativeSessionID string, sources []mjimport.UnverifiedImportSource) string {
+	if len(sources) == 0 {
+		return l10n.F("Imported %s session %s.", harness, nativeSessionID)
+	}
+	repositories := make([]string, 0, len(sources))
+	for _, source := range sources {
+		repositories = append(repositories, source.RepositoryID)
+	}
+	return l10n.F("Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.", harness, nativeSessionID, strings.Join(repositories, ", "))
 }
 
 func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
@@ -594,7 +618,8 @@ type importBundlePrompt struct {
 
 // dashboardImportSuccess is a finished import.
 type dashboardImportSuccess struct {
-	harness string
+	unverifiedSources []mjimport.UnverifiedImportSource
+	harness           string
 	// archiveDirectory is the temporary directory the archive was staged
 	// in, removed with the success (Rust's tempfile::TempDir).
 	archiveDirectory string

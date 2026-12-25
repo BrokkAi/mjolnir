@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -91,6 +92,12 @@ else
     echo "`+program.name+`: `+program.german+`: Auf dem Gerät ist kein Speicherplatz mehr verfügbar" >&2
 fi
 exit 1
+`)
+	}
+	if runtime.GOOS == "darwin" {
+		// A container's mv has -T; the one of macOS calls it -h.
+		core.InstallScriptOnlyFake(bin, "mv", `if [ "$1" = -Tf ]; then shift; set -- -fh "$@"; fi
+exec /bin/mv "$@"
 `)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
