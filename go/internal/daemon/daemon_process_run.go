@@ -762,10 +762,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			_, retired := retiredIDs[intent.SessionID]
 			return retired
 		})
-		restarts := len(restartIntents)
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
 		}
+		restartIntents = state.replayableRestarts(startupActive, restartIntents)
+		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)
 		if err != nil {
 			return startupOwnership{}, err

@@ -4,11 +4,14 @@ package daemon
 
 import (
 	"iter"
+	"log/slog"
+	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 type LifecycleUpdate struct {
@@ -35,6 +38,42 @@ func interruptedSuspendSessionIDs(sessions iter.Seq[*core.SessionRecord]) []stri
 	return ids
 }
 
+func isInterruptedDestroy(session *core.SessionRecord) bool {
+	return session.State == core.SessionStateError &&
+		session.Target != nil &&
+		session.FailureKind() == core.SessionFailureDestruction
+}
+
+// Filter against the same startup snapshot as the interrupted destroy loop.
+// Older daemons could also leave a committed upgrade in Destroying during
+// suspend or close. Only an explicit Destroy can authorize deletion here.
+func (r *RuntimeState) replayableRestarts(sessions iter.Seq[*core.SessionRecord], intents []store.SessionRestartIntent) []store.SessionRestartIntent {
+	if len(intents) == 0 {
+		return intents
+	}
+	pending := make(map[string]bool, len(intents))
+	for i := range intents {
+		pending[intents[i].SessionID] = intents[i].IsCommittedContainerUpgrade()
+	}
+	for session := range sessions {
+		committed, ok := pending[session.ID]
+		if !ok {
+			continue
+		}
+		if isInterruptedDestroy(session) {
+			delete(pending, session.ID)
+		} else if session.State == core.SessionStateDestroying && committed {
+			delete(pending, session.ID)
+			slog.Warn("Destroy interrupted with a retained container upgrade, waiting for explicit Destroy", "session_id", session.ID)
+			r.pushPublicNoticef(session.ID, "Destroy was interrupted for session %s. To remove this session, run Destroy again.", session.ID)
+		}
+	}
+	return slices.DeleteFunc(intents, func(intent store.SessionRestartIntent) bool {
+		_, replay := pending[intent.SessionID]
+		return !replay
+	})
+}
+
 // Sessions whose destroy failed and stopped partway: `Error`, still holding
 // their target, with the destruction failure recorded by
 // `record_lifecycle_failure`. The person asked for them to be destroyed, so
@@ -42,9 +81,7 @@ func interruptedSuspendSessionIDs(sessions iter.Seq[*core.SessionRecord]) []stri
 func interruptedDestroySessionIDs(sessions iter.Seq[*core.SessionRecord]) []string {
 	ids := []string{}
 	for session := range sessions {
-		if session.State == core.SessionStateError &&
-			session.Target != nil &&
-			session.FailureKind() == core.SessionFailureDestruction {
+		if isInterruptedDestroy(session) {
 			ids = append(ids, session.ID)
 		}
 	}

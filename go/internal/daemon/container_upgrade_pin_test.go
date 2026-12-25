@@ -4,7 +4,9 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,40 +20,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// pinTestEngine stands in for Podman on a host that holds one upgrade's
-// temporary image tag, the file "pin".
-const pinTestEngine = `#!/bin/sh
-cd "${0%/*}" || exit 1
-printf '%s\n' "$*" >>log
-case "$*" in
-    "image inspect "*)
-        touch inspected
-        while [ -f stall ]; do sleep .02; done
-        if [ -f unreachable ]; then echo "connection refused" >&2; exit 125; fi
-        if [ ! -f pin ]; then echo "image not known" >&2; exit 125; fi
-        echo sha256:target ;;
-    "container inspect "*)
-        [ -f backup ] || { echo "no such container" >&2; exit 1; }
-        case "$3" in
-            *-upgrade-upgrade-test|source-container) id=source-container ;;
-            *) [ ! -f renamed ] || { echo "no such container" >&2; exit 1; }
-               id=replacement ;;
-        esac
-        echo '[{"Id":"'"$id"'","Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1","dev.mj.container-upgrade":"upgrade-test"}}}]' ;;
-    "rm source-container") rm backup ;;
-    "untag "*) rm pin ;;
-    "container ls "*|"volume ls "*|"rm --force "*|info*) ;;
-    *) echo "no such container" >&2; exit 1 ;;
-esac
-`
-
 // Hard-won: #2499: ending an upgrade outside its own lifecycle left its
 // temporary image tag on the host. The recorded upgrade is what remembers the
 // tag, so it stays until the tag was tried, and neither startup nor another
 // operation on the session gets ahead of that.
 func TestEveryEndOfAContainerUpgradeReleasesItsImageTag(t *testing.T) {
 	for _, mode := range []string{"cancelled", "cancelled-stalled", "cancelled-unreachable", "restarted", "restarted-stalled",
-		"parked", "parked-stalled", "committed", "suspending", "stopped-stalled", "destroyed"} {
+		"parked", "parked-stalled", "committed", "suspending", "stopped-stalled", "destroyed", "destroying", "destroying-suspend", "failed", "failed-targetless"} {
 		t.Run(mode, func(t *testing.T) { checkContainerUpgradeImageTag(t, mode) })
 	}
 }
@@ -93,11 +68,17 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		must(os.WriteFile(path("unreachable"), nil, 0600))
 	}
 
+	plan := targets.ContainerUpgradeTestPlan(id)
 	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
 	switch how {
 	case "parked", "committed":
 		session.State = core.SessionStateParked
-	case "suspending":
+	case "destroyed":
+		session.State = core.SessionStateLost
+	case "failed":
+		session.State = core.SessionStateError
+		session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	case "suspending", "destroying":
 		session.State = core.SessionStateDestroying
 	case "stopped":
 		// The suspend that ended the session left its container to a cleanup.
@@ -107,13 +88,18 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		must(loaded.Config.Save())
 		session = *loaded.State.Sessions.GetShared(id)
 	}
+	if how == "destroying" || mode == "failed" {
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	}
 	must(store.SaveSession(&session))
+	if mode == "destroying-suspend" {
+		must(store.SaveLifecycleSessionWithCloseKind(&session, core.CloseKindSuspend))
+	}
 	if how == "suspending" {
 		_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 		must(err)
 		must(store.RecordSuspendGeneration(id, 1, false))
 	}
-	plan := targets.ContainerUpgradeTestPlan(id)
 	plan.ImagePinReserved = mode != "preempt-unreserved"
 	state := testRuntimeState(t)
 	insertTestSession(state, session)
@@ -172,7 +158,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 		if engine == "timeout" {
 			state.forceDestroyPreemptTimeout = 200 * time.Millisecond
-			_, err := next(lifecycleKindForceDestroy)
+			err := state.ForceDestroySession(ctx, id, controller.BranchDispositionKeep)
 			close(finish)
 			_, _ = runtimeStateWaitLifecycleResult(ctx, upgrade)
 			if err == nil || !strings.Contains(err.Error(), "can no longer be cancelled") {
@@ -186,11 +172,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 			return
 		}
 		go func() {
-			destroy, err := next(lifecycleKindForceDestroy)
-			if err == nil {
-				_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
-			}
-			ended <- err
+			ended <- state.ForceDestroySession(ctx, id, controller.BranchDispositionKeep)
 		}()
 		startupTestWaitUntil(t, daemonTestWait, "destroy to preempt", func() bool {
 			return withOwner(state, func(owner *runtimeStateOwner) bool { return len(owner.lifecycleIntents[id]) > 0 })
@@ -216,14 +198,14 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		}
 		state.removeCompletedLifecycle(failed)
 		go func() { ended <- state.CancelContainerUpgrade(ctx, id) }()
-	case "restarted", "parked", "committed", "suspending", "stopped":
+	case "restarted", "parked", "committed", "suspending", "stopped", "destroying", "failed", "destroyed":
 		// The last daemon stopped before it finished the cancel, or a later
 		// operation on the session left the upgrade behind.
 		must(begin())
 		switch how {
 		case "restarted":
 			must(store.RequestSessionRestartCancel(id, operation))
-		case "committed":
+		case "committed", "destroying", "failed", "destroyed":
 			must(os.WriteFile(path("backup"), nil, 0600))
 			outcome, err := store.TryCommitContainerUpgrade(id, operation, nil)
 			must(err)
@@ -231,19 +213,48 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 				t.Fatalf("commit = %#v", outcome)
 			}
 		}
+		if how == "destroyed" {
+			_, _, err := state.tearDownStoppedSession(ctx, id, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionRemove, nil, nil)
+			ended <- err
+			break
+		}
 		intents, err := store.LoadSessionRestarts()
 		must(err)
-		_, err = state.recoverRestarts(ctx, intents)
+		active := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] { return owner.activeRecords() })
+		intents = state.replayableRestarts(active, intents)
+		if mode == "failed-targetless" {
+			if len(intents) != 1 || len(interruptedDestroySessionIDs(active)) != 0 {
+				t.Fatal("a targetless session was handed to destroy recovery")
+			}
+			return
+		}
+		owned, err := state.recoverRestarts(ctx, intents)
 		must(err)
-		state.resumeRetainedCleanups(ctx)
+		if how == "destroying" || how == "failed" {
+			saved, err := recorded()
+			must(err)
+			if len(intents) != 0 || len(owned) != 0 || !saved || resumeDurableRecord(t, id).State != session.State {
+				t.Fatalf("restart recovery owned %v, intent present %v", owned, saved)
+			}
+			destroyIDs := interruptedDestroySessionIDs(active)
+			if how == "destroying" {
+				notices := strings.Join(resumeNoticeTexts(state), "\n")
+				if len(destroyIDs) != 0 || !exists("backup") || !exists("pin") || !strings.Contains(notices, "run Destroy again") {
+					t.Fatalf("interrupted destroy: auto-destroy %v, backup %v, pin %v, notices %q", destroyIDs, exists("backup"), exists("pin"), notices)
+				}
+				return
+			}
+			if len(destroyIDs) != 1 || destroyIDs[0] != id {
+				t.Fatalf("destroy recovery selected %v", destroyIDs)
+			}
+			must(state.recoverDestruction(ctx, id))
+			if resumeDurableRecord(t, id) != nil {
+				t.Fatal("destroy recovery kept the session")
+			}
+		} else {
+			state.resumeRetainedCleanups(ctx)
+		}
 		ended <- nil
-	case "destroyed":
-		// No lifecycle of this daemon knows of the upgrade.
-		must(begin())
-		destroy, err := next(lifecycleKindDestroyStopped)
-		must(err)
-		_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
-		ended <- err
 	}
 	if stalled {
 		startupTestWaitUntil(t, daemonTestWait, "the engine", func() bool { return exists("inspected") })
@@ -308,5 +319,58 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	}
 	if verdict := state.ActiveLifecycles(); len(verdict) != 0 {
 		t.Errorf("active lifecycles = %+v, want none", verdict)
+	}
+}
+
+func TestFailedDestroyKeepsRetainedContainerUpgrade(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id, operation = "session-1", "upgrade-test"
+	dir := t.TempDir()
+	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), []byte(pinTestEngine), 0700))
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, name := range []string{"pin", "backup", "renamed"} {
+		resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
+	}
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeState(t)
+	insertTestSession(state, session)
+	plan := targets.ContainerUpgradeTestPlan(id)
+	plan.ImagePinReserved = true
+	_, err := store.BeginContainerUpgrade(id, operation, new(atomic.Bool), plan, nil)
+	resumeMust(t, err)
+	outcome, err := store.TryCommitContainerUpgrade(id, operation, nil)
+	resumeMust(t, err)
+	if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+		t.Fatalf("commit = %#v", outcome)
+	}
+
+	// Fail BeginSessionDestroy before any session teardown.
+	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	resumeMust(t, err)
+	defer raw.Close()
+	_, err = raw.Exec(`CREATE TRIGGER reject_test_destroy BEFORE UPDATE OF state ON sessions
+		WHEN NEW.state = 'destroying' BEGIN SELECT RAISE(ABORT, 'test destroy unavailable'); END;`)
+	resumeMust(t, err)
+	err = state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep)
+	if err == nil || !strings.Contains(err.Error(), "test destroy unavailable") {
+		t.Fatalf("unexpected destroy result: %v", err)
+	}
+	retained, err := store.LoadState()
+	resumeMust(t, err)
+	if !retained.Sessions.ContainsKey(id) {
+		t.Fatal("failed destroy removed the session")
+	}
+	intent, err := store.LoadSessionRestart(id)
+	resumeMust(t, err)
+	if intent == nil {
+		t.Error("failed destroy removed the upgrade intent")
+	}
+	for _, name := range []string{"backup", "pin"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("failed destroy lost %s: %v", name, err)
+		}
 	}
 }

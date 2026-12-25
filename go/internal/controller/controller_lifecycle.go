@@ -3835,6 +3835,9 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 			return "", false, err
 		}
 	}
+	if err := retireRestartForDestroy(sessionID, executor, loss != nil && loss.StillMatches(&session, &c.Config), nil); err != nil {
+		return "", false, err
+	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
 		return "", false, errors.New("session has no environment binding")
@@ -4008,6 +4011,9 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			return err
 		}
 		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+			return err
+		}
+		if err := retireRestartForDestroy(id, executor, false, nil); err != nil {
 			return err
 		}
 		for _, environment := range environments {
@@ -4322,6 +4328,12 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			); err != nil {
 				return DestroyOutcome{}, err
 			}
+		}
+		if err := retireRestartForDestroy(sessionID, executor, placementGone, func(err error) error {
+			_, err = outcome.cleanup(err, &session, "retained container upgrade", cleanup, executor)
+			return err
+		}); err != nil {
+			return DestroyOutcome{}, err
 		}
 		owns, known := c.State.OwnsEnvironment(sessionID)
 		if !known {
@@ -4910,6 +4922,30 @@ func teardownStoppingSession(ctx context.Context, session *core.SessionRecord, c
 		return false, err
 	}
 	return false, nil
+}
+
+// retireRestartForDestroy runs after destroy acceptance and before environment
+// cleanup because a retained backup can hold volumes. Success finishes the
+// exact intent we loaded. Cancellation or required cleanup failure returns
+// before that step. After a best-effort warning, session deletion cascades
+// to the intent so a later failure still leaves the resources named for retry.
+func retireRestartForDestroy(id string, executor core.CommandExecutor, placementGone bool, onFailure func(error) error) error {
+	intent, err := store.LoadSessionRestart(id)
+	if err != nil || intent == nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("destroy cancelled before retiring its restart")
+	}
+	if plan := intent.ContainerUpgrade; plan != nil && !placementGone {
+		if err := plan.RetireForDestroy(id, executor); err != nil {
+			if onFailure != nil {
+				return onFailure(err)
+			}
+			return err
+		}
+	}
+	return store.FinishSessionRestart(id, intent.OperationID)
 }
 
 // Exact teardown proved there is no process left whose boot must be
