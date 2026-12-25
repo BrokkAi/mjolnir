@@ -760,7 +760,8 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	}
 	relay := &lockedRelay{relay: opened}
 	target := LeasedRelayTarget(root)
-	relayClient, peer := relayAckRacePeer(t, relay, nil)
+	calls := &relayCallLog{}
+	relayClient, peer := relayRecordingPeer(t, relay, nil, calls)
 	connection, err := connectStandaloneInner(ctx, &target, relayClient, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -885,9 +886,13 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		t.Fatalf("finished clear: %#v", snapshot.Command)
 	}
 	finished := latest()
+	calls.clear()
 	got, err := SubmitActorCommand(ctx, gate, &target, &connection, clearID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
 	if err != nil || got != clearOrdinal {
 		t.Fatalf("clear retry: ordinal %d, want %d, error %v", got, clearOrdinal, err)
+	}
+	if calls.contains("submit") {
+		t.Fatal("finished clear retry reached the worker")
 	}
 	if got := latest(); got != finished {
 		t.Fatalf("clear retry moved the worker from %d to %d", finished, got)
@@ -897,7 +902,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	// keeps it pending so a retry reaches that worker, which finishes it.
 	const legacyPendingID = "12345678-1234-4234-8234-123456789abf"
 	relay.mu.Lock()
-	_, err = relay.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: legacyPendingID, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1})
+	legacyOrdinal, err := relay.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: legacyPendingID, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1})
 	relay.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -911,6 +916,21 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	}
 	if _, ok := snapshot.Command.(store.CommandSubmissionStatePending); !ok {
 		t.Fatalf("unfinished legacy command: %#v", snapshot.Command)
+	}
+	// The retry reaches the worker. A current worker answers it from its
+	// journal and appends nothing; the older worker's finish on this retry is
+	// not in this tree to run.
+	calls.clear()
+	unfinished := latest()
+	got, err = SubmitActorCommand(ctx, gate, &target, &connection, legacyPendingID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
+	if err != nil || got != legacyOrdinal {
+		t.Fatalf("unfinished legacy retry: ordinal %d, want %d, error %v", got, legacyOrdinal, err)
+	}
+	if !calls.contains("submit") {
+		t.Fatalf("unfinished legacy retry did not reach the worker: %v", calls.snapshot())
+	}
+	if got := latest(); got != unfinished {
+		t.Fatalf("unfinished legacy retry moved the worker from %d to %d", unfinished, got)
 	}
 
 }
