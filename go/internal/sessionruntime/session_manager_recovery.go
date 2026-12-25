@@ -482,7 +482,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	}
 	recovered, err := targets.EnsureRecoveryTargetRunning(executor, plan.Target)
 	if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: err.Error() + "; resume this session to continue"}, nil
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: err.Error()}, nil
 	}
 	if err != nil {
 		return WorkerRecoveryOutcome{}, fmt.Errorf("restore relay worker target: %w", err)

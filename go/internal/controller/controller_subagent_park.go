@@ -978,9 +978,12 @@ func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, 
 // container no longer exists.
 var errParkedContainerMissing = errors.New("the session's container no longer exists")
 
-// removalInterruptedRefusal tells the user of a top-level session with a
-// recovery copy how to go on when its container is only partly there.
-func removalInterruptedRefusal() error {
+// removalInterruptedRefusal tells the user of a top-level session how to go on
+// when its container is only partly there.
+func removalInterruptedRefusal(hasRecoveryCopy bool) error {
+	if !hasRecoveryCopy {
+		return core.RefusalPreconditionf("The removal of this session's container was interrupted, so files in it may be gone, and there is no recovery copy to resume from. Mjolnir kept what is left of the container. Start a new session to continue the work.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
+	}
 	return core.RefusalPreconditionf("The removal of this session's container was interrupted, so files in it may be gone. Mjolnir kept what is left of it. Resume the session to continue. Resume removes the rest of the container, keeps a workspace that is stored outside it, and restores what is missing from the latest recovery copy.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
 }
 
@@ -1054,7 +1057,8 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		if c.State.Subagents.ContainsKey(sessionID) {
 			return core.RefusalPreconditionf("The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(targets.ErrContainerRemovalInterrupted)
 		}
-		return removalInterruptedRefusal()
+		session := c.State.Sessions.GetShared(sessionID)
+		return removalInterruptedRefusal(session != nil && session.HasRecoveryCopy())
 	}
 	if backend.BorrowedFrom != nil {
 		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
@@ -1085,8 +1089,8 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 	switch {
 	case err != nil:
 		return errors.Join(missing, fmt.Errorf("record that the container is gone: %w", err))
-	case changed && state == core.SessionStateLost && cause == targets.ErrContainerRemovalInterrupted:
-		return core.RefusalPreconditionf("The removal of this session's container was interrupted, so files in it may be gone, and there is no recovery copy to resume from. Mjolnir kept what is left of the container. Start a new session to continue the work.").Final().Wrap(cause)
+	case changed && cause == targets.ErrContainerRemovalInterrupted:
+		return removalInterruptedRefusal(state != core.SessionStateLost)
 	case changed && state == core.SessionStateLost:
 		return core.RefusalPreconditionf("The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.").Final().Wrap(errParkedContainerMissing)
 	}

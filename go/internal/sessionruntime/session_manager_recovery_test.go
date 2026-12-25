@@ -514,7 +514,7 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 	// What an interrupted removal left is neither started nor removed.
 	plan.Target.Exists = recoverySpec("sh", "", "-c", fmt.Sprintf("exit %d", core.ContainerExistsRemovalInterrupted))
 	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing,
-		TargetMissing: targets.ErrContainerRemovalInterrupted.Error() + "; resume this session to continue"})
+		TargetMissing: targets.ErrContainerRemovalInterrupted.Error()})
 }
 
 type blockedWindowsRecoveryUpload struct {
