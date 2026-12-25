@@ -78,6 +78,9 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 	} {
 		record := apiParentRecord(spec.id, "profile")
 		record.State = spec.state
+		if spec.id == "child-2" {
+			record.Project = listedAgentProject()
+		}
 		relation := *original
 		switch spec.category {
 		case "oracle":
@@ -175,6 +178,13 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 	if !jsonvalue.Equal(repos, []any{"https://github.com/BrokkAi/mjolnir"}) {
 		t.Errorf("agent 0 repos = %#v", repos)
 	}
+	if repos := field(1, "repos"); !jsonvalue.Equal(repos, []any{
+		"https://github.com/Acme/app",
+		"https://gitlab.example.com/acme/lib.git",
+		"https://git.example.com/acme/tools.git",
+	}) {
+		t.Errorf("agent 1 repos = %#v", repos)
+	}
 	for _, want := range []struct {
 		index  int
 		key    string
@@ -189,6 +199,33 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 		if got := field(want.index, want.key); got != want.expect {
 			t.Errorf("agent %d %s = %#v, want %#v", want.index, want.key, got, want.expect)
 		}
+	}
+}
+
+// listedAgentProject is an accepted project made from a local checkout
+// whose origin is on GitHub, a second repository on another host, and a
+// local checkout whose origin on another host carries a token in its query.
+// The first records its GitHub repository only as its network source, with
+// credentials, after an origin repair that left the identity naming the
+// old repository (#2924).
+func listedAgentProject() *core.ProjectBundleSnapshot {
+	local, lib, tools := "/src/app", "https://ci:secret@gitlab.example.com/acme/lib.git", "/src/tools"
+	return &core.ProjectBundleSnapshot{
+		Bundle: core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{
+			{ID: "app", Local: &local, Destination: "app"},
+			{ID: "lib", Github: &lib, Destination: "lib"},
+			{ID: "tools", Local: &tools, Destination: "tools"},
+		}},
+		Identities: map[string]core.RepositoryIdentity{
+			"app":   core.RepositoryIdentityGithub{Owner: "Acme", Repository: "old-app"},
+			"lib":   core.RepositoryIdentityNetwork{URL: "https://gitlab.example.com/acme/lib.git"},
+			"tools": core.RepositoryIdentityNetwork{URL: "https://git.example.com/acme/tools.git"},
+		},
+		NetworkSources: map[string]core.NetworkGitSource{
+			"app":   {FetchURL: "https://x-access-token:secret@github.com/Acme/app.git"},
+			"lib":   {FetchURL: lib},
+			"tools": {FetchURL: "https://git.example.com/acme/tools.git?access_token=secret"},
+		},
 	}
 }
 
