@@ -8,6 +8,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -937,6 +938,13 @@ type captureGit struct {
 	// sshCommands is each repository's configured SSH command, read once
 	// per capture rather than by a Git process before every command.
 	sshCommands *repositorySSHCommands
+}
+
+func (g captureGit) runsHere() (context.Context, bool) {
+	if local, ok := g.inner.(localGitRunner); ok {
+		return local.runsHere()
+	}
+	return nil, false
 }
 
 func newCaptureGit(inner GitCommandRunner) captureGit {
