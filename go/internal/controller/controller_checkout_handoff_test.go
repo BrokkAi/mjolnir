@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -186,12 +188,22 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
+	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
+		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+	})
+}
+
+func suspendUpgradeFixture(t *testing.T) (*Controller, *sessionruntime.SessionManagerChannels) {
+	t.Helper()
 	installIsolatedWriter(t)
 	const id = core.LatchRelaySession
 	ctx := t.Context()
 	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
 	WaitUntilTheActorServesAgain(ctx, handle)
-	defer shutdownLatchSessionManager(ctx, t, channels)
+	t.Cleanup(func() { shutdownLatchSessionManager(context.Background(), t, channels) })
 	// This fixture has no daemon consuming session updates. Release their
 	// admissions so only the suspend can block handoff.
 	channels.Updates.Wake.Close()
@@ -205,10 +217,86 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	session := controller.State.Sessions.GetMut(id)
 	session.ProjectDirectory = &projectDirectory
 	requireNoError(t, store.SaveSession(session))
-	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
-	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
-		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+	return &controller, channels
+}
+
+type readinessHandoffExecutor struct {
+	*suspendHandoffExecutor
+	operationID string
+	closed      bool
+}
+
+// ConnectStartedWorker checks for cancellation after the durable launch.
+// Close admission there and let the replacement finish reporting readiness.
+func (e *readinessHandoffExecutor) CancellationRequested() bool {
+	if e.operationID != "" && !e.attempted && !slices.Contains(core.UpgradeActiveLabels(), workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()) {
+		e.attempted = true
+		gate := core.UpgradeGate()
+		gate.BeginDraining()
+		e.closed = gate.TryClose()
+		if !e.closed {
+			gate.ExpireDrainForTest()
+		}
+	}
+	return false
+}
+
+func TestSuspendUpgradeDoesNotPublishAfterHandoffCloses(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	data := os.Getenv("MJ_DATA_DIR")
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	source := filepath.Join(data, "worker-source")
+	// The latch relay models an old worker and omits worker_build. Give its
+	// hello the installed identity while keeping the original journal.
+	script := fmt.Sprintf(`#!/bin/sh
+# %s
+case "$1 $2" in
+"worker proxy")
+    %s | {
+        IFS= read -r hello || exit 1
+        printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
+        cat
+    };;
+"worker liveness") echo alive;;
+esac
+`, core.WorkerBuildStamp(), LatchRelayProxyCommand(filepath.Join(data, "relay")), core.WorkerBuildID())
+	requireNoError(t, os.WriteFile(source, []byte(script), 0o700))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	ctx := t.Context()
+	admission := store.SessionAdmission(id)
+	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
+	requireNoError(t, err)
+	defer owner.Release()
+	fence := newFenceFixtureExecutor(t, newRestartCheckpointExecutor(t, true, ""))
+	fence.publishFiles = true
+	executor := &readinessHandoffExecutor{suspendHandoffExecutor: &suspendHandoffExecutor{CommandExecutor: fence}}
+	requireNoError(t, executor.EndResumableWork("suspend"))
+	requireNoError(t, store.AdoptNativeSessionID(id, "previous"))
+	before, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, false, func() {
+		executor.operationID = owner.BootID()
 	})
+	err = upgrade(owner.Scope(ctx))
+	reason, _ := core.RefusalOf(err)
+	code, _ := reason.Code()
+	if !executor.closed || code != core.HandoffRefusalCode || !executor.ShutdownInterrupted() {
+		t.Fatalf("closed=%v interrupted=%v err=%v", executor.closed, executor.ShutdownInterrupted(), err)
+	}
+	pending, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if pending == nil || pending.OperationID != executor.operationID {
+		t.Errorf("expected pending restart %s, got %+v", executor.operationID, pending)
+	}
+	after, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	if !optionalStringsEqual(before.NativeSessionID, after.NativeSessionID) {
+		t.Errorf("adopted native session %v after handoff", optionalString(after.NativeSessionID))
+	}
 }
 
 func (e *suspendHandoffExecutor) testHandoff(t *testing.T, run func(context.Context, *core.SessionAdmission) error) {

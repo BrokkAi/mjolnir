@@ -831,15 +831,26 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 
 		harness := session.HarnessKind
 		var swap *core.UpgradeWork
+		// readmit takes lifecycle admission back after the swap, once. A
+		// Restart keeps its admission throughout and has nothing to take.
+		readmit := func() error { return nil }
 		if purpose == workerSwapPurposeSuspendUpgrade {
 			swap, err = takeSuspendWorkerSwap(executor, purpose.swapAdmissionLabel())
 			if err != nil {
 				return err
 			}
+			readmitted := false
+			readmit = func() error {
+				if readmitted {
+					return nil
+				}
+				readmitted = true
+				return executor.EndResumableWork("finish worker upgrade for suspend")
+			}
 			// The caller continues the suspend under lifecycle admission.
 			// Registered before the swap's release, so it runs after it.
 			defer func() {
-				if err := executor.EndResumableWork("finish worker upgrade for suspend"); err != nil {
+				if err := readmit(); err != nil {
 					result = err
 				}
 			}()
@@ -937,6 +948,12 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
+		}
+		// Readiness waited without admission. Publish the replacement under
+		// it: if the handoff closed meanwhile, the restart intent stays and
+		// the next daemon settles it.
+		if err := readmit(); err != nil {
+			return err
 		}
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
