@@ -408,7 +408,10 @@ const (
 	// anything (ParkInquiry), and a refusal says why. The same worker takes
 	// RelayCommandParkQuestion.
 	RelayIdleParkProtocol uint32 = 130
-	RelayProtocolVersion         = RelayIdleParkProtocol
+	// RelayOperationEditsProtocol: a live sync keeps the uncommitted changes to
+	// tracked files of a checkout with a Git operation in progress.
+	RelayOperationEditsProtocol uint32 = 131
+	RelayProtocolVersion               = RelayOperationEditsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

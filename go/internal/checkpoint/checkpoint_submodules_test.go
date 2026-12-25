@@ -417,17 +417,26 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 		}
 	}
 
-	// A live copy taken during a merge restores HEAD, which holds only our
-	// submodule.
+	// A live copy taken during a merge restores .gitmodules with its conflict
+	// markers, as it is on disk. Git reads no submodule from it until the
+	// conflict is resolved.
 	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, lab.source, filepath.Join(lab.directory, "live"),
 		nil, nil, nil, false, true))(t)
 	live := filepath.Join(lab.directory, "live-restored")
 	git(lab.directory, "clone", "-q", "--no-checkout", lab.origin, live)
-	if notices := checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, live))(t); len(notices) != 0 {
+	notices := checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, live))(t)
+	if len(notices) == 0 || !strings.HasPrefix(notices[0], "submodule ours was not initialized") {
 		t.Fatalf("live restore: %q", notices)
 	}
-	if got, want := gitLine(filepath.Join(live, "ours"), "rev-parse", "HEAD"), gitLine(library, "rev-parse", "HEAD"); got != want {
-		t.Fatalf("live restore has our submodule at %s, want %s", got, want)
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(live, relative)
+		for _, name := range []string{".gitmodules", "plain.txt"} {
+			requireSameFile(t, from, to, name)
+		}
+		listed := []string{"ls-files", "--stage", "--", "ours", "theirs"}
+		if got, want := gitLine(to, listed...), gitLine(from, listed...); got != want {
+			t.Errorf("live restore %q: gitlinks\n%s\nwant\n%s", relative, got, want)
+		}
 	}
 }
 

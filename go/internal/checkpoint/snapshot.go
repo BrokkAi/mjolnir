@@ -1777,10 +1777,7 @@ func snapshotCopyModified(source, destination string) error {
 // commit carries as ordinary edits. A conflicted file can hold exactly what the
 // checkout's own side does, so a checkout with conflicts can have no commit
 // and still not be clean.
-func workingState(runner GitCommandRunner, checkout string, skipped bool) (*string, []string, error) {
-	if skipped {
-		return nil, nil, nil
-	}
+func workingState(runner GitCommandRunner, checkout string) (*string, []string, error) {
 	temporary, err := privateIndex(runner, checkout)
 	if err != nil {
 		return nil, nil, err
@@ -1873,8 +1870,9 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 // checkout, the ordinary entry conflictEntries chooses, because Git writes no
 // tree from an index with an unmerged one. It returns the paths.
 //
-// Conflicts reach here when no operation is in progress, as after a
-// conflicted `git stash pop`, `git cherry-pick -n` or `git merge --squash`.
+// Conflicts come from an operation in progress, or from a conflicted
+// `git stash pop`, `git cherry-pick -n` or `git merge --squash`, which leaves
+// none.
 func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
 	env := [][2]string{{"GIT_INDEX_FILE", index}}
 	chosen, err := conflictEntries(runner, checkout, env)
@@ -1906,6 +1904,88 @@ func conflictNotice(paths []string) string {
 	}
 	return fmt.Sprintf("Unresolved conflicts were saved as ordinary edits; Git no longer marks these files as conflicted: %s%s",
 		checkpointLossy([]byte(paths[0])), more)
+}
+
+// savedOperations are the Git operations in progress in the checkouts of a
+// snapshot, which does not keep them, and the edits Git set aside there.
+type savedOperations struct {
+	operations  []GitOperation
+	autostashes []SnapshotStashEntry
+}
+
+// add records the operation in progress in checkout, if any, and the edits Git
+// set aside there. Git applies those when the operation ends, or makes them a
+// stash entry with this message when they no longer apply. The snapshot keeps
+// them as that entry. A conflicted `git merge --squash` leaves them with no
+// operation in progress.
+func (s *savedOperations) add(runner GitCommandRunner, checkout string, operation *GitOperation) error {
+	if operation != nil {
+		s.operations = append(s.operations, *operation)
+	}
+	located, err := gitPaths(runner, checkout, []string{"rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"})
+	if err != nil {
+		return err
+	}
+	for _, location := range located {
+		content, err := os.ReadFile(location[1])
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		// A file can be left empty or cut short, or name a commit that Git has
+		// removed. Git cannot use it then either, and it must not fail the
+		// capture of the edits that are there.
+		commit := strings.TrimSpace(string(content))
+		if !core.IsObjectID(commit) {
+			continue
+		}
+		found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^{commit}"}, nil)
+		if err != nil {
+			return err
+		}
+		if found.Status == 0 {
+			s.autostashes = append(s.autostashes, SnapshotStashEntry{Commit: commit, Message: "autostash"})
+		}
+	}
+	return nil
+}
+
+// addTo puts the edits Git set aside before the entries of stash. It forgets
+// those that stash or another checkout has already.
+func (s *savedOperations) addTo(stash []SnapshotStashEntry) []SnapshotStashEntry {
+	var added []SnapshotStashEntry
+	for _, entry := range s.autostashes {
+		same := func(other SnapshotStashEntry) bool { return other.Commit == entry.Commit }
+		if !slices.ContainsFunc(stash, same) && !slices.ContainsFunc(added, same) {
+			added = append(added, entry)
+		}
+	}
+	s.autostashes = added
+	return slices.Concat(added, stash)
+}
+
+// notices say what the snapshot keeps of the checkouts with an operation.
+// Edits that Git set aside do not depend on HEAD, so the snapshot has them even
+// when it skipped the working state.
+func (s *savedOperations) notices(skipped bool) []string {
+	var notices []string
+	if len(s.operations) > 0 {
+		names := make([]string, 0, len(s.operations))
+		for _, operation := range s.operations {
+			names = append(names, operation.DisplayName())
+		}
+		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", strings.Join(names, ", "))
+		if !skipped {
+			notice += " Uncommitted changes to tracked files were saved as ordinary edits."
+		}
+		notices = append(notices, notice)
+	}
+	if len(s.autostashes) > 0 {
+		notices = append(notices, "Edits that Git set aside when the operation started were saved in the stash, as \"autostash\".")
+	}
+	return notices
 }
 
 // applyWorkingState restores a working state onto the HEAD it was captured
@@ -3219,7 +3299,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		return DeltaEstimate{CommittedBytes: committedBytes, RemoteRefsStale: stale}, nil
 	}
 	var working []string
-	state, _, err := workingState(runner, checkout, false)
+	state, _, err := workingState(runner, checkout)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
@@ -3227,7 +3307,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		working = append(working, *state)
 	}
 	for _, tree := range cut.Worktrees {
-		state, _, err := workingState(runner, tree.sourceDirectory, false)
+		state, _, err := workingState(runner, tree.sourceDirectory)
 		if err != nil {
 			return DeltaEstimate{}, err
 		}
@@ -3620,8 +3700,9 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 }
 
 // CaptureLiveWorkspaceSnapshot captures a live checkout without changing its
-// refs, index, or working files. Untracked files and in-progress operation
-// state are never included.
+// refs, index, or working files. Untracked files are never included. The
+// tracked files of a checkout with a Git operation in progress are saved as
+// they are, with its conflicts as ordinary edits, but not the operation.
 //
 // A session's launch record, when sessionID names one and it exists, keeps
 // the refs the checkout started with out of the snapshot, as for any raw
@@ -3801,11 +3882,15 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	_, skipped, err := operation(runner, checkout)
+	var operations savedOperations
+	inProgress, err := operationRecord(runner, checkout, CheckoutKey{})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	working, conflicts, err := workingState(runner, checkout, skipped)
+	if err := operations.add(runner, checkout, inProgress); err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	working, conflicts, err := workingState(runner, checkout)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -3813,11 +3898,14 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	for _, tree := range cut.Worktrees {
 		directory := tree.sourceDirectory
-		_, treeSkipped, err := operation(runner, directory)
+		treeOperation, err := operationRecord(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		state, treeConflicts, err := workingState(runner, directory, treeSkipped)
+		if err := operations.add(runner, directory, treeOperation); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -3841,9 +3929,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		worktrees = append(worktrees, SnapshotWorktree{
 			RelativePath:          tree.RelativePath,
 			Head:                  tree.Head,
-			HasUncommittedState:   state != nil || treeSkipped || gitlinkChanges || len(treeConflicts) > 0,
+			HasUncommittedState:   state != nil || treeOperation != nil || gitlinkChanges || len(treeConflicts) > 0,
 			WorkingState:          state,
-			WorkingStateSkipped:   treeSkipped,
 			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
 			IndexGitlinks:         treeGitlinks,
 		})
@@ -3858,8 +3945,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	if moved || wrongParent {
-		skipped = true
+	skipped := moved || wrongParent
+	if skipped {
 		working = nil
 		conflicts = nil
 		for index := range worktrees {
@@ -3872,9 +3959,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if len(conflicts) > 0 {
 		notices = append(notices, conflictNotice(conflicts))
 	}
-	if skipped || slices.ContainsFunc(worktrees, func(tree SnapshotWorktree) bool { return tree.WorkingStateSkipped }) {
-		notices = append(notices, "Tracked working state was omitted for a checkout with an operation in progress or a changing cut.")
-	}
+	stash = operations.addTo(stash)
+	notices = append(notices, operations.notices(skipped)...)
 	tips := []string{cut.Head.Commit}
 	for _, name := range slices.Sorted(maps.Keys(refs)) {
 		tips = append(tips, refs[name])
@@ -3937,7 +4023,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			Refs:                  refs,
 			BranchTracking:        tracking,
 			Stash:                 stash,
-			HasUncommittedState:   working != nil || skipped || primaryGitlinkChanges || conflicted,
+			HasUncommittedState:   working != nil || skipped || inProgress != nil || primaryGitlinkChanges || conflicted,
 			WorkingState:          working,
 			WorkingStateSkipped:   skipped,
 			Worktrees:             worktrees,
@@ -4207,8 +4293,11 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		}
 		stash = append(stash, tracked)
 	}
-	skipped := inventory.Raw && inventory.Operation != nil
-	working, conflicts, err := workingState(runner, checkout, skipped)
+	var operations savedOperations
+	if err := operations.add(runner, checkout, inventory.Operation); err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	working, conflicts, err := workingState(runner, checkout)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4220,9 +4309,6 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	tips := []string{head.Commit}
 	for _, name := range slices.Sorted(maps.Keys(refs)) {
 		tips = append(tips, refs[name])
-	}
-	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
 	}
 	if working != nil {
 		tips = append(tips, *working)
@@ -4237,8 +4323,10 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			return WorkspaceSnapshot{}, errors.New("missing checkout inventory")
 		}
 		own := &inventory.Worktrees[index].Inventory
-		treeSkipped := inventory.Raw && own.Operation != nil
-		state, treeConflicts, err := workingState(runner, directory, treeSkipped)
+		if err := operations.add(runner, directory, own.Operation); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -4253,7 +4341,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if state != nil {
 			tips = append(tips, *state)
 		}
-		uncommitted := state != nil || treeSkipped || len(treeConflicts) > 0
+		uncommitted := state != nil || own.Operation != nil || len(treeConflicts) > 0
 		if !uncommitted {
 			if uncommitted, err = stagedGitlinkChanges(runner, directory); err != nil {
 				return WorkspaceSnapshot{}, err
@@ -4269,13 +4357,17 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			RelativePath:          tree.RelativePath,
 			Head:                  treeHead,
 			WorkingState:          state,
-			WorkingStateSkipped:   treeSkipped,
 			InitializedSubmodules: scopedValues(own.InitializedSubmodules),
 			IndexGitlinks:         scopedValues(own.IndexGitlinks),
 		})
 	}
 	if len(conflicts) > 0 {
 		notices = append(notices, conflictNotice(conflicts))
+	}
+	stash = operations.addTo(stash)
+	notices = append(notices, operations.notices(false)...)
+	for _, entry := range stash {
+		tips = append(tips, entry.Commit)
 	}
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
@@ -4304,7 +4396,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	uncommitted := working != nil || skipped || conflicted
+	uncommitted := working != nil || inventory.Operation != nil || conflicted
 	if !uncommitted {
 		if uncommitted, err = stagedGitlinkChanges(runner, checkout); err != nil {
 			return WorkspaceSnapshot{}, err
@@ -4330,7 +4422,6 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			Stash:                 stash,
 			HasUncommittedState:   uncommitted,
 			WorkingState:          working,
-			WorkingStateSkipped:   skipped,
 			Worktrees:             worktrees,
 			InitializedSubmodules: scopedValues(inventory.InitializedSubmodules),
 			IndexGitlinks:         scopedValues(inventory.IndexGitlinks),
