@@ -7248,6 +7248,7 @@
     },
     "Could not save: %s": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/setup_results.go"
       ]
     },
@@ -15895,7 +15896,8 @@
     },
     "Saving container size and mounts…": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Saving imported session…": {

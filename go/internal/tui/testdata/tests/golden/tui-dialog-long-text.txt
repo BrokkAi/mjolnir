@@ -625,6 +625,146 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
+=== container: a save shows its status (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Saving container size and mounts…       │
+         │                                        │
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: other keys leave the status in view (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Saving container size and mounts…       │
+         │                                        │
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Page Down while saving (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │or save for its next creation.          │
+         │                                        │
+         │CPUs:                                   │
+         │Memory (GiB):                           │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Working…                   │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: saving (80x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create                                                                       │
+│                                                                              │
+│  Priorit  ╭ × Edit container size and mounts ────────────────────╮           │
+│           │Saving container size and mounts…                     │           │
+│hel ─────  │                                                      │           │
+│› · ACP p  │Session: ACP pretty name                              │           │
+│  Idle  p  │Replace the container where supported, or save for its│           │
+│  │ No me  │next creation.                                        │           │
+│  │        │                                                      │  conversat│
+│           │CPUs:                                                 │           │
+│           │Memory (GiB):                                         │           │
+│           │Empty keeps the target's value.                       │           │
+│           │                                                      │           │
+│           │Attached directories                                  │           │
+│           │/srv/data -> /mnt/data · cow                          │           │
+│           │                                                      │           │
+│           │Attach host directory:                                │           │
+│           │Container destination:                                │           │
+│           │Access: ro · read-only ▾                              │           │
+│           │                                                      │           │
+│           │Remembered directories                                │           │
+│           │/srv/models                                           │  ─────────╯
+│           │                                                      │  ─────────╮
+│           │Build cache                                           │           │
+│           │  none for this session                               │  Enter on │
+╰─────────  │                                                      │  ─────────╯
+╭ Targets   │Enter attaches/accepts · Space edits · d removes · Tab│  ── ▁   ▄ ╮
+│  Host /   │  Cancel     Working…                                 │   machine │
+╰─────────  ╰──────────────────────────────────────────────────────╯  ─────────╯
+╭ Profiles                                                            ── ▁   ▄ ╮
+│ANTHROPIC                                                                     │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
+=== container: a failed save comes into view (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Could not save: could not lock config   │
+         │file /home/ada/.config/git/config:      │
+         │Permission denied                       │
+         │fatal: unable to write the new          │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: the failed save (80x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│                                      │
+╭ Sessions                                                                     │
+│ Create                                                                       │
+│           ╭ × Edit container size and mounts ────────────────────╮           │
+│  Priorit  │Could not save: could not lock config file            │           │
+│           │/home/ada/.config/git/config: Permission denied       │           │
+│hel ─────  │fatal: unable to write the new configuration because  │           │
+│› · ACP p  │the directory is owned by another user                │           │
+│  Idle  p  │                                                      │           │
+│  │ No me  │Session: ACP pretty name                              │           │
+│  │        │Replace the container where supported, or save for its│  conversat│
+│           │next creation.                                        │           │
+│           │                                                      │           │
+│           │CPUs:                                                 │           │
+│           │Memory (GiB):                                         │           │
+│           │Empty keeps the target's value.                       │           │
+│           │                                                      │           │
+│           │Attached directories                                  │           │
+│           │/srv/data -> /mnt/data · cow                          │           │
+│           │                                                      │           │
+│           │Attach host directory:                                │           │
+│           │Container destination:                                │           │
+│           │Access: ro · read-only ▾                              │           │
+│           │                                                      │  ─────────╯
+│           │Remembered directories                                │  ─────────╮
+│           │/srv/models                                           │           │
+│           │                                                      │  Enter on │
+╰─────────  │Build cache                                           │  ─────────╯
+╭ Targets   │  none for this session                               │  ── ▁   ▄ ╮
+│  Host /   │                                                      │   machine │
+╰─────────  │Enter attaches/accepts · Space edits · d removes · Tab│  ─────────╯
+╭ Profiles  │  Cancel     Save                                     │  ── ▁   ▄ ╮
+│ANTHROPIC  ╰──────────────────────────────────────────────────────╯           │
+│ + refres                                                                     │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
 === wizard: completions beside their field (60x14) ===
 
 

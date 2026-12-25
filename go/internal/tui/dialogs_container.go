@@ -46,6 +46,9 @@ type ContainerEditor struct {
 	// pathCheck is the path check the editor waits for, nil for none. The
 	// form's pending submission follows it.
 	pathCheck *containerPathCheck
+	// saving is the id of the save whose answer the editor waits for, 0 for
+	// none. Until it comes the editor can be scrolled and closed, not changed.
+	saving uint64
 	// editingMount is the listed attachment the editor fields are editing,
 	// when they were loaded from one. Adding then replaces that entry
 	// instead of appending.
@@ -201,6 +204,11 @@ func (e *ContainerEditor) prepareDialogState() {
 	}
 	form := &e.form
 	form.TrackDraft(values)
+	if e.saving != 0 {
+		// The daemon has the edits and may still save them, so closing does
+		// not discard them and asks nothing.
+		form.SetDirty(false)
+	}
 	form.SetDismissActions([]ContainerEditFocus{ContainerEditFocusCancel})
 	form.SetDefaultAction(ContainerEditFocusSave)
 	form.SetSubmit(ContainerEditFocusCpus, ContainerEditFocusSave)
@@ -251,6 +259,11 @@ func (e *ContainerEditor) rows() []containerRow {
 	// A short terminal cuts the body off at the bottom, so the reason an action
 	// failed comes first.
 	switch {
+	case e.saving != 0:
+		rows = append(rows,
+			containerRowText{chat.StyledLine(l10n.T("Saving container size and mounts…"), dialogsWarningStyle())},
+			containerRowText{chat.RawLine("")},
+		)
 	case e.pathCheck != nil:
 		rows = append(rows,
 			containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), dialogsWarningStyle())},
@@ -426,22 +439,22 @@ func (e *ContainerEditor) removeSelected() {
 	}
 }
 
-func (e *ContainerEditor) save() (DashboardAction, error) {
+func (e *ContainerEditor) save() (DashboardActionSaveContainerSettings, error) {
 	if err := core.ValidateAdditionalMounts(e.mounts); err != nil {
-		return nil, err
+		return DashboardActionSaveContainerSettings{}, err
 	}
 	draft := ResourceEditor{cpu: e.cpus, memory: e.memory}
 	var allocation core.SessionResourceAllocation
 	if strings.TrimSpace(e.cpus.Value()) != "" || strings.TrimSpace(e.memory.Value()) != "" {
 		sized, err := draft.allocation(e.limits, false)
 		if err != nil {
-			return nil, err
+			return DashboardActionSaveContainerSettings{}, err
 		}
 		allocation = sized
 	}
 	if allocation != nil && !reflect.DeepEqual(allocation, e.originalAllocation) {
 		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-			return nil, err
+			return DashboardActionSaveContainerSettings{}, err
 		}
 	}
 	return DashboardActionSaveContainerSettings{
@@ -466,7 +479,9 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	var focusRow *chat.RowRange
 	rowY := 0
 	for _, row := range rows {
-		if id, _, ok := containerRowControl(row, editor); ok && id == focused {
+		// Saving disables Save, which can move the focus to a field. That must
+		// not scroll the status away.
+		if id, _, ok := containerRowControl(row, editor); ok && id == focused && editor.saving == 0 {
 			offset := 0
 			if list, isList := row.(containerRowList); isList {
 				offset = list.selected
@@ -626,6 +641,49 @@ func (d *DashboardState) containerPathResolved(context string, path string, err 
 	editor.prepare()
 }
 
+// inSavingContainerEditor runs run on the editor that waits for the save with
+// saveID, on screen or beneath confirmations. It reports false when the person
+// has closed that editor; one opened since waits for another save.
+func (d *DashboardState) inSavingContainerEditor(saveID uint64, run func(*ContainerEditor)) bool {
+	if saveID == 0 {
+		return false
+	}
+	return d.inMode(func(mode Mode) bool {
+		open, ok := mode.(ModeEditContainer)
+		return ok && open.saving == saveID
+	}, func() { run(d.mode.(ModeEditContainer).ContainerEditor) })
+}
+
+// ContainerSettingsSaved closes the editor that waits for the save.
+func (d *DashboardState) ContainerSettingsSaved(saveID uint64) {
+	d.inSavingContainerEditor(saveID, func(*ContainerEditor) { d.CancelModal() })
+}
+
+// ContainerSettingsFailed shows err in the editor that waits for the save,
+// which keeps its edits. It reports false when that editor is closed, and the
+// caller has to report the failure.
+func (d *DashboardState) ContainerSettingsFailed(saveID uint64, err error) bool {
+	return d.inSavingContainerEditor(saveID, func(editor *ContainerEditor) {
+		editor.saving = 0
+		editor.form.SetSubmissionPending(false)
+		editor.fail(l10n.F("Could not save: %s", err.Error()))
+		editor.prepare()
+	})
+}
+
+// ContainerSettingsNeedRecreation puts the question about preview, which holds
+// the edits, in the place of the editor that waits for the save. When that
+// editor is closed, the question is a late one like any other.
+func (d *DashboardState) ContainerSettingsNeedRecreation(saveID uint64, preview core.ContainerUpgradePreview) {
+	ask := func() { d.ShowContainerUpgradePreview(preview, true) }
+	if !d.inSavingContainerEditor(saveID, func(*ContainerEditor) {
+		d.CancelModal()
+		ask()
+	}) {
+		ask()
+	}
+}
+
 // containerTargetChanged says why a path check for a session's container
 // cannot be used any more.
 func (d *DashboardState) containerTargetChanged(sessionID string) string {
@@ -641,11 +699,37 @@ func (d *DashboardState) containerTargetChanged(sessionID string) string {
 
 // handleContainerEditEvent handles event and settles the path check after it.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
+	if editor.saving != 0 {
+		return d.handleSavingContainerEditEvent(event, editor)
+	}
 	action := d.applyContainerEditEvent(event, editor)
 	if mode, ok := d.mode.(ModeEditContainer); ok {
 		mode.settlePathCheck()
 	}
 	return action
+}
+
+// handleSavingContainerEditEvent lets the person look through the editor or
+// close it while the daemon saves. What the form reports as a change is
+// dropped: the answer is about the values that were sent.
+func (d *DashboardState) handleSavingContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
+	result := editor.form.HandleAt(event, d.now())
+	d.lastEventConsumed = result.Consumed
+	closing := false
+	switch interaction := result.Action.(type) {
+	case chat.InteractionCancel[ContainerEditFocus]:
+		closing = true
+	case chat.InteractionActivate[ContainerEditFocus]:
+		closing = interaction.ID == ContainerEditFocusCancel
+	}
+	if closing {
+		d.CancelModal()
+		return DashboardActionNone{}
+	}
+	// The form takes any edit as the end of the submission.
+	editor.form.SetSubmissionPending(true)
+	d.mode = ModeEditContainer{&editor}
+	return DashboardActionNone{}
 }
 
 func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
@@ -762,7 +846,13 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 		case ContainerEditFocusCpus, ContainerEditFocusMemory, ContainerEditFocusMounts, ContainerEditFocusSave:
 			action, err := editor.save()
 			if err == nil {
-				d.CancelModal()
+				d.containerSaveID++
+				action.SaveID = d.containerSaveID
+				editor.saving = action.SaveID
+				editor.error = nil
+				editor.form.SetSubmissionPending(true)
+				editor.form.RevealTop()
+				d.mode = ModeEditContainer{&editor}
 				return action
 			}
 			message := err.Error()
@@ -785,7 +875,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 // directory lives on the session's own target host; the container
 // destination does not exist yet, so it does not complete.
 func (e *ContainerEditor) focusedPathInput(dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
-	if e.focused() != ContainerEditFocusSource {
+	if e.saving != 0 || e.focused() != ContainerEditFocusSource {
 		return nil, nil, 0, false
 	}
 	session, ok := dashboard.state.Get().Sessions.Get(e.sessionID)
