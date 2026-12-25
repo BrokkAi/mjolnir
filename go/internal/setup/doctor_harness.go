@@ -199,7 +199,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 			checkID,
 			title,
 			l10n.F("The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.", path, alternate(err)),
-			l10n.F("Run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, remove %s instead.", id, path),
+			l10n.F("Remove %s, then run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, removing it is enough.", path, id),
 		)}
 	}
 	if !stored {

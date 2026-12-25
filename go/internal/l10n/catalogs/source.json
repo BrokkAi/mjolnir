@@ -14901,6 +14901,11 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Remove %s, then run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, removing it is enough.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -15920,11 +15925,6 @@
     "Run `mj doctor` for non-interactive validation.": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "Run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, remove %s instead.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.": {
