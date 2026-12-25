@@ -216,8 +216,12 @@ type installedWorkerRestart struct {
 	DiscardQueuedPrompts *string
 	Settings             []byte
 	StagedAwsProfile     **string // Rust: Option<Option<&str>>; nil is the outer None.
-	SwapAdmission        *core.UpgradeWork
-	Messages             *workerRestartMessages
+	// SwapAdmission is the restart's only admission: the caller gave up
+	// lifecycle admission for it. The restart releases it after the durable
+	// launch and waits for readiness holding nothing, so it leaves the
+	// restart intent for the caller to retire after EndResumableWork.
+	SwapAdmission *core.UpgradeWork
+	Messages      *workerRestartMessages
 }
 
 // A wedged ACP turn is being killed so a checkpoint barrier can be admitted.
@@ -1309,7 +1313,8 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		}(); err != nil {
 			return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(err)
 		}
-		if restart.SwapAdmission != nil {
+		swapped := restart.SwapAdmission != nil
+		if swapped {
 			// Boot/journal recovery is durable and resumable. Match the
 			// upgrade path: readiness cannot hold daemon handoff.
 			if err := executor.BeginResumableWork(); err != nil {
@@ -1317,7 +1322,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			}
 		}
 		restart.SwapAdmission.Release()
-		return c.observeStartedWorker(ctx, sessionID, executor, installedWorkerRestart{
+		connection, err := c.observeStartedWorker(ctx, sessionID, executor, installedWorkerRestart{
 			Backend:              restart.Backend,
 			WorkerRoot:           restart.WorkerRoot,
 			Reconnect:            restart.Reconnect,
@@ -1328,17 +1333,31 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			DiscardQueuedPrompts: nil,
 			SwapAdmission:        nil,
 		})
+		if err != nil {
+			return sessionruntime.StandaloneSession{}, err
+		}
+		// A restart that took a swap waited holding no admission; its caller
+		// retires the intent once admitted again. A staged AWS profile is
+		// published, with the intent, by the caller.
+		if !swapped && restart.StagedAwsProfile == nil {
+			if err := owner.FinishRestart(ctx); err != nil {
+				connection.Close()
+				return sessionruntime.StandaloneSession{}, err
+			}
+		}
+		return connection, nil
 	})
 }
 
 // Observe a detached launch without requiring accepted work to finish.
-// The durable intent lets another daemon continue this observation.
+// The durable intent lets another daemon continue this observation. It
+// writes nothing: callers may wait here without admission, so the one that
+// holds admission afterwards retires the restart intent.
 func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string, executor core.CommandExecutor, restart installedWorkerRestart) (sessionruntime.StandaloneSession, error) {
 	// The swap admission goes with this restart on every exit, as dropping
 	// the rest of `restart` gives it up in Rust.
 	defer restart.SwapAdmission.Release()
-	owner, err := store.Require(ctx, sessionID)
-	if err != nil {
+	if _, err := store.Require(ctx, sessionID); err != nil {
 		return sessionruntime.StandaloneSession{}, err
 	}
 	session := c.State.Sessions.GetShared(sessionID)
@@ -1408,9 +1427,6 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 		}
 		if outcome != core.WorkerRestartMachineEffectActivateIntent && outcome != core.WorkerRestartMachineEffectRetireIntent {
 			return sessionruntime.StandaloneSession{}, errors.New("restarted worker did not finish preparation")
-		}
-		if err := owner.FinishRestart(ctx); err != nil {
-			return sessionruntime.StandaloneSession{}, err
 		}
 	}
 	returned = true
