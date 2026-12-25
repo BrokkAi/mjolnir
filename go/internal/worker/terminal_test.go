@@ -104,7 +104,7 @@ func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.terminals[terminalID] = &terminalEntry{
-		group:      terminalProcessGroup{pid: math.MaxInt32, exit: exit},
+		group:      &terminalProcessGroup{pid: math.MaxInt32, exit: exit},
 		buffer:     newSharedTerminalBuffer(1024),
 		exit:       exit,
 		supervisor: core.Spawn(func() struct{} { <-pending; return struct{}{} }),

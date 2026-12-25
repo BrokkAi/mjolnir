@@ -67,10 +67,13 @@ type BrowserTranscriptEntry struct {
 	Generated bool     `json:"generated,omitempty"`
 	Lines     []string `json:"lines"`
 	// Words is Lines in pieces, for a line the daemon recorded with its
-	// message: the conversation is projected once for every viewer, and the
-	// response to each request words the line in that request's language
-	// (WordedIn). Never sent.
+	// message and for the answer to a Decision Card: the conversation is
+	// projected once for every viewer, and the response to each request words
+	// the line in that request's language (WordedIn). Never sent.
 	Words *l10n.Message `json:"-"`
+	// WholeLines says that Lines are never clipped, so wording them again does
+	// not clip them either. Never sent.
+	WholeLines bool `json:"-"`
 	// LabelWords is Label in pieces, worded and withheld the same way. Zero
 	// for a tool row, whose label is made from ToolStatus, and for the
 	// product's name.
@@ -125,10 +128,7 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 	}
 	// Words can quote the harness or the person, as the text beside them does.
 	source := rustLines(core.SanitizeTerminalText(e.Words.In(l)))
-	e.Lines = make([]string, len(source))
-	for i, line := range source {
-		e.Lines[i] = TruncateBrowserLine(line)
-	}
+	e.Lines = browserLines(source, e.WholeLines)
 	if e.Role == "system" {
 		e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
 	}

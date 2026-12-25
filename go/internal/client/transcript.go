@@ -186,7 +186,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 		}
 		if message, ok := item.Body.(core.TranscriptBodyMessage); ok && message.Event.IsDecisionResponse() {
 			entry.Role = "user"
-			entry.Text = core.SanitizeTerminalText(core.FormatDecisionResponseTranscriptText(message.Event))
+			entry.Text = core.SanitizeTerminalText(core.FormatDecisionResponseTranscriptText(message.Event, l))
 			label := decisionResponseLabel.In(l)
 			entry.Label = &label
 			recordedAt := item.CreatedAtMs
@@ -907,14 +907,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 			stableID = cloneString(entry.StableID)
 		}
 	}
-	lines := make([]string, len(source))
-	for i, line := range source {
-		if entry.Role == core.ChatRoleMessage || decisionReceipt {
-			lines[i] = line
-		} else {
-			lines[i] = TruncateBrowserLine(line)
-		}
-	}
+	wholeLines := entry.Role == core.ChatRoleMessage || decisionReceipt
 	var toolStatus *string
 	if entry.Role == core.ChatRoleTool {
 		state := ToolStateName(entry)
@@ -930,6 +923,9 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	if item := entry.Source.Item; item != nil {
 		words = core.TranscriptBodyWords(item.Body)
 	}
+	if decisionReceipt {
+		words = core.DecisionResponseWords(entry.IncomingMessage)
+	}
 	var toolTitle string
 	var toolPreview *BrowserToolPreview
 	if entry.Role == core.ChatRoleTool && display.Layout == core.ToolOutputInline {
@@ -943,6 +939,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	return BrowserTranscriptEntry{
 		Words:             words,
+		WholeLines:        wholeLines,
 		LabelWords:        labelWords,
 		Disclosures:       disclosures,
 		CommandID:         commandID,
@@ -955,7 +952,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		RecordedAtMs:      cloneInt64(entry.RecordedAtMs),
 		ToolEndedAtMs:     cloneInt64(entry.ToolEndedAtMs),
 		Generated:         entry.Role == core.ChatRoleUser && !entry.IsUserAuthored(),
-		Lines:             lines,
+		Lines:             browserLines(source, wholeLines),
 		Glyph:             EntryGlyph(entry),
 		Tone:              EntryTone(entry),
 		ToolStatus:        toolStatus,
@@ -963,6 +960,19 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		ToolPreview:       toolPreview,
 		Diffstats:         diffstats,
 	}
+}
+
+// browserLines is a row's lines as they are sent: whole for a message a person
+// or a session wrote, clipped for everything else.
+func browserLines(source []string, whole bool) []string {
+	lines := make([]string, len(source))
+	for i, line := range source {
+		if !whole {
+			line = TruncateBrowserLine(line)
+		}
+		lines[i] = line
+	}
+	return lines
 }
 
 func cloneString(value *string) *string {

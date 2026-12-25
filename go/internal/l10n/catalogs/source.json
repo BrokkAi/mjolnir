@@ -523,6 +523,23 @@
         ]
       }
     },
+    "plan step": {
+      "completed": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "pending": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/transcript/transcript.go"
+        ]
+      }
+    },
     "profiles": {
       "none configured": {
         "in": [
@@ -2465,6 +2482,7 @@
     },
     "%s\n\n%s": {
       "in": [
+        "internal/core/decision.go",
         "internal/core/elicitation.go"
       ]
     },
@@ -2490,6 +2508,8 @@
     },
     "%s %s": {
       "in": [
+        "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
@@ -5581,6 +5601,11 @@
         "internal/buildcache/git_cache.go"
       ]
     },
+    "Cannot move the session because %s no longer exists. Restore the working directory and retry Move.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "Cannot prepare %s on the container host. Verify that the host can fetch the source with Git and write its cache. For a pinned checkout, verify that the requested commits are available from the source.": {
       "in": [
         "internal/buildcache/git_cache.go"
@@ -7655,6 +7680,21 @@
       "in": [
         "internal/tui/notifications_pane.go",
         "internal/tui/priority.go"
+      ]
+    },
+    "Decision: %s\n%s": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nDismissed": {
+      "in": [
+        "internal/core/decision.go"
+      ]
+    },
+    "Decision: %s\nSelected: %s": {
+      "in": [
+        "internal/core/decision.go"
       ]
     },
     "Decline": {
@@ -9737,6 +9777,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Harness profile %s on target %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Harness profiles": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -11250,6 +11295,12 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Mjolnir cannot use its database: %s": {
+      "in": [
+        "internal/chat/chat_active.go",
+        "internal/tui/notify.go"
+      ]
+    },
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"
@@ -12609,6 +12660,11 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -15131,6 +15187,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Resume from a previous next_cursor": {
       "in": [
         "internal/cli/history_commands.go"
@@ -16533,6 +16594,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -17608,6 +17674,11 @@
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Suspend failed and the agent could not restart. Run `mj resume --session %s` to retry, or run Suspend with --history-only to save the conversation alone, without its Git changes.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Suspend now": {
@@ -18761,6 +18832,21 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The removal of this session's container was interrupted, so files in it may be gone, and there is no recovery copy to resume from. Mjolnir kept what is left of the container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The removal of this session's container was interrupted, so files in it may be gone. Mjolnir kept what is left of it. Resume the session to continue. Resume removes the rest of the container, keeps a workspace that is stored outside it, and restores what is missing from the latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
       "in": [
         "internal/daemon/daemon_restart.go"
@@ -18989,6 +19075,51 @@
     "The worker is closing; this shell command was not sent": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "The working directory %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s is missing. Run `mj resume --session %s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation without it.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory and suspend again. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {
@@ -28067,6 +28198,11 @@
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.": {
       "in": [
         "internal/cli/api_commands.go"
       ]

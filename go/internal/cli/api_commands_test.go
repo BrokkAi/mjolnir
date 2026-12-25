@@ -274,9 +274,15 @@ func withAPIVersion(handler http.Handler) http.Handler {
 	})
 }
 
-// captureStdout runs print with os.Stdout redirected to a pipe, drained while
-// print writes, and returns what it wrote.
+// captureStdout is capture of os.Stdout.
 func captureStdout(t *testing.T, print func() error) string {
+	t.Helper()
+	return capture(t, &os.Stdout, print)
+}
+
+// capture runs print with stream, os.Stdout or os.Stderr, redirected to a
+// pipe, drained while print writes, and returns what it wrote.
+func capture(t *testing.T, stream **os.File, print func() error) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -289,10 +295,10 @@ func captureStdout(t *testing.T, print func() error) string {
 		_, err := io.Copy(&captured, reader)
 		drained <- err
 	}()
-	saved := os.Stdout
-	os.Stdout = writer
+	saved := *stream
+	*stream = writer
 	printed := func() error {
-		defer func() { os.Stdout = saved }()
+		defer func() { *stream = saved }()
 		return print()
 	}()
 	if err := writer.Close(); err != nil {
@@ -2961,14 +2967,21 @@ func TestHistorySearchDiagnostics(t *testing.T) {
 }
 
 // `mj transcript` and `mj review status` read in the person's language, from
-// the words beside the API's English text and from its fixed state words.
+// the bodies beside the API's English text and from its fixed state words.
+// `mj transcript --json` is the API's English answer.
 func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	l10n.Configure("fr")
 	t.Cleanup(func() { l10n.Configure("") })
 	words := l10n.Msg("Settings")
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	plan := core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[{"content":"one","priority":"medium","status":"in_progress"}]}`)}
 	page := server.TranscriptResponse{SessionID: "s1", Execution: core.MaterializedExecutionStateIdle{}, Items: []server.TranscriptItemView{
 		{StableID: "system:1", Seq: 1, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings", Words: &words}},
 		{StableID: "system:2", Seq: 2, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings"}},
+		{StableID: "message:peer-1", Seq: 3, Role: "message", Text: "Message from Peer\n\npeer text", Body: core.TranscriptBodyMessage{Event: &peer}},
+		{StableID: "plan:4", Seq: 4, Role: "plan", Text: "[running] one", Body: plan},
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sessions/s1/transcript", func(writer http.ResponseWriter, _ *http.Request) {
@@ -2984,8 +2997,20 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	printed := captureStdout(t, func() error {
 		return printTranscript(context.Background(), api, transcriptArgs{session: "s1"}, nil)
 	})
-	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n") {
+	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n\n[3] message\nMessage de Peer\n\npeer text\n\n[4] plan\n[en cours] one\n") {
 		t.Errorf("printed %q", printed)
+	}
+	asJSON := captureStdout(t, func() error {
+		return printTranscript(context.Background(), api, transcriptArgs{session: "s1", json: true}, nil)
+	})
+	var answered server.TranscriptResponse
+	if err := json.Unmarshal([]byte(asJSON), &answered); err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range page.Items {
+		if got := answered.Items[i].Text; got != item.Text {
+			t.Errorf("--json says %q, want the API's %q", got, item.Text)
+		}
 	}
 	lines := reviewLines(&server.ViewerTurnReview{
 		Status:  "codex-1",
@@ -2994,5 +3019,53 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	})
 	if want := []string{"relecture : codex-1", "  Relecteur 1: en cours", "  Relecteur 2: unheard-of", "verdict : échec", "", "raison"}; !slices.Equal(lines, want) {
 		t.Errorf("lines = %q, want %q", lines, want)
+	}
+}
+
+// The patch on standard output may be piped into `git apply`, so it keeps its
+// exact bytes and the warning about the base goes to standard error.
+func TestADiffPrintsThePatchAndWarnsApartFromItWhenHeadDoesNotDescendFromTheBase(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	const patch = "diff --git a/page.txt b/page.txt\n--- /dev/null\n+++ b/page.txt\n@@ -0,0 +1 @@\n+caf\u00e9 \x1b[1m\r\n"
+	base, commit := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	for _, test := range []struct {
+		name     string
+		language string
+		head     string
+		descends bool
+		warning  string
+	}{
+		{"no commit", "en", "", false, "warning: the current branch has no commits, so it does not descend from base aaaaaaaaaaaa; files that are only in the base show as deleted.\n"},
+		{"no commit in French", "fr", "", false, "avertissement : la branche actuelle n'a aucun commit, elle ne descend donc pas de la base aaaaaaaaaaaa ; les fichiers présents uniquement dans la base apparaissent comme supprimés.\n"},
+		{"diverged", "en", commit, false, "warning: HEAD cccccccccccc does not descend from base aaaaaaaaaaaa; the diff includes history changes, not only session work. Pass --base to pick another base.\n"},
+		{"descends", "en", commit, true, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l10n.Configure(test.language)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/sessions/s1/diff", func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("content-type", "application/json")
+				_ = json.NewEncoder(writer).Encode(checkpoint.SessionDiff{Diff: patch, Base: base, Head: test.head, HeadDescendsFromBase: &test.descends})
+			})
+			daemon := httptest.NewServer(withAPIVersion(mux))
+			defer daemon.Close()
+			api, err := newAPIClient(daemon.URL, "test-token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout string
+			stderr := capture(t, &os.Stderr, func() error {
+				stdout = captureStdout(t, func() error {
+					return printDiff(context.Background(), api, diffArgs{session: "s1", paths: []string{"page.txt"}})
+				})
+				return nil
+			})
+			if stdout != patch {
+				t.Errorf("stdout = %q, want %q", stdout, patch)
+			}
+			if stderr != test.warning {
+				t.Errorf("stderr = %q, want %q", stderr, test.warning)
+			}
+		})
 	}
 }

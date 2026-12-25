@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -42,14 +41,13 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := core.NewRecoveryGate()
-	var repairWaiting *core.RefusalCause
 	beforeFence := func() uint64 {
 		relay.mu.Lock()
 		defer relay.mu.Unlock()
 		return relay.relay.LatestOrdinal()
 	}()
 	hold := gate.AcquireCloseKind(core.LeasedRelaySession, core.CloseKindClose)
-	_, fencedErr := SubmitActorCommand(ctx, gate, &target, &connection, "fenced-prompt", smPrompt("must not send"), &repairWaiting)
+	_, fencedErr := SubmitActorCommand(ctx, gate, &target, &connection, "fenced-prompt", smPrompt("must not send"), smActorSync(gate, &target, &connection))
 	var notSent NotSent
 	if fencedErr == nil || !errors.As(fencedErr, &notSent) {
 		t.Fatalf("a fenced submission was not reported as not sent: %v", fencedErr)
@@ -59,14 +57,15 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	}
 	updates, _ := CoalescedUpdateChannel()
 	updates.SessionGate = gate
-	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	reply, answered := async.NewOneshot[SubmitReply]()
-	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
+	if snapshot, err := DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
 		QueuedAt:  time.Now(),
 		CommandID: "fenced-delivery",
 		Command:   smPrompt("must not send"),
 		Reply:     reply,
-	}, viewTx, updates, &repairWaiting)
+	}, updates, smActorSync(gate, &target, &connection)); snapshot != nil || err != nil {
+		t.Fatalf("a submission that never reached the worker caught up: %v, %v", snapshot, err)
+	}
 	if answer, err := answered.Recv(ctx); err != nil || answer.Failure == nil {
 		t.Fatalf("a fenced delivery was accepted: %v, %v", answer, err)
 	}
@@ -84,10 +83,10 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	queuedID := strings.Repeat("q", 128)
 	refusedID := strings.Repeat("r", 128)
 	command := smPrompt("do the work")
-	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "active-prompt", command, &repairWaiting); err != nil {
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "active-prompt", command, smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, queuedID, command, &repairWaiting); err != nil {
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, queuedID, command, smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
 	before := func() uint64 {
@@ -121,7 +120,7 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 		return relay.relay.LatestOrdinal()
 	}()
 
-	_, err = SubmitActorCommand(ctx, gate, &target, &connection, refusedID, command, &repairWaiting)
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, refusedID, command, smActorSync(gate, &target, &connection))
 	if err == nil {
 		t.Fatal("a full queue accepted another prompt")
 	}
@@ -157,10 +156,10 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	}()
 
 	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "remove-old-prompt",
-		core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: queuedID}, &repairWaiting); err != nil {
+		core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: queuedID}, smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, refusedID, command, &repairWaiting); err != nil {
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, refusedID, command, smActorSync(gate, &target, &connection)); err != nil {
 		t.Fatal(err)
 	}
 	relay.mu.Lock()

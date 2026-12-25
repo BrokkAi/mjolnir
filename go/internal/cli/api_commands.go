@@ -35,6 +35,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -2828,10 +2829,9 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 	}
 	for _, item := range page.Items {
 		fmt.Printf("[%d] %s\n", item.Seq, item.Role)
-		text := item.Text
-		if words := core.TranscriptBodyWords(item.Body); words != nil {
-			text = words.In(l10n.Current())
-		}
+		// item.Text is the API's English; the body says it in the reader's
+		// language.
+		text := transcripttext.TranscriptItemTextIn(&core.TranscriptItem{StableID: item.StableID, Position: item.Position, Body: item.Body}, l10n.Current())
 		if strings.TrimSpace(text) != "" {
 			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(text, rustWhitespace)))
 		}
@@ -2844,8 +2844,7 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 // rustWhitespace is what Rust's `str::trim_end` trims: Unicode White_Space.
 const rustWhitespace = "\t\n\v\f\r \u0085                 　"
 
-// diff prints a unified diff of a session's work, and warns when HEAD does
-// not descend from the base.
+// diff prints a unified diff of a session's work.
 func diff(ctx context.Context, args diffArgs) error {
 	if args.json {
 		speakEnglish()
@@ -2854,6 +2853,12 @@ func diff(ctx context.Context, args diffArgs) error {
 	if err != nil {
 		return err
 	}
+	return printDiff(ctx, api, args)
+}
+
+// printDiff reads the diff args ask for from api and prints it, and warns on
+// standard error when HEAD does not descend from the base.
+func printDiff(ctx context.Context, api *apiClient, args diffArgs) error {
 	// The metadata form is always requested: the plain form prints only the
 	// patch, but the divergence warning comes from the same answer.
 	body, err := api.diff(ctx, args.session, args.base, args.paths, true)
@@ -2878,8 +2883,12 @@ func diff(ctx context.Context, args diffArgs) error {
 	}
 	if details.HeadDescendsFromBase != nil && !*details.HeadDescendsFromBase {
 		head, base := []rune(details.Head), []rune(details.Base)
-		fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.",
-			string(head[:min(12, len(head))]), string(base[:min(12, len(base))])))
+		shortHead, shortBase := string(head[:min(12, len(head))]), string(base[:min(12, len(base))])
+		if shortHead == "" {
+			fmt.Fprintln(os.Stderr, l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase))
+		} else {
+			fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase))
+		}
 	}
 	return nil
 }

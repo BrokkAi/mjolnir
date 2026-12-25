@@ -1749,7 +1749,14 @@ type DashboardState struct {
 	// unreachableNotices is the unreachable-worker notice last shown for
 	// each session, so the notice can be withdrawn once the worker answers
 	// again.
-	unreachableNotices            map[string]chat.NoticeID
+	unreachableNotices map[string]chat.NoticeID
+	// feedFailure is what keeps this dashboard from following the daemon, and
+	// storeFailureSessions are the sessions that the daemon cannot keep current
+	// because its own store fails; storeFailure is the one text for all of them.
+	// showContinuingFailure decides which of the two is shown.
+	feedFailure                   *string
+	storeFailureSessions          map[string]struct{}
+	storeFailure                  string
 	modalClickTransition          *modalClickTransition
 	suppressModalRelease          bool
 	spinnerSavePending            bool
@@ -1952,6 +1959,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		gitStatus:                  map[string]client.DaemonResult[core.SessionGitStatus]{},
 		gitProbeAt:                 map[string]time.Time{},
 		unreachableNotices:         map[string]chat.NoticeID{},
+		storeFailureSessions:       map[string]struct{}{},
 		sessionOperations:          NewTracked(core.NewSnapshotMap[string, SessionOperationDisplay]()),
 		standbyPrompts:             map[string]*chat.ChatState{},
 		capacityDetails:            map[string]wiretypes.RuntimeHostCapacity{},

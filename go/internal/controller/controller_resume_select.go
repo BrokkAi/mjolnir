@@ -234,15 +234,31 @@ type verifiedMirror struct {
 }
 
 func verifyPublishedMirror(generation *store.SessionMirrorRecord, scope restoreScope) (*verifiedMirror, error) {
-	data, digest, err := generation.ReadManifest()
+	manifest, digest, err := readPublishedManifest(generation)
 	if err != nil {
 		return nil, err
 	}
+	return verifyMirrorContents(generation, scope, *manifest, digest)
+}
+
+func holdsCopiedGit(manifest *checkpoint.Manifest) bool {
+	return slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") })
+}
+
+func readPublishedManifest(generation *store.SessionMirrorRecord) (*checkpoint.Manifest, string, error) {
+	data, digest, err := generation.ReadManifest()
+	if err != nil {
+		return nil, "", err
+	}
 	var manifest checkpoint.Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, fmt.Errorf("decode published mirror manifest: %w", err)
+		return nil, "", fmt.Errorf("decode published mirror manifest: %w", err)
 	}
-	if manifest.HistoryOnly && slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
+	return &manifest, digest, nil
+}
+
+func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreScope, manifest checkpoint.Manifest, digest string) (*verifiedMirror, error) {
+	if manifest.HistoryOnly && holdsCopiedGit(&manifest) {
 		return nil, errors.New("history-only mirror contains Git data")
 	}
 	if scope == restoreScopeGitOnly && manifest.HistoryOnly {

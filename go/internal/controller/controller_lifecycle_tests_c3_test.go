@@ -350,7 +350,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 		// Handoff during upgrade preparation loses the original idle
 		// reservation. The worker has since started a turn.
 		executor := olderWorkerBusyLeaseSkipHarnessPrepExecutor{}
-		requireNoError(t, controller.RecordOriginDeltaSuspendAcceptance(core.LatchRelaySession, executor))
+		requireNoError(t, controller.RecordOriginDeltaSuspendAcceptance(core.LatchRelaySession, &core.SuspendConsent{}, executor))
 		controller.State.Sessions.IndexMut(core.LatchRelaySession).State = core.SessionStateClosing
 		PersistControllerFixture(&controller)
 		_, err = controller.RecoverInterruptedCloseManaged(ctx, &admission, core.LatchRelaySession,

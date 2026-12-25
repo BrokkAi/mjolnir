@@ -39,7 +39,8 @@ func (o Operations) WorkerStdinCommand(sessionID, binary, subcommand string, gzi
 	if purpose == "" {
 		return core.CommandSpec{}, errors.New("unsupported worker stdin command")
 	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, o.locator, sessionID, []string{root + "/" + binary, "worker", subcommand, "--spec", "-"}, purpose)
+	// The worker passes the locale to the Git that restores a workspace.
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, o.locator, sessionID, core.InEnglishAt(o.locator, []string{root + "/" + binary, "worker", subcommand, "--spec", "-"}), purpose)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
@@ -108,14 +109,7 @@ func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, wo
 func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, directory string) (bool, error) {
 	if windows, ok := WindowsTargetOf(o.locator); ok {
 		if windows.Local() {
-			info, err := os.Stat(directory)
-			if errors.Is(err, os.ErrNotExist) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			return info.IsDir(), nil
+			return core.DirectoryPresent(directory)
 		}
 		output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, directory), "--mode", "directory"})
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type startupRejected struct {
@@ -142,15 +143,34 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 	}{{commandID, step}}, nil, context.Background())
 }
 
+// storeOutage is the store failure that keeps a session's view from becoming
+// current, or nil. A wait for a session to become ready asks this first,
+// because the view keeps the snapshot from before the failure: a step judged on
+// that could be refused for something the worker can do by now. A wait that
+// holds the delivery gate ends with this failure, which the startup queue tries
+// again without using up the step's attempts; waitForReadySession, which does
+// not hold the gate between its polls, waits for the outage to end.
+func storeOutage(viewError *wiretypes.ViewError) error {
+	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
+		return nil
+	}
+	return &store.LocalFailure{Cause: errors.New(viewError.Detail())}
+}
+
 // configureStartup applies one startup configuration step. delivering says an
 // earlier round already handed commandID to the worker, whose reply may have
 // been lost after it applied the setting.
 func configureStartup(ctx context.Context, handle *client.SessionHandle, commandID string, key string, value string, optional bool, delivering bool) (uint64, bool, error) {
 	viewHandle := handle.Clone()
 	deadline := time.Now().Add(core.NativeSessionStartupTimeout)
+	var operational *core.RelayOperationalState
 	for {
 		view := viewHandle.View()
+		if err := storeOutage(view.Error); err != nil {
+			return 0, false, err
+		}
 		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			operational = view.Snapshot.Operational.Get()
 			break
 		}
 		waitCtx, stopWait := context.WithDeadline(ctx, deadline)
@@ -183,12 +203,8 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			return 0, false, nil
 		}
 	}
-	snapshot := handle.View().Snapshot
-	if snapshot == nil {
-		return 0, false, errors.New("session configuration is unavailable")
-	}
 	offered := false
-	for _, choice := range core.SessionConfigChoices(snapshot.Operational.Get().ConfigOptions, key) {
+	for _, choice := range core.SessionConfigChoices(operational.ConfigOptions, key) {
 		if choice.Value == value {
 			offered = true
 			break
@@ -248,6 +264,12 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		// Accepted, but its result could not be learned (none arrived in
 		// time, or the connection dropped): the worker may still apply it, so
 		// the next round settles it from the worker's result.
+		var view *client.SessionViewFailed
+		if errors.As(err, &view) {
+			if outage := storeOutage(&view.Cause); outage != nil {
+				err = outage
+			}
+		}
 		return 0, false, err
 	}
 }

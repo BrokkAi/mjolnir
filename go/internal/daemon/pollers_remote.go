@@ -48,7 +48,11 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	heldDecisionCards := bootstrap.Projection.DecisionCards
 	decisionCards := async.NewWatchCell(core.SortedDecisionCards(heldDecisionCards))
 	uiRequests := async.NewWatchCell(metadata.UIRequests)
-	quotas := async.NewWatchCell(metadata.Quotas.IntoInner())
+	var incarnation string
+	if bootstrap.Cursor != nil {
+		incarnation = bootstrap.Cursor.Incarnation
+	}
+	quotas := async.NewWatchCell(daemonfeed.QuotaPublication{Incarnation: incarnation, Snapshot: metadata.Quotas.IntoInner()})
 	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
 	config := async.NewWatchCell(RuntimeLaunchConfigFrom(metadata))
 	initialNativeAgents := bootstrap.Projection.NativeAgents
@@ -230,7 +234,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					sendIfChanged(notices, metadata.Notices)
 					publishDecisionCards(&heldDecisionCards, snapshot.DecisionCards, decisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
-					sendIfChanged(quotas, metadata.Quotas.IntoInner())
+					sendIfChanged(quotas, daemonfeed.QuotaPublication{Incarnation: snapshot.Incarnation, Snapshot: metadata.Quotas.IntoInner()})
 				case RuntimeFeedUpdateSession:
 					if err := publisher.Publish(ctx, update.SessionID, *update.View); err != nil {
 						return

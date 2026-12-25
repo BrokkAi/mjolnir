@@ -79,7 +79,7 @@ func ProvisionPlanNamed(
 	var commands []core.CommandSpec
 	provisioning := core.ProvisionStage{Kind: core.ProvisionStageProvisioning}
 	inContainer := func(engine string) func(args []string) core.CommandSpec {
-		return func(args []string) core.CommandSpec { return core.ContainerExec(engine, name, args) }
+		return func(args []string) core.CommandSpec { return core.ContainerExec(engine, name, core.InEnglish(args)) }
 	}
 	switch template.Kind {
 	case core.TargetsTargetTemplateLocalBare:
@@ -158,7 +158,7 @@ func ProvisionPlanNamed(
 			WithCreatesTarget())
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySsh{SSH: ssh}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, args)
+			return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.InEnglish(args)).WithWritesPath(workspace)
 		})...)
 	case core.TargetsTargetTemplateSshNitro:
 		ssh := template.SSH
@@ -178,7 +178,7 @@ func ProvisionPlanNamed(
 		commands = append(commands, run...)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: core.MicrovmEngine, SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, core.InEnglish(args)), ssh)
 		})...)
 	case core.TargetsTargetTemplateSshPodman:
 		ssh := template.SSH
@@ -196,7 +196,7 @@ func ProvisionPlanNamed(
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: "podman", SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, core.InEnglish(args)), ssh)
 		})...)
 	default:
 		return core.CommandPlan{}, fmt.Errorf("unknown target kind %s", core.RustDebugString(string(template.Kind)))
