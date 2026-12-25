@@ -309,19 +309,20 @@ func parsePercent(value string) (uint8, error) {
 }
 
 func ValidateResourceAllocation(targetKind core.ResourceAllocationKind, allocation core.SessionResourceAllocation) error {
-	if allocation != nil {
-		if err := allocation.Validate(); err != nil {
-			return err
-		}
-	}
-	switch allocation.(type) {
+	switch allocation := allocation.(type) {
 	case nil:
 		return nil
 	case core.SessionResourceAllocationContainer:
+		if err := allocation.Validate(); err != nil {
+			return core.RefusalUnusablef("a container size needs a CPU count and a memory size above zero").Wrap(err)
+		}
 		if targetKind == core.ResourceAllocationKindContainer {
 			return nil
 		}
 	case core.SessionResourceAllocationAwsEc2:
+		if err := allocation.Validate(); err != nil {
+			return core.RefusalUnusablef("an EC2 resource allocation needs an instance type, a CPU count and a memory size").Wrap(err)
+		}
 		if targetKind == core.ResourceAllocationKindAwsEc2 {
 			return nil
 		}
@@ -329,5 +330,5 @@ func ValidateResourceAllocation(targetKind core.ResourceAllocationKind, allocati
 	if targetKind == core.ResourceAllocationKindFixed {
 		return core.RefusalUnusablef("bare targets have fixed host resources").WithCode(core.BareTargetFixedResourcesCode)
 	}
-	return errors.New("resource allocation does not match the selected target kind")
+	return core.RefusalUnusablef("this resource allocation does not match the selected runtime; give a container size only to a container runtime, or leave the size out")
 }

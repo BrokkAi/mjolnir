@@ -112,8 +112,16 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	if err == nil {
 		t.Fatal("a retained checkout without a destination was accepted")
 	}
-	if !strings.Contains(alternateErrorText(err), "this repository has no remote; resume on local-mirror") {
+	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "This repository has no remote. Resume on local-mirror") {
 		t.Fatalf("error = %s", alternateErrorText(err))
+	}
+	// Git failing on the retained checkout says nothing about the checkout.
+	unreadable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte("fatal: injected failure")}, nil
+	}}
+	err = validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", unreadable)
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+		t.Fatalf("a failed Git check answered %v", err)
 	}
 	restored := filepath.Join(source, "restored")
 	store.TestGit(source, []string{"clone", "--no-checkout", source, restored})

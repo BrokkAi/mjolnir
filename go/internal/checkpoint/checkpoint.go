@@ -1031,7 +1031,8 @@ func checkpointIsDir(path string) bool {
 }
 
 // checkpointExists is Path::exists: it follows symlinks and is false when the
-// path cannot be inspected.
+// path cannot be inspected. Where false passes over work, use
+// checkpointTryExists or gitWorktreeEntry instead.
 func checkpointExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

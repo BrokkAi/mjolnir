@@ -652,3 +652,21 @@ func TestARepositoryBehindALinkNeedsNoConsent(t *testing.T) {
 		t.Fatalf("untracked %+v, nested %+v; want only the link", inventory.Untracked, inventory.NestedRepositories)
 	}
 }
+
+// Git takes a submodule whose .git link is dangling as never checked out,
+// so the submodule checks must not run Git there, where it finds the
+// enclosing repository instead.
+func TestSubmoduleWithADanglingGitLinkIsNotCheckedOut(t *testing.T) {
+	r := newSnapRepo(t)
+	sub := addSubmodule(r, newSnapRepo(t))
+	snapMustDo(os.Remove(filepath.Join(sub, ".git")))
+	snapMustDo(os.Symlink("missing", filepath.Join(sub, ".git")))
+	modules, err := inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+	if err != nil || len(modules.initialized) != 0 {
+		t.Fatalf("initialized %v, error %v", modules.initialized, err)
+	}
+	inspection, err := InspectSubmodules(fileGit{}, r.checkout)
+	if err != nil || len(inspection.Dirty) != 0 {
+		t.Fatalf("dirty %v, error %v", inspection.Dirty, err)
+	}
+}

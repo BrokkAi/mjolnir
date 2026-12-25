@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -1411,6 +1412,27 @@ func RecordedEc2HostForSession(session *core.SessionRecord, recordsRoot string) 
 	return core.LookupEc2HostForIdentity(identity, recordsRoot)
 }
 
+// recordedEc2HostForSessionChecked is RecordedEc2HostForSession for a
+// decision that names the record as evidence: a record that is absent or
+// inactive is not found, and one that cannot be read or decoded is an error,
+// since it may still prove the instance exists.
+func recordedEc2HostForSessionChecked(session *core.SessionRecord) (core.Ec2InstanceRef, bool, error) {
+	identity, ok := recordedSSHIdentity(session)
+	if !ok {
+		return core.Ec2InstanceRef{}, false, nil
+	}
+	return ec2RecordEvidence(core.LookupEc2HostForIdentityChecked(identity, core.Ec2RecordsDir()))
+}
+
+// ec2RecordEvidence reads a checked EC2 record lookup as evidence: a record
+// that is absent or inactive is not found, and any other failure is an error.
+func ec2RecordEvidence(instance core.Ec2InstanceRef, found bool, err error) (core.Ec2InstanceRef, bool, error) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, core.ErrEc2RecordInactive) {
+		return core.Ec2InstanceRef{}, false, nil
+	}
+	return instance, found, err
+}
+
 func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *core.Config) bool {
 	target, machine, ok, err := lossPlacement(session)
 	if err != nil || !ok ||
@@ -1570,18 +1592,25 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		if templateSSH == nil || sameConfiguredHost(*templateSSH) {
 			return nil, nil
 		}
-		if _, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir()); !found {
-			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
+		_, found, err := recordedEc2HostForSessionChecked(session)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, unprovableEc2Loss(session.ID)
 		}
 		return nil, nil
 	}
 	if sameConfiguredHost(configured.SSH) {
 		return nil, nil
 	}
-	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+	instance, found, err := recordedEc2HostForSessionChecked(session)
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		if recOp != "" {
-			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
+			return nil, unprovableEc2Loss(session.ID)
 		}
 		return nil, nil
 	}
@@ -1590,10 +1619,17 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		return nil, err
 	}
 	if !gone {
-		return nil, errors.New("recorded EC2 instance is not terminated; restore access or terminate it before retrying")
+		return nil, core.RefusalPreconditionf("The recorded EC2 instance is not terminated. Restore access to it, or terminate it")
 	}
 	evidence.recordEc2Loss(session, &instance)
 	return evidence, nil
+}
+
+// unprovableEc2Loss is the refusal for a placement whose SSH identity no
+// longer matches the configured host while nothing proves its EC2 instance
+// is gone.
+func unprovableEc2Loss(sessionID string) error {
+	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.", sessionID).Final()
 }
 
 func (c *ConfirmedTargetLoss) recordEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
@@ -1674,16 +1710,25 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		default:
 		}
 	}
-	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
-	instance, found := RecordedEc2HostForSession(&effective, core.Ec2RecordsDir())
-	if _, recorded := recordedSSHIdentity(&effective); !recorded {
-		instance, found = core.LookupEc2HostForLocator(&backend)
+	// The host answered as unreachable, a fact the person acts on; a probe
+	// that failed is the controller's own failure and stays unmarked. Restoring
+	// access lets the same request succeed, so the refusal is not final.
+	unconfirmed := core.RefusalPreconditionf("SSH host %s is unreachable and not confirmed gone. Restore access to it", host)
+	var instance core.Ec2InstanceRef
+	var found bool
+	if _, recorded := recordedSSHIdentity(&effective); recorded {
+		instance, found, err = recordedEc2HostForSessionChecked(&effective)
+	} else {
+		instance, found, err = ec2RecordEvidence(core.LookupEc2HostForLocatorChecked(&backend))
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !found {
 		if availabilityErr != nil {
-			return nil, fmt.Errorf("%s: %w", unconfirmed, availabilityErr)
+			return nil, fmt.Errorf("SSH host %s could not be checked: %w", host, availabilityErr)
 		}
-		return nil, errors.New(unconfirmed)
+		return nil, unconfirmed
 	}
 	profile := "default"
 	if instance.AwsProfile != nil {
@@ -1695,15 +1740,20 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			host, instance.Region, profile, err)
 	}
 	if !gone {
-		recovery := ""
-		if source, err := ResumeMoveRecoverySource(controller, sessionID); err == nil {
-			kind := "checkpoint archive"
-			if source.Notice.LiveCheckpoint {
-				kind = "live checkpoint"
-			}
-			recovery = fmt.Sprintf(" to restore from the %s taken at %s", kind, source.Notice.CreatedAt)
+		if availabilityErr != nil {
+			return nil, fmt.Errorf("SSH host %s could not be checked: %w", host, availabilityErr)
 		}
-		return nil, fmt.Errorf("EC2 host %s is not terminated but is unreachable. Restore access or terminate it in AWS if it is no longer needed, then run the command again%s", host, recovery)
+		source, err := ResumeMoveRecoverySource(controller, sessionID)
+		// Restoring access or terminating the instance lets the same request
+		// succeed, so these refusals are not final.
+		switch {
+		case err != nil:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed", host)
+		case source.Notice.LiveCheckpoint:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the live checkpoint taken at %s", host, source.Notice.CreatedAt)
+		default:
+			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s", host, source.Notice.CreatedAt)
+		}
 	}
 	evidence.recordEc2Loss(&effective, &instance)
 	return TargetLossClassificationLost{Value: &evidence}, nil

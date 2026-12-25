@@ -239,7 +239,7 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
 		executor.publishFiles = true
 		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control,
-			&core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+			&core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 		if err == nil || !strings.Contains(err.Error(), "injected final sync provider failure") {
 			t.Fatalf("the suspend did not report the provider failure: %v", err)
 		}
