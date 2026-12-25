@@ -180,7 +180,7 @@ func TestADaemonContainerSharesNothingButItsVolume(t *testing.T) {
 	if name := spec.containerName(); name != "mj-daemon-instance-961f67edb6f6" {
 		t.Fatalf("container name %q", name)
 	}
-	args := spec.runCommand()
+	args := spec.runCommand("mj-instance-network")
 	has := func(wanted string) bool {
 		for _, arg := range args {
 			if arg == wanted {
@@ -226,6 +226,110 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 	}
 	if _, inContainer := metadata.Placement.Container(); !inContainer {
 		t.Fatalf("placement = %+v", metadata.Placement)
+	}
+}
+
+// On a network that other containers share, they can connect to the daemon's
+// ports (#2615). Docker's default network is one, and so is every bridge network
+// of Podman. An address pool without room must not keep the daemon from starting,
+// and the user hears of the shared network only once the container is on it.
+func TestANewDaemonContainerJoinsANetworkOfItsOwnOnDocker(t *testing.T) {
+	const network = "mj-instance-network"
+	const inspect = "network inspect --format={{.Name}} " + network
+	const settings = `network inspect --format={{.EnableIPv6}} {{index .Options "com.docker.network.driver.mtu"}} bridge`
+	const create = "network create --label=" + containerInstanceLabel + "=instance "
+	for name, engine := range map[string]struct {
+		runtime         core.DaemonRuntime
+		exists, refuses string
+		settings        string // of Docker's default network; "" when it has none
+		calls           []string
+		fails, notice   bool
+	}{
+		"Docker, first container": {
+			runtime: core.DaemonRuntimeDocker, settings: "false 1500",
+			calls: []string{
+				inspect, settings, create + "--opt=com.docker.network.driver.mtu=1500 " + network, "run --network=" + network,
+			},
+		},
+		"Docker with its own MTU and IPv6": {
+			runtime: core.DaemonRuntimeDocker, settings: "true 1400",
+			calls: []string{
+				inspect, settings, create + "--ipv6 --opt=com.docker.network.driver.mtu=1400 " + network, "run --network=" + network,
+			},
+		},
+		"Docker without an MTU option": {
+			runtime: core.DaemonRuntimeDocker, settings: "false",
+			calls: []string{inspect, settings, create + network, "run --network=" + network},
+		},
+		"Docker with an unset MTU": {
+			runtime: core.DaemonRuntimeDocker, settings: "false <no value>",
+			calls: []string{inspect, settings, create + network, "run --network=" + network},
+		},
+		"Docker, later container": {
+			runtime: core.DaemonRuntimeDocker, exists: "1", calls: []string{inspect, "run --network=" + network},
+		},
+		"Docker, address pool in use": {
+			runtime: core.DaemonRuntimeDocker, refuses: "network", notice: true,
+			calls: []string{inspect, settings, create + network, "run"},
+		},
+		"Docker refuses everything": {
+			runtime: core.DaemonRuntimeDocker, refuses: "network run", fails: true,
+			calls: []string{inspect, settings, create + network, "run"},
+		},
+		"Podman": {runtime: core.DaemonRuntimePodman, calls: []string{"run"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			t.Setenv("MJ_TEST_EXISTS", engine.exists)
+			t.Setenv("MJ_TEST_REFUSES", engine.refuses)
+			t.Setenv("MJ_TEST_SETTINGS", engine.settings)
+			spec := testContainerSpec(nil)
+			spec.engine = engine.runtime
+			core.InstallFakeCommand(root, spec.program(), `
+cd "$MJ_TEST_ENGINE_ROOT" || exit 64
+case "$1 $2" in
+  'run '*)
+    joins=
+    for argument in "$@"; do
+      case "$argument" in --network*) joins=" $argument" ;; esac
+    done
+    echo "run$joins" >> calls
+    case "$MJ_TEST_REFUSES" in *run*) echo 'simulated refusal' >&2; exit 125 ;; esac ;;
+  'network inspect')
+    echo "$*" >> calls
+    case "$*" in
+      *' bridge') [ -n "$MJ_TEST_SETTINGS" ] && echo "$MJ_TEST_SETTINGS" ;;
+      *) [ -n "$MJ_TEST_EXISTS" ] ;;
+    esac ;;
+  'network create')
+    echo "$*" >> calls
+    case "$MJ_TEST_REFUSES" in
+      *network*) echo 'all predefined address pools have been fully subnetted' >&2; exit 1 ;;
+    esac ;;
+  'ps '*) ;;
+  'rm '*) exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+`)
+			noticeTestLock.Lock()
+			defer noticeTestLock.Unlock()
+			captureNoticeStderr()
+			err := createContainer(context.Background(), spec.program(), spec)
+			notices := strings.Join(takeNoticeStderr(), "\n")
+			if (err != nil) != engine.fails {
+				t.Fatalf("error = %v, want a failure: %t", err, engine.fails)
+			}
+			if strings.Contains(notices, "uses Docker's default network") != engine.notice {
+				t.Fatalf("notices = %q, want the default network named: %t", notices, engine.notice)
+			}
+			calls, err := os.ReadFile(filepath.Join(root, "calls"))
+			check(t, err)
+			if got, want := strings.TrimSpace(string(calls)), strings.Join(engine.calls, "\n"); got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

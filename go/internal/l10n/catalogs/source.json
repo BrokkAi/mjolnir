@@ -18592,6 +18592,11 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "The daemon container uses Docker's default network, where other containers can connect to it, because Docker could not create a network for it: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "The daemon container's image. Blank uses this build's daemon image.": {
       "in": [
         "internal/client/settings_schema.go"
