@@ -92,7 +92,15 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 	// environment lets its sessions start some other way.
 	failed := main.Status == CheckStatusFixable
 	for _, site := range sites {
+		// The main check covers its own site, refused or not. Every other site
+		// has a target.
+		if site.Same(mainSite.LaunchSite) {
+			continue
+		}
 		names := strings.Join(site.TargetIDs, ", ")
+		// A site gets one check at most, and a target is at one site, so its
+		// first target names the check (#2772).
+		checkID := fmt.Sprintf("harness.%s.targets.%s", id, site.TargetIDs[0])
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -101,18 +109,15 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			// The main site passed. A launch reads the profile's environment over
 			// the target's, by its system's name rules.
 			checks = append(checks, doctorCheckWarning(
-				fmt.Sprintf("harness.%s.targets", id),
+				checkID,
 				l10n.F("Harness profile %s on target %s", id, names),
 				l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, strings.Join(core.ErrorChain(err), ": ")),
 				l10n.T("Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once."),
 			))
 			continue
 		}
-		if site.Same(mainSite.LaunchSite) {
-			continue
-		}
 		if check, ok := targetEnvironmentCheck(
-			fmt.Sprintf("harness.%s.targets.environment", id),
+			checkID,
 			l10n.F("Harness profile %s on target %s", id, names),
 			profile, site); ok {
 			checks = append(checks, check)

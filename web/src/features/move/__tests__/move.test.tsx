@@ -598,7 +598,7 @@ describe('move session', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
       found = null;
       fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-      await waitFor(() => expect(screen.queryByText('Suspend preflight')).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Checkout check' })).toBeNull());
       await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
       expect(screen.getByLabelText(DISCARD)).toBeChecked();
       expect(screen.getByLabelText(ABORT)).toBeChecked();
@@ -624,10 +624,12 @@ describe('move session', () => {
       expect(moves[0].request.preparation.selection.consent).toBeUndefined();
     });
 
-    it('cannot be confirmed while the preflight lists a blocker', async () => {
+    it('cannot be confirmed while the checkout check lists a blocker', async () => {
       daemon(() => ({ blockers: [{ kind: 'conflict', paths: ['a.txt'], remedy: 'resolve it' }] }));
       expect(await openPrepared()).toBeDisabled();
-      expect(screen.getByText(/a\.txt/)).toBeVisible();
+      const check = screen.getByRole('heading', { name: 'Checkout check' }).parentElement;
+      expect(check).toHaveTextContent(/a\.txt/);
+      expect(check).not.toHaveTextContent(/suspend|preflight/i);
     });
   });
 
