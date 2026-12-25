@@ -63,9 +63,13 @@ func TestOnlyEngineCommandsThatChangeAContainerOutliveAKilledOwner(t *testing.T)
 			_, err := inspectContainer(ctx, "podman", "id", "{{.HostConfig.Init}}")
 			return err
 		}},
-		"run": {finishes: true, run: func(ctx context.Context) error { return ensureContainerRunning(ctx, "podman", spec) }},
+		"run": {finishes: true, run: func(ctx context.Context) error {
+			_, err := ensureContainerRunning(ctx, "podman", spec)
+			return err
+		}},
 		"start": {finishes: true, listed: spec.name, run: func(ctx context.Context) error {
-			return ensureContainerRunning(ctx, "podman", spec)
+			_, err := ensureContainerRunning(ctx, "podman", spec)
+			return err
 		}},
 		"rm": {finishes: true, listed: "predecessor", run: func(ctx context.Context) error {
 			return removeIdlePredecessors(ctx, "podman", spec)
