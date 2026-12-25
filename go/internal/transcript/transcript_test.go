@@ -339,18 +339,18 @@ func TestProjectToolsAndScriptRunnersShowTheirSubcommands(t *testing.T) {
 
 func TestANestedShellIsNamedWithoutItsPathAndShowsItsScript(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
-		{"cd dir && bash -c 'python x.py'", "cd && bash -c python"},
-		{"/bin/bash -c \"python x.py\" | tee log", "bash -c python | tee"},
-		{"true; /usr/bin/zsh -lc 'git status && cargo test'", "true ; zsh -c git status && cargo test"},
+		{"cd dir && bash -c 'python x.py'", "cd && bash -c python x.py"},
+		{"/bin/bash -c \"python x.py\" | tee log", "bash -c python x.py | tee log"},
+		{"true; /usr/bin/zsh -lc 'git status && cargo test'", "true ; zsh -c { git status && cargo test }"},
 		{"bash -c \"$script\"", "bash -c"},
-		{"/bin/bash script.sh", "bash"},
+		{"/bin/bash script.sh", "bash script.sh"},
 		{"bash -c 'bash -c \"uv run pytest\"'", "bash -c uv run pytest"},
 	})
 	// An argv shell call already stands for its script.
-	if got := transcriptExecuteSummary(transcriptCommand([]string{"/bin/bash", "-lc", "python x.py"})); got != "python" {
+	if got := transcriptExecuteSummary(transcriptCommand([]string{"/bin/bash", "-lc", "python x.py"})); got != "python x.py" {
 		t.Fatalf("summary %q", got)
 	}
-	if got := transcriptExecuteSummary(transcriptCommand([]string{"/bin/zsh", "script.sh"})); got != "zsh" {
+	if got := transcriptExecuteSummary(transcriptCommand([]string{"/bin/zsh", "script.sh"})); got != "zsh script.sh" {
 		t.Fatalf("summary %q", got)
 	}
 }
@@ -376,12 +376,12 @@ func TestACommandThatIsOnlyAShellWrapperStandsForItsScript(t *testing.T) {
 	}
 
 	for _, c := range [][2]string{
-		{"bash -c 'python x.py'", "python"},
+		{"bash -c 'python x.py'", "python x.py"},
 		{"/usr/bin/zsh -lc 'git status && cargo test'", "git status && cargo test"},
 		{"bash -c \"cd $dir && make\"", "cd && make"},
 		{"bash -c 'cargo test' arg0", "cargo test"},
 		// Codex's quoting of a script with both kinds of quote.
-		{"/bin/bash -lc \"rg -n '\"'^fn'\"' src | head\"", "rg | head"},
+		{"/bin/bash -lc \"rg -n '\"'^fn'\"' src | head\"", "rg src | head"},
 		// An environment assignment is part of what the command does.
 		{"FOO=1 bash -c 'cargo test'", "bash -c cargo test"},
 	} {
@@ -452,7 +452,7 @@ func TestShellSummaryKeepsTheCommandsAroundAnUnnamedOne(t *testing.T) {
 func TestShellSummarySkipsAssignmentsArgumentsAndNestedSubstitutions(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
 		{"FOO=bar env -i bash -c \"echo $(printf hi)\"", "env"},
-		{"(cd dir && python x.py) | cat", "(cd && python) | cat"},
+		{"(cd dir && python x.py) | cat", "(cd && python x.py) | cat"},
 	})
 }
 
@@ -460,21 +460,21 @@ func TestShellSummaryKeepsListPipelineAndBackgroundOperators(t *testing.T) {
 	simple := newTranscriptTestCall("call-1", "Bash").kind(acp.ToolKindExecute).
 		rawInput(transcriptCommand("cd dir && python x.py | cat | wc ; print ok")).build()
 	presentation := ToolCallPresentation(simple)
-	if presentation.Summary != "cd && python | cat | wc ; print" {
+	if presentation.Summary != "cd && python x.py | cat | wc ; print" {
 		t.Fatalf("summary %q", presentation.Summary)
 	}
 	if presentation.SourceKind != core.ToolSummarySourceKindRawInput {
 		t.Fatalf("source kind %q", presentation.SourceKind)
 	}
 	transcriptAssertCommandSummaries(t, [][2]string{
-		{"'printf' '%s' hi >out |& sed s/hi/bye/ || echo failed & wait; cat <in", "printf |& sed || echo & wait ; cat"},
+		{"'printf' '%s' hi >out |& sed s/hi/bye/ || echo failed & wait; cat <in", "printf > out |& sed || echo & wait ; cat < in"},
 	})
 }
 
 func TestShellSummaryRemovesStructuralLoopAndGroupSeparators(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
-		{"for file in a b; do rm \"$file\"; done; mkdir -p out; nice -n 10 python3 script.py", "rm ; mkdir ; nice python3"},
-		{"if test -f foo; then rm foo; fi; { mkdir bar; echo done; }", "test ; rm ; mkdir ; echo"},
+		{"for file in a b; do rm \"$file\"; done; mkdir -p out; nice -n 10 python3 script.py", "rm ; mkdir out ; nice python3 script.py"},
+		{"if test -f foo; then rm foo; fi; { mkdir bar; echo done; }", "test ; rm foo ; mkdir bar ; echo"},
 		{"echo start; case x in a|b) echo branch;; esac; echo done", "echo ; echo ; echo"},
 	})
 }
@@ -482,7 +482,7 @@ func TestShellSummaryRemovesStructuralLoopAndGroupSeparators(t *testing.T) {
 func TestShellSummaryHandlesALoopWithALeadingPipelineAndNice(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
 		{"cd /tmp && for spec in a b; do set -- $spec; rm \"$spec\"; mkdir -p \"$spec\"; nice -n 10 ./bin/bifrost \"$spec\"; echo \"$spec\"; done; python3 script.py",
-			"cd && set ; rm ; mkdir ; nice bifrost ; echo ; python3"},
+			"cd && set ; rm ; mkdir ; nice bifrost ; echo ; python3 script.py"},
 	})
 }
 
@@ -491,8 +491,8 @@ func TestShellSummaryHandlesALoopWithALeadingPipelineAndNice(t *testing.T) {
 func TestShellSummarySkipsArithmeticCommandsAndTestExpressions(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
 		{"((i++)); echo done", "echo"},
-		{"for ((i=0; i<3; i++)); do echo $i; done; ((j++)); rm out", "echo ; rm"},
-		{"[ -f x ] && rm x; [[ -d y ]] || mkdir y", "rm || mkdir"},
+		{"for ((i=0; i<3; i++)); do echo $i; done; ((j++)); rm out", "echo ; rm out"},
+		{"[ -f x ] && rm x; [[ -d y ]] || mkdir y", "rm x || mkdir y"},
 		{"unset GH_REPO; echo done", "echo"},
 	})
 }
@@ -545,13 +545,13 @@ func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 		command  any
 		expected string
 	}{
-		{"/home/jonathan/Projects/i2m-simple/.venv/bin/python script.py", "python"},
+		{"/home/jonathan/Projects/i2m-simple/.venv/bin/python script.py", "python script.py"},
 		{[]string{"/home/jonathan/Projects/i2m-simple/.venv/bin/python", "-m", "pytest"}, "python"},
-		{"./.venv/bin/python script.py", "python"},
+		{"./.venv/bin/python script.py", "python script.py"},
 		{"/usr/local/bin/git -C repo status", "git status"},
-		{"/bin/bash -lc '/home/jonathan/Projects/i2m-simple/.venv/bin/python a.py'", "python"},
+		{"/bin/bash -lc '/home/jonathan/Projects/i2m-simple/.venv/bin/python a.py'", "python a.py"},
 		{[]string{`build\debug`, "status"}, `build\debug`},
-		{`'C:\Users\dev\.venv\Scripts\python.exe' script.py`, "python.exe"},
+		{`'C:\Users\dev\.venv\Scripts\python.exe' script.py`, "python.exe script.py"},
 		{`'/tmp/tools/report\python' script.py`, `report\python`},
 		{`'/tmp/tools/my\bash' -c 'echo hi'`, `my\bash`},
 		{`/opt/bin/my\ script arg`, `my\ script`},
@@ -577,7 +577,7 @@ func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 		SummaryVersion: 12,
 	}
 	repaired := MaterializedToolCallPresentation(&stale, call)
-	if repaired.Summary != "python" {
+	if repaired.Summary != "python script.py" {
 		t.Fatalf("summary %q", repaired.Summary)
 	}
 	if repaired.SummaryVersion != ToolSummaryVersion {
@@ -587,7 +587,7 @@ func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 
 func TestShellSummaryInsertsASeparatorAfterAHeredoc(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
-		{"python3 <<'PYEOF'\nprint(\"x\")\nPYEOF\ngrep -n x file | head", "python3 ; grep | head"},
+		{"python3 <<'PYEOF'\nprint(\"x\")\nPYEOF\ngrep -n x file | head", "python3 ; grep file | head"},
 	})
 }
 
@@ -603,7 +603,7 @@ func TestMaterializedSummaryFromAnOlderParserIsRepaired(t *testing.T) {
 	}
 
 	repaired := MaterializedToolCallPresentation(&stale, call)
-	if repaired.Summary != "python3 ; grep | head" {
+	if repaired.Summary != "python3 ; grep file | head" {
 		t.Fatalf("summary %q", repaired.Summary)
 	}
 	if repaired.SummaryVersion != ToolSummaryVersion {
@@ -752,7 +752,7 @@ func TestExplicitEmptyRawInputDropsAStaleRawSummary(t *testing.T) {
 
 	output := json.RawMessage(`{"command": "cat result.txt"}`)
 	updated = UpdateToolCallPresentation(&previous, "Running: ls -la", nil, emptyInput, output)
-	if updated.Summary != "cat" || updated.SourceKind != core.ToolSummarySourceKindRawOutput {
+	if updated.Summary != "cat result.txt" || updated.SourceKind != core.ToolSummarySourceKindRawOutput {
 		t.Fatalf("updated %+v", updated)
 	}
 

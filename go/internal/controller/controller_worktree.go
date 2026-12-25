@@ -1564,13 +1564,14 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	// so it cannot become a bundle workspace. Say so instead of letting Git
 	// answer for a checkout that does not exist.
 	if project.PrimaryIsPlainDirectory() {
-		return rawToWorkspaceConversion{}, fmt.Errorf("%s is a directory project without a committed Git checkout, so it cannot move into a target", projectDirectory)
+		return rawToWorkspaceConversion{}, core.RefusalUnusablef("This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.").Final()
 	}
 	// The checkpoint describes the session's directory as if it were the
 	// repository root, so only a whole checkout can move. Each branch checks
 	// this against paths from one domain: the record's own paths for a managed
 	// worktree, Git's canonical paths for an inspected checkout — the record
 	// may reach the same checkout through a symlink (macOS temp directories).
+	const subdirectory = "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target."
 	var checkoutPath string
 	var sourceRepository string
 	// The repository whose origin remote gives the network source of a
@@ -1581,10 +1582,14 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	case core.CheckoutManagedWorktree:
 		worktree := resolved.Worktree
 		if !core.HostPathEqual(worktree.WorktreeRoot, projectDirectory) {
-			return rawToWorkspaceConversion{}, fmt.Errorf("%s is a subdirectory of its checkout; only a whole checkout can move into a target", projectDirectory)
+			return rawToWorkspaceConversion{}, core.RefusalUnusablef(subdirectory).Final()
 		}
 		repository, err := core.CanonicalRepository(worktree.SourceRepository)
 		if err != nil {
+			var unavailable core.RepositoryUnavailable
+			if errors.As(err, &unavailable) {
+				return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", worktree.SourceRepository).Final().Wrap(err)
+			}
 			return rawToWorkspaceConversion{}, err
 		}
 		checkoutPath = worktree.WorktreeRoot
@@ -1600,7 +1605,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 			return rawToWorkspaceConversion{}, err
 		}
 		if !core.HostPathEqual(inspection.sourceProjectDirectory, inspection.sourceRepository) {
-			return rawToWorkspaceConversion{}, fmt.Errorf("%s is a subdirectory of its checkout; only a whole checkout can move into a target", projectDirectory)
+			return rawToWorkspaceConversion{}, core.RefusalUnusablef(subdirectory).Final()
 		}
 		repository, err := core.CanonicalRepository(inspection.sourceRepository)
 		if err != nil {
@@ -1614,7 +1619,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		return rawToWorkspaceConversion{}, fmt.Errorf("unknown checkout %T", checkout)
 	}
 	if len(project.Bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, errors.New("a raw checkout can only transition with a single-repository bundle")
+		return rawToWorkspaceConversion{}, core.RefusalUnusablef("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.").Final()
 	}
 	if _, err := project.Key(); err != nil {
 		return rawToWorkspaceConversion{}, err
@@ -1658,7 +1663,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
-		return rawToWorkspaceConversion{}, fmt.Errorf("resolved checkout source does not match repository %s in the accepted bundle", core.RustDebugString(repository.ID))
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
 	}
 	return rawToWorkspaceConversion{
 		checkout:     checkoutPath,
