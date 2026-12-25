@@ -563,10 +563,10 @@ type dashboardContext struct {
 	// one of these rather than driving a review of its own.
 	runtimeReviews *daemonfeed.Feed[[]wiretypes.RuntimeReviewView]
 	// runtimeNotices are background events the daemon reported. Only ones
-	// newer than reportedNoticeID reach the notice bar, so a surface that
-	// attaches late does not replay a backlog.
-	runtimeNotices   *daemonfeed.Feed[[]wiretypes.RuntimeNotice]
-	reportedNoticeID *uint64
+	// past reportedNotices reach the notice bar, so a surface that attaches
+	// late does not replay a backlog.
+	runtimeNotices  *daemonfeed.Feed[daemonfeed.NoticePublication]
+	reportedNotices wiretypes.RuntimeNoticeCursor
 	// runtimeDecisionCards are the daemon's open Decision Cards. The cards
 	// already open at attach are recorded without alerting.
 	runtimeDecisionCards *daemonfeed.Feed[[]core.DecisionCard]
