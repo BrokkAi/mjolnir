@@ -123,10 +123,9 @@ func (c *Controller) GuardStoppedArchiveRecovery(sessionID string, executor core
 		panic("session record vanished while guarding archive recovery")
 	}
 	if message != nil {
-		if record.LastError == nil || *record.LastError != *message {
+		if record.LastError == nil || *record.LastError != *message || record.FailureKind() != core.SessionFailureArchiveRecovery {
 			slog.Warn("archive recovery refused", "session_id", sessionID, "message", *message)
-			text := *message
-			record.LastError = &text
+			record.SetLastFailure(core.SessionFailureArchiveRecovery, *message)
 			if err := store.SaveLifecycleSession(record); err != nil {
 				return err
 			}
@@ -135,8 +134,8 @@ func (c *Controller) GuardStoppedArchiveRecovery(sessionID string, executor core
 		}
 		return core.RefusalPrecondition(*message).WithCode(ArchiveRecoveryRefusal)
 	}
-	if record.LastError != nil && IsArchiveRecoveryRefusal(*record.LastError) {
-		record.LastError = nil
+	if record.FailureKind() == core.SessionFailureArchiveRecovery {
+		record.LastError, record.LastFailure = nil, nil
 		if err := store.SaveLifecycleSession(record); err != nil {
 			return err
 		}
