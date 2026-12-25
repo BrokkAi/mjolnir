@@ -324,14 +324,27 @@ func (d *DashboardState) ApplyProjectDiscovery(context string, result core.Proje
 	d.underConfirmations(func() { d.applyProjectDiscovery(context, result, err) })
 }
 
-func (d *DashboardState) applyProjectDiscovery(context string, result core.ProjectDiscovery, err error) {
+// ProjectDiscoveryContext identifies the discovery whose answer the open
+// project picker takes, on screen or under a confirmation; ok is false when
+// no picker takes one.
+func (d *DashboardState) ProjectDiscoveryContext() (context string, ok bool) {
+	d.underConfirmations(func() { context, ok = d.projectDiscoveryContext() })
+	return context, ok
+}
+
+func (d *DashboardState) projectDiscoveryContext() (string, bool) {
 	wizard, ok := d.mode.(ModeNew)
-	if !ok {
+	if !ok || wizard.step != WizardStepNewBundle {
+		return "", false
+	}
+	return wizard.projectPicker.context(), true
+}
+
+func (d *DashboardState) applyProjectDiscovery(context string, result core.ProjectDiscovery, err error) {
+	if current, ok := d.projectDiscoveryContext(); !ok || current != context {
 		return
 	}
-	if wizard.step != WizardStepNewBundle || wizard.projectPicker.context() != context {
-		return
-	}
+	wizard := d.mode.(ModeNew)
 	picker := wizard.projectPicker
 	picker.loading = false
 	if err != nil {

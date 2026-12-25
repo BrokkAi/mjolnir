@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -558,5 +559,140 @@ func TestOnlyTheCurrentPathCompletionAnswers(t *testing.T) {
 	c.applyDashboardIoUpdate(answer())
 	if c.completionJob != nil {
 		t.Fatal("the answered completion is still tracked")
+	}
+}
+
+// dashboardAtGithubSearch opens the new-session wizard on its project
+// picker's GitHub search, with the search's discovery not yet taken.
+func dashboardAtGithubSearch(t *testing.T) *tui.DashboardState {
+	t.Helper()
+	dashboard := actionsPopulatedDashboard()
+	config := *dashboard.Config()
+	// Without a saved bundle the wizard goes straight to the project picker.
+	config.Bundles = nil
+	dashboard.SetConfig(config)
+	dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	for range 8 {
+		if _, ok := dashboard.ProjectDiscoveryContext(); ok {
+			break
+		}
+		dashboard.HandleKey(enter)
+	}
+	if _, ok := dashboard.TakeProjectDiscovery().(tui.DashboardActionLoadMountHistory); !ok {
+		t.Fatal("the project picker did not open on its recent projects")
+	}
+	// With no recent project, the GitHub tab has the focus.
+	dashboard.HandleKey(enter)
+	return dashboard
+}
+
+// Path completion and project discovery serve different controls, so neither
+// cancels the other. A newer discovery cancels the last, whose late answer
+// leaves the newer one waiting; each discovery's own answer ends its handle.
+// Closing the picker or quitting cancels the discovery in flight, and its
+// cancelled answer is dropped.
+func TestPathCompletionAndProjectDiscoveryKeepTheirOwnRequests(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_PROJECT_DISCOVERY_CHILD") {
+		return
+	}
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	c := dashboardContext{dashboard: dashboardAtGithubSearch(t), dashboardIoTx: updates, criticalOperations: tracker}
+	complete := func() *pathInputJob {
+		check(t, applyDashboardAction(t.Context(), &c, tui.DashboardActionCompletePath{
+			Host: core.CompletionHostLocal{}, Kind: core.CompletionKindDirectories, Prefix: "/a",
+		}))
+		return c.completionJob
+	}
+	discover := func() *pathInputJob {
+		action, ok := c.dashboard.TakeProjectDiscovery().(tui.DashboardActionDiscoverProjects)
+		if !ok {
+			t.Fatal("no project discovery is pending")
+		}
+		check(t, applyDashboardAction(t.Context(), &c, action))
+		return c.discoveryJob
+	}
+	answers := map[*pathInputJob]dashboardIoUpdate{}
+	answer := func(job *pathInputJob) dashboardIoUpdate {
+		for answers[job] == nil {
+			update, ok := updates.Recv(t.Context())
+			if !ok {
+				t.Fatal("a request did not answer")
+			}
+			switch update := update.(type) {
+			case dashboardIoUpdateProjectDiscovery:
+				answers[update.job] = update
+			case dashboardIoUpdatePathCompletions:
+				answers[update.job] = update
+			default:
+				t.Fatalf("unexpected update %T", update)
+			}
+		}
+		return answers[job]
+	}
+	search := func(query string) {
+		for _, character := range query {
+			c.dashboard.HandleKey(tea.KeyPressMsg{Code: character, Text: string(character)})
+		}
+		c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
+	drawn := func() string {
+		terminal := newDashboardTerminal(100, 30)
+		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, c.dashboard, nil, nil, false) })
+		return strings.Join(terminal.rows(), "\n")
+	}
+
+	// A completion asked in the same pass as the discovery is taken.
+	first := complete()
+	searching := discover()
+	if first.cancelled.Load() {
+		t.Fatal("a project discovery cancelled the path completion")
+	}
+	complete()
+	if searching.cancelled.Load() || c.discoveryJob != searching {
+		t.Fatal("a path completion cancelled the project discovery")
+	}
+
+	search("owner/app")
+	superseded := searching
+	searching = discover()
+	if !superseded.cancelled.Load() {
+		t.Fatal("a newer discovery left the last one running")
+	}
+	cancelled := answer(superseded).(dashboardIoUpdateProjectDiscovery)
+	// Its answer reads "operation cancelled" unless it failed first.
+	cancelled.err = l10n.Errorf("operation cancelled")
+	c.applyDashboardIoUpdate(cancelled)
+	if c.discoveryJob != searching {
+		t.Fatal("a superseded answer ended the discovery in flight")
+	}
+	if strings.Contains(drawn(), "operation cancelled") {
+		t.Fatal("a superseded discovery reported its cancellation")
+	}
+	c.applyDashboardIoUpdate(answer(searching))
+	if c.discoveryJob != nil {
+		t.Fatal("the answered discovery is still tracked")
+	}
+
+	search("owner/apple")
+	closed := discover()
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	c.cancelStalePathInput()
+	if !closed.cancelled.Load() || c.discoveryJob != nil {
+		t.Fatal("closing the picker left its discovery running")
+	}
+
+	c.dashboard = dashboardAtGithubSearch(t)
+	quit := discover()
+	c.cancelBackgroundWork()
+	if !quit.cancelled.Load() || c.discoveryJob != nil {
+		t.Fatal("the quit left the discovery running")
+	}
+	cancelled = answer(quit).(dashboardIoUpdateProjectDiscovery)
+	cancelled.err = l10n.Errorf("operation cancelled")
+	c.applyDashboardIoUpdate(cancelled)
+	if strings.Contains(drawn(), "operation cancelled") {
+		t.Fatal("the quit's cancelled discovery reported its cancellation")
 	}
 }
