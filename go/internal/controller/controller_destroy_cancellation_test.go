@@ -103,7 +103,7 @@ func TestDestroyCancellationAfterRawLaunchProbeKeepsBaseline(t *testing.T) {
 	var cancelled atomic.Bool
 	executor := &ctlTestExecutor{cancelled: cancelled.Load}
 	runner := cancellableLaunchGit{runner: cancelLaunchProbe{common: common, cancelled: &cancelled}, executor: executor}
-	if err := checkpoint.RemoveLaunchRecord(&runner, common, "test-session"); err == nil {
+	if err := checkpoint.RemoveLaunchRecord(runner, common, "test-session"); err == nil {
 		t.Fatal("expected cancellation")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "baseline" {

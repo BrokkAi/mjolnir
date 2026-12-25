@@ -447,6 +447,13 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	// An ordinary folder has no launch record to remove.
 	plainSession.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), plainSession.ID)}
 	requireNoError(t, controller.removeRawLaunchRecord(&plainSession, core.ProcessExecutor{}))
+	// A checkout whose repository cannot be reached may still have one.
+	gone, goneSession := t.TempDir(), plainSession
+	requireNoError(t, os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: "+filepath.Join(gone, "missing")+"\n"), 0o666))
+	goneSession.ProjectDirectory = &gone
+	if err := controller.removeRawLaunchRecord(&goneSession, core.ProcessExecutor{}); err == nil {
+		t.Fatal("a checkout that Git could not read counted as one without a launch record")
+	}
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)
