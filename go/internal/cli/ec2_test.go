@@ -1032,9 +1032,10 @@ func TestCapacityPreferencesCleanRefusalsSkipRegionsAndPreserveInventoryHistory(
 		{"destroyed-host", key},
 		{"other-host", "/elsewhere/id_ed25519"},
 	} {
+		identity := entry.identity
 		encoded, err := core.SerdeJSON(core.SshTarget{
 			Destination: "ubuntu@192.0.2.9",
-			SSHArgs:     []string{"-i", entry.identity},
+			SSHArgs:     core.SSHArgsWithIdentity(nil, &identity),
 		})
 		check(t, err)
 		host := "ssh:" + string(encoded)
