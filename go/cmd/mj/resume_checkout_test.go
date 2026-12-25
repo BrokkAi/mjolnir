@@ -73,8 +73,6 @@ func importKimiConversation(t *testing.T, local localSession, id, directory stri
 	}
 	for session, record := range saved.Sessions.All() {
 		if record.NativeSessionID != nil && *record.NativeSessionID == id {
-			// A resumed session's worker outlives the daemon.
-			t.Cleanup(func() { local.succeed("destroy", "--session", session) })
 			return session
 		}
 	}
