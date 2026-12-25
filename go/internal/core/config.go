@@ -2754,6 +2754,66 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 	return target, nil
 }
 
+// SessionTargets is the runtimes of this configuration that would take a
+// session of harness, in id order: those a launch would not refuse for being
+// switched off, for having no launch of harness, or for a reference of their
+// own that did not resolve. The configuration cannot say whether a standard
+// local runtime's engine is installed (WithLocalTargets); a caller that knows
+// leaves out the ones without.
+func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemplate] {
+	return func(yield func(string, TargetTemplate) bool) {
+		for id, target := range c.EnabledTargets() {
+			if _, refused := TargetLaunchRefusal(harness, target); refused || target.EnsureReady(id) != nil {
+				continue
+			}
+			if !yield(id, target) {
+				return
+			}
+		}
+	}
+}
+
+// SessionHosts is the systems of SessionTargets, this machine's first: those
+// by whose rules a question about a profile is answered before a session's
+// target is chosen. Only Windows ignores the case of a variable's name, so the
+// answers can differ. When there is no such runtime it is this machine's, so
+// that a runtime's trouble is not reported as the profile's.
+func (c Config) SessionHosts(harness HarnessKind) []SshHostOs {
+	here := ThisMachineOS()
+	hosts := []SshHostOs{}
+	for _, target := range c.SessionTargets(harness) {
+		host := target.HostOS()
+		switch {
+		case slices.Contains(hosts, host):
+		case host == here:
+			hosts = slices.Insert(hosts, 0, host)
+		default:
+			hosts = append(hosts, host)
+		}
+	}
+	if len(hosts) == 0 {
+		return []SshHostOs{here}
+	}
+	return hosts
+}
+
+// EnsureProfileReady refuses a profile that is ready on none of SessionHosts,
+// with the first one's reason. A launch asks EnsureReadyForTarget about its own
+// target.
+func (c Config) EnsureProfileReady(id string, profile HarnessProfile) error {
+	var refusal error
+	for _, host := range c.SessionHosts(profile.Kind) {
+		err := profile.EnsureReadyForTarget(id, host)
+		if err == nil {
+			return nil
+		}
+		if refusal == nil {
+			refusal = err
+		}
+	}
+	return refusal
+}
+
 // NativeContinuity reports whether a session recorded under sourceProfileID,
 // running sourceKind, keeps its native conversation when it continues under
 // destinationProfileID. When it does not, a resume or move gives a fresh
@@ -2796,7 +2856,7 @@ func (c Config) NativeContinuity(sourceKind HarnessKind, sourceProfileID, destin
 
 // Validate checks what this file itself declares. Whether a profile or target
 // can start depends on harness homes, secrets and variables outside it, and is
-// asked of HarnessProfile.EnsureReady and TargetTemplate.EnsureReady where
+// asked of HarnessProfile.EnsureReadyForTarget and TargetTemplate.EnsureReady where
 // they are used, so one unusable profile never stops the configuration, and
 // the daemon, from loading.
 func (c Config) Validate() error {
@@ -3040,7 +3100,7 @@ func ConfigLoadFrom(path string) (Config, error) {
 	// Environment references resolve against the secrets file beside this
 	// configuration and the process environment. One that does not resolve
 	// makes its profile or target unusable, not this file unreadable; see
-	// HarnessProfile.EnsureReady.
+	// HarnessProfile.EnsureReadyForTarget.
 	data, err := json.Marshal(document)
 	if err != nil {
 		return Config{}, configSchemaError(path, sourceForLocation, err)

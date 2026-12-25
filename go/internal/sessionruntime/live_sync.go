@@ -425,52 +425,15 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 				return BuiltGeneration{}, fmt.Errorf("failed capture supplied Git files for %s", id)
 			}
 			if published != nil {
-				var ordinal *uint64
-				if value, found := published.GitOrdinals[id]; found {
-					ordinal = &value
-				} else if primary {
-					ordinal = published.GitOrdinal
+				part, err := priorGitCapture(published, id, primary, answer.CheckpointTime)
+				if err != nil {
+					return BuiltGeneration{}, err
 				}
-				var captured *string
-				if published.GitCaptureTimes != nil {
-					if value, found := (*published.GitCaptureTimes)[id]; found {
-						captured = &value
-					}
-				}
-				var eligible bool
-				switch {
-				case answer.CheckpointTime != nil && captured != nil:
-					parsed, ok := core.ParseChronoRFC3339(*captured)
-					if !ok {
-						return BuiltGeneration{}, errors.New("invalid Git capture time")
-					}
-					eligible = !parsed.Before(*answer.CheckpointTime)
-				case answer.CheckpointTime != nil:
-					eligible = false
-				default:
-					eligible = true
-				}
-				if ordinal != nil && eligible {
-					legacy := primary && !slices.ContainsFunc(publishedFiles, func(f checkpoint.ManifestFile) bool { return strings.HasPrefix(f.Path, prefix) })
-					oldPrefix := prefix
-					if legacy {
-						oldPrefix = "git/"
-					}
-					for i := range publishedFiles {
-						file := &publishedFiles[i]
-						var matches bool
-						if legacy {
-							partID, _, ok := checkpoint.GitPart(file.Path, "")
-							matches = ok && partID == ""
-						} else {
-							matches = strings.HasPrefix(file.Path, oldPrefix)
-						}
-						if !matches {
-							continue
-						}
+				if part != nil {
+					for _, file := range part.files {
 						path := file.Path
-						if legacy {
-							path = prefix + file.Path[len(oldPrefix):]
+						if part.legacy {
+							path = prefix + file.Path[len("git/"):]
 						}
 						previous[path] = file
 						items = append(items, core.SyncFile{
@@ -480,12 +443,9 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 							Delta:    core.SyncFileDeltaUnchanged{},
 						})
 					}
-					if !(hasGitPart(items, id, "metadata.json") && hasGitPart(items, id, "checkout.json")) {
-						return BuiltGeneration{}, fmt.Errorf("previous Git capture is incomplete for %s", id)
-					}
-					gitOrdinals[id] = *ordinal
-					if captured != nil {
-						gitCaptureTimes[id] = *captured
+					gitOrdinals[id] = part.ordinal
+					if part.captured != nil {
+						gitCaptureTimes[id] = *part.captured
 					}
 					if id != "" {
 						repositoriesCovered = append(repositoriesCovered, id)
@@ -1076,4 +1036,87 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 		f.Patches = nil
 	}
 	return f, nil
+}
+
+// PriorGit records the oldest Git capture in a complete set. Legacy captures have no timestamp.
+type PriorGit struct{ Oldest time.Time }
+
+// InheritableGit requires every repository and every copied Git file to carry forward.
+func InheritableGit(published *checkpoint.Manifest, repos []core.SyncRepository, cutoff *time.Time) (*PriorGit, error) {
+	if len(published.RetainedCheckouts) != 0 {
+		return nil, errors.New("previous capture depends on retained checkouts")
+	}
+	prior := &PriorGit{}
+	inherited := make(map[*checkpoint.ManifestFile]bool)
+	for i, repo := range repos {
+		capture, err := priorGitCapture(published, repo.ID, repo.Primary, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		if capture == nil {
+			return nil, fmt.Errorf("no eligible Git capture for %s", repo.ID)
+		}
+		for _, file := range capture.files {
+			inherited[file] = true
+		}
+		if i == 0 || capture.when.Before(prior.Oldest) {
+			prior.Oldest = capture.when
+		}
+	}
+	for i, file := range published.Files {
+		if strings.HasPrefix(file.Path, "git/") && !inherited[&published.Files[i]] {
+			return nil, fmt.Errorf("cannot inherit previous Git file %s", file.Path)
+		}
+	}
+	return prior, nil
+}
+
+type gitPart struct {
+	ordinal  uint64
+	captured *string
+	when     time.Time
+	files    []*checkpoint.ManifestFile
+	legacy   bool
+}
+
+// priorGitCapture selects the same files and cutoff for planning and publication.
+func priorGitCapture(published *checkpoint.Manifest, id string, primary bool, cutoff *time.Time) (*gitPart, error) {
+	ordinal, ok := published.GitOrdinals[id]
+	if !ok {
+		if !primary || published.GitOrdinal == nil {
+			return nil, nil
+		}
+		ordinal = *published.GitOrdinal
+	}
+	part := &gitPart{ordinal: ordinal}
+	if published.GitCaptureTimes != nil {
+		if captured, ok := (*published.GitCaptureTimes)[id]; ok {
+			parsed, valid := core.ParseChronoRFC3339(captured)
+			if !valid {
+				return nil, errors.New("invalid Git capture time")
+			}
+			part.when = parsed
+			part.captured = &captured
+		}
+	}
+	if cutoff != nil && (part.captured == nil || part.when.Before(*cutoff)) {
+		return nil, nil
+	}
+	prefix := "git/" + id + "/"
+	part.legacy = primary && !slices.ContainsFunc(published.Files, func(f checkpoint.ManifestFile) bool { return strings.HasPrefix(f.Path, prefix) })
+	var metadata, checkout bool
+	for i := range published.Files {
+		file := &published.Files[i]
+		repo, name, ok := checkpoint.GitPart(file.Path, "")
+		if !ok || (part.legacy && repo != "") || (!part.legacy && repo != id) {
+			continue
+		}
+		metadata = metadata || name == "metadata.json"
+		checkout = checkout || name == "checkout.json"
+		part.files = append(part.files, file)
+	}
+	if !metadata || !checkout {
+		return nil, fmt.Errorf("previous Git capture is incomplete for %s", id)
+	}
+	return part, nil
 }

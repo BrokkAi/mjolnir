@@ -548,7 +548,7 @@ const DshInstructionsBudget = 3 * DshACPInstructionsLimit
 
 // UndeliverableDshInstructions is why dsh-acp cannot load an instruction
 // file. The controller refuses a session for any of these before it launches
-// anything (HarnessProfile.EnsureReady).
+// anything (HarnessProfile.EnsureReadyForTarget).
 //
 //sumtype:decl
 type UndeliverableDshInstructions interface {

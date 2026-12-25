@@ -12,7 +12,6 @@ package accounts
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,18 +53,9 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 }
 
 // ProfileLoginStatus is whether profile has a usable harness login or needs
-// no interactive login (Rust: `profile_login::status`).
+// no interactive login (Rust: `profile_login::status`). It is judged by this
+// machine's rules, as the sign-in it offers or withholds is (#2647).
 func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
-	// A Claude setup token is Mjolnir-owned and does not live in the harness
-	// home, so check it before the ordinary login file. A token supplied by
-	// the profile's own environment is a login too.
-	if profile.Kind == core.HarnessKindClaude {
-		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN", core.ThisMachineOS())
-		if harnessAuthIsFile(core.ClaudeOauthTokenPath(profileID)) ||
-			(ok && strings.TrimSpace(token) != "") {
-			return core.LoginStatusSignedIn{}
-		}
-	}
 	switch scheme := profile.AuthScheme().(type) {
 	case core.AuthSchemeApiKey:
 		if profile.SuppliesAPIKey(scheme.EnvKey, core.ThisMachineOS()) {
@@ -85,12 +75,15 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case len(profile.OpencodeEnvironmentLogins()) > 0:
+		case len(profile.OpencodeEnvironmentLogins(core.ThisMachineOS())) > 0:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
+		if ClaudeTokenSupplied(profileID, profile, core.ThisMachineOS()) {
+			return core.LoginStatusSignedIn{}
+		}
 		return nativeLoginStatus(profile, executor)
 	}
 	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
@@ -119,7 +112,7 @@ func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecut
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	if !HarnessIsAuthenticatedWithExecutor(profile, executor) {
+	if !HarnessIsAuthenticatedWithExecutor(profile, core.ThisMachineOS(), executor) {
 		return core.LoginStatusSignedOut{}
 	}
 	// Authenticated, but a recorded access-token expiry is worth calling

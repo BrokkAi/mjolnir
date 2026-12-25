@@ -317,7 +317,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal("the largest file is not at the limit")
 	}
 	writeFixture(t, own, []byte(largest))
-	if err := profile.EnsureReady("dsh"); err != nil {
+	if err := profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
@@ -332,7 +332,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	}
 	writeFixture(t, own, []byte(largest+"x"))
 	// Hard-won: DSH campaign 2026-10-23: one byte too many reached the user only as relay noise naming the staged copy
-	message := refusal(profile.EnsureReady("dsh"))
+	message := refusal(profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()))
 	if !strings.Contains(message, fmt.Sprintf("is %d bytes", limit+1)) ||
 		!strings.Contains(message, fmt.Sprintf("at most %d bytes", limit)) ||
 		!strings.HasSuffix(message, "Shorten the file by at least 1 byte.") {
@@ -351,7 +351,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	// travels.
 	within := limit - 10
 	writeFixture(t, own, []byte(strings.Repeat("x", within)))
-	if err := profile.EnsureReady("dsh"); err != nil {
+	if err := profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
@@ -374,7 +374,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	// Hard-won: DSH campaign 2026-10-23: invalid instructions reached the user
 	// as relay noise instead of a refusal naming the profile's file.
 	writeFixture(t, own, []byte("\xff\xfeK\x00e\x00e\x00p\x00\n\x00"))
-	message = refusal(profile.EnsureReady("dsh"))
+	message = refusal(profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()))
 	if !strings.Contains(message, "is not UTF-8 text (line 1 has") {
 		t.Fatal(message)
 	}
@@ -385,7 +385,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	makeFixtureDir(t, own)
-	message = refusal(profile.EnsureReady("dsh"))
+	message = refusal(profile.EnsureReadyForTarget("dsh", core.ThisMachineOS()))
 	if !strings.Contains(message, "is not a regular file") || !strings.Contains(message, "Replace it with a regular file.") {
 		t.Fatal(message)
 	}
