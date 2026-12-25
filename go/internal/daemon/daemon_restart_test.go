@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -280,7 +281,10 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 }
 
 // Older daemons persisted the Fallback phase for restart recovery at startup.
-func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryCopy(t *testing.T) {
+// Its refusal offers Resume only where Resume can go on: from a recovery copy,
+// or in a failed session's container that is still there. An engine that
+// cannot answer gets no advice, because the container may or may not exist.
+func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 	isolateTestStore(t)
 	cfg := core.DefaultConfig()
 	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
@@ -294,21 +298,25 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
 	for _, tc := range []struct {
 		name       string
+		state      core.SessionState
 		status     int
 		stdout     []byte
 		checkpoint *core.CheckpointMetadata
 		want       string
 	}{
-		{"missing with copy", 1, nil, recoveryCopy, "Resume the session"},
-		{"missing without copy", 1, nil, nil, "Start a new session"},
-		{"unreachable", 125, nil, recoveryCopy, "check the session's container"},
-		{"still there", 0, stopped, recoveryCopy, "still exists"},
-		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
-		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
+		{"missing with copy", core.SessionStateClosing, 1, nil, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
+		{"missing without copy", core.SessionStateClosing, 1, nil, nil, "Start a new session"},
+		{"unreachable", core.SessionStateClosing, 125, nil, recoveryCopy, "check the session's container"},
+		{"still there", core.SessionStateClosing, 0, stopped, nil, "Resume the session to start its worker in that container again"},
+		{"still there after a failure", core.SessionStateError, 0, stopped, nil, "Resume the session to start its worker in that container again"},
+		{"still there suspended with copy", core.SessionStateStopped, 0, stopped, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
+		{"still there suspended without copy", core.SessionStateStopped, 0, stopped, nil, "Start a new session"},
+		{"removal interrupted with copy", core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			projection := state.controllerProjection()
-			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session := runtimeTestSession(id, "workspace", tc.state)
 			session.TargetTemplateID = "podman"
 			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 			session.Checkpoint = tc.checkpoint
@@ -318,18 +326,20 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 				t.Fatalf("fallback error = %v, want %q", err, tc.want)
 			}
 			message := err.Error()
-			if tc.status == 125 || tc.status == 0 {
+			if tc.status == 125 {
 				if _, refused := core.RefusalOf(err); refused || strings.Contains(message, "Resume") {
-					t.Fatalf("a container that may still exist was refused as gone: %v", err)
+					t.Fatalf("a container that may still exist was refused with advice: %v", err)
 				}
 				return
 			}
-			if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
-				t.Fatalf("wrong advice without a recovery copy: %v", err)
+			if tc.state == core.SessionStateStopped || tc.status != 0 {
+				if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
+					t.Fatalf("wrong advice without a recovery copy: %v", err)
+				}
 			}
-			interrupted := tc.status == core.ContainerExistsRemovalInterrupted
-			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") == interrupted {
-				t.Fatalf("interrupted removal %v reported as %v", interrupted, err)
+			interrupted, missing := tc.status == core.ContainerExistsRemovalInterrupted, tc.status == 1
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") != missing {
+				t.Fatalf("container missing %v, removal interrupted %v, reported as %v", missing, interrupted, err)
 			}
 			refusal, ok := core.RefusalOf(err)
 			if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() {
@@ -349,19 +359,36 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 // that fails without such a refusal is kept for the next start, and so is one
 // whose daemon shut down before it saved the refusal.
 func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
+	const thereAdvice = "Resume the session to start its worker in that container again"
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
 	// The older daemon's fallback suspended "session-gone" and removed its
-	// container, and nothing is left to resume from. "session-kept" has a
-	// target that is not a container, which the fallback cannot inspect.
-	for _, id := range []string{"session-gone", "session-kept"} {
-		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+	// container, and nothing is left to resume from. "session-there" stopped
+	// while closing and kept its container, which Restart cannot replace.
+	// "session-kept" has a target that is not a container, which the fallback
+	// cannot inspect.
+	there, err := core.ResourceName("session-there")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "docker", fmt.Sprintf("printf '%%s' '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"session-there\"}},\"State\":{\"Status\":\"exited\"}}]'\n", core.ManagedLabel, core.SessionLabel))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, id := range []string{"session-gone", "session-kept", "session-there"} {
+		state := core.SessionStateStopped
+		if id == "session-there" {
+			state = core.SessionStateClosing
+		}
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, state)
 		session.TargetTemplateID = "docker"
 		native := "native-" + id
 		session.NativeSessionID = &native
-		if id == "session-kept" {
+		switch id {
+		case "session-kept":
 			session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+		case "session-there":
+			session.Target = core.TargetLocatorLocalDocker{ContainerID: there}
 		}
 		if err := store.SaveSession(&session); err != nil {
 			t.Fatal(err)
@@ -376,6 +403,10 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	kept, err := store.LoadSessionRestart("session-kept")
 	if err != nil || kept == nil {
 		t.Fatalf("kept intent = %+v (%v)", kept, err)
+	}
+	stillThere, err := store.LoadSessionRestart("session-there")
+	if err != nil || stillThere == nil {
+		t.Fatalf("still-there intent = %+v (%v)", stillThere, err)
 	}
 	// startDaemon runs the restart recovery of one daemon start, waits for it,
 	// and returns the sessions it recovered and the daemon that recovered
@@ -421,7 +452,7 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	if refusal, ok := core.RefusalOf(stoppedErr); !ok || !refusal.IsFinal() {
 		t.Fatalf("stopped Restart error = %v, want the final refusal", stoppedErr)
 	}
-	assertRestartIntents(t, []store.SessionRestartIntent{*legacy, *kept})
+	assertRestartIntents(t, []store.SessionRestartIntent{*legacy, *kept, *stillThere})
 	if saved, err := store.LoadSessionRecord("session-gone"); err != nil || saved == nil || saved.LastError != nil {
 		t.Fatalf("record after shutdown = %+v (%v), want no recorded failure", saved, err)
 	}
@@ -429,47 +460,57 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		t.Fatalf("notices after shutdown = %+v (%v), want none", notices, err)
 	}
 
-	both := map[string]struct{}{"session-gone": {}, "session-kept": {}}
+	all := map[string]struct{}{"session-gone": {}, "session-kept": {}, "session-there": {}}
 	recovered, first := startDaemon()
-	if !reflect.DeepEqual(recovered, both) {
-		t.Fatalf("the first start recovered %v, want %v", recovered, both)
+	if !reflect.DeepEqual(recovered, all) {
+		t.Fatalf("the first start recovered %v, want %v", recovered, all)
 	}
 	// The recovery's waiter forgets the retired Restart only after it has
 	// seen the refusal. By then the refusal is told once, in last_error and
 	// the conversation notice below, and not again as a passing notice.
+	refusals := map[string]string{"session-gone": "Start a new session", "session-there": thereAdvice}
 	lifecycleRegistryWait(t, "the recovery's waiter", func() bool {
 		return withOwner(first, func(owner *runtimeStateOwner) bool {
-			_, held := owner.lifecycle["session-gone"]
-			return !held
+			_, gone := owner.lifecycle["session-gone"]
+			_, there := owner.lifecycle["session-there"]
+			return !gone && !there
 		})
 	})
 	surface := first.notices.Lock()
 	for _, notice := range *surface {
-		if notice.notice.SessionID == "session-gone" {
+		if _, refused := refusals[notice.notice.SessionID]; refused {
 			t.Errorf("passing notice %q repeats the recorded refusal", notice.notice.Text)
 		}
 	}
 	first.notices.Unlock()
 	assertRestartIntents(t, []store.SessionRestartIntent{*kept})
-	refused, err := store.LoadSessionRecord("session-gone")
-	if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, "Start a new session") {
-		t.Fatalf("saved record = %+v (%v), want the refusal in last_error", refused, err)
-	}
-	notices, err := store.LoadSessionNotices("session-gone")
-	if err != nil || len(notices) != 1 {
-		t.Fatalf("notices = %+v (%v), want the one refusal", notices, err)
-	}
-	// Both tell each reader the refusal itself in their language, not only
-	// the sentence around it.
-	for name, words := range map[string]*l10n.Message{"last_error": refused.LastErrorWords(), "notice": notices[0].Words} {
-		if words == nil {
-			t.Fatalf("%s has no words", name)
+	records := map[string]*core.SessionRecord{}
+	noticesOf := map[string][]store.SessionNotice{}
+	for id, advice := range refusals {
+		refused, err := store.LoadSessionRecord(id)
+		if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, advice) {
+			t.Fatalf("saved record of %s = %+v (%v), want the refusal in last_error", id, refused, err)
 		}
-		for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
-			if text := words.In(l10n.For(language)); strings.Contains(text, "Start a new session") {
-				t.Errorf("%s %s = %q, want the refusal translated", language, name, text)
+		notices, err := store.LoadSessionNotices(id)
+		if err != nil || len(notices) != 1 {
+			t.Fatalf("notices of %s = %+v (%v), want the one refusal", id, notices, err)
+		}
+		// Both tell each reader the refusal itself in their language, not
+		// only the sentence around it.
+		for name, words := range map[string]*l10n.Message{"last_error": refused.LastErrorWords(), "notice": notices[0].Words} {
+			if words == nil {
+				t.Fatalf("%s of %s has no words", name, id)
+			}
+			for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
+				if text := words.In(l10n.For(language)); strings.Contains(text, advice) {
+					t.Errorf("%s %s of %s = %q, want the refusal translated", language, name, id, text)
+				}
 			}
 		}
+		if id == "session-there" && !refused.HasResumeSource(nil) {
+			t.Errorf("the refusal advises Resume, but %+v has nothing to resume from", refused)
+		}
+		records[id], noticesOf[id] = refused, notices
 	}
 	if failed, err := store.LoadSessionRecord("session-kept"); err != nil || failed == nil || failed.LastError == nil {
 		t.Fatalf("kept record = %+v (%v), want its failure recorded", failed, err)
@@ -480,11 +521,13 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		t.Fatalf("the next start recovered %v, want %v", recovered, only)
 	}
 	assertRestartIntents(t, []store.SessionRestartIntent{*kept})
-	again, err := store.LoadSessionRecord("session-gone")
-	if err != nil || !reflect.DeepEqual(again, refused) {
-		t.Fatalf("the next start changed the record\nbefore %+v\n after %+v (%v)", refused, again, err)
-	}
-	if after, err := store.LoadSessionNotices("session-gone"); err != nil || !reflect.DeepEqual(after, notices) {
-		t.Fatalf("notices after the next start = %+v (%v), want %+v", after, err, notices)
+	for id := range refusals {
+		again, err := store.LoadSessionRecord(id)
+		if err != nil || !reflect.DeepEqual(again, records[id]) {
+			t.Fatalf("the next start changed the record of %s\nbefore %+v\n after %+v (%v)", id, records[id], again, err)
+		}
+		if after, err := store.LoadSessionNotices(id); err != nil || !reflect.DeepEqual(after, noticesOf[id]) {
+			t.Fatalf("notices of %s after the next start = %+v (%v), want %+v", id, after, err, noticesOf[id])
+		}
 	}
 }

@@ -1056,8 +1056,30 @@ func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord,
 	case targets.ContainerStateRemovalInterrupted:
 		return removalInterruptedRefusal(record.HasRecoveryCopy())
 	case targets.ContainerStateStopped, targets.ContainerStateRunning:
+		if refusal := containerKeptRefusal(record); refusal != nil {
+			return refusal
+		}
 	}
 	return errors.New("the session's container still exists; Restart kept it")
+}
+
+// containerKeptRefusal tells the user of a top-level session whose container
+// is still there how to go on. It is nil in any other state, whose plain
+// error keeps the intent for the next start. The failure that reports a
+// closing session's refusal leaves it failed (store.SaveFailedClose), and
+// Resume starts a failed session's worker in its container again. A suspended
+// session's container only waits for cleanup, so Resume needs a recovery copy.
+func containerKeptRefusal(record *core.SessionRecord) error {
+	switch {
+	case record.State == core.SessionStateClosing || record.State == core.SessionStateError:
+		return core.RefusalPreconditionf("The container of this session still exists, but Restart cannot continue in it. Resume the session to start its worker in that container again.").Final()
+	case record.State != core.SessionStateStopped:
+		return nil
+	case record.HasRecoveryCopy():
+		return core.RefusalPreconditionf("This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.").Final()
+	default:
+		return core.RefusalPreconditionf("This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.").Final()
+	}
 }
 
 // removalInterruptedRefusal tells the user of a top-level session how to go on
