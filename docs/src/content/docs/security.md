@@ -310,7 +310,8 @@ live target is trusted with:
 
 - the repositories and uncommitted work placed in its workspace;
 - the allowlisted profile files needed to run the selected harness;
-- live harness and, on non-local sessions, GitHub credentials;
+- live harness credentials and, unless the session was created without GitHub
+  credentials, a GitHub token;
 - any extra directories or images attached to the session; and
 - prompt text, tool output, and conversation state delivered to the harness.
 
@@ -430,12 +431,25 @@ response frames. They are structurally excluded from the durable event journal
 and recovery archive. Non-secret fingerprints and freshness timestamps may
 appear in diagnostics.
 
-If the controller's `gh` CLI is authenticated, Mjolnir also pushes its active
-GitHub token into every live non-local session, including raw SSH targets. The
-token is not included in recovery archives. Its effective authority is still
-the authority granted to that GitHub account, so a remote target receiving it
-belongs inside the token's trust boundary. Raw local sessions do not receive
-this synchronized GitHub token.
+Mjolnir also keeps a GitHub token in every live session, on this machine as on
+any other target, unless the session was created without GitHub credentials
+(`mj new --no-github-credentials`, or `[github] session_credentials = false`).
+The token is the file that `[github] session_token_path` names, if that is set.
+Otherwise, with a [GitHub App](/github-app/) configured, it is an App token
+scoped to the session's repositories, and Mjolnir does not fall back to the
+controller's own login. With neither, it is the controller's `GH_TOKEN`,
+`GITHUB_TOKEN` or `gh auth token`. The worker keeps it in a `github-token` file
+in the session's worker directory (mode 0600 on Linux and macOS), and the
+session's `gh` command and Git credential helper read that file each time they
+run. A container session gets the token when the container is created. With
+`session_token_path` set, every session also gets it before its worker starts.
+A bare session without that setting gets its first token from the first
+credential sync, normally within 60 seconds. The token is not
+included in checkpoints or recovery archives. Its effective authority is still
+the authority granted to that GitHub account or App, so every target that
+receives it belongs inside the token's trust boundary. In a session created
+without GitHub credentials, `gh auth token` and `gh auth git-credential` are
+refused.
 
 AWS credentials for an Amazon Bedrock profile (one that authenticates with the
 AWS credential chain) are delivered to container and SSH sessions the same way.
@@ -468,7 +482,7 @@ What a session receives depends on the profile:
   Mjolnir never falls back to the host's credentials, and the session's other
   synchronization (GitHub token, skills, logins) continues. See [Limiting the AWS credentials sessions receive](/profiles/#limiting-the-aws-credentials-sessions-receive).
 
-This applies only to sessions that receive synced credentials. A raw local
+This applies only to sessions that receive synced AWS credentials. A raw local
 session reads the host's AWS files directly, an EC2 session uses its instance
 role (Mjolnir requires IMDSv2 on every instance it launches; see
 [AWS EC2 machines](/aws/)),

@@ -1468,9 +1468,12 @@ possible. For Claude, prefer the long-lived setup token above. A
 reconciliation failure is surfaced rather than silently discarded.
 
 GitHub authentication is separate from harness authentication. Mjolnir reads
-`GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`. It
-pushes the active token to every live non-local session, including raw SSH, so
-HTTPS Git and `gh` work without copying SSH keys. Raw localhost is excluded.
+`GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`.
+Unless `[github] session_token_path` or `[github.app]` supplies session tokens
+instead, it pushes the active token to every live session, including raw SSH
+and raw sessions on this machine, so HTTPS Git and `gh` work without copying
+SSH keys.
+A session created without GitHub credentials receives no token.
 The GitHub token is also excluded from checkpoints and archives.
 
 ## Skills synchronization

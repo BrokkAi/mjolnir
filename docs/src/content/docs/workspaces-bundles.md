@@ -247,8 +247,9 @@ selected directory directly. See
 
 GitHub members clone the default branch of their configured source. For private HTTPS
 repositories, Mjolnir looks for a token in `GH_TOKEN`, then `GITHUB_TOKEN`, then
-the authenticated GitHub CLI. The active token is injected into managed
-non-local sessions and kept out of checkpoints and recovery archives.
+the authenticated GitHub CLI. The active token is also synced into every live
+session that has GitHub credentials and kept out of checkpoints and recovery
+archives.
 
 Local Podman, Docker, SSH Podman, SSH Docker, Apple container, and Apple
 Container on an SSH machine all maintain a read-only Git object cache on the
