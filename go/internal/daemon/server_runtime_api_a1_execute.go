@@ -1012,7 +1012,7 @@ func handbackReply(delivered bool) jsonvalue.Object {
 // while the child's view, which has viewError, is not connected.
 func workerNotConnected(viewError *wiretypes.ViewError) error {
 	if outage := sessionruntime.StoreOutage(viewError); outage != nil {
-		return outage
+		return fmt.Errorf("Mjolnir cannot use its database: %w", outage)
 	}
 	return errors.New("your worker is not connected to Mjolnir")
 }
