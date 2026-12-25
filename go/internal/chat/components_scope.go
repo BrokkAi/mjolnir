@@ -910,7 +910,8 @@ func (f *formCore) keepsPageKeys(id any) bool {
 // last frame had no room for. Tab and Escape still work. A button, checkbox or
 // tab strip withholds only the keys that activate it while the form shows
 // another control, because the dialog has uses of its own for the others. With
-// no control on screen those uses are out of sight too.
+// no control on screen, or a scrolling body without rows, what those uses act
+// on is out of sight too.
 func (f *formCore) withholdsInput(event tea.Msg) bool {
 	id, ok := f.Focused()
 	if !ok {
@@ -919,7 +920,8 @@ func (f *formCore) withholdsInput(event tea.Msg) bool {
 	if control := f.control(id); control == nil || !control.hidden {
 		return false
 	}
-	activationOnly := controlKindTakesOnlyActivation(f.kind(id)) &&
+	bodyShown := !f.viewportActive || f.viewport.viewport.areaRect().Dy() > 0
+	activationOnly := bodyShown && controlKindTakesOnlyActivation(f.kind(id)) &&
 		slices.ContainsFunc(f.controls, func(control scopeControl) bool { return control.active && !control.hidden })
 	switch event := event.(type) {
 	case tea.PasteMsg:

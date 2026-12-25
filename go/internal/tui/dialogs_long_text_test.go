@@ -382,7 +382,13 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	search := setupAt(t)
 	search.HandleKey(key('/'))
 	state("settings: search", search, 60, 10)
-	state("settings: search without a result", search, 60, 8)
+	state("settings: a result without the query", search, 60, 8)
+	refused := setupAt(t, "bundles")
+	refusal := strings.Repeat("The value cannot be saved because it names something that is gone. ", 3)
+	setupDialog(t, refused).notice = &refusal
+	state("settings: a setting, a notice and its indicator", refused, 60, 10)
+	state("settings: a setting and a line of its notice", refused, 60, 9)
+	state("settings: a setting without its notice", refused, 60, 8)
 	managed := dashboardWithSession(stoppedSession())
 	managed.beginSettingsSection("profiles", nil)
 	setupClick(managed, "Set up managed")
@@ -747,7 +753,7 @@ func TestDialogsTakeTextOnlyWhileTheirFieldIsOnScreen(t *testing.T) {
 			dashboard := setupAt(t)
 			dashboard.HandleKey(key('/'))
 			return dashboard
-		}, func(d *DashboardState) string { return setupDialog(t, d).search.input.Value() }, 8},
+		}, func(d *DashboardState) string { return setupDialog(t, d).search.input.Value() }, 9},
 		"sessions": {func() *DashboardState {
 			dashboard := openedSessions(t)
 			dashboard.mode.(ModeResumeDialog).form.Focus(ResumeFocusSearch)
@@ -846,6 +852,87 @@ func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
 				dashboard.HandleKey(key(arrow))
 				if resumeOpenDialog(t, dashboard).tab == before {
 					t.Fatalf("at 60x%d: focus %v keeps %v from switching tabs", rows, focus, arrow)
+				}
+			}
+		}
+	}
+}
+
+func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {
+	for rows := 5; rows <= 12; rows++ {
+		dashboard := setupAt(t)
+		dashboard.HandleKey(key('/'))
+		for _, letter := range "tele" {
+			dashboard.HandleKey(key(letter))
+		}
+		query := setupDialog(t, dashboard).search.input.Value()
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "Telemetry")
+		withheld := rows <= 8
+		dashboard.HandleKey(key('m'))
+		if got := setupDialog(t, dashboard).search.input.Value() == query; got != withheld {
+			t.Fatalf("at 60x%d: typing withheld %t, want %t", rows, got, withheld)
+		}
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if opened := setupDialog(t, dashboard).search == nil; opened == withheld || opened && !shown {
+			t.Fatalf("at 60x%d: Enter in the query opened a result %t, the result was shown %t", rows, opened, shown)
+		}
+		if rows != 8 {
+			continue
+		}
+		dashboard.HandleKey(key(tea.KeyTab))
+		drawn(dashboard, 60, rows)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if path := setupDialog(t, dashboard).path; !shown || !slices.Equal(path, []string{"telemetry"}) {
+			t.Fatalf("Tab and Enter opened %v, the result was shown %t", path, shown)
+		}
+		dashboard = setupAt(t)
+		dashboard.HandleKey(key('/'))
+		drawn(dashboard, 60, rows)
+		dashboard.HandleKey(key(tea.KeyEscape))
+		if setupDialog(t, dashboard).search != nil {
+			t.Fatal("Escape did not leave the search")
+		}
+	}
+}
+
+func TestDeleteRemovesASettingsEntryOnlyWhileRemoveIsOnScreen(t *testing.T) {
+	refusal := strings.Repeat("The value cannot be saved because it names something that is gone. ", 3)
+	for _, notice := range []*string{nil, &refusal} {
+		for rows := 5; rows <= 16; rows++ {
+			dashboard := setupAt(t, "bundles", "hel")
+			drawn(dashboard, 60, 30)
+			dialog := setupDialog(t, dashboard)
+			dialog.form.Focus(SetupControlRemove)
+			dialog.notice = notice
+			shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "  Remove  ")
+			dashboard.HandleKey(key(tea.KeyDelete))
+			if removed := !setupValueHas(setupValueGet(setupDialog(t, dashboard).draft, "bundles"), "hel"); removed != shown {
+				t.Fatalf("at 60x%d: removed %t, Remove shown %t", rows, removed, shown)
+			}
+		}
+	}
+}
+
+// A reviewer that is scrolled out of view must not draw or take clicks on the
+// row that shows another one.
+func TestAShortReviewPageShowsOneReviewerPerRow(t *testing.T) {
+	dashboard := reviewTestSetupDashboard(config())
+	snapshot := reviewTestCatalog(dashboard.config.Get(), []string{"gpt-6-terra", "gpt-6-sol"})
+	dashboard.SetProfileCapabilities(reviewTestCloneSnapshot(snapshot))
+	config := *dashboard.config.Get()
+	editor := reviewTestEditor(t, dashboard)
+	editor.review.Reviewers = reviewTestSuggested(t, editor)
+	editor.updateChoices(&config, &snapshot, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
+	for _, width := range []int{60, 100} {
+		for reviewer := range editor.review.Reviewers {
+			editor.form.Focus(ReviewSettingsFocusModel(reviewer))
+			text := strings.Join(drawn(dashboard, width, 9), "\n")
+			for other := range editor.review.Reviewers {
+				if shown := strings.Contains(text, fmt.Sprintf("Reviewer %d", other+1)); shown != (other == reviewer) {
+					t.Fatalf("at %dx9 with reviewer %d focused:\n%s", width, reviewer+1, text)
+				}
+				if area, _ := editor.form.ControlArea(ReviewSettingsFocusRemove(other)); other != reviewer && !area.Empty() {
+					t.Fatalf("at %dx9 with reviewer %d focused: Remove %d takes clicks at %v", width, reviewer+1, other+1, area)
 				}
 			}
 		}

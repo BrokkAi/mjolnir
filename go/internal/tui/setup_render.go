@@ -157,10 +157,17 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	if dialog.editor != nil {
 		pageRows = setupEditorRows
 	}
+	room := footerRow.Min.Y - inner.Min.Y
+	// A notice gets a row for its text and one for more text or the
+	// hidden-lines indicator, once the page has a row.
+	var notice chat.Paragraph
+	noticeLines := 0
 	if dialog.notice != nil {
-		pageRows++
+		notice = chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false})
+		noticeLines = notice.LineCount(inner.Dx())
 	}
-	headerRows, headerGap := setupHeaderRows(footerRow.Min.Y-inner.Min.Y, breadcrumbRows+helpRows, pageRows)
+	noticeFloor := min(noticeLines, 2, max(room-1, 0))
+	headerRows, headerGap := setupHeaderRows(room-noticeFloor, breadcrumbRows+helpRows, pageRows)
 	breadcrumbRows = min(breadcrumbRows, headerRows)
 	if breadcrumbRows > 0 {
 		frame.RenderWidget(
@@ -170,32 +177,19 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	}
 	frame.RenderWidget(help, uv.Rect(inner.Min.X, inner.Min.Y+breadcrumbRows, inner.Dx(), headerRows-breadcrumbRows))
 	top := inner.Min.Y + headerRows + headerGap
-	noticeRows := 0
-	noticeTextRows := 0
-	if dialog.notice != nil {
-		count := chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).LineCount(inner.Dx())
-		noticeRows = max(min(min(count, math.MaxUint16), max(max(footerRow.Min.Y-top, 0)-2, 0)), 1)
-		// A notice taller than the rows it gets scrolls in place: its last
-		// row is the hidden-lines indicator, so the text takes one row less.
-		noticeTextRows = noticeRows
-		if count > noticeRows {
-			noticeTextRows = max(noticeRows-1, 0)
-			// Never leave a truncated notice with no text row at all: at a
-			// tiny height the indicator alone would scroll forever over
-			// nothing. Take one of the gap rows instead.
-			if noticeTextRows == 0 && footerRow.Min.Y-top >= 2 {
-				noticeRows = 2
-				noticeTextRows = 1
-			}
-		}
-		noticeRows = min(noticeRows, footerRow.Min.Y-top)
-		noticeTextRows = min(noticeTextRows, noticeRows)
-		dialog.noticeMaxScroll = max(count-noticeTextRows, 0)
-		dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
-	} else {
-		dialog.noticeMaxScroll = 0
-		dialog.noticeArea = uv.Rectangle{}
+	noticeRows := min(noticeLines, max(noticeFloor, footerRow.Min.Y-top-2))
+	// A notice taller than the rows it gets scrolls in place: its last row is
+	// the hidden-lines indicator, unless it has only the one row.
+	noticeTextRows := noticeRows
+	if noticeLines > noticeRows && noticeRows > 1 {
+		noticeTextRows--
 	}
+	dialog.noticeMaxScroll = 0
+	if noticeTextRows > 0 {
+		dialog.noticeMaxScroll = noticeLines - noticeTextRows
+	}
+	dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
+	dialog.noticeArea = uv.Rect(inner.Min.X, footerRow.Min.Y-noticeRows, inner.Dx(), noticeRows)
 	band := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-(top+noticeRows), 0))
 	pageActions := dialog.pageActions()
 	split := splitPage(form, band, pageActions)
@@ -229,18 +223,14 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		form.RenderActionsStacked(frame, column, pageActions, chat.ColumnAlignRight)
 		form.RenderActions(frame, footerRow, dialog.footerActions())
 	}
-	if dialog.notice != nil {
-		noticeRect := uv.Rect(inner.Min.X, max(footerRow.Min.Y-noticeRows, 0), inner.Dx(), noticeRows)
-		dialog.noticeArea = noticeRect
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).WithScroll(dialog.noticeScroll, 0),
-			uv.Rect(noticeRect.Min.X, noticeRect.Min.Y, noticeRect.Dx(), noticeTextRows),
-		)
-		if dialog.noticeMaxScroll > 0 {
+	if noticeRows > 0 {
+		area := dialog.noticeArea
+		frame.RenderWidget(notice.WithScroll(dialog.noticeScroll, 0), uv.Rect(area.Min.X, area.Min.Y, area.Dx(), noticeTextRows))
+		if noticeRows > noticeTextRows {
 			indicate := setupNoticeIndicator(dialog.noticeScroll, dialog.noticeMaxScroll-dialog.noticeScroll)
 			frame.RenderWidget(
 				chat.StyledLine(indicate, chat.Muted()),
-				uv.Rect(noticeRect.Min.X, noticeRect.Min.Y+noticeTextRows, noticeRect.Dx(), noticeRows-noticeTextRows),
+				uv.Rect(area.Min.X, area.Min.Y+noticeTextRows, area.Dx(), 1),
 			)
 		}
 	}
@@ -910,7 +900,9 @@ func renderSetupSearch(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle
 			WithStyle(chat.Muted()),
 		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introRows),
 	)
-	query := uv.Rect(inner.Min.X, inner.Min.Y+introRows, inner.Dx(), min(room, 1))
+	// Up, Down and Enter in the query act on the selected result, so the query
+	// gives its row up to it.
+	query := uv.Rect(inner.Min.X, inner.Min.Y+introRows, inner.Dx(), min(max(room-1, 0), 1))
 	chat.TextFieldRender(frame, query, &search.input, &form.Form, SetupControlSearch)
 	if search.input.IsEmpty() {
 		frame.RenderWidget(chat.StyledLine(l10n.T("Type to filter…"), chat.Muted().Add(chat.ModifierItalic)), query)

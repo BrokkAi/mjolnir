@@ -1255,13 +1255,46 @@ Enter ope                                                             ? palette
 
 
 
-=== settings: search without a result (60x8) ===
+=== settings: a result without the query (60x8) ===
 
 
   ╭ × Settings ──────────────────────────── 137 settings ╮
-  │ Type to filter…                                      │
+  │ Agent Profiles                        claude-1, cod… │
   │   Back     Save and Close                            │
   ╰──────────────────────────────────────────────────────╯
+
+
+
+=== settings: a setting, a notice and its indicator (60x10) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │ The value cannot be saved because it names something │
+  │ 3 more lines below · PgDn scrolls                    │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: a setting and a line of its notice (60x9) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │ The value cannot be saved because it names something │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
+
+
+
+=== settings: a setting without its notice (60x8) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────╮
+  │   hel               4 settings  ›           Create   │
+  │   Back     Save and Close                            │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──╯
 
 
 

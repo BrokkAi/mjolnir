@@ -208,6 +208,20 @@ func TestADialogWithholdsInputOnlyFromAControlItsLastFrameHadNoRowFor(t *testing
 		}
 	}
 
+	// Such a button in a body without rows keeps the keys too: the dialog's own
+	// use of Delete may act on what that body does not show.
+	for rows, withheld := range map[int]bool{0: true, 1: false} {
+		dialog = NewDialog[uint8]()
+		dialog.BeginFrame()
+		dialog.Viewport(uv.Rect(0, 0, 5, rows), 8, nil)
+		dialog.Register(field, ControlKindButton{}, uv.Rect(5, 0, 5, 0), true)
+		dialog.Register(button, ControlKindButton{}, uv.Rect(0, 9, 5, 1), true)
+		dialog.EndFrame(field)
+		if got := dialog.WithholdsInput(key(tea.KeyDelete)); got != withheld {
+			t.Fatalf("Delete at a hidden button beside a body of %d rows: withheld %t, want %t", rows, got, withheld)
+		}
+	}
+
 	// A row of buttons scrolls to the focused one, so Tab and Enter work
 	// without a frame between them.
 	buttons := []ButtonSpec[uint8]{{ID: 1, Label: "First", Enabled: true}, {ID: 2, Label: "Second", Enabled: true}}
