@@ -599,6 +599,18 @@ func storeEndedSync(err error) bool {
 	return store.IsLocalFailure(err) && !unverified
 }
 
+// StoreOutage is the store failure that keeps a session's view from becoming
+// current, or nil. Such a view is not connected and keeps the snapshot from
+// before the failure, but nothing is wrong with the worker that anyone knows
+// of. So a reader asks this before it says that the worker is not connected, or
+// that resuming the session helps, and before it decides on the snapshot.
+func StoreOutage(viewError *wiretypes.ViewError) error {
+	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
+		return nil
+	}
+	return &store.LocalFailure{Cause: fmt.Errorf("Mjolnir cannot use its database: %s", viewError.Detail())}
+}
+
 // dropStandalone drops a connection a caller holds by reference.
 func dropStandalone(connection **StandaloneSession) {
 	if *connection != nil {

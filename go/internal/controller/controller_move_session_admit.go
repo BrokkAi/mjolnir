@@ -551,7 +551,7 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	if err := validateMirrorRestoreLocation(source, &c.Config, *operation.Selection.TargetTemplateID, selection.Mirror.Manifest(), executor); err != nil {
 		return err
 	}
-	prepared, err := c.prepareMirrorArchive(source, &selection, false, nil, guard)
+	prepared, err := c.prepareMirrorArchive(source, &selection, false, nil, guard, false)
 	if err != nil {
 		return err
 	}

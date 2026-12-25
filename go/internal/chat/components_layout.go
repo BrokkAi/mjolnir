@@ -136,12 +136,14 @@ func (v FormViewport) Offset() int {
 	return v.offset
 }
 
-// Row clips a content row or list to this frame's visible body.
+// Row clips a content row or list to this frame's visible body. One scrolled
+// out of view has no height and starts at the body's first row, inside the
+// body, which tells it from a control that the dialog has no room for.
 func (v FormViewport) Row(start int, height int) uv.Rectangle {
 	top := max(start, v.offset)
 	bottom := min(start+height, v.offset+v.area.Dy())
 	if top >= bottom {
-		return uv.Rectangle{}
+		return uv.Rect(v.area.Min.X, v.area.Min.Y, v.area.Dx(), 0)
 	}
 	return uv.Rect(v.area.Min.X, v.area.Min.Y+(top-v.offset), v.area.Dx(), bottom-top)
 }

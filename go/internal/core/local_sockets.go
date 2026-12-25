@@ -200,9 +200,9 @@ func (p *LocalPendingConn) Close() error { return p.conn.Close() }
 // Finish authenticates the connection, bounded by the handshake timeout, and
 // returns the stream. Bytes the client sent after its handshake are kept.
 func (p *LocalPendingConn) Finish() (net.Conn, error) {
-	return p.finishWithin(authHandshakeTimeout)
+	return p.finishWithin(AuthHandshakeTimeout)
 }
 
-// authHandshakeTimeout bounds only unauthenticated peers: loopback clients
-// send the fixed preface immediately.
-const authHandshakeTimeout = 5 * time.Second
+// AuthHandshakeTimeout bounds only unauthenticated peers: a client starts its
+// handshake as soon as it connects. The daemon's control port uses it too.
+const AuthHandshakeTimeout = 5 * time.Second
