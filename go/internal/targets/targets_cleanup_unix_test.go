@@ -8,6 +8,7 @@ package targets
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -127,5 +128,40 @@ func TestStoppedCleanupRemovesReadOnlyTreesWithoutFollowingLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A worker control script runs as written where sh is bash and this
+// process's environment exports bash's options: with failglob the missing
+// `hel-control*` stopped the script before the root's own `hel` answered.
+func TestWorkerControlScriptIgnoresExportedBashOptions(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bashAsSh := t.TempDir()
+	if err := os.Symlink(bash, filepath.Join(bashAsSh, "sh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bashAsSh+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	writeExecutable(t, filepath.Join(root, "hel"), "#!/bin/sh\ncase \"$*\" in *--help*) exit 0 ;; esac\nprintf 'alive\\n'\n")
+	for name, value := range map[string]string{
+		"BASHOPTS":  "failglob:nullglob:dotglob:nocaseglob",
+		"SHELLOPTS": "noglob:nounset:errexit:pipefail:noclobber",
+	} {
+		t.Setenv(name, value)
+		script := WorkerDaemonLivenessScript(root)
+		command := core.NewCommandSpec("sh", []string{"-c", script.UnstagedScript()})
+		output, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 || string(output.Stdout) != "alive\n" {
+			t.Fatalf("%s=%s: status %d, stdout %q, stderr %q", name, value, output.Status, output.Stdout, output.Stderr)
+		}
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

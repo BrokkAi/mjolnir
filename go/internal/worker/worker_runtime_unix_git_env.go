@@ -41,11 +41,13 @@ func newGithubCliPaths(root string) GithubCliPaths {
 	}
 }
 
-// gitConfigEntry is one `section.subsection.key` setting and its value
-// (Rust: a (String, String) pair).
+// gitConfigEntry is one `section.subsection.key` setting and its value.
+// implicit is Git's valueless form (`git -c key`), which a boolean reads as
+// true and differs from an empty value.
 type gitConfigEntry struct {
-	key   string
-	value string
+	key      string
+	value    string
+	implicit bool
 }
 
 // prependGithubCLIPath puts bin first on the environment's PATH, removing
@@ -223,9 +225,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 		if runtime.GOOS == "windows" {
 			normalized = strings.ToUpper(name)
 		}
-		if normalized == "GIT_CONFIG_COUNT" ||
-			isIndexedGitConfigName(normalized, "KEY") ||
-			isIndexedGitConfigName(normalized, "VALUE") ||
+		if isInheritedGitConfigName(name) ||
 			normalized == "GH_TOKEN" ||
 			normalized == "GITHUB_TOKEN" {
 			removeEnvKey(environment, name)
@@ -604,29 +604,36 @@ func configureGitWithoutCredentials(ctx context.Context, root string, environmen
 	return writeExecutable(filepath.Join(paths.bin, launcherGit), wrapper)
 }
 
-// credentialFreeExclusions names every inherited variable removed by the
-// credential-free Git setup so launch composition cannot restore it.
-func credentialFreeExclusions(excluded []string, environments ...map[string]string) []string {
-	add := func(name string) {
-		if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
-			excluded = append(excluded, name)
-		}
-	}
-	for _, name := range core.GithubAuthenticationEnvironment {
-		add(name)
-	}
-	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND", originalGitConfigGlobal} {
-		add(name)
-	}
+// credentialFreeExclusions names every inherited variable the
+// credential-free Git setup removes, beside the Git configuration variables
+// gitConfigExclusions names, so launch composition cannot restore it.
+func credentialFreeExclusions(excluded []string) []string {
+	excluded = addExclusions(excluded, core.GithubAuthenticationEnvironment[:]...)
+	return addExclusions(excluded, "GIT_SSH", "GIT_SSH_COMMAND", originalGitConfigGlobal)
+}
+
+// gitConfigExclusions names the inherited Git configuration variables the
+// harness must not get back from its account environment. Every launch's Git
+// setup moves them into the session's Git configuration file, before the
+// session's credential helpers; left in the environment, Git would apply them
+// after that file, so they would outrank the session's own GitHub
+// authentication.
+func gitConfigExclusions(excluded []string, environments ...map[string]string) []string {
+	excluded = addExclusions(excluded, "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
 	for _, environment := range environments {
 		for name := range environment {
-			key := name
-			if runtime.GOOS == "windows" {
-				key = strings.ToUpper(key)
+			if isInheritedGitConfigName(name) {
+				excluded = addExclusions(excluded, name)
 			}
-			if isIndexedGitConfigName(key, "KEY") || isIndexedGitConfigName(key, "VALUE") {
-				add(name)
-			}
+		}
+	}
+	return excluded
+}
+
+func addExclusions(excluded []string, names ...string) []string {
+	for _, name := range names {
+		if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
+			excluded = append(excluded, name)
 		}
 	}
 	return excluded
@@ -634,7 +641,7 @@ func credentialFreeExclusions(excluded []string, environments ...map[string]stri
 
 func credentialFreeEnvironment(root string, environment map[string]string) {
 	core.RemoveGithubAuthenticationEnvironment(environment)
-	for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND"} {
+	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND"} {
 		removeEnvKey(environment, name)
 	}
 	askpass := ""
@@ -812,11 +819,13 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	return nil
 }
 
-// takeEnvironmentGitConfig moves inherited GIT_CONFIG_COUNT entries out of
-// the environment and into configuration entries. They must not stay behind:
-// a harness that drops only some of those variables would leave Git a count
-// it cannot satisfy, which fails every git command rather than only losing a
-// setting.
+// takeEnvironmentGitConfig moves inherited GIT_CONFIG_COUNT and
+// GIT_CONFIG_PARAMETERS entries out of the environment and into
+// configuration entries, in the order Git applies them. They must not stay
+// behind: Git applies them after the session's configuration file, so they
+// would outrank its credential helpers, and a harness that drops only some of
+// the GIT_CONFIG_COUNT variables would leave Git a count it cannot satisfy,
+// which fails every git command rather than only losing a setting.
 func takeEnvironmentGitConfig(environment map[string]string) []gitConfigEntry {
 	count := 0
 	if key, text, ok := core.LookupEnvironmentKey(environment, "GIT_CONFIG_COUNT"); ok {
@@ -846,16 +855,116 @@ func takeEnvironmentGitConfig(environment map[string]string) []gitConfigEntry {
 		slog.Warn("ignoring an incomplete inherited Git configuration entry",
 			"key_name", keyName, "value_name", valueName)
 	}
-	for name := range environment {
-		normalized := name
-		if runtime.GOOS == "windows" {
-			normalized = strings.ToUpper(name)
+	if key, text, ok := core.LookupEnvironmentKey(environment, "GIT_CONFIG_PARAMETERS"); ok {
+		removeEnvKey(environment, key)
+		parameters, err := parseGitConfigParameters(text)
+		if err != nil {
+			// Git refuses the whole variable, so every git command failed with
+			// it; the session is more useful without it than refusing to start.
+			slog.Warn("ignoring inherited Git configuration parameters Git cannot parse", "error", err)
 		}
-		if isIndexedGitConfigName(normalized, "KEY") || isIndexedGitConfigName(normalized, "VALUE") {
+		entries = append(entries, parameters...)
+	}
+	for name := range environment {
+		if isInheritedGitConfigName(name) {
 			removeEnvKey(environment, name)
 		}
 	}
-	return entries
+	// Git takes some settings that a configuration file cannot hold, such as
+	// a value with a carriage return. Dropping one costs only that setting.
+	return slices.DeleteFunc(entries, func(entry gitConfigEntry) bool {
+		if _, err := renderGitConfig([]gitConfigEntry{entry}); err != nil {
+			slog.Warn("ignoring an inherited Git configuration entry a configuration file cannot hold", "key", entry.key)
+			return true
+		}
+		return false
+	})
+}
+
+// isInheritedGitConfigName is whether name, as written in an environment of
+// this machine, is one of the variables through which Git takes configuration
+// from its environment: GIT_CONFIG_COUNT with its GIT_CONFIG_KEY_<n> and
+// GIT_CONFIG_VALUE_<n>, or GIT_CONFIG_PARAMETERS.
+func isInheritedGitConfigName(name string) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.ToUpper(name)
+	}
+	return name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" ||
+		isIndexedGitConfigName(name, "KEY") || isIndexedGitConfigName(name, "VALUE")
+}
+
+// parseGitConfigParameters reads GIT_CONFIG_PARAMETERS as Git's
+// parse_config_env_list does: single-quoted words separated by whitespace,
+// each either `'key=value'` (the form Git wrote before 2.31) or `'key'='value'`,
+// where `'key'` alone or `'key'=` is a setting without a value. It returns
+// nothing when Git would refuse the text, since Git then applies none of it.
+func parseGitConfigParameters(text string) ([]gitConfigEntry, error) {
+	var entries []gitConfigEntry
+	bogus := errors.New("bogus format in GIT_CONFIG_PARAMETERS")
+	for rest := text; rest != ""; rest = strings.TrimLeft(rest, gitSpace) {
+		word, after, ok := gitDequoteStep(rest)
+		if !ok {
+			return nil, bogus
+		}
+		rest = after
+		var entry gitConfigEntry
+		switch {
+		case rest == "" || strings.ContainsRune(gitSpace, rune(rest[0])):
+			// `'key=value'`: Git splits at the first `=` and trims the key.
+			key, value, found := strings.Cut(word, "=")
+			entry = gitConfigEntry{key: strings.Trim(key, gitSpace), value: value, implicit: !found}
+		case rest[0] == '=':
+			rest = rest[1:]
+			switch {
+			case rest == "" || strings.ContainsRune(gitSpace, rune(rest[0])):
+				entry = gitConfigEntry{key: word, implicit: true}
+			case rest[0] == '\'':
+				value, after, ok := gitDequoteStep(rest)
+				if !ok || after != "" && !strings.ContainsRune(gitSpace, rune(after[0])) {
+					return nil, bogus
+				}
+				entry, rest = gitConfigEntry{key: word, value: value}, after
+			default:
+				return nil, bogus
+			}
+		default:
+			return nil, bogus
+		}
+		if entry.key == "" {
+			return nil, errors.New("empty key in GIT_CONFIG_PARAMETERS")
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// gitSpace is what Git's own isspace accepts.
+const gitSpace = " \t\n\r"
+
+// gitDequoteStep reads the single-quoted word at the start of text as Git's
+// sq_dequote_step does: outside the quotes, only `\'` and `\!` followed by a
+// new opening quote continue the word. It returns the word and the text after
+// it.
+func gitDequoteStep(text string) (word, rest string, ok bool) {
+	if !strings.HasPrefix(text, "'") {
+		return "", "", false
+	}
+	var dequoted strings.Builder
+	text = text[1:]
+	for {
+		end := strings.IndexByte(text, '\'')
+		if end < 0 {
+			return "", "", false
+		}
+		dequoted.WriteString(text[:end])
+		text = text[end+1:]
+		if len(text) >= 3 && text[0] == '\\' && (text[1] == '\'' || text[1] == '!') && text[2] == '\'' {
+			dequoted.WriteByte(text[1])
+			text = text[3:]
+			continue
+		}
+		return dequoted.String(), text, true
+	}
 }
 
 // isIndexedGitConfigName is whether name is GIT_CONFIG_<kind>_<digits>.
@@ -894,6 +1003,10 @@ func renderGitConfig(entries []gitConfigEntry) (string, error) {
 		if !open || openSection != section {
 			text.WriteString(section + "\n")
 			openSection, open = section, true
+		}
+		if entry.implicit {
+			text.WriteString("\t" + name + "\n")
+			continue
 		}
 		quoted, err := quoteGitConfigValue(entry.value)
 		if err != nil {

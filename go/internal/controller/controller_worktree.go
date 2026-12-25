@@ -1129,11 +1129,11 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	if err != nil {
 		return "", false, err
 	}
-	repository := root
-	if mainRoot, ok := core.HostPathParent(common); ok {
-		if name, ok := core.HostPathFileName(common); ok && name == ".git" {
-			repository = mainRoot
-		}
+	repository, err := core.MainWorkingTree(root, common, func(directory string, args []string) (string, error) {
+		return managedGitStdout(executor, target, directory, args, "check whether the project repository is bare")
+	})
+	if err != nil {
+		return "", false, err
 	}
 	repository, err = gitOutputPath(target, repository)
 	if err != nil {

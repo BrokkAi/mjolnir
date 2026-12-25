@@ -729,6 +729,12 @@
       ],
       "other": "%d working"
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
+    },
     "%d%% share": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -2090,14 +2096,10 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Container image replacement": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
-    },
     "Container replacement pending.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Container settings": {
@@ -3436,7 +3438,7 @@
     },
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "I understand the active turn is interrupted and the session is checkpointed before it moves.": {
@@ -3760,11 +3762,6 @@
     "Lifecycle": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
-      ]
-    },
-    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Load earlier": {
@@ -5705,12 +5702,7 @@
     },
     "Retained mounts": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
-      ]
-    },
-    "Retained mounts: %s": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Retry": {
@@ -6732,7 +6724,7 @@
     },
     "Target image %s": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Target the session runs on": {
@@ -6948,7 +6940,7 @@
     },
     "The server reports that this replacement is not currently available.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "The server returned an invalid session detail row": {
@@ -6993,7 +6985,7 @@
     },
     "The target image is not cached yet.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Theme": {
@@ -7105,6 +7097,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "This local checkout will move into an isolated workspace.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
     "This message is truncated.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -7144,11 +7141,6 @@
     "This request offers no one-time rejection.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
-      ]
-    },
-    "This resume converts a local checkout into an isolated workspace.": {
-      "in": [
-        "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
     "This resume keeps the session's checkout where it is.": {
@@ -7619,7 +7611,8 @@
     },
     "Upgrade container": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Uploading": {
@@ -7948,11 +7941,6 @@
     "deleted": {
       "in": [
         "desktop/src/app/DiffView.tsx"
-      ]
-    },
-    "destination default": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "detached": {

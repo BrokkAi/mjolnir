@@ -11,6 +11,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -588,6 +589,12 @@ func (answer dashboardIoUpdateQuotaRefreshRequested) accepted() dashboardIoUpdat
 	return answer
 }
 
+// refused is answer as a daemon gives it when it refuses the request.
+func (answer dashboardIoUpdateQuotaRefreshRequested) refused() dashboardIoUpdateQuotaRefreshRequested {
+	answer.err = &client.HttpApiError{Status: http.StatusInternalServerError, Message: "quota service is not running"}
+	return answer
+}
+
 // requireQuotaRequest waits for the answer to a quota refresh request, which
 // shows that it was made. No daemon runs under rerunWithoutDaemon, so each
 // request fails at once. The failure is returned and not applied.
@@ -675,16 +682,149 @@ func TestAQuotaRefreshFollowsTheAnswerToItsLatestRequest(t *testing.T) {
 	requireNotice(t, c.dashboard, quotaRefreshedNotice)
 
 	// A second press replaces the first, also at the same count. A cycle that
-	// ends before the answer does not hide the failure.
+	// ends before the answer does not hide the refusal.
 	replaced, current = press(), press()
 	c.applyDashboardIoUpdate(replaced)
 	publish("second", 3)
 	requireNotice(t, c.dashboard, quotaRefreshNotice)
+	current = current.refused()
 	c.applyDashboardIoUpdate(current)
 	failure := "Could not refresh quota: " + current.err.Error()
 	requireNotice(t, c.dashboard, failure)
 	publish("second", 4)
 	requireNotice(t, c.dashboard, failure)
+}
+
+// A quota refresh request no daemon answered was sent while the daemon was
+// going away. Its failure shows, but the request stays: the daemon that takes
+// over is asked again, though the asked daemon publishes a later cycle after
+// the failure. Asking again shows nothing, so it never covers a later notice.
+func TestAQuotaRefreshNoDaemonAnsweredIsSentToTheReplacement(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_UNANSWERED_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+	lost := requireQuotaRequest(t, c)
+	c.applyDashboardIoUpdate(lost)
+	requireNotice(t, c.dashboard, "Could not refresh quota: "+lost.err.Error())
+	publish("first", 2)
+	if c.manualQuotaRefresh != lost.request {
+		t.Fatal("the request no daemon answered was dropped or asked again of the same daemon")
+	}
+
+	c.dashboard.SetNotice("Copied.")
+	publish("second", 0)
+	c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+	publish("second", 1)
+	if c.manualQuotaRefresh != nil {
+		t.Fatalf("the refresh still waits for %+v", *c.manualQuotaRefresh)
+	}
+	requireNotice(t, c.dashboard, "Copied.")
+}
+
+// The replacement can publish before the failure is taken: the failure then
+// asks it at once, rather than waiting for a later publication that may never
+// come.
+func TestAQuotaRefreshNoDaemonAnsweredAsksAReplacementAlreadyPublished(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_UNANSWERED_PUBLISHED_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	quotas := async.NewWatchCell(quotaPublication("first", 1))
+	c.quota = daemonfeed.NewFeed(daemonfeed.NewWatchSource(quotas))
+	c.drainQuotaUpdates()
+
+	check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+	lost := requireQuotaRequest(t, c)
+	quotas.SendReplace(quotaPublication("second", 0))
+	c.applyDashboardIoUpdate(lost)
+	c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+	c.drainQuotaUpdates()
+	quotas.SendReplace(quotaPublication("second", 1))
+	c.drainQuotaUpdates()
+	if c.manualQuotaRefresh != nil {
+		t.Fatalf("the refresh still waits for %+v", *c.manualQuotaRefresh)
+	}
+}
+
+// A daemon that refused the quota request has decided: no later daemon is
+// asked.
+func TestARefusedQuotaRefreshIsNotSentAgain(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_REFUSED_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+	refusal := requireQuotaRequest(t, c).refused()
+	c.applyDashboardIoUpdate(refusal)
+	failure := "Could not refresh quota: " + refusal.err.Error()
+	requireNotice(t, c.dashboard, failure)
+	publish("second", 0)
+	if c.manualQuotaRefresh != nil {
+		t.Fatalf("a refused refresh waits for %+v", *c.manualQuotaRefresh)
+	}
+	requireNotice(t, c.dashboard, failure)
+}
+
+// requireRefreshAnswers waits for the answers to both requests of a Refresh,
+// in whichever order they come. No daemon runs under rerunWithoutDaemon, so
+// each fails at once. Neither is applied.
+func requireRefreshAnswers(t *testing.T, c *dashboardContext) (dashboardIoUpdateQuotaRefreshRequested, dashboardIoUpdateCapacityRefreshRequested) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var quota *dashboardIoUpdateQuotaRefreshRequested
+	var capacity *dashboardIoUpdateCapacityRefreshRequested
+	for quota == nil || capacity == nil {
+		update, ok := c.dashboardIo.Wait(ctx)
+		if !ok {
+			t.Fatalf("a refresh request was not made: quota %v, capacity %v", quota != nil, capacity != nil)
+		}
+		if answer, ok := update.(dashboardIoUpdateQuotaRefreshRequested); ok {
+			quota = &answer
+		}
+		if answer, ok := update.(dashboardIoUpdateCapacityRefreshRequested); ok {
+			capacity = &answer
+		}
+	}
+	return *quota, *capacity
+}
+
+// Quota and capacity are independent requests. A capacity failure, refused
+// or unanswered, is reported when it arrives, before the quota answer, and
+// the quota refresh still completes with its own cycle.
+func TestACapacityRefreshFailureIsReportedApartFromQuota(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_CAPACITY_REFRESH_FAILURE_CHILD") {
+		return
+	}
+	for _, refused := range []bool{false, true} {
+		t.Logf("capacity refused: %v", refused)
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+
+		publish("daemon", 1)
+		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+		quota, capacity := requireRefreshAnswers(t, c)
+		if refused {
+			capacity.err = &client.HttpApiError{Status: http.StatusConflict, Message: "no targets"}
+		}
+		c.applyDashboardIoUpdate(capacity)
+		failure := "Could not refresh target capacity: " + capacity.err.Error()
+		requireNotice(t, c.dashboard, failure)
+		c.applyDashboardIoUpdate(quota.accepted())
+		publish("daemon", 2)
+		if c.manualQuotaRefresh != nil {
+			t.Fatalf("the quota refresh still waits for %+v", *c.manualQuotaRefresh)
+		}
+		requireNotice(t, c.dashboard, failure)
+	}
 }
 
 // The dashboard opens over a daemon that has already finished quota cycles.

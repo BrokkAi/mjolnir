@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"maps"
 	"os"
 	"os/exec"
@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -23,106 +22,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const heldCallsVariable = "MJ_TEST_HELD_CALLS"
-
-// inAProcessOfItsOwn runs the calling test again in a process of its own, and
-// answers whether this is that process. The filter of holdCalls stays for as
-// long as the process does, and a failure can leave a process that does not
-// even stop at a test's deadline.
-func inAProcessOfItsOwn(t *testing.T) bool {
-	if os.Getenv(heldCallsVariable) != "" {
-		return true
-	}
-	command := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
-	command.Env = append(os.Environ(), heldCallsVariable+"=1")
-	output, err := core.RunBoundedWithInput(t.Context(), command, nil, 1<<20, time.Minute)
-	if err != nil || !output.Status.Success() || !strings.Contains(string(output.Stdout), "--- PASS") {
-		t.Fatalf("%v\n%s%s", err, output.Stdout, output.Stderr)
-	}
-	return false
-}
-
-// heldCall is a system call that waits for the test.
-type heldCall struct {
-	id   uint64
-	call uint32
-}
-
-// holdCalls makes every later one of the system calls that this process and
-// the processes it starts make wait, as a chdir into a file system that does
-// not answer does. The first argument of each call is a path; one whose path is
-// the root is not held. next waits for the next one to be held. letGo lets that one happen, unless its process has ended.
-func holdCalls(t *testing.T, calls ...uint32) (next func() heldCall, letGo func(heldCall)) {
-	filter := []unix.SockFilter{{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0}}
-	for _, call := range calls {
-		filter = append(filter,
-			unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: call},
-			unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_USER_NOTIF})
-	}
-	filter = append(filter, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
-	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
-	// Without WAIT_KILLABLE_RECV a signal, such as one the Go runtime sends to
-	// its own threads, makes the held call start over under a new ID.
-	listener, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER,
-		unix.SECCOMP_FILTER_FLAG_NEW_LISTENER|unix.SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV|unix.SECCOMP_FILTER_FLAG_TSYNC|unix.SECCOMP_FILTER_FLAG_TSYNC_ESRCH,
-		uintptr(unsafe.Pointer(&program)))
-	if errno != 0 {
-		t.Fatalf("install the filter: %v", errno)
-	}
-	letGo = func(held heldCall) {
-		// struct seccomp_notif_resp.
-		response := struct {
-			id    uint64
-			value int64
-			errno int32
-			flags uint32
-		}{id: held.id, flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE}
-		_, _, errno := unix.Syscall(unix.SYS_IOCTL, listener, unix.SECCOMP_IOCTL_NOTIF_SEND, uintptr(unsafe.Pointer(&response)))
-		if errno != 0 && !errors.Is(errno, unix.ENOENT) {
-			t.Errorf("let a held call happen: %v", errno)
-		}
-	}
-	held := make(chan heldCall)
-	go func() {
-		for {
-			// struct seccomp_notif, which has to be zero. It starts with the
-			// ID, the process and the call, whose arguments are at 4.
-			var notification [10]uint64
-			_, _, errno := unix.Syscall(unix.SYS_IOCTL, listener, unix.SECCOMP_IOCTL_NOTIF_RECV, uintptr(unsafe.Pointer(&notification)))
-			if errors.Is(errno, unix.EINTR) || errors.Is(errno, unix.ENOENT) {
-				continue
-			}
-			if errno != 0 {
-				t.Errorf("wait for a held call: %v", errno)
-				close(held)
-				return
-			}
-			call := heldCall{id: notification[0], call: uint32(notification[2])}
-			if memory, err := os.Open(fmt.Sprintf("/proc/%d/mem", uint32(notification[1]))); err == nil {
-				path := make([]byte, 2)
-				_, err := memory.ReadAt(path, int64(notification[4]))
-				_ = memory.Close()
-				if err == nil && string(path) == "/\x00" {
-					letGo(call)
-					continue
-				}
-			}
-			held <- call
-		}
-	}()
-	return func() heldCall { return <-held }, letGo
-}
-
 // Hard-won: #2384: a command started in a checkout whose file system did not
 // answer stopped every other command of the worker, and then its garbage
 // collector.
 func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
-	if !inAProcessOfItsOwn(t) {
+	if !core.InAProcessOfItsOwn(t) {
 		return
 	}
 	// A collection waits for a start whose child is in chdir, and nothing would
@@ -151,7 +55,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 	if err := os.WriteFile(mbx, []byte("#!/bin/sh\n[ \"$*\" = 'exec --help' ]\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	next, letGo := holdCalls(t, unix.SYS_CHDIR)
+	next, letGo := core.HoldCalls(t, unix.SYS_CHDIR)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -160,7 +64,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 		done := make(chan error, 1)
 		ended[name] = done
 		go func() { done <- run() }()
-		next()
+		<-next
 		t.Logf("%s is stuck", name)
 		// A collection stops every thread, and the next start takes the lock
 		// that a start holds.
@@ -221,7 +125,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 	if _, err := client.Write([]byte(`{"tool":"monitor","arguments":{"description":"given up","command":"touch ran"}}` + "\n")); err != nil {
 		t.Fatal(err)
 	}
-	stuck := next()
+	stuck := <-next
 	if listed() != others+1 {
 		t.Errorf("%d monitors are registered, not %d", listed(), others+1)
 	}
@@ -235,7 +139,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 
 	// The coordinator starts a user shell and must get back to its events.
 	shells.Start("shell", "true")
-	next()
+	<-next
 	runtime.GC()
 	shells.Cancel("shell")
 	if result := userShellFinished(t, queue.rx, 5*time.Second, "the user shell was not cancelled"); result.Status != core.UserShellStatusCancelled {
@@ -275,7 +179,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 // Cancelling a start ends it while the command cannot have run. Once it may
 // run, it is its caller's, who would otherwise never stop and reap it.
 func TestACancelledStartNeverRanItsCommand(t *testing.T) {
-	if !inAProcessOfItsOwn(t) {
+	if !core.InAProcessOfItsOwn(t) {
 		return
 	}
 	// See TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse.
@@ -287,7 +191,7 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 	if err := core.OrphansBecomeSubreaper(); err != nil {
 		t.Fatal(err)
 	}
-	next, letGo := holdCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
+	next, letGo := core.HoldCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
 	for _, permitted := range []bool{false, true} {
 		directory := t.TempDir()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -298,13 +202,13 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 		go func() { started <- core.SpawnChildInDirectory(ctx, command) }()
 		// The process that enters the directory starts first. A program built
 		// with the race detector can start itself once more.
-		held := next()
-		for ; held.call != unix.SYS_CHDIR; held = next() {
+		held := <-next
+		for ; held.Call != unix.SYS_CHDIR; held = <-next {
 			letGo(held)
 		}
 		if permitted {
 			letGo(held)
-			held = next() // that process becomes the command
+			held = <-next // that process becomes the command
 		}
 		cancel()
 		select {
@@ -344,7 +248,7 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 // could already run then is killed, reaped and reported; any other one is
 // forgotten.
 func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
-	if !inAProcessOfItsOwn(t) {
+	if !core.InAProcessOfItsOwn(t) {
 		return
 	}
 	// See TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse.
@@ -352,7 +256,7 @@ func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 	if err := core.OrphansBecomeSubreaper(); err != nil {
 		t.Fatal(err)
 	}
-	next, letGo := holdCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
+	next, letGo := core.HoldCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
 	attempt := func(stop string, permitted bool) {
 		queue := newRuntimeEventQueue(64)
 		terminals, err := NewTerminalRegistry(RuntimeEventSenderFrom(queue))
@@ -370,13 +274,13 @@ func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 			_, err := terminals.Create(ctx, spawn)
 			started <- err
 		}()
-		held := next()
-		for ; held.call != unix.SYS_CHDIR; held = next() {
+		held := <-next
+		for ; held.Call != unix.SYS_CHDIR; held = <-next {
 			letGo(held)
 		}
 		if permitted {
 			letGo(held)
-			held = next() // the command may run now
+			held = <-next // the command may run now
 		}
 		// It is the registry's first terminal.
 		id := "term-" + terminals.connectionID() + "-1"
@@ -473,7 +377,7 @@ func TestATerminalStoppedWhileItStartsLeavesNothingBehind(t *testing.T) {
 // nothing of it can write in a checkout that is then reported quiet. The caller
 // that asked for the shell is refused (#2650).
 func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
-	if !inAProcessOfItsOwn(t) {
+	if !core.InAProcessOfItsOwn(t) {
 		return
 	}
 	// The thread that starts a process keeps its processor until the process
@@ -493,17 +397,17 @@ func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
 	terminals := NewSessionTerminals(home, func(core.RelaySessionTerminalOperation) (func(), error) {
 		return func() { released.Store(true) }, nil
 	})
-	next, letGo := holdCalls(t, unix.SYS_EXECVE)
+	next, letGo := core.HoldCalls(t, unix.SYS_EXECVE)
 	started := make(chan error, 1)
 	go func() {
 		_, err := terminals.ensure(80, 24)
 		started <- err
 	}()
-	held := next()
+	held := <-next
 	closed := make(chan struct{})
 	closeSessionTerminalsDuringAStart(t, terminals, closed)
 	go func() {
-		for ; ; held = next() {
+		for ; ; held = <-next {
 			letGo(held)
 		}
 	}()
