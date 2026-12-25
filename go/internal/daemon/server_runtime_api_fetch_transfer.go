@@ -402,18 +402,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
 		}
-		script := sameHostFetchScript(sourceArgv, destinationArgv)
-		host := core.TargetsTargetLocator{
-			Kind:      core.TargetsTargetLocatorSshBare,
-			SSH:       sourceSSH,
-			Workspace: "",
-			WorkerID:  nil,
-		}
-		command := core.LocatorCommand(
-			core.SshTrafficClassBulk,
-			&host,
-			[]string{"sh", "-c", script, "mj-same-host-fetch"},
-		).WithPurpose("session same-host file fetch").WithWriterAt(&destination.Backend)
+		command := sameHostFetchCommand(sourceSSH, sourceArgv, &destination.Backend, destinationArgv)
 		output, err := executor.Execute(&command)
 		if err != nil {
 			return async.Result[sameHostTransfer]{}, err
@@ -428,6 +417,15 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		return nil, false, outcome.Err
 	}
 	return outcome.Value.body, outcome.Value.found, nil
+}
+
+// sameHostFetchCommand runs sameHostFetchScript on ssh's host. destination is
+// where destinationArgv writes.
+func sameHostFetchCommand(ssh *core.SshTarget, sourceArgv []string, destination *core.TargetsTargetLocator, destinationArgv []string) core.CommandSpec {
+	return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh,
+		[]string{"sh", "-c", sameHostFetchScript(sourceArgv, destinationArgv), "mj-same-host-fetch"}).
+		WithPurpose("session same-host file fetch").
+		WithWriterAt(destination)
 }
 
 // sshTargetsEqual is `SshTarget`'s derived equality.
@@ -524,13 +522,14 @@ func sameHostOutcome(output core.CommandOutput) ([]byte, bool, error) {
 const sameHostFetchTemplate = `export LC_ALL=C
 perl -MJSON::PP -e 1 >/dev/null 2>&1 || { printf '{no_perl}\n' >&2; exit {no_perl_exit}; }
 umask 077
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mj-fetch-XXXXXX") || exit 70
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mj-fetch-XXXXXX") || exit 125
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-{source} >"$tmp/spool"
-status=$?
+status=$({
+    { {source} 4>&-; printf '%s\n' "$?" >&4; } | tee -- "$tmp/spool" >/dev/null
+} 4>&1) || exit 125
 if [ "$status" -eq {refused} ]; then
     cat -- "$tmp/spool"
     exit {refused}
@@ -551,7 +550,9 @@ perl -e {program} "$tmp/spool" -- {destination}
 // command is handed back the same way before the destination runs, because only
 // the daemon's route can stage a worker (shouldStageControlWorker). A refusal
 // (`EXPORT_REFUSED_EXIT_CODE`) is passed through with its output; any other
-// source failure exits with the source's status.
+// source failure exits with the source's status. A spool that the host cannot
+// create or write ends with 125, as core.CommandSpec.InContainer asks, and `tee`
+// names it.
 func sameHostFetchScript(source []string, destination []string) string {
 	quote := func(argv []string) string {
 		words := make([]string, len(argv))

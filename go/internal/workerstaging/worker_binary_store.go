@@ -742,7 +742,7 @@ if ! ln -- "$1/$2/hel" "$transport/hel" 2>/dev/null; then
 fi
 need_upload_cleanup=1
 ` + mkdir + `
-` + copyCommand + ` || exit 1 # The status of `+"`podman cp`"+`, 125, would mean that the host failed.
+` + copyCommand + ` || exit 1 # The status of ` + "`podman cp`" + `, 125, would mean that the host failed.
 ` + ownership + `
 ` + exec + ` publish
 need_upload_cleanup=0

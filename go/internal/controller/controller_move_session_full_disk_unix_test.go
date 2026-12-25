@@ -52,17 +52,25 @@ func TestMoveOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 }
 
 // The reader of a same-host transfer can fail for lack of space too, and its
-// error is not about the destination.
+// error is not about the destination, even when that is a container as well.
 func TestSameHostMoveOutOfAContainerRecordsTheFullEngineStorage(t *testing.T) {
-	host := targets.NewFullDiskHost(t)
-	host.SetRoom(t, true)
-	bin := t.TempDir()
-	core.InstallScriptOnlyFake(bin, "podman", `echo "Error: open $HOME/`+core.ContainerStoragePodman.Path()+`/exec: no space left on device" >&2
+	for name, destination := range map[string]func(host *targets.FullDiskHost) *core.TargetsTargetLocator{
+		"to the host": (*targets.FullDiskHost).Bare, "to a container": (*targets.FullDiskHost).Container,
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			bin := t.TempDir()
+			// Only the writer has `-i`.
+			core.InstallScriptOnlyFake(bin, "podman", `[ "$2" != -i ] || { cat >/dev/null; exit 1; }
+echo "Error: open $HOME/`+core.ContainerStoragePodman.Path()+`/exec: no space left on device" >&2
 exit 125
 `)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	err := transferSameHost(host.Container(), "/var/lib/hel/archive", host.Bare(), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
-	host.CheckRecorded(t, err, targets.EngineStorageMount)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			err := transferSameHost(host.Container(), "/var/lib/hel/archive", destination(host), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
+			host.CheckRecorded(t, err, targets.EngineStorageMount)
+		})
+	}
 }
 
 // `cp` translates the full disk too (#2599).

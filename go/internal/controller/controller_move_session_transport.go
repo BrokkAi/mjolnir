@@ -351,6 +351,18 @@ func transferScriptFailure(what string, output *core.CommandOutput) error {
 	return fmt.Errorf("%s failed (exit %d): %s", what, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
 }
 
+// sameHostPipeline is the Bash script of `read | write`. A reader that ends with
+// 125, as a container engine that failed does, ends the script with it: the
+// writer then fails too, and its status would say that the container failed
+// (core.CommandSpec.InContainer).
+func sameHostPipeline(read, write string) string {
+	return "set -uo pipefail\n" + read + " | " + write + `
+status=("$?" "${PIPESTATUS[@]}")
+[ "${status[1]}" -ne 125 ] || exit 125
+exit "${status[0]}"
+`
+}
+
 // Run one host-local pipeline piping source archive bytes directly into
 // destination archive verification and atomic installation. Zero bytes leave
 // the host.
@@ -361,7 +373,7 @@ func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, dest
 	}
 	readCmd := hostSideReadCommand(source, sourcePath)
 	writeCmd := hostSideWriteVerifyCommand(destination, destinationPath, expectedSHA256)
-	script := "set -euo pipefail\n" + readCmd + " | " + writeCmd + "\n"
+	script := sameHostPipeline(readCmd, writeCmd)
 	hostLocator := hostShellLocator(source)
 	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
 		[]string{"bash", "-c", script, "mj-same-host-transfer"}).
@@ -392,7 +404,7 @@ func transferSameHostStreamConfig(source *core.TargetsTargetLocator, sourcePath 
 	if err != nil {
 		return 0, err
 	}
-	script := "set -euo pipefail\n" + exportCmd + " | " + receiveCmd + "\n"
+	script := sameHostPipeline(exportCmd, receiveCmd)
 	hostLocator := hostShellLocator(source)
 	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
 		[]string{"bash", "-c", script, "mj-same-host-stream-transfer"}).
@@ -1007,7 +1019,8 @@ func tryDirectPush(source *core.TargetsTargetLocator, sourcePath string, destina
 	pushSpec := core.LocatorCommand(core.SshTrafficClassBulk, &sourceHost,
 		[]string{"bash", "-c", script, "mj-direct-push"}).
 		WithPurpose("direct push Move stream").
-		WithStderrPeer(destination)
+		WithStderrPeer(locatorSSH(destination).Destination).
+		WithPeerWriterAt(destination)
 	pushOut, err := executor.ExecuteWithoutDeadline(&pushSpec)
 	if err != nil {
 		return 0, false, err
@@ -1104,7 +1117,7 @@ func tryDirectPull(source *core.TargetsTargetLocator, sourcePath string, destina
 		[]string{"bash", "-c", script, "mj-direct-pull"}).
 		WithPurpose("direct pull Move stream").
 		WithWriterAt(destination).
-		WithStderrPeer(source)
+		WithStderrPeer(locatorSSH(source).Destination)
 	pullOut, err := executor.ExecuteWithoutDeadline(&pullSpec)
 	if err != nil {
 		return 0, false, err

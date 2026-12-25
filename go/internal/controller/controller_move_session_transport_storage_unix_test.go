@@ -149,6 +149,33 @@ func TestMoveIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
 	}
 }
 
+// The source of a direct pull only reads, so a path in its error is its
+// engine's, whatever the status of the pipeline, which is the destination's.
+func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
+	worker := installFullDiskFakes(t, "source")
+	t.Setenv("FULL_DISK_ERROR", "open /srv/storage/exec: No space left on device")
+	targets.RecordSamples([]core.HostStorageSample{{Host: "source", Filesystems: []core.FilesystemSpace{
+		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{core.TemporaryDirectory}},
+		{Mount: "/srv", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{"/srv/storage"}},
+	}}}, core.EpochSeconds())
+	source := core.TargetsTargetLocator{
+		Kind: core.TargetsTargetLocatorSshPodman, SSH: &core.SshTarget{Destination: "user@source"}, ContainerID: strings.Repeat("a", 64),
+	}
+	destination := transportSSHBare("user@destination")
+	if err := moveTransferRoutes["pull"](&source, &destination, fullDiskPeer(t, worker)); err == nil {
+		t.Fatal("the pull succeeded")
+	}
+	view, _ := targets.View("source")
+	if view.UnattributedNoSpace != nil {
+		t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
+	}
+	for _, filesystem := range view.Filesystems {
+		if full := filesystem.Condition == core.StorageConditionFull; full != (filesystem.Mount == "/srv") {
+			t.Errorf("%s is %s, want only /srv full", filesystem.Mount, filesystem.Condition)
+		}
+	}
+}
+
 // scp connects to the remote host, but a download writes here.
 func TestDownloadOntoAFullLocalDiskIsRecordedAgainstThisMachine(t *testing.T) {
 	installFullDiskFakes(t, "")

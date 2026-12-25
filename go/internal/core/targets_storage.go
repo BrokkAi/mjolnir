@@ -474,12 +474,18 @@ func TagPeerStderr(script string) string {
 }
 
 // WithStderrPeer records that the error lines TagPeerStderr marked in this
-// command's script are about peer's SSH host rather than the host the command
+// command's script are about destination rather than the host the command
 // runs on.
-func (c CommandSpec) WithStderrPeer(peer *TargetsTargetLocator) CommandSpec {
-	c.stderrPeer = peer.SSH.Destination
-	c.peerErrorPaths = hostErrorPaths
-	if _, container := peer.ContainerEngine(); container {
+func (c CommandSpec) WithStderrPeer(destination string) CommandSpec {
+	c.stderrPeer = destination
+	return c
+}
+
+// WithPeerWriterAt is WithWriterAt for the program on the host of
+// WithStderrPeer. Its status must be the command's. A peer that only reads can
+// fill no disk in its container, so it does not need this.
+func (c CommandSpec) WithPeerWriterAt(locator *TargetsTargetLocator) CommandSpec {
+	if _, container := locator.ContainerEngine(); container {
 		c.peerErrorPaths = containerExecErrorPaths
 	}
 	return c
