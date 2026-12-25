@@ -193,7 +193,7 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	}
 	intermediate := exec.Command(spawnDetachedProgram())
 	intermediate.Args = []string{"mj-spawn-detached"}
-	intermediate.Env = []string{spawnDetachedHelperVariable + "=1"}
+	intermediate.Env = reexecHelperEnv(spawnDetachedHelperVariable + "=1")
 	intermediate.Stdin, intermediate.Stdout, intermediate.Stderr = command.Stdin, command.Stdout, command.Stderr
 	intermediate.ExtraFiles = []*os.File{reportWrite, specRead}
 	// The intermediate leads a group of its own, so it never signals the
@@ -258,6 +258,19 @@ func spawnDetachedProgram() string {
 		return program
 	}
 	return os.Args[0]
+}
+
+// reexecHelperEnv builds the minimal environment for a short-lived re-exec'd
+// copy of this program (`mj-spawn-detached`, `mj-child-guard`,
+// `mj-enter-directory`). Under Go's race detector, the default
+// `atexit_sleep_ms=1000` adds a 1-second sleep to every helper exit, which
+// causes tests with tight deadlines to time out. Non-race builds ignore GORACE.
+func reexecHelperEnv(extra ...string) []string {
+	gorace := "atexit_sleep_ms=0"
+	if existing := strings.TrimSpace(os.Getenv("GORACE")); existing != "" {
+		gorace = existing + " " + gorace
+	}
+	return append([]string{"GORACE=" + gorace}, extra...)
 }
 
 // inheritedDescriptorLimit is one past the highest descriptor this process
