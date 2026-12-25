@@ -63,20 +63,17 @@ func ConfiguredRepositoryIdentityForLookup(bundleID string, repository *core.Pro
 // detected roots. requestedBundle is nil when the user named none.
 func ResolveBundle(
 	config *core.Config,
-	cwd string,
 	targets *SessionEditTargets,
 	requestedBundle *string,
 ) (BundleResolution, error) {
-	cwdRoot, ok, err := GitRootForPath(cwd)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
+	// Git would read an empty root as the process's own directory.
+	if targets.CwdRoot == "" {
 		return nil, errors.New("session cwd is not in a Git worktree")
 	}
 	// A linked worktree stands in for its main repository, so bundles are
-	// named after and point at the main working tree.
-	cwdRoot, err = core.MainWorktreeRoot(cwdRoot)
+	// named after and point at the main working tree. The import still reads
+	// the worktree itself; see repositoryCheckouts.
+	cwdRoot, err := core.MainWorktreeRoot(targets.CwdRoot)
 	if err != nil {
 		return nil, err
 	}
