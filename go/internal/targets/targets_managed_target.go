@@ -228,8 +228,8 @@ func CopyFileOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 		}
 		return nil
 	case core.ManagedWorktreeTargetSsh:
-		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "cp", []string{"--", from, to}).
-			WithPurpose(purpose)
+		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "env", []string{"LC_ALL=C", "cp", "--", from, to}).
+			WithPurpose(purpose).WithWritesPath(to)
 		_, err := ExecuteChecked(executor, command)
 		return err
 	}

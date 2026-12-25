@@ -12,7 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// diskFillingExecutor fills the host's disk just before the upload with
+// diskFillingExecutor fills the host's disk just before the command with
 // purpose.
 type diskFillingExecutor struct {
 	core.ProcessExecutor
@@ -20,11 +20,26 @@ type diskFillingExecutor struct {
 	purpose string
 }
 
+func (e diskFillingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, nil)
+}
+
 func (e diskFillingExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if command.Purpose == e.purpose {
 		e.fill()
 	}
+	if input == nil {
+		return e.ProcessExecutor.Execute(command)
+	}
 	return e.ProcessExecutor.ExecuteWithStdin(command, input)
+}
+
+func (e diskFillingExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e diskFillingExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
 }
 
 // A full disk must be recognised on a host that does not use English (#2578).
@@ -79,6 +94,101 @@ func TestWorkerFilesOntoAFullForeignLanguageDiskAreRecorded(t *testing.T) {
 				t.Fatal(err)
 			}
 			host.CheckRecorded(t, test.upload(t, host, locator, root), full)
+		})
+	}
+}
+
+// Programs other than `cat` translate the full disk too (#2599).
+func TestWorkerPreparationOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
+	type prepare func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error
+	profile := func(t *testing.T) string {
+		source := t.TempDir()
+		for _, name := range []string{"shared/skill.md", "naïve café.md"} {
+			path := filepath.Join(source, name)
+			storeMust(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			writeFixture(t, path, []byte(name))
+		}
+		return source
+	}
+	shared := []string{"shared"}
+	legacy := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, _ *core.TargetsTargetLocator) error {
+		return uploadLegacyProfileArchive(executor, host.SSH, profile(t), "incoming", shared)
+	}
+	workerFiles := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
+		stage := t.TempDir()
+		for _, name := range []string{"launch.json", "ownership.json", core.WorkerPeerFile} {
+			writeFixture(t, filepath.Join(stage, name), []byte("{}"))
+		}
+		return installWorkerProfileFiles(executor, locator, targets.FullDiskSession, "worker", "profile", StagedWorkerProfile{
+			Launch: filepath.Join(stage, "launch.json"), Ownership: filepath.Join(stage, "ownership.json"),
+			Profile: profile(t), SharedPaths: shared,
+		}, "settings.json")
+	}
+	settings := func(_ *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
+		launch := core.WorkerLaunchConfig{Harness: core.HarnessKindClaude, HarnessRuntime: core.HarnessRuntimePolicyManaged, HarnessHome: host.Home + "/profile"}
+		return PrepareInstalledManagedHarness(executor, locator, host.Home, &launch, []byte("{}"))
+	}
+	seed := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
+		return InstallMemorySeed(executor, locator, targets.FullDiskSession, profile(t), host.Home+"/memory")
+	}
+	// Without hard links the shared worker is copied. The host's store
+	// already holds it.
+	worker := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
+		source := storeTestSource(t, t.TempDir(), "worker")
+		digest, err := core.WorkerExecutableDigest(source)
+		storeMust(t, err)
+		storeMust(t, ensurePublished(core.ProcessExecutor{}, host.Bare(), targets.FullDiskSession, source, ".local/share/hel/workers/worker-binaries", digest))
+		bin := t.TempDir()
+		core.InstallScriptOnlyFake(bin, "ln", "exit 1\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return storeTestInstall(executor, *locator, targets.FullDiskSession, source)
+	}
+	cachedInContainer := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
+		published := filepath.Join(host.Home, "container/workers/worker-binaries")
+		storeMust(t, os.MkdirAll(filepath.Dir(published), 0o700))
+		storeMust(t, os.Symlink(filepath.Join(host.Home, ".local/share/hel/workers/worker-binaries"), published))
+		return worker(t, executor, host, locator)
+	}
+	for name, test := range map[string]struct {
+		inContainer bool
+		purpose     string
+		prepare     prepare
+		wholeHost   bool
+	}{
+		// The settings and the harness are written by one command.
+		"harness settings on the host":    {false, "prepare exact managed harness before worker startup", settings, true},
+		"harness settings in a container": {true, "prepare exact managed harness before worker startup", settings, true},
+		"memory seed on the host":         {false, "install project memory seed", seed, false},
+		"memory seed in a container":      {true, "install project memory seed", seed, true},
+		"profile archive":                 {false, "send profile content", legacy, false},
+		"shared profile content":          {false, "publish profile content", legacy, false},
+		"materialized profile":            {false, "materialize profile content", legacy, false},
+		"negotiated profile":              {false, "send negotiated profile content", workerFiles, true},
+		"profile home":                    {false, "install SSH harness profile allowlist", workerFiles, false},
+		// The command goes on to write in the container.
+		"files for a container":     {true, "install remote container worker", workerFiles, true},
+		"worker on the host":        {false, "link shared Mjolnir worker into session", worker, false},
+		"worker for a container":    {true, "install shared container worker", worker, false},
+		"worker within a container": {true, "install shared container worker", cachedInContainer, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			locator, full := host.Bare(), host.Home
+			if test.inContainer {
+				locator = host.Container()
+			}
+			if test.wholeHost {
+				full = targets.WholeHost
+			}
+			filled := false
+			executor := diskFillingExecutor{purpose: test.purpose, fill: func() {
+				if !filled {
+					host.SetRoom(t, false)
+				}
+				filled = true
+			}}
+			host.CheckRecorded(t, test.prepare(t, executor, host, locator), full)
 		})
 	}
 }
