@@ -614,3 +614,110 @@ func TestLiveSyncFieldsPendingDuringStartup(t *testing.T) {
 		t.Fatalf("cancelled capture = %+v", fields)
 	}
 }
+
+// queuedRecoveryCancelLeftUnfinished leaves a relay as a failed write after
+// accepting the cancel of a queued restart recovery leaves it: the journal
+// holds the cancel, and the recovery, with the frozen context it inherited,
+// is still queued.
+func queuedRecoveryCancelLeftUnfinished(t *testing.T, root string, legacy bool) *DurableRelay {
+	t.Helper()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	rtNoErr(relay.InstallPromptContext("frozen handoff"))
+	submitRelay(relay, "original-turn", prompt("first task"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("second task"))
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	target := core.RestartContinuationID("original-turn")
+	if relay.snapshot.FrozenPromptContexts[target] == "" {
+		t.Fatalf("the recovery inherited no frozen context: %+v", relay.snapshot.FrozenPromptContexts)
+	}
+	interrupt := relay.OperationalState().TurnControls.Interrupt
+	rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+		Target: core.TurnInterruptTargetQueuedRestart{CommandID: target},
+	}))
+	if legacy {
+		interrupt = core.RelayCommandCancelTurn{}
+	}
+	id := "interrupt-recovery"
+	rtMust(relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{CommandID: id, Command: interrupt, CreatedAtMs: 1}))
+	relay.injectCommitWriteFault()
+	if err := relay.finishRelayLocalCommand(id); err == nil {
+		t.Fatal("the injected fault must fail the local finish")
+	}
+	if cancelling := relay.snapshot.CancellingPromptID; cancelling == nil || *cancelling != target ||
+		!slices.ContainsFunc(relay.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool { return queued.CommandID == target }) {
+		t.Fatalf("expected an unfinished cancel of the queued recovery: cancelling=%v queue=%+v", cancelling, relay.snapshot.QueuedPrompts)
+	}
+	return relay
+}
+
+// A queued restart recovery whose cancel the journal holds never runs and is
+// never captured, even when a failed write left the cancel unfinished on a
+// live worker.
+func TestUnfinishedQueuedRecoveryCancelIsFinishedBeforeCaptureOrClaim(t *testing.T) {
+	target := core.RestartContinuationID("original-turn")
+	queueIDs := func(fields core.SyncWorkerFields) []string {
+		ids := []string{}
+		for _, queued := range *fields.QueuedPrompts {
+			ids = append(ids, queued.CommandID)
+		}
+		return ids
+	}
+	for _, legacy := range []bool{false, true} {
+		// The live capture holds what a checkpoint-only reopen of the same
+		// journal holds: the cancel finished, its inherited input retained.
+		relay := queuedRecoveryCancelLeftUnfinished(t, t.TempDir(), legacy)
+		live := rtMust(relay.liveSyncFields())
+		root := t.TempDir()
+		queuedRecoveryCancelLeftUnfinished(t, root, legacy).Shutdown()
+		reopened := rtMust(openRelayForCheckpoint(t, root, session, "test"))
+		final := rtMust(reopened.liveSyncFields())
+		if live.ActivePromptID != nil || !reflect.DeepEqual(queueIDs(live), []string{"later-prompt"}) ||
+			!reflect.DeepEqual(queueIDs(live), queueIDs(final)) {
+			t.Errorf("legacy=%v: live queue=%v active=%v, checkpoint-only queue=%v", legacy, queueIDs(live), live.ActivePromptID, queueIDs(final))
+		}
+		if live.PendingPromptContext == nil || strings.Count(*live.PendingPromptContext, "frozen handoff") != 1 ||
+			!reflect.DeepEqual(live.PendingPromptContext, final.PendingPromptContext) ||
+			!reflect.DeepEqual(live.Mailbox, final.Mailbox) {
+			t.Errorf("legacy=%v: live context=%v mailbox=%+v, checkpoint-only context=%v mailbox=%+v",
+				legacy, live.PendingPromptContext, live.Mailbox, final.PendingPromptContext, final.Mailbox)
+		}
+		if _, cancelled := relay.snapshot.HandledCommands["interrupt-recovery"].Outcome.(core.RelayCommandOutcomeCancelled); !cancelled ||
+			relay.snapshot.HandledCommands[target].TerminalOrdinal == nil {
+			t.Errorf("legacy=%v: the capture did not finish the cancel: %+v", legacy, relay.snapshot.HandledCommands["interrupt-recovery"])
+		}
+		relay.Shutdown()
+		reopened.Shutdown()
+
+		// A claim finishes the cancel instead of rejecting it as stale or
+		// sending it to the harness, and runs the next prompt.
+		relay = queuedRecoveryCancelLeftUnfinished(t, t.TempDir(), legacy)
+		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 || claimed[0].CommandID != "later-prompt" {
+			t.Errorf("legacy=%v: claimed %+v", legacy, claimed)
+		}
+		if _, cancelled := relay.snapshot.HandledCommands["interrupt-recovery"].Outcome.(core.RelayCommandOutcomeCancelled); !cancelled {
+			t.Errorf("legacy=%v: cancel outcome %#v", legacy, relay.snapshot.HandledCommands["interrupt-recovery"].Outcome)
+		}
+		for _, event := range retainedEvents(relay) {
+			if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok &&
+				(started.CommandID == target || started.CommandID == "interrupt-recovery") {
+				t.Errorf("legacy=%v: %s started", legacy, started.CommandID)
+			}
+		}
+		relay.Shutdown()
+
+		// A capture that cannot finish the cancel fails; the next one does.
+		relay = queuedRecoveryCancelLeftUnfinished(t, t.TempDir(), legacy)
+		relay.injectCommitWriteFault()
+		if _, err := relay.liveSyncFields(); err == nil {
+			t.Errorf("legacy=%v: a capture that could not finish the cancel succeeded", legacy)
+		}
+		if ids := queueIDs(rtMust(relay.liveSyncFields())); !reflect.DeepEqual(ids, []string{"later-prompt"}) {
+			t.Errorf("legacy=%v: retried capture queue=%v", legacy, ids)
+		}
+		relay.Shutdown()
+	}
+}
