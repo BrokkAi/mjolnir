@@ -1064,9 +1064,27 @@ func posixProfileBlock(binaryDir, shimDir string) string {
 		"_mjolnir_mbx_prepend_path "+shellQuote(core.Text(shimDir)), 1)
 }
 
+// fishProfileBlockTemplate is the fish PATH block, with DIRECTORIES standing
+// for the quoted binary and shim directories. Like the POSIX block it drops
+// every copy of each directory before prepending it; fish_add_path --move
+// removes only the first copy, so a duplicate entry stays behind.
+const fishProfileBlockTemplate = `# >>> mbx (added by Mjolnir) >>>
+begin
+    for _mjolnir_mbx_dir in DIRECTORIES
+        set -l _mjolnir_mbx_rest
+        for _mjolnir_mbx_entry in $PATH
+            if not contains -- $_mjolnir_mbx_entry $_mjolnir_mbx_dir
+                set -- _mjolnir_mbx_rest $_mjolnir_mbx_rest $_mjolnir_mbx_entry
+            end
+        end
+        set -- PATH $_mjolnir_mbx_dir $_mjolnir_mbx_rest
+    end
+end
+# <<< mbx <<<`
+
 func fishProfileBlock(binaryDir, shimDir string) string {
-	return "# >>> mbx (added by Mjolnir) >>>\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(binaryDir)) +
-		"\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(shimDir)) + "\n# <<< mbx <<<"
+	return strings.Replace(fishProfileBlockTemplate, "DIRECTORIES",
+		fishQuote(core.Text(binaryDir))+" "+fishQuote(core.Text(shimDir)), 1)
 }
 
 func shellQuote(value string) string {

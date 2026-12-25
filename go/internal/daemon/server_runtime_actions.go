@@ -418,10 +418,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 	case server.ControllerActionUpgradeContainer:
 		return services.daemonRuntime.UpgradeContainer(ctx, action.Request)
 	case server.ControllerActionRestart:
-		if controllerArg.State.Sessions.GetShared(action.SessionID) == nil {
-			return fmt.Errorf("unknown session %s", action.SessionID)
-		}
-		return services.daemonRuntime.RestartSessionControlled(ctx, action.SessionID, action.AcknowledgeContainerRecreation, control.lifecycle)
+		panic("internal error: entered unreachable code: Restart is admitted by the phone control loop")
 	case server.ControllerActionInterruptAll:
 		result, err := services.daemonRuntime.interruptAll(ctx, action.SessionID)
 		if err != nil {

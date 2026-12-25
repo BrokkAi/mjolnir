@@ -754,7 +754,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		statusLines = []chat.Line{chat.LineFrom(
 			chat.CompactSpan(config.Spinner, chat.ElapsedMs()),
 			chat.StyledSpan(
-				l10n.F(" Testing %s", *dialog.testing)+chat.ThemeGlyphs().Ellipsis,
+				l10n.F(" Testing %s", dialog.testing.TargetID)+chat.ThemeGlyphs().Ellipsis,
 				chat.Style{}.Foreground(chat.ThemePalette().Accent),
 			),
 			chat.StyledSpan(cancelHint, chat.Muted()),

@@ -479,3 +479,29 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 		t.Fatalf("update %#v, want the restore's failure", update)
 	}
 }
+
+func TestLateTargetTestResultKeepsRetryCancellable(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_TARGET_RETRY_CHILD") {
+		return
+	}
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
+	dispatch := func(action tui.DashboardAction) {
+		check(t, applyDashboardAction(t.Context(), &c, action))
+	}
+	dispatch(tui.DashboardActionTestTarget{Run: 1, TargetID: "podman"})
+	dispatch(tui.DashboardActionCancelTargetTest{Run: 1})
+	first, _ := updates.Recv(t.Context())
+	dispatch(tui.DashboardActionTestTarget{Run: 2, TargetID: "podman"})
+	retry := c.targetTestCancel.cancelled
+	c.applyDashboardIoUpdate(first)
+	dispatch(tui.DashboardActionCancelTargetTest{Run: 1})
+	if retry.Load() {
+		t.Fatal("stale cancel stopped the retry")
+	}
+	dispatch(tui.DashboardActionCancelTargetTest{Run: 2})
+	if !retry.Load() {
+		t.Fatal("late result removed the retry's cancel handle")
+	}
+}

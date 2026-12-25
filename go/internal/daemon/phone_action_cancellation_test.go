@@ -42,7 +42,7 @@ func TestPhoneDestroyCancelledAfterAcceptanceDoesNotStart(t *testing.T) {
 	action := server.ControllerActionDestroy{SessionID: session.ID}
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
 	var replies pendingActionReplies
-	replies.accept(1, action, reply)
+	replies.accept(1, action, reply, nil)
 	outcome, err := answer.Recv(t.Context())
 	if err != nil {
 		t.Fatal(err)

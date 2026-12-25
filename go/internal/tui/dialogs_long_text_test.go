@@ -144,7 +144,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	if !ok || mode.testing == nil {
 		t.Fatalf("no test runs in %T", targets.mode)
 	}
-	targets.ApplyTargetTest(*mode.testing, errors.New(failure))
+	targets.ApplyTargetTest(mode.testing.Run, errors.New(failure))
 	state("targets: a failure beside the list", targets, 60, 12)
 	targets.HandleKey(key(tea.KeyPgDown))
 	state("targets: Page Down scrolls the failure", targets, 60, 12)
@@ -981,7 +981,7 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	targets.HandleKey(key(tea.KeyEnter))
 	shows(targets, "Testing podman", palette.Accent)
 	shows(targets, "Up/Down selects target", palette.Muted)
-	targets.ApplyTargetTest("podman", errors.New(failure))
+	targets.ApplyTargetTest(targets.targetTestRun, errors.New(failure))
 	shows(targets, failure, palette.Warning)
 
 	container := dashboardWithContainerSession()
