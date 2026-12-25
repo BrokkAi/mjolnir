@@ -151,13 +151,8 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
 				"container", spec.name, "pending_prior", pendingPrior)
 		} else {
-			removed, err := changeContainer(ctx, program, []string{"rm", "--force", containerID}, nil)
-			if err != nil {
+			if err := removeContainer(ctx, program, containerID); err != nil {
 				return nil, err
-			}
-			if !removed.Status.Success() {
-				exit, stderr := engineExit(&removed)
-				return nil, l10n.Errorf("%s could not remove idle daemon container (%s): %s", program, exit, stderr)
 			}
 			if err := ensureContainerRunning(ctx, program, spec); err != nil {
 				return nil, err
@@ -381,10 +376,6 @@ func rustLines(text string) []string {
 	return lines
 }
 
-func listContainerIDs(ctx context.Context, program, filter string) (string, error) {
-	return listContainers(ctx, program, filter, "{{.ID}}")
-}
-
 func listContainers(ctx context.Context, program, filter, format string) (string, error) {
 	output, err := containerEngine(ctx, program,
 		[]string{"ps", "--all", "--no-trunc", "--filter", filter, "--format", format})
@@ -414,19 +405,55 @@ func inspectContainer(ctx context.Context, program, id, field string) (string, e
 	return strings.TrimSpace(core.LossyUTF8(output.Stdout)), nil
 }
 
-func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
-	state, err := inspectContainer(ctx, program, id, "{{.State.Running}}")
+// containerPhase is what a container's status means for the workers and the
+// daemon that may run in it.
+type containerPhase int
+
+const (
+	// containerEnded has no worker: the container was never started, or it
+	// ended. The engine can usually start it.
+	containerEnded containerPhase = iota
+	// containerGone has no worker either: the container is absent or marked
+	// for removal, so the engine does not start it.
+	containerGone
+	containerRunning
+	// containerStopping is a Podman container whose stop goes on or was cut
+	// off. Its processes may still run, but Podman never takes it back to
+	// running, and lists or starts no process in it, so no new daemon can
+	// reach its workers. Finishing the stop is the only way on. Docker's
+	// daemon finishes a stop itself and has no such status.
+	containerStopping
+)
+
+// containerPhaseOf refuses every other status, such as paused: workers can
+// live in such a container, so nothing may replace it. It reads the listing,
+// because Podman cannot inspect a container whose removal was cut off after
+// its files were gone.
+func containerPhaseOf(ctx context.Context, program, id string) (containerPhase, error) {
+	listed, err := listContainers(ctx, program, "id="+id, "{{.State}}\t{{.Names}}")
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	switch state {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
+	state, name, _ := strings.Cut(strings.TrimSpace(listed), "\t")
+	state = strings.ToLower(state)
+	// First, because a status can read "Up 2 hours ago (Paused)".
+	if strings.Contains(state, "paused") {
+		return 0, l10n.Errorf("daemon container %s is paused; run `%s unpause %s` to resume it", name, program, name)
+	}
+	// Early Podman 4 releases print "Up 2 hours ago" and "Exited (0) ...".
+	status, _, _ := strings.Cut(state, " ")
+	switch status {
+	case "running", "up":
+		return containerRunning, nil
+	case "stopping":
+		return containerStopping, nil
+	case "created", "initialized", "exited", "stopped":
+		return containerEnded, nil
+	case "", "removing", "dead":
+		return containerGone, nil
 	default:
-		return false, l10n.Errorf("%s reported an unexpected running state for container %s: %s",
-			program, id, core.RustDebugString(state))
+		return 0, l10n.Errorf("%s reported an unexpected running state for container %s: %s",
+			program, id, core.RustDebugString(status))
 	}
 }
 
@@ -474,26 +501,12 @@ func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, conta
 		if !ok {
 			return containerDaemonStatus{}, errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 		}
-		ids, err := listContainerIDs(ctx, program, "id="+containerID)
+		phase, err := containerPhaseOf(ctx, program, containerID)
 		if err != nil {
 			return containerDaemonStatus{}, err
 		}
-		listed := false
-		for _, id := range rustLines(ids) {
-			if strings.TrimSpace(id) == containerID {
-				listed = true
-				break
-			}
-		}
-		if !listed {
-			return containerDaemonStatus{kind: containerDaemonExited, containerRunning: false}, nil
-		}
-		running, err := containerIsRunning(ctx, program, containerID)
-		if err != nil {
-			return containerDaemonStatus{}, err
-		}
-		if !running {
-			return containerDaemonStatus{kind: containerDaemonExited, containerRunning: false}, nil
+		if phase != containerRunning {
+			return containerDaemonStatus{kind: containerDaemonExited, containerRunning: phase == containerStopping}, nil
 		}
 		commands, err := containerCommands(ctx, program, containerID)
 		if err != nil {
@@ -1005,26 +1018,28 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		if busy {
 			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
-		removed, err := changeContainer(ctx, program, []string{"rm", "--force", id}, nil)
-		if err != nil {
-			return err
+		if err := removeContainer(ctx, program, id); err != nil {
+			// Its processes may still use the volume, so only a container
+			// that has none may stay beside the new one.
+			phase, phaseErr := containerPhaseOf(ctx, program, id)
+			if phaseErr != nil || phase == containerRunning || phase == containerStopping {
+				return err
+			}
+			slog.Warn("could not remove an idle earlier daemon container", "container", name, "error", err)
+			continue
 		}
-		if removed.Status.Success() {
-			slog.Info("removed an idle earlier daemon container", "container", name)
-		} else {
-			slog.Warn("could not remove an idle earlier daemon container",
-				"container", name, "error", strings.TrimSpace(core.LossyUTF8(removed.Stderr)))
-		}
+		slog.Info("removed an idle earlier daemon container", "container", name)
 	}
 	return nil
 }
 
 // containerHoldsWork is whether a container runs more than its placeholder.
 // The processes are counted, because a session can run a command that looks
-// like the placeholder.
+// like the placeholder. A container whose stop was cut off holds none: its
+// workers were already told to end.
 func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
-	running, err := containerIsRunning(ctx, program, id)
-	if err != nil || !running {
+	phase, err := containerPhaseOf(ctx, program, id)
+	if err != nil || phase != containerRunning {
 		return false, err
 	}
 	// Podman prints false for a container without an init, Docker `<nil>`.
@@ -1044,31 +1059,59 @@ func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 	return len(commands) > placeholder, nil
 }
 
-// ensureContainerRunning is Rust's `ensure_running`.
+// ensureContainerRunning is Rust's `ensure_running`. The caller holds the
+// startup lock.
+//
+// A cut-off run, start, stop or rm can leave a container that Podman never
+// starts again. If the container ended, its status does not tell whether that
+// is so, and the engine's answer to start decides. Such a container is
+// replaced: no daemon could have used it again, and its data is in the volume.
 func ensureContainerRunning(ctx context.Context, program string, spec *containerSpec) error {
 	id, found, err := resolveContainerIDByName(ctx, program, spec.name)
 	if err != nil {
 		return err
 	}
-	if found {
-		running, err := containerIsRunning(ctx, program, id)
-		if err != nil {
-			return err
-		}
-		if running {
-			return nil
-		}
+	if !found {
+		return createContainer(ctx, program, spec)
+	}
+	phase, err := containerPhaseOf(ctx, program, id)
+	if err != nil || phase == containerRunning {
+		return err
+	}
+	reason := "it was being stopped or removed"
+	if phase == containerEnded {
 		started, err := changeContainer(ctx, program, []string{"start", id}, nil)
 		if err != nil {
 			return err
 		}
-		if !started.Status.Success() {
-			exit, stderr := engineExit(&started)
-			return l10n.Errorf("%s could not start %s (%s): %s", program, spec.name, exit, stderr)
+		if started.Status.Success() {
+			slog.Info("restarted the daemon container", "container", spec.name)
+			return nil
 		}
-		slog.Info("restarted the daemon container", "container", spec.name)
-		return nil
+		_, reason = engineExit(&started)
 	}
+	slog.Warn("replacing a daemon container that cannot start again", "container", spec.name, "reason", reason)
+	if err := removeContainer(ctx, program, id); err != nil {
+		return err
+	}
+	return createContainer(ctx, program, spec)
+}
+
+// createContainer creates and starts the container spec describes. No
+// container of that name is listed.
+func createContainer(ctx context.Context, program string, spec *containerSpec) error {
+	err := runContainer(ctx, program, spec)
+	if err != nil && freeUnlistedName(ctx, program, spec.name) {
+		err = runContainer(ctx, program, spec)
+	}
+	if err != nil {
+		return err
+	}
+	slog.Info("created the daemon container", "container", spec.name, "image", spec.image)
+	return nil
+}
+
+func runContainer(ctx context.Context, program string, spec *containerSpec) error {
 	created, err := changeContainer(ctx, program, spec.runCommand(), nil)
 	if err != nil {
 		return err
@@ -1077,7 +1120,78 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		exit, stderr := engineExit(&created)
 		return l10n.Errorf("%s could not create %s (%s): %s", program, spec.name, exit, stderr)
 	}
-	slog.Info("created the daemon container", "container", spec.name, "image", spec.image)
+	return nil
+}
+
+// freeUnlistedName is whether it freed a name that Podman keeps for a
+// container it does not list: a run that was cut off early leaves one. Without
+// a listed ID, the name is all there is to remove it by, and another client may
+// have given it to a new container by now. So this does not force the removal:
+// the engine then refuses to remove a container that runs, and fails if there
+// is nothing to remove.
+func freeUnlistedName(ctx context.Context, program, name string) bool {
+	_, listed, err := resolveContainerIDByName(ctx, program, name)
+	if err != nil || listed {
+		return false
+	}
+	removed, err := changeContainer(ctx, program, []string{"rm", name}, nil)
+	if err != nil || !removed.Status.Success() {
+		return false
+	}
+	slog.Warn("freed a container name that a cut-off run had left", "container", name)
+	return true
+}
+
+// removeContainer removes a listed container whose work is not worth keeping.
+// It takes the ID that the caller checked, because a name can move to another
+// container. It passes no time limit, because Docker's rm has no such option:
+// it kills at once. Podman first waits for its stop grace, up to 10 seconds, if
+// the container was made without --stop-signal=KILL and still has processes.
+func removeContainer(ctx context.Context, program, id string) error {
+	phase, err := containerPhaseOf(ctx, program, id)
+	if err != nil {
+		return err
+	}
+	if phase == containerStopping {
+		if err := finishStop(ctx, program, id); err != nil {
+			return err
+		}
+	}
+	removed, err := changeContainer(ctx, program, []string{"rm", "--force", id}, nil)
+	if err != nil || removed.Status.Success() {
+		return err
+	}
+	// Podman can report the end of an exec session as a failure although it
+	// removed the container. The listing decides.
+	left, err := listContainers(ctx, program, "id="+id, "{{.ID}}")
+	if err != nil {
+		return err
+	}
+	exit, stderr := engineExit(&removed)
+	if strings.TrimSpace(left) != "" {
+		return l10n.Errorf("%s could not remove idle daemon container (%s): %s", program, exit, stderr)
+	}
+	slog.Warn("removed a container although the engine reported a failure", "container", id, "status", exit, "error", stderr)
+	return nil
+}
+
+// finishStop finishes a stop that was cut off. Before version 4.4, Podman's
+// `rm --force` does not do that: it forgets the container while its processes
+// run on. The container can also end by itself while the stop is asked for, so
+// its state decides and not the answer to the stop.
+func finishStop(ctx context.Context, program, id string) error {
+	stopped, err := changeContainer(ctx, program, []string{"stop", id}, nil)
+	if err != nil {
+		return err
+	}
+	phase, err := containerPhaseOf(ctx, program, id)
+	if err != nil {
+		return err
+	}
+	if phase == containerRunning || phase == containerStopping {
+		exit, stderr := engineExit(&stopped)
+		return l10n.Errorf("%s could not stop %s (%s): %s", program, id, exit, stderr)
+	}
 	return nil
 }
 

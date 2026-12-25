@@ -3,8 +3,9 @@
 # is the controller fixture. The host worker is real fixture data.
 set -eu
 cd "$MJ_TEST_REMOTE"
-# Wait for the test, or end with it when it failed and removed its directory.
-hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] || exit 1; sleep .02; done; }
+# Wait for the test, or end with it when it failed and removed its directory, or
+# was killed and could not.
+hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] && kill -0 $PPID 2>/dev/null || exit 1; sleep .02; done; }
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
@@ -15,6 +16,48 @@ image_check() {
     for script; do case "$script" in PATH=*) path=${script#PATH=} ;; esac; done
     PATH="$path" /bin/sh -c "$(printf '%s' "$script" | sed "s|/opt/mjolnir|$MJ_TEST_REMOTE/image|g")"
 }
+# A parked session's container has no worker until a start launches one. Unlike
+# the other modes, a launch here succeeds and the test's relay then answers.
+case "$MJ_TEST_MODE $*" in
+    parked*" container inspect --format {{json .Mounts}} "*)
+        echo '[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}]'
+        exit ;;
+    parked*" container inspect "*)
+        if [ -f stall ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
+        current=source-container label= running=true status=running
+        if [ -f killed ]; then running=false status=exited; fi
+        # After its rename, the source is found by its backup name or its ID.
+        case "$*" in
+            *-upgrade-*|*" source-container")
+                if [ -f retired ]; then echo "Error: no such container" >&2; exit 125; fi ;;
+            *) if [ -f replaced ]; then current=new label=$(cat replaced) running=true status=running; fi ;;
+        esac
+        echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
+        exit ;;
+    parked*" image inspect "*) echo sha256:target; exit ;;
+    parked*" run --rm "*"uname -sm"*) echo Linux x86_64; echo absent; exit ;;
+    parked*"tar --help"*) echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;
+    parked*liveness*) if [ -f awake ]; then echo alive; else echo dead; fi; exit ;;
+    parked*" worker proxy "*) [ -f awake ] || exit 1; exec sh -c "$MJ_TEST_RELAY" ;;
+    parked-broken*"worker publish-launch"*) echo "no space left on device" >&2; exit 1 ;;
+    parked*" exec --detach "*)
+        echo x >>start
+        if [ ! -f replaced ]; then hold continue; fi
+        touch awake
+        exit ;;
+    parked*" rm source-container") touch retired; exit ;;
+    parked*mj-worker-promote*) ln -sf source hel; exit ;;
+    # A wake stages its files after preparing its worker and before launching it.
+    parked-launching*" mkdir -p "*) touch waking; hold resume ;;
+    parked*" cp "*) if [ "${2##*/}" != source ]; then exit; fi ;;
+    parked*" kill "*|parked*" stop "*) rm -f awake ;;
+    parked*" run --detach "*)
+        rm -f awake hel
+        for argument; do
+            case "$argument" in dev.mj.container-upgrade=*) echo "${argument#*=}" >replaced ;; esac
+        done
+        exit ;;
+esac
 case "$*" in
     "container ls "*) echo "source-container $MJ_TEST_NAME" ;;
     "container inspect "*)

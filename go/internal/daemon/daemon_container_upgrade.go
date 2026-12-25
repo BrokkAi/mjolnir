@@ -144,7 +144,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {
-	return blocking(ctx, func() (core.ContainerUpgradePreview, error) {
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (core.ContainerUpgradePreview, error) {
 		intent, session, found, err := store.LoadRestartAndSession(sessionID)
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
@@ -156,12 +156,25 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
-		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", core.ProcessExecutor{})
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor)
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
 		return plan.Preview(sessionID), nil
 	})
+}
+
+// planConfirmedImageUpgrade plans the upgrade that selection confirmed, and
+// refuses when the container or its image has changed since.
+func planConfirmedImageUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
+	plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+	if err != nil {
+		return targets.RetainedContainer{}, err
+	}
+	if preview := plan.Preview(selection.SessionID); !containerUpgradePreviewsEqual(&preview, selection) {
+		return targets.RetainedContainer{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
+	}
+	return plan, nil
 }
 
 // Acceptance returns only after the selection is durable. The lifecycle
@@ -217,6 +230,38 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return nil
 		}
 		existing = &loaded.intent
+	} else if settings == nil {
+		if !request.Selection.Available {
+			return errors.New("this container already uses the selected image")
+		}
+		// The upgrade reserves a live worker, and a parked session has none. Wake
+		// it before the intent exists, so a failed wake leaves none behind. The
+		// hold keeps the session from parking until the upgrade is accepted. A
+		// session that housekeeping suspended is not woken; admission refuses it.
+		release := r.HoldSessionInput(sessionID)
+		defer release()
+		// This request holds handoff admission until it answers, so a handoff
+		// stops all of it that comes before acceptance. A wake it leaves behind
+		// goes on by itself.
+		if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			if _, waking, err := r.settleBeforeWake(ctx, sessionID); err != nil || !waking {
+				return struct{}{}, err
+			}
+			// A stale confirmation is refused before it starts anything.
+			current, err := controller.ControllerLoad()
+			if err != nil {
+				return struct{}{}, err
+			}
+			if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+				return struct{}{}, err
+			}
+			// An ordinary wake would release a failed Move's hold on this
+			// container, and with it the capture that a retry restores.
+			_, err = r.wakeParkedSession(ctx, sessionID, true)
+			return struct{}{}, err
+		}); err != nil {
+			return err
+		}
 	}
 	var phase lifecyclePhase = lifecyclePhaseExecuting{}
 	if existing != nil && existing.Phase == store.SessionRestartPhaseRecreatingContainer {
@@ -240,7 +285,10 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					if err != nil {
 						return struct{}{}, err
 					}
-					return struct{}{}, controller.RefuseRestartOfState(current)
+					if err := controller.RefuseRestartOfState(current); err != nil {
+						return struct{}{}, err
+					}
+					return struct{}{}, refuseRestartDuringMove(sessionID)
 				}); err != nil {
 					return nil, err
 				}
@@ -288,15 +336,9 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					}
 					return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, settings)
 				}
-				plan, err := current.PlanContainerUpgrade(sessionID, operationID, executor)
+				plan, err := planConfirmedImageUpgrade(&current, operationID, &request.Selection, executor)
 				if err != nil {
 					return store.SessionRestartIntent{}, err
-				}
-				if preview := plan.Preview(sessionID); !containerUpgradePreviewsEqual(&preview, &request.Selection) {
-					return store.SessionRestartIntent{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
-				}
-				if !request.Selection.Available {
-					return store.SessionRestartIntent{}, errors.New("this container already uses the selected image")
 				}
 				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, nil)
 			})
