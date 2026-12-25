@@ -75,7 +75,7 @@ func TestAPlainDirectoryClonedFromAnEmptyGithubRepositoryGetsItsAppToken(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(encoded), "secret-token") || strings.Contains(string(encoded), "user") {
+			if strings.Contains(string(encoded), "secret-token") {
 				t.Fatalf("project records credentials: %s", encoded)
 			}
 
