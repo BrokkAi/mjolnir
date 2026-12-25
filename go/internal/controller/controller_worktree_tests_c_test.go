@@ -231,13 +231,22 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	}
 	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
 
-	// Without submodules nothing is refused.
+	// Without submodules nothing is refused, and a commit on no branch is kept.
+	recoveryRefs := "refs/mj/recovery/" + wtcSessionID + "/"
+	detached := ""
 	for range 2 {
 		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
 		requireNoError(t, err)
 		if !restored || !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 			t.Fatal("the worktree was not recreated")
 		}
+		store.TestGit(repository, []string{"gc", "--quiet", "--prune=now"})
+		if detached != "" {
+			store.TestGit(repository, []string{"log", "-1", recoveryRefs + detached})
+		}
+		store.TestGit(worktree.WorktreeRoot, []string{"checkout", "--detach"})
+		store.TestGit(worktree.WorktreeRoot, []string{"commit", "--allow-empty", "-m", "detached"})
+		detached = store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "HEAD"})
 		requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 	}
 	if registered := store.TestGit(repository, []string{"worktree", "list", "--porcelain"}); !strings.Contains(registered, "branch refs/heads/other") {

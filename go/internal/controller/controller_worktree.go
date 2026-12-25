@@ -4044,13 +4044,23 @@ func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, workt
 	return false, fmt.Errorf("check retained managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
+// managedWorktreeRecoveryRefs is the prefix of the refs that keep commits of the
+// session's worktree. A commit's ID follows it.
+func managedWorktreeRecoveryRefs(worktree *core.ManagedWorktree) (string, error) {
+	sessionID, ok := strings.CutPrefix(worktree.Branch, "mj/")
+	if !ok {
+		return "", errors.New("managed worktree branch is not session-owned")
+	}
+	return "refs/mj/recovery/" + sessionID + "/", nil
+}
+
 // Preserve the ref that a return-to-local restore is about to reset. The
 // retained `mj/<session>` branch is the source-recovery point; keeping a
 // second ref makes a later commit on that branch recoverable as well.
 func preserveRetainedManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, error) {
-	sessionID, ok := strings.CutPrefix(worktree.Branch, "mj/")
-	if !ok {
-		return "", errors.New("managed worktree branch is not session-owned")
+	recoveryRefs, err := managedWorktreeRecoveryRefs(worktree)
+	if err != nil {
+		return "", err
 	}
 	branchRef := "refs/heads/" + worktree.Branch
 	tip, err := managedGitStdout(
@@ -4063,7 +4073,7 @@ func preserveRetainedManagedWorktreeBranch(executor core.CommandExecutor, worktr
 	if err != nil {
 		return "", err
 	}
-	recoveryRef := "refs/mj/recovery/" + sessionID + "/" + tip
+	recoveryRef := recoveryRefs + tip
 	existing := managedGitCommand(
 		core.SshTrafficClassControl,
 		worktree.Target,
@@ -4255,7 +4265,7 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 			return false, err
 		}
 		release()
-	} else if _, err := removeMissingLinkedWorktreeAdmin(executor, worktree, false); err != nil {
+	} else if _, err := removeMissingLinkedWorktreeAdmin(executor, worktree, ""); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -4267,6 +4277,8 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 //
 // The repositories of the worktree's submodules are inside its registration and
 // can hold the only copy of a commit or stash, so the user decides about them.
+// The commit the worktree was on is kept under a recovery ref. Commits that only
+// its reflog names are not, as with `git worktree prune`.
 func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
@@ -4276,7 +4288,11 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 		// The checkout is back. Git refuses to replace it and says so.
 		return nil
 	}
-	removal, err := removeMissingLinkedWorktreeAdmin(executor, worktree, true)
+	recoveryRefs, err := managedWorktreeRecoveryRefs(worktree)
+	if err != nil {
+		return err
+	}
+	removal, err := removeMissingLinkedWorktreeAdmin(executor, worktree, recoveryRefs)
 	if err != nil {
 		return err
 	}
@@ -4346,9 +4362,9 @@ type missingWorktreeRemoval struct {
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
 // `gitdir` points at `worktree.worktree_root/.git`, without running
 // repository-wide `git worktree prune`. Keeps a locked registration untouched
-// and reports it, and with keepSubmodules also one that holds submodule
-// repositories.
-func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, keepSubmodules bool) (missingWorktreeRemoval, error) {
+// and reports it. With recoveryRefs, also does so for one that holds submodule
+// repositories, and keeps the worktree's HEAD commit under that ref prefix.
+func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, recoveryRefs string) (missingWorktreeRemoval, error) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
 		commonRaw, err := managedGitStdout(
 			executor,
@@ -4402,11 +4418,14 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
 				return missingWorktreeRemoval{locked: true}, nil
 			}
-			if keepSubmodules {
+			if recoveryRefs != "" {
 				submodules := filepath.Join(adminDir, "modules")
 				if _, err := os.Lstat(submodules); err == nil {
 					return missingWorktreeRemoval{submodules: submodules}, nil
 				} else if !errors.Is(err, os.ErrNotExist) {
+					return missingWorktreeRemoval{}, err
+				}
+				if err := keepMissingWorktreeHead(executor, worktree, entry.Name(), recoveryRefs); err != nil {
 					return missingWorktreeRemoval{}, err
 				}
 			}
@@ -4417,15 +4436,11 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 		}
 		return missingWorktreeRemoval{}, nil
 	}
-	keepArgument := ""
-	if keepSubmodules {
-		keepArgument = "keep"
-	}
 	command := targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		worktree.Target,
 		"sh",
-		[]string{"-c", removeMissingLinkedWorktreeAdminScript, "--", worktree.SourceRepository, worktree.WorktreeRoot, keepArgument},
+		[]string{"-c", removeMissingLinkedWorktreeAdminScript, "--", worktree.SourceRepository, worktree.WorktreeRoot, recoveryRefs},
 	).WithPurpose("remove missing managed worktree registration")
 	output, err := targets.ExecuteChecked(executor, command)
 	if err != nil {
@@ -4442,11 +4457,35 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 	return missingWorktreeRemoval{}, nil
 }
 
+// keepMissingWorktreeHead keeps the commit that the local worktree registered as
+// name was on. The ref is read through the repository because Git refuses to
+// open a registration that an interrupted removal left incomplete.
+func keepMissingWorktreeHead(executor core.CommandExecutor, worktree *core.ManagedWorktree, name, recoveryRefs string) error {
+	read := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository,
+		[]string{"rev-parse", "--verify", "--quiet", "worktrees/" + name + "/HEAD^{commit}"},
+		"read the HEAD of the missing managed worktree")
+	output, err := executor.Execute(&read)
+	if err != nil {
+		return err
+	}
+	if output.Status == 1 {
+		return nil // no commit yet
+	}
+	head, err := commandStdout(output, read.Purpose)
+	if err != nil {
+		return err
+	}
+	keep := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository,
+		[]string{"update-ref", recoveryRefs + head, head}, "keep the HEAD of the missing managed worktree")
+	_, err = targets.ExecuteChecked(executor, keep)
+	return err
+}
+
 // Nested in `remove_missing_linked_worktree_admin` in Rust.
 const removeMissingLinkedWorktreeAdminScript = `set -eu
 src="$1"
 target="$2"
-keep_submodules="$3"
+recovery_refs="$3"
 common=$(git -C "$src" rev-parse --git-common-dir)
 case "$common" in
   /*) ;;
@@ -4485,9 +4524,14 @@ for admin in "$wt_dir"/*; do
       printf 'LOCKED\n'
       exit 0
     fi
-    if [ -n "$keep_submodules" ] && { [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; }; then
-      printf 'SUBMODULES\n%s\n' "$admin/modules"
-      exit 0
+    if [ -n "$recovery_refs" ]; then
+      if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
+        printf 'SUBMODULES\n%s\n' "$admin/modules"
+        exit 0
+      fi
+      # Status 1: no commit yet.
+      head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
+      [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
     fi
     rm -rf -- "$admin"
     exit 0

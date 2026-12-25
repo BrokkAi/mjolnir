@@ -1305,7 +1305,7 @@ func (c *Controller) finishCheckoutRecoveryReceipt(sessionID string, backend *co
 			}
 			staged := *worktree
 			staged.WorktreeRoot = core.Join(stage, name)
-			if _, err := removeMissingLinkedWorktreeAdmin(executor, &staged, false); err != nil {
+			if _, err := removeMissingLinkedWorktreeAdmin(executor, &staged, ""); err != nil {
 				return err
 			}
 		}
