@@ -190,42 +190,63 @@ type GithubRepository struct {
 }
 
 // GithubRepositories is the GitHub repositories of an accepted project,
-// from what it recorded: a repository's GitHub source, else its network
-// source, else the identity resolved where the project was accepted. The
-// sources come first because an origin repair on resume rewrites them and
-// keeps the identity. A local path is never read: a directory project's
-// path is on the session's host, which may be another machine with another
-// repository at the same path here (#2671). A nil project has none.
+// each from GithubRepositoryOf. A nil project has none.
 func (s *ProjectBundleSnapshot) GithubRepositories() []GithubRepository {
 	var repositories []GithubRepository
-	add := func(source string) {
-		if owner, name, ok := GithubOwnerRepo(source); ok {
-			repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
-		}
-	}
 	if s == nil {
 		return SortedGithubRepositories(repositories)
 	}
 	for index := range s.Bundle.Repositories {
-		repository := &s.Bundle.Repositories[index]
-		if repository.Github != nil {
-			add(*repository.Github)
-			continue
-		}
-		if source, found := s.NetworkSources[repository.ID]; found {
-			add(source.FetchURL)
-			continue
-		}
-		switch identity := s.Identities[repository.ID].(type) {
-		case RepositoryIdentityGithub:
-			repositories = append(repositories, GithubRepository{Owner: identity.Owner, Repository: identity.Repository})
-		case RepositoryIdentityNetwork:
-			// GitHub over ssh.github.com or an explicit port.
-			add(identity.URL)
-		case RepositoryIdentityLocal, RepositoryIdentityRemoteDirectory, nil:
+		if repository, ok := s.GithubRepositoryOf(&s.Bundle.Repositories[index]); ok {
+			repositories = append(repositories, repository)
 		}
 	}
 	return SortedGithubRepositories(repositories)
+}
+
+// RecordedSource is the network source the project recorded for
+// repository: its GitHub source, else its accepted network source. It is
+// false when it recorded neither, as for a plain local directory, and for
+// a nil project or repository.
+func (s *ProjectBundleSnapshot) RecordedSource(repository *ProjectRepository) (string, bool) {
+	if s == nil || repository == nil {
+		return "", false
+	}
+	if repository.Github != nil {
+		return *repository.Github, true
+	}
+	if source, found := s.NetworkSources[repository.ID]; found {
+		return source.FetchURL, true
+	}
+	return "", false
+}
+
+// GithubRepositoryOf is the GitHub repository the project recorded for
+// repository: from its RecordedSource, else from the identity resolved
+// where the project was accepted. The source comes first because an origin
+// repair on resume rewrites it and keeps the identity. A recorded source
+// on another host is not on GitHub, whatever the identity says. A local
+// path is never read: a directory project's path is on the session's host,
+// which may be another machine with another repository at the same path
+// here (#2671).
+func (s *ProjectBundleSnapshot) GithubRepositoryOf(repository *ProjectRepository) (GithubRepository, bool) {
+	if s == nil || repository == nil {
+		return GithubRepository{}, false
+	}
+	if source, recorded := s.RecordedSource(repository); recorded {
+		owner, name, ok := GithubOwnerRepo(source)
+		return GithubRepository{Owner: owner, Repository: name}, ok
+	}
+	switch identity := s.Identities[repository.ID].(type) {
+	case RepositoryIdentityGithub:
+		return GithubRepository{Owner: identity.Owner, Repository: identity.Repository}, true
+	case RepositoryIdentityNetwork:
+		// GitHub over ssh.github.com or an explicit port.
+		owner, name, ok := GithubOwnerRepo(identity.URL)
+		return GithubRepository{Owner: owner, Repository: name}, ok
+	case RepositoryIdentityLocal, RepositoryIdentityRemoteDirectory, nil:
+	}
+	return GithubRepository{}, false
 }
 
 // SortedGithubRepositories sorts repositories by owner, then name, and
