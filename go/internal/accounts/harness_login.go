@@ -275,7 +275,7 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
-	fmt.Fprintf(out, "Running `claude setup-token` against %s.\n", profile.Home)
+	_, _ = fmt.Fprintf(out, "Running `claude setup-token` against %s.\n", profile.Home)
 	program, environment, release := setupTokenProgram(ctx, profile)
 	defer release()
 	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(core.HarnessKindClaude, environment, nil))
@@ -336,9 +336,9 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 		)
 	}
 
-	fmt.Fprintf(out, "Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
+	_, _ = fmt.Fprintf(out, "Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
 	for _, line := range setupTokenReach(profile, sites) {
-		fmt.Fprintln(out, line)
+		_, _ = fmt.Fprintln(out, line)
 	}
 	return nil
 }
