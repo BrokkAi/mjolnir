@@ -1,10 +1,15 @@
 package core
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -63,6 +68,39 @@ func TestStalledDirectoryDoesNotBlockOtherStarts(t *testing.T) {
 			case <-done:
 				break drain
 			}
+		}
+	}
+	// A start cancelled while it waits for the directory fails as cancelled,
+	// and the command never runs.
+	for _, name := range []string{"Execute", "ExecuteWithStdin"} {
+		marker := filepath.Join(t.TempDir(), "ran")
+		spec := NewCommandSpec("touch", []string{marker})
+		spec.Cwd = &dir
+		cancelled := new(atomic.Bool)
+		executor := NewCancellableProcessExecutor(cancelled)
+		result := make(chan error, 1)
+		go func() {
+			var err error
+			if name == "Execute" {
+				_, err = executor.Execute(&spec)
+			} else {
+				_, err = executor.ExecuteWithStdin(&spec, strings.NewReader(""))
+			}
+			result <- err
+		}()
+		select {
+		case err := <-result:
+			t.Fatalf("cancelled %s never changed directory: %v", name, err)
+		case held := <-next:
+			cancelled.Store(true)
+			err := <-result
+			release(held)
+			if !errors.Is(err, ErrOperationCancelled) {
+				t.Errorf("cancelled %s: %v", name, err)
+			}
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("cancelled %s ran its command: %v", name, err)
 		}
 	}
 }

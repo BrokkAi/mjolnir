@@ -32,7 +32,7 @@ type targetTree struct {
 
 // startTargetProcess starts process; with ownTree it starts inside a job of
 // its own before it runs, so nothing it starts escapes the job.
-func startTargetProcess(process *exec.Cmd, ownTree bool) (targetTree, error) {
+func startTargetProcess(process *exec.Cmd, ownTree bool, _ func() bool) (targetTree, error) {
 	if !ownTree {
 		return targetTree{}, SpawnChild(process)
 	}
