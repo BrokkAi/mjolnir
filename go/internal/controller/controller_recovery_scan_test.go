@@ -1059,6 +1059,7 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		"a leftover beside its own":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, destroys: left, says: "in state running"},
 		"the leftover, by name":          {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, resource: left, destroys: left, says: "in state running"},
 		"a name that no worker has":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, resource: "mj-typo", says: `with the resource "mj-typo" was found`},
+		"its own name on another target": {state: core.SessionStateRunning, named: own, target: "second", resource: own, says: "was found on target \"second\""},
 		"provisioning":                   {state: core.SessionStateProvisioning, containers: []container{{own, mine}}, says: "in state provisioning"},
 		"suspending":                     {state: core.SessionStateClosing, containers: []container{{own, mine}}, says: "in state closing"},
 		"checkpointing":                  {state: core.SessionStateCheckpointing, named: own, containers: []container{{own, mine}}, says: "in state checkpointing"},

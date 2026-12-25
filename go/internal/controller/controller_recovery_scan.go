@@ -1065,7 +1065,7 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 			request.TargetID, RecoveryDestroyCommand(record.ID, request.TargetID, adviceResource(candidate.Locator), request.AllInstances)))
 	}
 	if err == nil && !leftover && request.Resource != nil &&
-		(record.Target == nil || core.RecoveryResource(record.Target) != *request.Resource) {
+		(record.Target == nil || record.TargetTemplateID != request.TargetID || core.RecoveryResource(record.Target) != *request.Resource) {
 		err = noManagedOrphan(&scan, record.ID, request.TargetID, request.Resource)
 	}
 	if err != nil {
