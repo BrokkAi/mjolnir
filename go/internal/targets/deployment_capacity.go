@@ -10,7 +10,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// The directories the live sessions on one target write to.
+// The directories the live sessions on one target write to, including the
+// build cache each mounted when it was provisioned.
 func sessionStoragePaths(state *core.StateState, targetID string) []string {
 	paths := []string{}
 	for _, session := range state.Sessions.All() {
@@ -27,6 +28,9 @@ func sessionStoragePaths(state *core.StateState, targetID string) []string {
 		}
 		storage := core.SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
 		paths = append(paths, storage.All()...)
+		if session.BuildCache != nil {
+			paths = append(paths, session.BuildCache.HostPaths()...)
+		}
 	}
 	return paths
 }
@@ -210,7 +214,6 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 			pushUnique(&paths, localRuntimeStoragePaths(config.Targets[targetID]))
 		}
 		sessionPaths = append(sessionPaths, sessionStoragePaths(state, targetID)...)
-		sessionPaths = append(sessionPaths, liveBuildCacheDirectory(config, state, measured, targetID)...)
 	}
 	paths = sortedDedup(paths)
 	host.StableIdentity.LocalTemplatePaths = slices.Clone(paths)
@@ -233,7 +236,6 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 		// Each live session's own directories: a project or clone can sit
 		// on a filesystem of its own.
 		sessionPaths[index] = append(sessionPaths[index], sessionStoragePaths(state, targetID)...)
-		sessionPaths[index] = append(sessionPaths[index], liveBuildCacheDirectory(config, state, measured, targetID)...)
 	}
 	for index := range connections {
 		connection := &connections[index]
@@ -247,21 +249,6 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH, paths))
 		}
 	}
-}
-
-// liveBuildCacheDirectory is the configured mbx cache directory of a runtime
-// whose own paths are not measured while a session still runs on it and
-// writes there. SessionStoragePathsOf names every other directory such a
-// session writes to. It is a live path, so session churn leaves the schedule
-// identity alone.
-func liveBuildCacheDirectory(config *core.Config, state *core.StateState, measured func(targetID string) bool, targetID string) []string {
-	if measured(targetID) || !hasActiveSession(state.Sessions.Values(), targetID) {
-		return nil
-	}
-	if directory, ok := buildCacheDirectory(config.Targets[targetID]); ok {
-		return []string{directory}
-	}
-	return nil
 }
 
 // TemplateSSH is the SSH connection of an SSH target template.
