@@ -847,6 +847,9 @@ func (w *ResumeWizard) Step() WizardStep { return w.step }
 func (w *ResumeWizard) SetStep(step WizardStep) {
 	if w.step != step {
 		w.expireMoveHandoff()
+		// A draw asked for on the step being left must not advance from
+		// the step shown now.
+		w.picker.profileSelectionRequest = nil
 	}
 	w.step = step
 }
@@ -890,6 +893,7 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 	}
 	if w.moving {
 		back.moveChoice = w.picker.profile
+		back.moveProvider = w.picker.focusedProvider
 	}
 	if !w.moving && w.picker.profile.ID != "" {
 		id := w.picker.profile.ID
@@ -1090,11 +1094,14 @@ func (w *ResumeWizard) ProfileCount(dashboard *DashboardState) int {
 }
 
 func (w *ResumeWizard) ReconcileProfilePicker(dashboard *DashboardState) {
-	if w.moving && w.step == WizardStepProfile {
-		picker := &w.picker
-		if picker.profileSelectionRequest != nil && picker.profileSelectionRequest.Generation != dashboard.SessionPreflightGeneration() {
-			picker.profileSelectionRequest = nil
-		}
+	if !w.moving || (w.step != WizardStepProfile && w.step != WizardStepTarget) {
+		return
+	}
+	picker := &w.picker
+	if picker.profileSelectionRequest != nil && picker.profileSelectionRequest.Generation != dashboard.SessionPreflightGeneration() {
+		picker.profileSelectionRequest = nil
+	}
+	if w.step == WizardStepProfile {
 		picker.reconcile(dashboard)
 	}
 }
@@ -1186,7 +1193,7 @@ func (w *ResumeWizard) submitEnabled(dashboard *DashboardState) bool {
 		return true
 	}
 	ready := w.preparation != nil && !w.consent.missing()
-	return w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) &&
+	return w.picker.profileSelectionRequest == nil && dashboard.moveDraw(w) == nil && w.picker.moveAccountEligible(dashboard) &&
 		(ready || w.preparationError != nil)
 }
 
@@ -1199,6 +1206,8 @@ func (w *ResumeWizard) expireMoveHandoff() {
 
 func (w *ResumeWizard) noteDestinationChange() {
 	invalidateMovePreparation(w)
+	// A draw in flight was asked for the destination before the change.
+	w.picker.profileSelectionRequest = nil
 }
 
 // destinationProfile is the profile this resume or move lands on.

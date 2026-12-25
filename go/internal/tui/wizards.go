@@ -261,6 +261,9 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
+	// Target is the target an automatic Move's account was drawn for. The
+	// account holds only there: another target draws again.
+	Target string
 	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
 }

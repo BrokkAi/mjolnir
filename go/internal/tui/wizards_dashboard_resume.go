@@ -40,15 +40,8 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 				d.mode = ModeResume{wizard}
 				return DashboardActionNone{}
 			}
-			picker := &wizard.picker
-			if provider := picker.effectiveFocusedProvider(d); provider != nil {
-				d.invalidateSessionPreflight()
-				generation := d.SessionPreflightGeneration()
-				request := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &wizard.sessionID}
-				picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
-				d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
-				d.mode = ModeResume{wizard}
-				return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+			if request := d.moveDraw(wizard); request != nil {
+				return d.drawMoveProfile(wizard, *request)
 			}
 		}
 		if wizard.moving && locked {
@@ -77,6 +70,9 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
+		}
+		if request := d.moveDraw(wizard); request != nil {
+			return d.drawMoveProfile(wizard, *request)
 		}
 		wizard.mounts.historySelection = 0
 		wizard.mounts.history = nil
@@ -114,6 +110,56 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	}
 }
 
+// moveDraw is the account draw this Move still needs for its destination
+// target: of the chosen provider before its draw, or of the provider of an
+// account drawn for another target. Nil once the account is chosen, for a
+// retry, which keeps the account it retries with, and on the profile step
+// while the target is still to be chosen. The profile step knows the target
+// only when it is fixed, as a sub-agent's is, or the only one the target step
+// would offer. The one question every draw, its reply and the review ask.
+func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileSelectionRequest {
+	if !wizard.moving || wizard.destinationLocked() {
+		return nil
+	}
+	targetID := wizard.TargetID(d)
+	if wizard.step == WizardStepProfile {
+		fixed, locked := d.fixedMoveTargetID(wizard.sessionID)
+		if !locked {
+			fixed, locked = d.loneTarget(wizard)
+		}
+		if !locked {
+			return nil
+		}
+		targetID = fixed
+	}
+	picker := &wizard.picker
+	provider := picker.effectiveFocusedProvider(d)
+	if provider == nil && picker.profile.ExpectedProvider != nil && picker.profile.Target != targetID {
+		provider = picker.profile.ExpectedProvider
+	}
+	if provider == nil {
+		return nil
+	}
+	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID}
+}
+
+// drawMoveProfile asks the daemon, in the background, for the account
+// request describes, unless that draw is already in flight. A different
+// draw in flight is superseded: the new generation drops its reply. Only the
+// reply to the current draw may choose the account
+// (applyProviderProfileSelection).
+func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.ProviderProfileSelectionRequest) DashboardAction {
+	d.mode = ModeResume{wizard}
+	if pending := wizard.picker.profileSelectionRequest; pending != nil && providerSelectionRequestsEqual(&pending.Request, &request) {
+		return DashboardActionNone{}
+	}
+	d.invalidateSessionPreflight()
+	generation := d.SessionPreflightGeneration()
+	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
+	d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
+	return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+}
+
 // ensureMoveAccount is shared by preparation, preparation replies and
 // confirmation so a changed provider cannot reuse an earlier decision.
 func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
@@ -140,7 +186,7 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 		}
 	}
 	wizard.picker.observeMoveAccount(d)
-	if wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(d) {
+	if d.moveDraw(wizard) == nil && wizard.picker.moveAccountEligible(d) {
 		return true
 	}
 	invalidateMovePreparation(wizard)

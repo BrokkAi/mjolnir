@@ -380,10 +380,10 @@ func (d *DashboardState) beginMove() DashboardAction {
 
 // beginMoveOf opens the Move wizard for session.
 func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction {
-	return d.beginMoveOfWithChoice(session, nil)
+	return d.beginMoveOfWithChoice(session, nil, nil)
 }
 
-func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
+func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice, provider core.QuotaProvider) DashboardAction {
 	d.wantAvailabilityCheck()
 	target, locked := d.fixedMoveTargetID(session.ID)
 	compatible := d.moveProfiles(session.ID)
@@ -407,7 +407,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool { return candidate.ID == session.LastProfile }), 0)
 		choice = profileChoiceProfile(compatible[profile].ID)
 	}
-	picker := profilePicker{moveSessionID: session.ID, profile: choice}
+	picker := profilePicker{moveSessionID: session.ID, profile: choice, focusedProvider: provider}
 	picker.observeMoveAccount(d)
 	if !locked {
 		target = d.offeredTargetOrFirst(session.TargetTemplateID)
@@ -456,7 +456,7 @@ func (d *DashboardState) ReopenMoveAfterProviderChange(source core.SessionRecord
 		return false
 	}
 	choice.Invalid = true
-	d.beginMoveOfWithChoice(*current, &choice)
+	d.beginMoveOfWithChoice(*current, &choice, nil)
 	if mode, ok := d.mode.(ModeResume); ok && mode.moving && mode.sessionID == source.ID {
 		d.quotaProviders.requestRefresh()
 		d.notices.Set(l10n.F("Selected profile %s is no longer available. Choose a profile again.", choice.ID))
