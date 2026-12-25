@@ -61,7 +61,7 @@ func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnv
 	if !selects || selected.Kind == ClaudeEnvironmentAuthToken {
 		return ClaudeEnvironmentAuth{}, false
 	}
-	if own, owns := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(site.OS), site.OS); owns && own == selected {
+	if own, owns := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(site.OS), site.OS); owns && own.Switch == selected.Switch {
 		return ClaudeEnvironmentAuth{}, false
 	}
 	return selected, true

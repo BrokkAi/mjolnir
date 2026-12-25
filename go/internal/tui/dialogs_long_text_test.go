@@ -28,6 +28,19 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 		appendDialogRender(&output, label, width, height, drawn(dashboard, width, height))
 	}
 
+	keep := longErrorDialogs["suspend: keep listing failure"](t, failure)
+	state("suspend: failed keep listing", keep, 80, 24)
+	state("suspend: failed keep listing on a short terminal", keep, 60, 12)
+
+	usage := dashboardWithSession(stoppedSession())
+	usage.beginSessionUsageReport(nil)
+	state("usage: loading", usage, 60, 9)
+	usage.ApplySessionUsageResult(usage.usageRequestGeneration, core.SessionUsageReport{
+		Sessions: []core.SessionUsageEstimate{{SessionID: "one", Profile: "work", Title: "First session"}, {SessionID: "two", Profile: "work", Title: "Second session"}},
+	}, nil)
+	state("usage: one result row", usage, 60, 8)
+	state("usage: load failure", longErrorDialogs["usage dashboard"](t, failure+"\nPlease contact the owner."), 60, 12)
+
 	importing := dashboardWithSession(stoppedSession())
 	var checkouts []string
 	for index := range 10 {
@@ -440,6 +453,8 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	report.detectionRejected = []wiretypes.RejectedRuntime{{Kind: "podman", Label: "Podman on nas", Detail: "Podman is not installed."}}
 	report.report = &ReportState{}
 	state("settings: detection results", detected, 60, 10)
+	state("sessions: import scan failure", longErrorDialogs["sessions: import scan failure"](t, failure), 60, 12)
+	state("sessions: import scan failure keeps its tabs", longErrorDialogs["sessions: import scan failure"](t, failure), 60, 15)
 	state("sessions: the bands on a short terminal", openedSessions(t), 60, 16)
 	state("sessions: the search and the list", openedSessions(t), 60, 13)
 	unavailable := unavailableImport(t)
@@ -491,6 +506,21 @@ func codeReviewSettings(t *testing.T, failure string) *DashboardState {
 
 // longErrorDialogs opens each dialog that shows an error of any length.
 var longErrorDialogs = map[string]func(t *testing.T, failure string) *DashboardState{
+	"suspend: keep listing failure": func(t *testing.T, failure string) *DashboardState {
+		d, request := suspendWithKeep(t)
+		d.HandleKey(key(tea.KeyTab))
+		d.ApplyKeepListing(request, wiretypes.SessionListing{}, errors.New(failure))
+		return d
+	},
+	"sessions: import scan failure": func(t *testing.T, failure string) *DashboardState {
+		dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+		openResumeDialog(dashboard, 1, []ImportProfileOption{
+			{ProfileID: "codex-1", HarnessKind: core.HarnessKindCodex, Scan: ImportScanFailed{Message: "line-00: denied"}},
+			{ProfileID: "codex-2", HarnessKind: core.HarnessKindCodex, Scan: ImportScanFailed{Message: failure}},
+		})
+		resumeSwitchToImport(t, dashboard)
+		return dashboard
+	},
 	"session launch": launchFailure,
 	"changed files":  changedFilesFailure,
 	"code review: refused save": func(t *testing.T, failure string) *DashboardState {
@@ -508,6 +538,18 @@ var longErrorDialogs = map[string]func(t *testing.T, failure string) *DashboardS
 		dashboard := dashboardWithSession(runningSession())
 		dashboard.beginSessionUsageReport(nil)
 		dashboard.ApplySessionUsageResult(dashboard.usageRequestGeneration, core.SessionUsageReport{}, errors.New(failure))
+		return dashboard
+	},
+	"session wizard: profile list": func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(stoppedSession())
+		answerAvailability(dashboard, func(d *DashboardState) wiretypes.RuntimeAvailability {
+			answer := availabilityAnswer(d, nil, nil)
+			id, _ := d.nthOfferedProfile(0)
+			answer.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: failure}
+			return answer
+		})
+		dashboard.beginNewWizard()
+		newWizard(dashboard).step = WizardStepProfile
 		return dashboard
 	},
 	"session wizard: project list": wizardFailure(WizardStepBundle, func(wizard *NewWizard, failure *string) {
@@ -544,6 +586,19 @@ func wizardFailure(step WizardStep, fail func(wizard *NewWizard, failure *string
 	}
 }
 
+// longErrorShortTerminals is the shortest terminal each dialog is checked on,
+// where it is not 60x12.
+var longErrorShortTerminals = map[string][2]int{
+	"session wizard: profile list":       {60, 9},
+	"session wizard: project list":       {60, 9},
+	"session wizard: target list":        {60, 9},
+	"session wizard: project directory":  {60, 9},
+	"session wizard: attached directory": {60, 9},
+	"session wizard: review":             {60, 9},
+	"session wizard: choose a project":   {60, 9},
+	"usage dashboard":                    {60, 12},
+}
+
 // #2634: these dialogs cut off a long error, with no way to scroll to the rest.
 func TestEveryLineOfALongErrorCanBeRead(t *testing.T) {
 	lines := make([]string, 31)
@@ -551,10 +606,9 @@ func TestEveryLineOfALongErrorCanBeRead(t *testing.T) {
 		lines[index] = fmt.Sprintf("line-%02d", index+1)
 	}
 	for name, open := range longErrorDialogs {
-		short := [2]int{60, 12}
-		if name == "usage dashboard" {
-			// It draws nothing on a terminal that short.
-			short = [2]int{80, 24}
+		short, ok := longErrorShortTerminals[name]
+		if !ok {
+			short = [2]int{60, 12}
 		}
 		for text, failure := range map[string]string{
 			"lines":    strings.Join(lines, "\n"),
@@ -1072,7 +1126,7 @@ func TestDialogsTakeTextOnlyWhileTheirFieldIsOnScreen(t *testing.T) {
 			wizard := newWizard(dashboard)
 			wizard.form.Focus(WizardControlResourceCpu)
 			return dashboard
-		}, func(d *DashboardState) string { return newWizard(d).resourceEditor.cpu.Value() }, 10},
+		}, func(d *DashboardState) string { return newWizard(d).resourceEditor.cpu.Value() }, 9},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {

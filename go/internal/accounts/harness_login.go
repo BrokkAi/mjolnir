@@ -345,16 +345,21 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 
 // setupTokenReach says where new and resumed sessions of profile use the
 // stored setup token, and where a credential of their launch environment
-// goes ahead of it: a token variable or a cloud provider switch that
+// goes ahead of it: the cloud provider switch or the gateway token that
 // core.ClaudeEnvironmentAuthFromForTarget finds at the site, as the launch
-// does. The login leaves those settings as they are (#2844).
+// does, or else every token variable set there. Claude Code sends
+// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN ahead of the stored token, and
+// the launch keeps the environment's own CLAUDE_CODE_OAUTH_TOKEN in its
+// place, so each one keeps sessions off it (#2864). The login leaves those
+// settings as they are (#2844).
 func setupTokenReach(profile *core.HarnessProfile, sites []core.SessionSite) []string {
 	if len(sites) == 0 {
 		sites = []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}
 	}
 	var lines, unaffected []string
 	for _, site := range sites {
-		auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site.LaunchSite), site.OS)
+		environment := profile.EnvironmentAt(site.LaunchSite)
+		auth, ok := core.ClaudeEnvironmentAuthFromForTarget(environment, site.OS)
 		if !ok {
 			unaffected = append(unaffected, site.TargetIDs...)
 			continue
@@ -365,11 +370,19 @@ func setupTokenReach(profile *core.HarnessProfile, sites []core.SessionSite) []s
 		if len(site.TargetIDs) > 0 {
 			where = "on " + strings.Join(site.TargetIDs, ", ")
 		}
-		credential := auth.Token
-		if auth.Kind != core.ClaudeEnvironmentAuthToken {
-			credential = auth.Switch
+		var credentials []string
+		switch {
+		case auth.Kind != core.ClaudeEnvironmentAuthToken:
+			credentials = []string{auth.Switch}
+		case auth.Switch != "":
+			// Gateway mode sends its token and no other.
+			credentials = auth.Tokens
+		default:
+			credentials = core.ClaudeTokenVariablesSetForTarget(environment, site.OS)
 		}
-		lines = append(lines, fmt.Sprintf("Sessions %s have %s set, which goes ahead of the stored token; this login left it unchanged.", where, credential))
+		for _, credential := range credentials {
+			lines = append(lines, fmt.Sprintf("Sessions %s have %s set, which goes ahead of the stored token; this login left it unchanged.", where, credential))
+		}
 	}
 	switch {
 	case len(lines) == 0:

@@ -373,16 +373,16 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	// the wrong session is seen before it is imported.
 	sourceFile := mjimport.NativeSourceFile(harness, located.SourcePath)
 	if source.profileID != nil {
-		fmt.Println(l10n.F("Selected %s session %s at %s (profile %s)",
+		printReportLine(l10n.F("Selected %s session %s at %s (profile %s)",
 			importLabel(harness), located.NativeSessionID, sourceFile, *source.profileID))
 	} else {
-		fmt.Println(l10n.F("Selected %s session %s at %s", importLabel(harness), located.NativeSessionID, sourceFile))
+		printReportLine(l10n.F("Selected %s session %s at %s", importLabel(harness), located.NativeSessionID, sourceFile))
 	}
 	transcript, err := mjimport.ReadNativeTranscript(harness, located.SourcePath)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Println(l10n.F("Original cwd: %s", transcript.Cwd))
+	printReportLine(l10n.F("Original cwd: %s", transcript.Cwd))
 
 	// Import only adds its session; the daemon persists it. The store is the
 	// daemon's alone.
@@ -454,9 +454,9 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	if err := persistImportedSession(session, importedBundle); err != nil {
 		return nil, err
 	}
-	fmt.Println(importSuccessMessage(&imported))
+	printReportLine(importSuccessMessage(&imported))
 	if len(imported.UnverifiedSources) > 0 {
-		fmt.Fprintln(os.Stderr, importWarning(imported.UnverifiedSources))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(importWarning(imported.UnverifiedSources)))
 	}
 	if notice != nil {
 		if err := writeStartNotice(os.Stderr, *notice); err != nil {
@@ -534,25 +534,25 @@ func confirmImportSafety(targets *mjimport.SessionEditTargets, bundle *core.Proj
 	if needsDirty {
 		fmt.Fprintln(os.Stderr, dirtyImportWarning.T())
 		for _, dirty := range issues.DirtyGitRoots {
-			fmt.Fprintf(os.Stderr, "  %s — %s\n", dirty[0], dirty[1])
+			fmt.Fprintln(os.Stderr, core.VisibleReport(fmt.Sprintf("  %s — %s", dirty[0], dirty[1])))
 		}
 	}
 	if needsOmitted {
 		fmt.Fprintln(os.Stderr, l10n.T("These edited directories are outside Git and cannot be included:"))
 		for _, directory := range issues.OmittedNonGitDirs {
-			fmt.Fprintf(os.Stderr, "  %s\n", directory)
+			fmt.Fprintln(os.Stderr, core.VisibleReport("  "+directory))
 		}
 	}
 	if needsScratch {
 		fmt.Fprintln(os.Stderr, l10n.T("The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:"))
 		for _, root := range issues.ScratchGitRoots {
-			fmt.Fprintf(os.Stderr, "  %s\n", root)
+			fmt.Fprintln(os.Stderr, core.VisibleReport("  "+root))
 		}
 	}
 	if needsLeftOut {
 		fmt.Fprintln(os.Stderr, leftOutCheckoutsWarning.T())
 		for _, checkout := range issues.LeftOutCheckouts {
-			fmt.Fprintln(os.Stderr, "  "+leftOutCheckoutLine(checkout))
+			fmt.Fprintln(os.Stderr, core.VisibleReport("  "+leftOutCheckoutLine(checkout)))
 		}
 	}
 	needsOmittedAny := needsOmitted || needsScratch || needsLeftOut

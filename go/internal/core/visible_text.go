@@ -63,11 +63,12 @@ func VisibleText(text string) string {
 	return out.String()
 }
 
-// visibleReport is VisibleText for a report of several lines: it keeps line
-// breaks (a carriage return only right before a line feed, where it cannot
-// overwrite anything), tabs and the Unicode spaces translations use, such as
-// the no-break space (U+00A0) in the French "65 536 caractères".
-func visibleReport(text string) string {
+// VisibleReport is VisibleText for a report of several lines, such as an
+// error or warning written to stderr: it keeps line breaks (a carriage return
+// only right before a line feed, where it cannot overwrite anything), tabs
+// and the Unicode spaces translations use, such as the no-break space
+// (U+00A0) in the French "65 536 caractères".
+func VisibleReport(text string) string {
 	var out strings.Builder
 	for len(text) > 0 {
 		n, ok := printableRune(text)

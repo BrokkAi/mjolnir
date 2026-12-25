@@ -359,6 +359,11 @@ type lifecycleHolder struct {
 	kind        lifecycleKind
 }
 
+// lifecycleAdmissionPassStarted, when a test sets it, runs at the start of
+// each admission pass, before the pass takes the owner lock. It lets a test
+// order a cancel and the predecessor's completion against that decision.
+var lifecycleAdmissionPassStarted func(sessionID string)
+
 // Arrival order lives with the lifecycle registry (`lifecycle_intents`): a
 // request queues its ticket, the first ticket may be admitted, and a
 // destroy goes ahead of ordinary first-come requests.
@@ -422,13 +427,20 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 	previous := ""
 	waited := false
 	for {
-		if start.control != nil && start.control.Cancelled.Load() {
-			return startedLifecycle{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
-		}
-		if err := ctx.Err(); err != nil {
-			return startedLifecycle{}, err
+		if lifecycleAdmissionPassStarted != nil {
+			lifecycleAdmissionPassStarted(sessionID)
 		}
 		decide := func(owner *runtimeStateOwner) (admissionStep, error) {
+			// Whether the caller withdrew is read under the lock that admits,
+			// so a cancel accepted before the running lifecycle released the
+			// session always refuses this request. A cancel accepted after
+			// this read finds the admitted lifecycle and cancels it instead.
+			if start.control != nil && start.control.Cancelled.Load() {
+				return admissionStep{}, core.OperationCancelled("operation cancelled while waiting for lifecycle admission")
+			}
+			if err := ctx.Err(); err != nil {
+				return admissionStep{}, err
+			}
 			if err := owner.ensureAvailable(); err != nil {
 				return admissionStep{}, err
 			}
@@ -619,6 +631,28 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
+// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
+// session's committed container upgrade retains its source and storage. Only a
+// retry of that upgrade or a destroy may replace it. The durable intent decides,
+// not the upgrade's lifecycle entry: a failed upgrade's entry is evicted once
+// enough later lifecycles complete, and a new daemon has none until recovery.
+// The caller holds the owner, which orders this read against the commit.
+func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
+	switch kind {
+	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+		return nil
+	default:
+	}
+	intent, err := store.LoadSessionRestart(sessionID)
+	if err != nil {
+		return err
+	}
+	if intent.IsCommittedContainerUpgrade() {
+		return errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+	}
+	return nil
+}
+
 // admitLifecycleLocked registers the lifecycle and starts it, under the
 // owner lock the caller holds, or joins the identical one already running.
 func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, sessionID string, kind lifecycleKind, start lifecycleStart, options lifecycleAdmissionOptions, work lifecycleWork) (startedLifecycle, error) {
@@ -695,12 +729,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		optionalStringsEqual(existing.requestKey, requestKey) && (!permanentClose || existing.permanentClose),
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
-	if completedOtherRequest {
-		retainsSource := existing.kind == lifecycleKindUpgradeContainer && existing.restartIntent != nil && existing.control.isCommitted()
-		replacesIt := kind == lifecycleKindUpgradeContainer || kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped
-		if retainsSource && !replacesIt {
-			return startedLifecycle{}, errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+	if existing == nil || completedOtherRequest {
+		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+			return startedLifecycle{}, err
 		}
+	}
+	if completedOtherRequest {
 		if mode != admissionModeHousekeepingPark {
 			removed := lifecycle[sessionID]
 			delete(lifecycle, sessionID)

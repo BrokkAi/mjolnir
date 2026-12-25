@@ -1636,6 +1636,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    " Clean up the replacement with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
     " Configuration repair ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2470,6 +2475,7 @@
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
+        "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
@@ -2642,6 +2648,11 @@
     "%s = { from_secret = %s } needs `%s = \"...\"` in %s": {
       "in": [
         "internal/core/config_secrets.go"
+      ]
+    },
+    "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "%s Check %s.": {
@@ -4062,6 +4073,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    ". Clean up the replacement with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_fencing.go"
+      ]
+    },
     "... and %d more": {
       "in": [
         "internal/tui/suspend_keep.go"
@@ -5201,9 +5217,19 @@
         "internal/daemon/daemon_ec2_replace_claim_eip.go"
       ]
     },
+    "Automatic replacement of %s stopped because AWS did not report a Spot termination.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
+      ]
+    },
     "Automatic replacement of %s stopped in %s with profile %s: %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: AWS authentication failed (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
     "Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).": {
@@ -5350,6 +5376,11 @@
     "Branch %s tracks missing remote %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Branch %s tracks missing remote %s. Set its tracking remote to %s.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Branch to push, required by `--kind branch`": {
@@ -5662,6 +5693,11 @@
     "Cannot resume: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
@@ -7016,6 +7052,11 @@
     "Could not list suspended sessions: %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Could not list the keep directory: %s": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "Could not load form: %s": {
@@ -8491,6 +8532,11 @@
         "internal/daemon/daemon_ec2_fence.go"
       ]
     },
+    "EC2 host record %s conflicts with recorded termination metadata: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -8512,6 +8558,11 @@
       ]
     },
     "EC2 record has mismatched operation ID": {
+      "in": [
+        "internal/controller/ec2_record.go"
+      ]
+    },
+    "EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.": {
       "in": [
         "internal/controller/ec2_record.go"
       ]
@@ -12603,6 +12654,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -14077,6 +14133,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Project %s is not a Git repository. Restore the checkout or choose another directory.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Project %s is used by a session: %s. Destroy those sessions before removing it.": {
       "in": [
         "internal/core/state.go"
@@ -15058,6 +15119,11 @@
     "Replaced an earlier fence to %s.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Replacement cleanup failed (%s). Check the replacement and run mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
     "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": {
@@ -17467,6 +17533,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Spot interruption notice received for %s; flushing session mirrors and checking replacement eligibility.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Spot interruption notice received for %s; flushing session mirrors before termination.": {
       "in": [
         "internal/daemon/daemon_ec2_replace_imds.go"
@@ -17768,6 +17839,16 @@
     "Stopped": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "Stopped preparing a replacement for %s because AWS did not confirm the Spot interruption.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
+      ]
+    },
+    "Stopped preparing a replacement for %s because its configuration changed.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
     "Stopped sub-agent": {
@@ -18240,6 +18321,11 @@
         "internal/controller/controller_create_project.go"
       ]
     },
+    "Target %s configuration changed during launch admission": {
+      "in": [
+        "internal/daemon/daemon_capacity.go"
+      ]
+    },
     "Target %s environment": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18333,7 +18419,7 @@
     },
     "Targets and quotas refreshed.": {
       "in": [
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_surface.go"
       ]
     },
     "Targets pane": {
@@ -18746,6 +18832,11 @@
       ]
     },
     "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -21406,14 +21497,50 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`at` must be a full nonzero commit object ID; `git rev-parse <revision>^{commit}` prints one": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`base` must not be empty; name a branch, tag or commit, or omit `base`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` %s is not a valid Git branch name": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "`branch` cannot be HEAD; name the branch to create, or omit `branch`": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`bundle_id` is required for container targets": {
@@ -21496,6 +21623,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "`mj wait --session %s` returns once the session is suspended": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21509,11 +21641,18 @@
     },
     "`no_later_history` requires `at`: it limits the history of that checkout": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "`project_directory` is required exactly for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -21883,6 +22022,7 @@
     },
     "attached directories are unsupported for bare targets": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -21959,6 +22099,11 @@
     "background task is no longer running": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "bare project directory must be an absolute safe path": {
+      "in": [
+        "internal/core/targets_ssh.go"
       ]
     },
     "bare targets have fixed host resources": {
@@ -24175,6 +24320,7 @@
     },
     "managed worktree creation requires a bare Git project": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_api_sessions.go",
         "internal/server/server_validation.go"
       ]
@@ -25935,6 +26081,16 @@
         "internal/core/targets_ssh.go"
       ]
     },
+    "remote repair repository is not part of the selected bundle": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "remote repair requires an isolated target": {
+      "in": [
+        "internal/daemon/server_runtime_preflight.go"
+      ]
+    },
     "remove %s: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -25943,11 +26099,6 @@
     "remove daemon launch lock: %w": {
       "in": [
         "internal/cli/daemon.go"
-      ]
-    },
-    "remove local EC2 keys %s: %w": {
-      "in": [
-        "internal/controller/ec2_destroy.go"
       ]
     },
     "remove profile \"%s\"": {
@@ -26030,6 +26181,11 @@
         "internal/core/remote_git.go"
       ]
     },
+    "repository configuration changed; check the repository again before repairing tracking": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "repository source cannot be empty": {
       "in": [
         "internal/server/server_handlers.go"
@@ -26088,6 +26244,11 @@
     "resource allocation is invalid": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "resource attachments are unsupported for bare targets": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "response accepted": {
@@ -26763,6 +26924,11 @@
     "sort, offset and limit require list=true": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "source path %s does not exist or is not a directory": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "spool fetched payload: %w": {
@@ -27672,6 +27838,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "the session name cannot be empty; give it a name, or leave it unset": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "the session was removed": {
       "in": [
         "internal/cli/dashboard.go"
@@ -28225,6 +28396,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown bundle %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "unknown elicitation": {
       "in": [
         "internal/server/server_validation.go"
@@ -28300,7 +28476,8 @@
     },
     "unknown target template %q": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller.go"
       ]
     },
     "unknown transcript item": {
@@ -28579,6 +28756,7 @@
     "warning: %s": {
       "in": [
         "internal/cli/api_commands.go",
+        "internal/cli/ec2_create.go",
         "internal/cli/main.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/transcript/transcript.go"
@@ -28612,6 +28790,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "withdrawing a prompt for session %s": {

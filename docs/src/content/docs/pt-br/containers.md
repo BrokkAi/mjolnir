@@ -489,13 +489,14 @@ Se o Mjolnir ou o host travar, os contêineres que ele gerenciava podem ficar
 ```console
 mj recover scan --json
 mj recover adopt --session <session-id> --target <target-id>
-mj recover destroy --session <session-id> --target <target-id> --confirm <session-id>
+mj recover destroy --session <session-id> --target <target-id> --resource <container> --confirm <session-id>
 ```
 
 O `scan` lista os contêineres gerenciados que existem, mas não estão no estado do
 Mjolnir. O `adopt` reconecta um deles ao Mjolnir como uma sessão acompanhada;
 adicione `--profile` e `--bundle` quando o órfão for anterior aos marcadores de
 propriedade do Mjolnir e não puder ser associado automaticamente a um perfil e a
-um bundle. O `destroy` remove um deles sem adotá-lo primeiro; `--confirm` precisa
+um bundle. O `destroy` remove um deles sem adotá-lo primeiro. Ele precisa de `--resource` com o nome do contêiner, que aparece na última coluna de `mj recover scan`. Sem `--resource`, o `destroy` não altera nada e mostra o comando completo para cada contêiner que poderia remover. O valor de `--confirm` precisa
 repetir exatamente o ID da sessão, como proteção contra destruir o contêiner
 errado.
+Se uma sessão tiver mais de um contêiner no destino, o `adopt` também precisará de `--resource`.

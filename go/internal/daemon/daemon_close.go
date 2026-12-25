@@ -715,14 +715,14 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 		return err
 	}
 	if pending {
-		return core.RefusalPreconditionf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+		return core.InterruptSuspendRefusalf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
 	}
 	undelivered, err := blocking(ctx, func() (bool, error) { return store.SessionHasUndeliveredMailboxEvents(sessionID) })
 	if err != nil {
 		return err
 	}
 	if undelivered {
-		return core.RefusalPreconditionf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+		return core.InterruptSuspendRefusalf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
 	}
 	return nil
 }
@@ -2138,7 +2138,7 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		if err != nil {
 			if !isUpgradeHandoffRefusal(err) {
 				slog.Warn("could not resume deferred Podman cleanup", "session_id", sessionID, "error", errorChainText(err))
-				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainText(err))
+				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainWords(err))
 			}
 			continue
 		}
