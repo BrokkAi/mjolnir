@@ -23,8 +23,7 @@ import (
 
 // What one availability check found and changed.
 type AvailabilityReport struct {
-	// Every configured profile, as it was checked, and why it is missing,
-	// or `None` when it is there.
+	// Every configured profile, as it was checked.
 	Profiles map[string]ProfileCheck
 	// Target templates that stood while probing, including exact additions.
 	Targets map[string]core.TargetTemplate
@@ -38,12 +37,13 @@ type AvailabilityReport struct {
 	AddedRuntimes map[core.MachineID][]string
 }
 
-// ProfileCheck is one entry of [AvailabilityReport.Profiles] (Rust's tuple
-// `(HarnessProfile, Option<ProfilePresenceFailure>)`): the profile as it was
-// checked and why it is missing, nil when it is there.
+// ProfileCheck is one entry of [AvailabilityReport.Profiles]: the profile as
+// it was checked and, for each system on which no session can use it, why.
+// Which systems count depends on the runtimes, which can change without another
+// check, so MissingOn decides that when it is asked.
 type ProfileCheck struct {
 	Profile core.HarnessProfile
-	Missing *ProfilePresenceFailure
+	Missing map[core.SshHostOs]ProfilePresenceFailure
 }
 
 // Readiness detail for the local operator and an explanation safe to publish.
@@ -52,20 +52,39 @@ type ProfilePresenceFailure struct {
 	BrowserReason string
 }
 
-// Why no session config could start now can use `profile`, or nil when one can
-// (`Config.EnsureProfileReady`; every launch asks again about its own target).
+// CheckProfile asks what every launch asks about its own target
+// (`HarnessProfile.EnsureReadyForTarget`), for each system.
 // Harness installation is not judged here: every
 // target receives its harness from Mjolnir's pinned managed runtime or from
 // its container image, so a command on the controller's PATH is neither
 // required nor evidence that the selected target can run the profile.
-func ProfilePresence(config *core.Config, id string, profile *core.HarnessProfile) *ProfilePresenceFailure {
-	if err := config.EnsureProfileReady(id, *profile); err != nil {
-		return &ProfilePresenceFailure{
-			Detail:        alternate(err),
-			BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
+func CheckProfile(id string, profile core.HarnessProfile) ProfileCheck {
+	check := ProfileCheck{Profile: profile, Missing: map[core.SshHostOs]ProfilePresenceFailure{}}
+	for _, host := range []core.SshHostOs{core.SshHostOsPosix, core.SshHostOsWindows} {
+		if err := profile.EnsureReadyForTarget(id, host); err != nil {
+			check.Missing[host] = ProfilePresenceFailure{
+				Detail:        alternate(err),
+				BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),
+			}
 		}
 	}
-	return nil
+	return check
+}
+
+// MissingOn is why no session on hosts (`Config.SessionHosts`) can use the
+// profile, or nil when one of them can.
+func (c ProfileCheck) MissingOn(hosts []core.SshHostOs) *ProfilePresenceFailure {
+	var first *ProfilePresenceFailure
+	for _, host := range hosts {
+		failure, missing := c.Missing[host]
+		if !missing {
+			return nil
+		}
+		if first == nil {
+			first = &failure
+		}
+	}
+	return first
 }
 
 // Check everything at once and add what is new, under the configuration
@@ -113,7 +132,7 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 	}
 	profiles := map[string]ProfileCheck{}
 	for id, profile := range latest.Profiles {
-		profiles[id] = ProfileCheck{Profile: profile, Missing: ProfilePresence(&latest, id, &profile)}
+		profiles[id] = CheckProfile(id, profile)
 	}
 	return AvailabilityReport{
 		Profiles:      profiles,

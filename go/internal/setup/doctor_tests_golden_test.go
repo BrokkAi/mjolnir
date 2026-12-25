@@ -250,11 +250,10 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	)
 	config.Profiles["bedrock"] = claude
 	// One probe a round: doctor asks once for each system sessions can run on,
-	// and on Windows the standard container runtimes are a second one.
-	oneHost := config
-	oneHost.DisabledTargets = map[string]struct{}{"podman": {}, "docker": {}}
+	// and with no target offered that is this machine's alone.
+	oneHost := core.DefaultConfig()
 	for range 3 {
-		for _, check := range harnessChecks(configStatus{Value: &oneHost}, aws) {
+		for _, check := range harnessChecks(configStatus{Value: &config}, &oneHost, aws) {
 			if check.ID == "harness.bedrock" {
 				checks = append(checks, check)
 			}

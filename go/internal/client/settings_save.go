@@ -120,11 +120,13 @@ func saveAt(path string, original, updated string, state *core.StateState, capab
 		// A profile this edit adds or changes must be usable on some runtime,
 		// so Setup reports a missing key while it is open. The runtimes are
 		// those being saved, which another client may have changed since the
-		// draft was opened. Any other profile's readiness is not this save's
+		// draft was opened, and the standard local ones: whether an engine is
+		// installed is a launch's question, not one to probe here. Any other profile's readiness is not this save's
 		// business: refusing over it would block every unrelated setting.
+		offered := next.WithLocalTargets()
 		for id, profile := range next.EnabledProfiles() {
 			if !wiretypes.SettingsEqual(settingsPath(originalValue, "profiles", id), settingsPath(updatedValue, "profiles", id)) {
-				if err := next.EnsureProfileReady(id, profile); err != nil {
+				if err := offered.EnsureProfileReady(id, profile); err != nil {
 					return struct{}{}, err
 				}
 			}

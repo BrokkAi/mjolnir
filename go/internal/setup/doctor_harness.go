@@ -19,7 +19,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+// harnessChecks checks every profile. offered is the configuration with the
+// targets a new session can use (offeredTargets); it is read only when config
+// holds one.
+func harnessChecks(config configStatus, offered *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
 	title := l10n.T("Harness profiles")
 	if gap != nil {
@@ -47,7 +50,7 @@ func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		checks = append(checks, harnessProfileChecks(id, &profile, cfg, executor)...)
+		checks = append(checks, harnessProfileChecks(id, &profile, offered, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
@@ -57,7 +60,7 @@ func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 }
 
 // harnessProfileChecks checks one profile by the rules of each system its
-// sessions can run on. A profile usable on one of them is ready; the targets
+// sessions can run on among the targets cfg offers. A profile usable on one of them is ready; the targets
 // that cannot use it are then named in a warning of their own.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	hosts := cfg.SessionHosts(profile.Kind)

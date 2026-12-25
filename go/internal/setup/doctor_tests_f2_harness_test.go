@@ -56,7 +56,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profiles := harnessChecks(f2StatusOf(config), alwaysFailingExecutor())
+	profiles := harnessChecks(f2StatusOf(config), &config, alwaysFailingExecutor())
 	profileIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.deepseek" })
 	if profileIndex < 0 {
 		t.Fatal("the profile is reported")
@@ -381,6 +381,9 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
 		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
+		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
 		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,6 +413,40 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A profile is judged by the runtimes a session can use, and a standard
+// container runtime whose engine is not installed is not one (#2532).
+func TestDoctorJudgesAProfileOnlyByRuntimesThatCanBeUsed(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "")
+	directory := t.TempDir()
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `C:\work`},
+	}
+	config.DisabledTargets = map[string]struct{}{"localhost": {}}
+	config = config.WithLocalTargets()
+	for id, environment := range map[string]map[string]string{
+		"windows-reads": {"MiniMax_Api_Key": "key"},
+		"posix-reads":   {"MINIMAX_API_KEY": "key", "minimax_api_key": " "},
+	} {
+		profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+		profile.Environment = core.EnvironmentFromMap(environment)
+		config.Profiles[id] = profile
+	}
+	path := filepath.Join(directory, "config.toml")
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, check := range RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{}) {
+		if strings.HasPrefix(check.ID, "harness.windows-reads") || strings.HasPrefix(check.ID, "harness.posix-reads") {
+			got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
+		}
+	}
+	if want := []string{"fixable harness.posix-reads", "ready harness.windows-reads"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
@@ -454,7 +491,7 @@ func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
 	}
 	checks := func() []DoctorCheck {
 		var found []DoctorCheck
-		for _, check := range harnessChecks(f2StatusOf(cfg), alwaysFailingExecutor()) {
+		for _, check := range harnessChecks(f2StatusOf(cfg), &cfg, alwaysFailingExecutor()) {
 			if check.ID == "harness.work.skills" {
 				found = append(found, check)
 			}

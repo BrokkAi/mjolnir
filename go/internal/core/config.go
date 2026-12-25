@@ -2754,13 +2754,15 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 	return target, nil
 }
 
-// SessionTargets is the runtimes a session of harness could start on now, in
-// id order, the standard local ones included: those a launch would not refuse
-// for being switched off, for having no launch of harness, or for a reference
-// of their own that did not resolve.
+// SessionTargets is the runtimes of this configuration that would take a
+// session of harness, in id order: those a launch would not refuse for being
+// switched off, for having no launch of harness, or for a reference of their
+// own that did not resolve. The configuration cannot say whether a standard
+// local runtime's engine is installed (WithLocalTargets); a caller that knows
+// leaves out the ones without.
 func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemplate] {
 	return func(yield func(string, TargetTemplate) bool) {
-		for id, target := range c.WithLocalTargets().EnabledTargets() {
+		for id, target := range c.EnabledTargets() {
 			if _, refused := TargetLaunchRefusal(harness, target); refused || target.EnsureReady(id) != nil {
 				continue
 			}

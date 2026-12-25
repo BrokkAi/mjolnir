@@ -94,6 +94,8 @@ func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
 		{"an optional token and no Windows runtime", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOff, core.LoginStatusSignedOut{}},
 		{"a setup token", core.HarnessKindClaude, map[string]string{"Claude_Code_OAuth_Token": "token"}, windowsOn, core.LoginStatusSignedIn{}},
 		{"an API key for Claude", core.HarnessKindClaude, map[string]string{"Anthropic_Api_Key": "key"}, windowsOn, core.LoginStatusSignedIn{}},
+		// nil is any status but signed in: a Mac that cannot ask its Keychain says so.
+		{"a token beside Vertex", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}, windowsOn, nil},
 		{"Bedrock beside a token", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
 		{"Bedrock", core.HarnessKindClaude, map[string]string{"claude_code_use_bedrock": "1"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
 		{"a required key", core.HarnessKindMcode, map[string]string{"MiniMax_Api_Key": "key"}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
@@ -110,7 +112,11 @@ func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
 				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
 			}
 			config.DisabledTargets = tc.disabled
-			if got := ProfileLoginStatuses(&config, &atomic.Bool{})["edited"]; got != tc.want {
+			got := ProfileLoginStatuses(&config, &atomic.Bool{})["edited"]
+			if tc.want == nil && got != (core.LoginStatusSignedIn{}) {
+				return
+			}
+			if got != tc.want {
 				t.Fatalf("status = %#v, want %#v", got, tc.want)
 			}
 		})
