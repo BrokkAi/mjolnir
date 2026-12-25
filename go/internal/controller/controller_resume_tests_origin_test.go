@@ -175,6 +175,49 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 	})
 }
 
+func TestRepositoryPreflightAsksForTheBaseOfABranchWithNoCommit(t *testing.T) {
+	directory := t.TempDir()
+	source := filepath.Join(directory, "source")
+	other := filepath.Join(directory, "other")
+	for _, repository := range []string{source, other} {
+		requireNoError(t, os.Mkdir(repository, 0o777))
+		resumeOriginGit(t, repository, "init", "-q", "-b", "main")
+		resumeOriginGit(t, repository, "config", "user.name", "Hel Test")
+		resumeOriginGit(t, repository, "config", "user.email", "hel@example.test")
+		resumeOriginGit(t, repository, "commit", "--allow-empty", "-qm", filepath.Base(repository))
+	}
+	base := store.TestGit(source, []string{"rev-parse", "main"})
+	resumeOriginGit(t, source, "switch", "-q", "--orphan", "pages")
+
+	check := func(history checkpoint.GitHistoryMode, repository string) (string, bool) {
+		t.Helper()
+		snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, source, &checkpoint.GitCollectionSpec{
+			ID: "project", RelativeDestination: "project", History: history,
+		})
+		requireNoError(t, err)
+		missing, found, err := checkpointSourceMissingCommit(
+			&core.ProjectRepository{ID: "project", Local: &repository, Destination: "project"}, nil,
+			&checkpoint.CheckpointRepositoryBundle{Metadata: snapshot.Metadata, CommittedBundle: snapshot.CommittedBundle},
+			core.ProcessExecutor{}, nil)
+		requireNoError(t, err)
+		return missing, found
+	}
+	fromBase := checkpoint.GitHistoryModeDeltaFrom(base)
+	for _, refs := range []string{"no refs", "a review ref"} {
+		if refs != "no refs" {
+			resumeOriginGit(t, source, "update-ref", "refs/mj/reviewed/test", "main")
+		}
+		for _, history := range []checkpoint.GitHistoryMode{fromBase, checkpoint.GitHistoryModeNoBundle{}} {
+			if missing, found := check(history, source); found {
+				t.Fatalf("with %s, the original source is missing %q for %T", refs, missing, history)
+			}
+		}
+		if missing, found := check(fromBase, other); !found || missing != base {
+			t.Fatalf("with %s, another repository is missing %q, %t; want the base %s", refs, missing, found, base)
+		}
+	}
+}
+
 func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t *testing.T) {
 	skipWhenUnported(t, func() {
 		prerequisite := strings.Repeat("a", 40)

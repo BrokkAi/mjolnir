@@ -217,9 +217,12 @@ func (d *SetupDialog) expireNotice() {
 	d.noticeScroll = 0
 }
 
-// scrollNoticeBy moves a taller-than-the-dialog notice by step lines,
-// clamped to what the renderer last computed.
+// scrollNoticeBy moves a taller-than-the-dialog notice by step lines, but by
+// no more than the lines it shows, clamped to what the renderer last computed.
 func (d *SetupDialog) scrollNoticeBy(step int) {
+	// The last of several rows is the hidden-lines indicator.
+	shown := max(d.noticeArea.Dy()-1, 1)
+	step = min(max(step, -shown), shown)
 	d.noticeScroll = min(max(d.noticeScroll+step, 0), d.noticeMaxScroll)
 }
 
