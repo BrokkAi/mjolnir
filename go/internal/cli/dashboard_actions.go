@@ -590,13 +590,13 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 		targetID := action.TargetID
 		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.F("testing target %s", targetID), c.dashboardIoTx,
-			func(cancelled *atomic.Bool) (struct{}, error) {
-				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (struct{}, error) {
-					return struct{}{}, api.TestTarget(ctx, targetID)
+			func(cancelled *atomic.Bool) (client.TargetTestResult, error) {
+				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.TargetTestResult, error) {
+					return api.TestTarget(ctx, targetID)
 				})
 			},
-			func(_ struct{}, err error) dashboardIoUpdate {
-				return dashboardIoUpdateTargetTest{run: action.Run, err: err}
+			func(result client.TargetTestResult, err error) dashboardIoUpdate {
+				return dashboardIoUpdateTargetTest{run: action.Run, warnings: result.Warnings, err: err}
 			})
 		c.targetTestCancel = &targetTestHandle{run: action.Run, cancelled: cancelled}
 	case tui.DashboardActionCancelTargetTest:

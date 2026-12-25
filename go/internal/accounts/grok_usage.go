@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,10 @@ func spawnGrokUsageSession(ctx context.Context, cwd string, env map[string]strin
 	spec := core.NewCommandSpec(program.command, []string{"agent", "stdio"})
 	spec.Cwd = &cwd
 	spec.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), env, program.environment)
+	// The profile's saved login is measured, so no login record, login file
+	// or billing address from this process's environment may replace it
+	// (#2824).
+	spec.EnvRemove = slices.Clone(core.GrokLoginEnvironment)
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
 		program.release()

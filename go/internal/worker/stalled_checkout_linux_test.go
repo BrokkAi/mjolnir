@@ -374,9 +374,7 @@ func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
 	if !core.InAProcessOfItsOwn(t) {
 		return
 	}
-	// The thread that starts a process keeps its processor until the process
-	// runs its program. The test needs others, and no collection meanwhile.
-	runtime.GOMAXPROCS(max(4, runtime.GOMAXPROCS(0)))
+	// See TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse.
 	debug.SetGCPercent(-1)
 	home := t.TempDir()
 	shell := filepath.Join(home, "shell")

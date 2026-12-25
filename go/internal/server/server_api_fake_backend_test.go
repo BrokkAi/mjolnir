@@ -736,16 +736,16 @@ func (b *FakeBackend) UnrestrictedProfileConfig(ctx context.Context, profile str
 	return DefaultUnrestrictedProfileConfig(ctx, b, profile)
 }
 
-func (b *FakeBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerCandidatesForModel(ctx, b, model, tried, choice)
+func (b *FakeBackend) ReviewerCandidatesForModel(ctx context.Context, host CandidateHost, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerCandidatesForModel(ctx, host, b, model, tried, choice)
 }
 
-func (b *FakeBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+func (b *FakeBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host CandidateHost) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, host, b)
 }
 
-func (b *FakeBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerReadyCandidates(ctx, b, model, harness)
+func (b *FakeBackend) ReviewerReadyCandidates(ctx context.Context, host CandidateHost, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerReadyCandidates(ctx, host, b, model, harness)
 }
 
 func (b *FakeBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
@@ -766,10 +766,11 @@ func (b *FakeBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID, te
 
 // SubagentCandidates is the parent's own profile, offering what ProfileConfig
 // reports.
-func (b *FakeBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *FakeBackend) SubagentCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.subagentModelCandidates != nil {
 		return *b.subagentModelCandidates, nil
 	}
+	parentProfile := "codex-1"
 	choices, err := b.ProfileConfig(ctx, parentProfile, nil, false)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -786,7 +787,7 @@ func (b *FakeBackend) SubagentCandidates(ctx context.Context, parentProfile stri
 	}, nil
 }
 
-func (b *FakeBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *FakeBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.sessionModelCandidates == nil {
 		return accounts.SubagentCandidates{}, errors.New("session profile candidates are unavailable")
 	}

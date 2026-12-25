@@ -7951,11 +7951,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination uses fixed/default resources; inherited sizing will be removed.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9325,11 +9320,6 @@
         "internal/tui/setup_report.go"
       ]
     },
-    "Fixed/default destination resources will replace the source sizing.": {
-      "in": [
-        "internal/tui/wizards_render.go"
-      ]
-    },
     "Fixing safe blockers…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10192,6 +10182,11 @@
     "Importing session · progress %d/%s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
@@ -16523,6 +16518,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "Session %s is missing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "Session %s is reachable again.": {
       "in": [
         "internal/tui/notify.go"
@@ -19491,6 +19491,21 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Move drops this session's attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size, which doesn't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"
@@ -19816,12 +19831,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+    "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size doesn't apply on a bare target and was dropped.": {
+    "This session's saved size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -19881,9 +19896,9 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
-    "This target cannot attach directories. The session loses these: %s": {
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

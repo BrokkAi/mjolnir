@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -37,7 +38,7 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	registry.Logins.Observe(&result, &profile)
 	backend, exports := selectionBackend(t, sameModels)
 	*backend = backend.WithRejectedLogins(registry)
-	candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 	}
 	offered := func() bool {
 		t.Helper()
-		candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+		candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +158,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	catalog.SyncNow(t.Context(), &config)
 	_, feed := async.NewWatch(accounts.QuotaReportMap{})
 	refresh := async.NewUnbounded[quotaRefreshIntent]()
-	exports := &recordingExports{parent: apiParentRecord("parent-1", "codex-healthy")}
+	exports := &recordingExports{config: config, parent: apiParentRecord("parent-1", "codex-healthy")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaPublications(feed)
@@ -169,9 +170,11 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 		label string
 		call  func() (accounts.SubagentCandidates, error)
 	}{{"spawn", func() (accounts.SubagentCandidates, error) {
-		return backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
-	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) { return backend.SessionProfileCandidates(t.Context(), nil) }}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
-		return backend.ReviewerReadyCandidates(t.Context(), "luna", nil)
+		return backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
+	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) {
+		return backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+	}}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
+		return backend.ReviewerReadyCandidates(t.Context(), server.CandidateHost{}, "luna", nil)
 	}}}
 	for _, check := range checks {
 		c, err := check.call()
@@ -189,7 +192,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	if err := os.WriteFile(missing, []byte(`{"auth_mode":"chatgpt"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
+	restored, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +202,62 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}
 	if !reflect.DeepEqual(ids, []string{"codex-api-key", "codex-healthy", "codex-missing"}) || len(restored.Unavailable) != 0 {
 		t.Fatalf("restored = %#v", restored)
+	}
+}
+
+// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key`, and
+// a custom provider whose `env_key = "MY_KEY"` is supplied as `my_key`, are
+// offered for a Windows runtime and refused for a POSIX one; with no target
+// chosen, this machine's rules decide. The runtime that places the launch
+// owns both the runtimes and the profiles: the catalogue still holds a
+// configuration from before "win" was added, "pos" was moved to a POSIX host,
+// the key was respelled and the proxy profile was removed.
+func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
+	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+		t.Setenv(k, "")
+	}
+	native := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	native.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"my_key": "key"})
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "windows", Os: core.SshHostOsWindows}}
+	posix := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix", Os: core.SshHostOsPosix}}
+	adopted := core.DefaultConfig()
+	adopted.Profiles = map[string]core.HarnessProfile{"native": native, "proxy": proxy}
+	adopted.Targets = map[string]core.TargetTemplate{"pos": windows}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"native": {"luna"}, "proxy": {"luna"}}))
+	catalog.SyncNow(t.Context(), &adopted)
+	placedBy := func(targets map[string]core.TargetTemplate) ApiBackend {
+		placing := adopted
+		placing.Targets = targets
+		_, feed := async.NewWatch(accounts.QuotaReportMap{})
+		backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{config: placing})
+		backend = backend.WithProfileCatalog(catalog)
+		backend = backend.withQuotaPublications(feed)
+		return backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
+	}
+	backend := placedBy(map[string]core.TargetTemplate{"win": windows, "pos": posix})
+	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "win"}, nil)
+	if err != nil || len(candidates.Offered) != 2 {
+		t.Fatalf("Windows candidates = %+v, %v", candidates, err)
+	}
+	_, err = backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "auth.json") || !strings.Contains(err.Error(), "rename my_key to MY_KEY") {
+		t.Errorf("POSIX refusal = %v", err)
+	}
+	unplaced, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
+	if here := core.ThisMachineOS(); here.IsWindows() != (err == nil && len(unplaced.Offered) == 2) {
+		t.Errorf("no target chosen on %v: %+v, %v", here, unplaced, err)
+	}
+	fixed := native
+	fixed.Environment = core.EnvironmentFromMap(map[string]string{"OPENAI_API_KEY": "key"})
+	edited := placedBy(map[string]core.TargetTemplate{"pos": posix})
+	edited.exports.(*recordingExports).config.Profiles = map[string]core.HarnessProfile{"native": fixed}
+	candidates, err = edited.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
+	if err != nil || len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "native" || len(candidates.Unavailable) != 1 || candidates.Unavailable[0][0] != "proxy" {
+		t.Errorf("edited profiles = %+v, %v", candidates, err)
 	}
 }

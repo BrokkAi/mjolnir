@@ -493,23 +493,17 @@ func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
 	}
 	_, leftOut := d.launchMounts(wizard)
 	without := sources(leftOut)
-	var lost []string
 	target := d.config.Get().Targets[wizard.TargetID(d)]
 	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
 		if record := d.SessionRecord(resume.sessionID); record != nil {
 			saved := sources(record.AdditionalMounts)
 			without = slices.DeleteFunc(without, func(path string) bool { return slices.Contains(saved, path) })
-			if resume.moving {
-				lost = saved
-			} else {
+			if !resume.moving {
 				without = append(saved, without...)
 			}
 		}
 	}
 	var warnings []string
-	if len(lost) != 0 {
-		warnings = append(warnings, l10n.F("This target cannot attach directories. The session loses these: %s", strings.Join(lost, ", ")))
-	}
 	if len(without) != 0 {
 		warnings = append(warnings, l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(without, ", ")))
 	}

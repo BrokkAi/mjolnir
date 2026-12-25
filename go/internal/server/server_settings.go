@@ -1019,7 +1019,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 	// harness (OpenCode bills per use). A profile the daemon cannot report on,
 	// such as one added in this draft, is classified by its harness alone.
 	usagePriced := map[string]bool{}
-	if candidates, err := backend.ReviewerReadyCandidates(ctx, "", nil); err == nil {
+	if candidates, err := backend.ReviewerReadyCandidates(ctx, CandidateHost{}, "", nil); err == nil {
 		usagePriced = accounts.UsagePricedProfiles(&candidates)
 	}
 	for id, profile := range config.EnabledProfiles() {

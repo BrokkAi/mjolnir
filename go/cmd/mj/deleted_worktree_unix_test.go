@@ -28,6 +28,12 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 		return strings.TrimSpace(string(output))
 	}
 	l := newLocalSession(t, func(root, project string) (string, string) {
+		// Sessions record their checkouts with symlinks resolved, and macOS's
+		// temporary directory is below one.
+		project, err := core.Canonicalize(project)
+		if err != nil {
+			t.Fatal(err)
+		}
 		git(project, "init", "-q")
 		git(project, "commit", "-q", "--allow-empty", "-m", "base")
 		origin := filepath.Join(root, "origin.git")
