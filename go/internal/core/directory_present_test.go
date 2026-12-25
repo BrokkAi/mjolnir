@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// Suspend skips Git capture and removes a managed checkout that is absent, so
-// only a path with nothing at it may read as absent.
 func TestDirectoryPresentReportsAbsenceOnlyForAnEmptyPath(t *testing.T) {
 	root := t.TempDir()
 	at := func(name string) string { return filepath.Join(root, name) }

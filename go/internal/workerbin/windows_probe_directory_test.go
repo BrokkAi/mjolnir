@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// The controller reads "absent" as leave to remove a managed checkout.
 func TestWindowsDirectoryProbeFailsForAFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, []byte("unsaved"), 0o600); err != nil {

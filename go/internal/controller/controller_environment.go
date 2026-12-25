@@ -1843,25 +1843,11 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	}
 }
 
-// A missing working directory does not mean the whole checkout is gone.
-type missingWorkingDirectory struct {
-	path     string
-	survivor bool
-}
-
-func (m *missingWorkingDirectory) refusal() core.Refusal {
-	if m.survivor {
-		return core.RefusalPreconditionf("The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes still in the workspace.", m.path)
-	}
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", m.path)
-}
-
 // missingCheckout changes the normal lifecycle only on proven absence.
-// A repository we cannot inspect may still contain edits.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) *missingWorkingDirectory {
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
 	session := c.State.Sessions.GetShared(sessionID)
 	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
-		return nil
+		return ""
 	}
 	unknown := func(err error) {
 		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
@@ -1869,41 +1855,23 @@ func (c *Controller) missingCheckout(sessionID string, executor core.CommandExec
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		unknown(err)
-		return nil
+		return ""
 	}
 	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {
 		unknown(err)
-		return nil
+		return ""
 	}
-	absent := func(path string) bool {
-		present, err := directoryAvailable(&backend, path, executor)
-		if err != nil {
-			unknown(err)
-			return false
-		}
-		return !present
+	if path == "" {
+		return ""
 	}
-	if path == "" || !absent(path) {
-		return nil
+	present, err := directoryAvailable(&backend, path, executor)
+	if err != nil {
+		unknown(err)
+		return ""
 	}
-	missing := &missingWorkingDirectory{path: path}
-	var roots []string
-	switch {
-	case session.ManagedWorktree != nil:
-		roots = []string{session.ManagedWorktree.WorktreeRoot}
-	case session.ProjectDirectory == nil:
-		roots, err = resumeCheckoutDirectories(c, sessionID, &backend)
-		if err != nil {
-			unknown(err)
-			missing.survivor = true
-		}
+	if present {
+		return ""
 	}
-	for _, root := range roots {
-		if root != path && !absent(root) {
-			missing.survivor = true
-			break
-		}
-	}
-	return missing
+	return path
 }

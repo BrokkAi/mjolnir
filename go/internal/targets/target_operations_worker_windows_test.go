@@ -9,7 +9,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// Suspend may remove a managed checkout that this check reports missing.
 func TestDirectoryExistsNativeWindowsReportsAFileAsAnError(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "file")

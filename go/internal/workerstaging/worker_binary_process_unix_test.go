@@ -11,8 +11,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// Suspend skips Git capture and removes a managed checkout that this probe
-// reports absent.
 func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 	root := t.TempDir()
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}

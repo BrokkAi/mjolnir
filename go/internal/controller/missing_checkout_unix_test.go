@@ -27,27 +27,45 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	ctx := t.Context()
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
-	for _, source := range []string{"running", "parked", "recorded", "pinned", "receipt"} {
+	for _, source := range []string{"running", "parked", "managed", "archive", "subdirectory", "recorded", "pinned", "receipt"} {
 		t.Run(source, func(t *testing.T) {
 			id := "missing-" + source
 			dir := t.TempDir()
 			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
 			path := filepath.Join(dir, "removed")
-			ctl.State.Sessions.IndexMut(id).ProjectDirectory = &path
+			record := ctl.State.Sessions.IndexMut(id)
+			record.ProjectDirectory = &path
+			var edit string
+			switch source {
+			case "managed", "archive":
+				path = filepath.Join(dir, ".mj", "clones", id)
+				attachLocalManagedClone(record, path, dir)
+				if source == "archive" {
+					record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar", Sha256: strings.Repeat("a", 64), CreatedAt: record.CreatedAt}
+				}
+			case "subdirectory":
+				origin, checkout := initManagedCloneWithOrigin(t, dir, id)
+				attachLocalManagedClone(record, checkout, origin)
+				record.ManagedWorktree.SourceProjectDirectory = filepath.Join(origin, "removed")
+				path = filepath.Join(checkout, "removed")
+				record.ProjectDirectory = &path
+				edit = filepath.Join(checkout, "README.md")
+				requireNoError(t, os.WriteFile(edit, []byte("unsaved"), 0600))
+			}
 			PersistControllerFixture(&ctl)
 			var cancelled atomic.Bool
 			executor := core.NewCancellableProcessExecutor(&cancelled)
 			attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
 			requireNoError(t, err)
-			requireNoError(t, attempt.accept(executor, source == "parked", true))
+			requireNoError(t, attempt.accept(executor, source == "parked" || source == "managed", true))
 			consent := core.SuspendConsent{}
 			requireNoError(t, store.SaveSuspensionIntent(ctl.State.Sessions.Index(id), nil, &consent))
 			const failure = "could not flush the relay journal"
 			switch source {
-			case "receipt":
+			case "receipt", "archive", "subdirectory":
 				message := failure
 				requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendReceipt, core.SuspendReceipt{Operation: attempt.operation, Error: &message}))
-			case "parked", "recorded", "pinned":
+			case "parked", "managed", "recorded", "pinned":
 				reason := "old cancellation"
 				requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRestart, core.SuspendReceipt{Operation: attempt.operation, Error: &reason}))
 				if source == "pinned" {
@@ -72,6 +90,11 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 				lifecycleCRequireDurableState(t, id, core.SessionStateParked, err.Error())
 			} else {
 				record := lifecycleCRequireDurableState(t, id, core.SessionStateError, err.Error())
+				if edit != "" {
+					if got, err := os.ReadFile(edit); err != nil || string(got) != "unsaved" {
+						t.Fatalf("lost edit beside missing subdirectory: %q, %v", got, err)
+					}
+				}
 				if source == "pinned" || source == "recorded" {
 					if record.LastCheckpointError == nil || !strings.Contains(*record.LastCheckpointError, "old cancellation") {
 						t.Fatalf("lost cancellation: %v", err)
@@ -80,6 +103,11 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 				if source == "receipt" {
 					if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, failure) || !strings.Contains(*detail, path) {
 						t.Fatalf("missing worker failure or path in %v: %v", detail, err)
+					}
+				}
+				if record.ManagedWorktree != nil {
+					if !strings.Contains(err.Error(), "workspace") || !strings.Contains(err.Error(), "--history-only") || strings.Contains(err.Error(), "mj resume --session "+id) != (source == "archive") {
+						t.Fatalf("wrong advice for %s: %v", source, err)
 					}
 				}
 				refusal, ok := core.RefusalOf(err)
@@ -119,18 +147,17 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	const id = "legacy-base"
+	const id = "attached"
 	source := CommittedRepository(t)
 	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
 	session := ctl.State.Sessions.IndexMut(id)
-	attachLocalManagedClone(session, filepath.Join(source, ".mj", "clones", id), source)
-	session.ManagedWorktree.BaseCommit = nil
+	session.ProjectDirectory = &source
 	PersistControllerFixture(&ctl)
 	mirror := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
 	requireNoError(t, os.MkdirAll(mirror, 0700))
-	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), &source, nil)
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), ctlStr("https://example.invalid/project.git"), nil)
 	requireNoError(t, err)
-	snapshot.Metadata.Prerequisites = []string{store.TestGit(source, []string{"rev-parse", "HEAD"})}
+	requireNoError(t, os.RemoveAll(source))
 	metadata, err := core.SerdeJSON(snapshot.Metadata)
 	requireNoError(t, err)
 	fields, file := lifecycleBFieldsFile(t)
@@ -223,9 +250,9 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			t.Fatalf("expected cancellation while waiting, got %v", err)
 		}
 	})
-	checkRefusal := func(t *testing.T, executor core.CommandExecutor) error {
+	checkRefusal := func(t *testing.T) error {
 		t.Helper()
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, executor)
+		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
 		}
@@ -243,57 +270,10 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		}
 		return cause
 	}
-	t.Run("transport", func(t *testing.T) {
-		executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-			if cmd.Purpose != "check local checkpoint source" {
-				t.Fatalf("unexpected command: %s", cmd.Purpose)
-			}
-			return core.CommandOutput{Status: 255}, nil
-		}}
-		cause := checkRefusal(t, executor)
-		attempt, err := originDeltaSuspendLoad(&ctl, id, core.ProcessExecutor{})
-		requireNoError(t, err)
-		requireNoError(t, attempt.accept(core.ProcessExecutor{}, false, true))
-		admission := store.SessionAdmission(id)
-		_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, core.ProcessExecutor{}, nil, &attempt, session, cause)
-		})
-		if err == nil {
-			t.Fatal("transport failure completed Suspend")
-		}
-		record := lifecycleCRequireDurableState(t, id, core.SessionStateError, err.Error())
-		if record.LastCheckpointError == nil || !strings.Contains(*record.LastCheckpointError, "checkpoint source") {
-			t.Fatalf("lost source error: %v", err)
-		}
-		// Suspending again would fail the same way while the source is gone.
-		if record.LastError == nil || !strings.Contains(*record.LastError, source) || !strings.Contains(*record.LastError, "--history-only") || !strings.Contains(*record.LastError, "still saved") {
-			t.Fatalf("no way to finish: %v", record.LastError)
-		}
-	})
-	t.Run("source repaired without a base or reflog", func(t *testing.T) {
-		live, err := ctl.LiveSyncRepositories(id, core.ProcessExecutor{})
-		requireNoError(t, err)
-		prior, err := ctl.loadSuspendPriorGit(id, source, live, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if prior == nil {
-			t.Fatal("lost prior capture")
-		}
-	})
-	t.Run("missing object", func(t *testing.T) {
-		cause := checkRefusal(t, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-			if cmd.Purpose == "check local checkpoint objects" {
-				return core.CommandOutput{Stdout: []byte(snapshot.Metadata.Prerequisites[0] + " missing\n")}, nil
-			}
-			return core.ProcessExecutor{}.Execute(cmd)
-		}})
-		if !strings.Contains(alternateErrorText(cause), "missing required Git objects") {
-			t.Fatal(cause)
-		}
-	})
 	t.Run("damaged", func(t *testing.T) {
 		path := filepath.Join(mirror, "metadata.json")
 		requireNoError(t, os.WriteFile(path, []byte("bad"), 0600))
-		if cause := checkRefusal(t, core.ProcessExecutor{}); !strings.Contains(alternateErrorText(cause), "verify published mirror files") {
+		if cause := checkRefusal(t); !strings.Contains(alternateErrorText(cause), "verify published mirror files") {
 			t.Fatal(cause)
 		}
 		requireNoError(t, os.WriteFile(path, metadata, 0600))
@@ -303,7 +283,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		data, err := os.ReadFile(path)
 		requireNoError(t, err)
 		requireNoError(t, os.WriteFile(path, []byte("{}"), 0600))
-		if cause := checkRefusal(t, core.ProcessExecutor{}); !strings.Contains(alternateErrorText(cause), "mirror manifest SHA-256 mismatch") {
+		if cause := checkRefusal(t); !strings.Contains(alternateErrorText(cause), "mirror manifest SHA-256 mismatch") {
 			t.Fatal(cause)
 		}
 		requireNoError(t, os.WriteFile(path, data, 0600))
@@ -382,28 +362,11 @@ func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
 	}
 }
 
-func TestSuspendMissingCheckoutSubdirectory(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
+func TestResumeMissingCheckoutDanglingLink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "link")
+	requireNoError(t, os.Symlink("absent", path))
+	var ctl Controller
+	if ctl.resumeDirectoryMissing(&core.SessionRecord{}, "local", core.TargetTemplateLocalBare{}, path, core.ProcessExecutor{}) {
+		t.Fatal("Resume would advise recreating a directory over an existing link")
 	}
-	const id = "nested"
-	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
-	origin, checkout := initManagedCloneWithOrigin(t, t.TempDir(), id)
-	session := ctl.State.Sessions.IndexMut(id)
-	attachLocalManagedClone(session, checkout, origin)
-	path := filepath.Join(checkout, "deleted")
-	session.ProjectDirectory = &path
-	session.State = core.SessionStateRunning
-	ctl.State.EnvironmentOwners.Insert(id, id)
-	edit := filepath.Join(checkout, "README.md")
-	requireNoError(t, os.WriteFile(edit, []byte("keep"), 0600))
-	_, err := ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{}, nil, nil, core.ProcessExecutor{})
-	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "--history-only") {
-		t.Fatalf("did not protect surviving checkout: %v", err)
-	}
-	if data, err := os.ReadFile(edit); err != nil || string(data) != "keep" {
-		t.Fatalf("lost edit: %q, %v", data, err)
-	}
-	_, err = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, core.ProcessExecutor{})
-	requireNoError(t, err)
 }

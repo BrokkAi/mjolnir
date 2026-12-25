@@ -2016,8 +2016,8 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 	} else {
 		switch template := target.(type) {
 		case core.TargetTemplateLocalBare:
-			_, err := os.Stat(path)
-			return errors.Is(err, os.ErrNotExist)
+			present, err := core.DirectoryPresent(path)
+			return err == nil && !present
 		case core.TargetTemplateSshBare:
 			ssh := core.SshTargetFromSshConnection(&template.SSH)
 			backend = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
