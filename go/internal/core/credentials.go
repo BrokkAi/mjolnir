@@ -84,11 +84,13 @@ const (
 // its native login.
 type ClaudeEnvironmentAuth struct {
 	Kind ClaudeEnvironmentAuthKind
-	// Token is the environment variable holding the token, for
-	// ClaudeEnvironmentAuthToken.
-	Token string
+	// Tokens are the environment variables whose tokens Claude Code sends,
+	// in ClaudeTokenVariables order, for ClaudeEnvironmentAuthToken.
+	Tokens []string
 	// Switch is the cloud provider switch that selected the provider, for
-	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider.
+	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider,
+	// and CLAUDE_CODE_USE_GATEWAY for a ClaudeEnvironmentAuthToken in gateway
+	// mode.
 	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
@@ -129,10 +131,26 @@ var ClaudeCloudProviderVariables = func() []string {
 	return names
 }()
 
-// ClaudeTokenVariables are the variables ClaudeEnvironmentAuthFromForTarget
-// reads a token from in place of Claude Code's login, in the order it
-// prefers them.
-var ClaudeTokenVariables = []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+// ClaudeTokenVariables are the variables Claude Code 2.1.354 reads a token
+// from in place of its own login, in the order it prefers them.
+// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN go ahead of
+// CLAUDE_CODE_OAUTH_TOKEN, but neither goes ahead of the other: when both
+// are set, Claude Code sends both, the key as `x-api-key` and the token as
+// `Authorization: Bearer`. Measured with `claude -p` against a local
+// listener, two and three variables at a time (#2864).
+var ClaudeTokenVariables = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", ClaudeOauthTokenEnv}
+
+// ClaudeTokenVariablesSetForTarget are the ClaudeTokenVariables that
+// environment sets to a non-blank value on target, in that order.
+func ClaudeTokenVariablesSetForTarget(environment map[string]string, target SshHostOs) []string {
+	var names []string
+	for _, name := range ClaudeTokenVariables {
+		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // ClaudeEnvironmentLoginVariables are every variable through which Claude
 // Code 2.1.354 authenticates without its own login: ClaudeTokenVariables,
@@ -167,8 +185,9 @@ var AntigravityLoginEnvironment = []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL"
 
 // ClaudeEnvironmentAuthFromForTarget is how Claude Code on target
 // authenticates given environment, when not with its own login: gateway
-// mode, else the first cloud provider switch that is on, else the first
-// token that is set.
+// mode, else the first cloud provider switch that is on, else the tokens
+// that are set: ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, or
+// CLAUDE_CODE_OAUTH_TOKEN when neither is (ClaudeTokenVariables).
 //
 // Gateway mode is CLAUDE_CODE_USE_GATEWAY on beside a non-blank
 // ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN. Claude Code 2.1.354 then
@@ -177,24 +196,24 @@ var AntigravityLoginEnvironment = []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL"
 // token, the switch changes nothing. Measured with `claude auth status
 // --json` and `claude -p` (#2856).
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
-	set := func(name string) bool {
-		value, ok := LookupEnvironmentForTarget(environment, name, target)
-		return ok && strings.TrimSpace(value) != ""
-	}
-	if claudeSwitchOn(environment, "CLAUDE_CODE_USE_GATEWAY", target) && set("ANTHROPIC_BASE_URL") && set("ANTHROPIC_AUTH_TOKEN") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: "ANTHROPIC_AUTH_TOKEN"}, true
+	tokens := ClaudeTokenVariablesSetForTarget(environment, target)
+	url, _ := LookupEnvironmentForTarget(environment, "ANTHROPIC_BASE_URL", target)
+	if claudeSwitchOn(environment, "CLAUDE_CODE_USE_GATEWAY", target) && strings.TrimSpace(url) != "" && slices.Contains(tokens, "ANTHROPIC_AUTH_TOKEN") {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}, Switch: "CLAUDE_CODE_USE_GATEWAY"}, true
 	}
 	for _, provider := range claudeCloudProviders {
 		if claudeSwitchOn(environment, provider.Switch, target) {
 			return provider, true
 		}
 	}
-	for _, name := range ClaudeTokenVariables {
-		if set(name) {
-			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
-		}
+	if len(tokens) == 0 {
+		return ClaudeEnvironmentAuth{}, false
 	}
-	return ClaudeEnvironmentAuth{}, false
+	// CLAUDE_CODE_OAUTH_TOKEN comes last and is sent only alone.
+	if len(tokens) > 1 {
+		tokens = slices.DeleteFunc(tokens, func(name string) bool { return name == ClaudeOauthTokenEnv })
+	}
+	return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: tokens}, true
 }
 
 // claudeSwitchOn is whether Claude Code reads the switch name as on: its

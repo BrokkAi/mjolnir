@@ -1630,11 +1630,11 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		return detail
 	default:
 		// The scheme already answered for a Claude cloud provider, so what the
-		// environment names here is a token.
-		var claudeToken string
+		// environment names here are tokens.
+		var claudeTokens []string
 		if profile.Kind == core.HarnessKindClaude {
 			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site), site.OS); ok {
-				claudeToken = auth.Token
+				claudeTokens = auth.Tokens
 			}
 		}
 		storedLogin := fmt.Sprintf("For a stored login, run `mj login --profile %s`", profileID)
@@ -1642,9 +1642,13 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 			storedLogin += fmt.Sprintf(". For a stored setup token, run `mj login --profile %s --setup-token`", profileID)
 		}
 		switch {
-		case claudeToken != "":
-			remedy = fmt.Sprintf("If the launch uses %s, refresh it in %s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
-				claudeToken, where(claudeToken), storedLogin)
+		case len(claudeTokens) > 0:
+			refresh := make([]string, 0, len(claudeTokens))
+			for _, name := range claudeTokens {
+				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh it in %s", name, where(name)))
+			}
+			remedy = fmt.Sprintf("%s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
+				strings.Join(refresh, ". "), storedLogin)
 		case profile.Kind == core.HarnessKindClaude:
 			remedy = fmt.Sprintf("%s. For credentials supplied by the profile or target, update ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN where it is set, or refresh the selected Claude cloud provider's credentials", storedLogin)
 		case profile.Kind == core.HarnessKindCodex:
