@@ -477,10 +477,11 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 		userFlag = []string{"--user", "0"}
 	}
 	args := append([]string{"exec"}, userFlag...)
-	args = append(args, containerID, "sh", "-c",
+	args = append(args, containerID)
+	args = append(args, core.InContainerArgs([]string{"sh", "-c",
 		// GNU and BusyBox stat both support this numeric ownership format.
 		`set -eu; owner=$(stat -c '%u:%g' -- "$1"); shift; chown -R "$owner" -- "$@"`,
-		"sh", workerRoot)
+		"sh", workerRoot})...)
 	return append(args, paths...)
 }
 
@@ -618,7 +619,7 @@ func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetL
 		return err
 	}
 	cargoBody, mbxBody := mbxShimBodies(mbxBinary)
-	args := core.WithEngineArgv([]string{engine, "exec", containerID, "sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody})
+	args := core.WithEngineArgv(append([]string{engine, "exec", containerID}, core.InContainerArgs([]string{"sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody})...))
 	command := mbxCommand(ssh, args).
 		WithPurpose("install the session mbx shims").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
@@ -642,7 +643,7 @@ func RemoveGeneratedMbxShims(executor core.CommandExecutor, locator *core.Target
 	if err != nil {
 		return err
 	}
-	args := core.WithEngineArgv([]string{engine, "exec", containerID, "sh", "-c", removeMbxShimsScript, "sh", workerRoot + "/bin"})
+	args := core.WithEngineArgv(append([]string{engine, "exec", containerID}, core.InContainerArgs([]string{"sh", "-c", removeMbxShimsScript, "sh", workerRoot + "/bin"})...))
 	command := mbxCommand(ssh, args).
 		WithPurpose("remove marked mbx shims after cache verification failed").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
@@ -833,7 +834,7 @@ func LinkLegacyMbxConfiguration(executor core.CommandExecutor, locator *core.Tar
 	default:
 		return false, errors.New("the build cache is only installed into Podman and Docker containers")
 	}
-	args := []string{engine, "exec", locator.ContainerID, "sh", "-c", checkLegacyMbxAndLinkConfigScript, "sh", workerRoot + "/bin", configuration}
+	args := append([]string{engine, "exec", locator.ContainerID}, core.InContainerArgs([]string{"sh", "-c", checkLegacyMbxAndLinkConfigScript, "sh", workerRoot + "/bin", configuration})...)
 	args = append(args, configRoots...)
 	command := mbxCommand(ssh, args).
 		WithPurpose("inspect legacy mbx and relink its shared configuration").
@@ -1024,8 +1025,8 @@ trap mj_cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" sh -c ` + quote(mbxConfigScript) + ` mj-mbx-config ` + configurationDirectory + ` ` + roots + `
-mj_scheme=$(mj_engine exec "$container" sh -c ` + quote(checkLegacyMbxAndLinkConfigScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + configurationDirectory + ` ` + roots + `)
+mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(mbxConfigScript) + ` mj-mbx-config ` + configurationDirectory + ` ` + roots + `
+mj_scheme=$(mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(checkLegacyMbxAndLinkConfigScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + configurationDirectory + ` ` + roots + `)
 mj_code=$?
 if [ "$mj_code" -ne 0 ]; then
     mj_failed 1 "$mj_code" ` + legacy + `
@@ -1073,7 +1074,7 @@ if [ "$mj_found" != ` + version + ` ]; then
 fi
 mj_step 6 ` + purpose(6) + ` mj_engine exec "$container" mv -f -- "$mj_staged" ` + quote(destination) + `
 mj_staged=
-mj_step 7 ` + purpose(7) + ` mj_engine exec "$container" sh -c ` + quote(installMbxShimsScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + quote(cargoBody) + ` ` + quote(mbxBody) + `
+mj_step 7 ` + purpose(7) + ` mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(installMbxShimsScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + quote(cargoBody) + ` ` + quote(mbxBody) + `
 printf '` + sshResultPrefix + `staged\n'
 `
 }

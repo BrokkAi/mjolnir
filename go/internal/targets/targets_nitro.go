@@ -291,13 +291,12 @@ func nitroContainerRun(template *core.TargetsContainerTemplate, name string, ses
 		WithPurpose("start remote Nitro sandbox").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning}).
 		WithCreatesTarget()
-	tmp := core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, []string{
-		"exec",
-		name,
+	tmpArgs := core.InContainerArgs([]string{
 		"sh",
 		"-c",
 		"set -eu; chown 0:0 /tmp; chmod 1777 /tmp",
-	}).
+	})
+	tmp := core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, append([]string{"exec", name}, tmpArgs...)).
 		WithPurpose("prepare the Nitro sandbox's /tmp").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
 	return []core.CommandSpec{run, tmp}, nil

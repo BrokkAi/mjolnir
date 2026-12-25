@@ -789,7 +789,7 @@ func ValidateBundleInstallations(ctx context.Context, config *core.Config, bundl
 	if err != nil {
 		return &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
 	}
-	repositories, err := GithubRepositories(&bundle, nil, core.ProcessExecutor{})
+	repositories, err := githubRepositories(&bundle, core.ProcessExecutor{})
 	if err != nil {
 		return &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
 	}
@@ -906,13 +906,14 @@ func AppTokenForSession(ctx context.Context, config *core.Config, state *core.St
 	if bundle == nil {
 		return nil, nil
 	}
-	var networkSources map[string]core.NetworkGitSource
+	var repositories []GithubRepository
 	if session.Project != nil {
-		networkSources = session.Project.NetworkSources
-	}
-	repositories, err := GithubRepositories(bundle, networkSources, core.ProcessExecutor{})
-	if err != nil {
-		return nil, err
+		repositories = ProjectGithubRepositories(session.Project)
+	} else {
+		var err error
+		if repositories, err = githubRepositories(bundle, core.ProcessExecutor{}); err != nil {
+			return nil, err
+		}
 	}
 	provider, err := SharedGithubAppTokenProvider(app)
 	if err != nil {
@@ -979,20 +980,68 @@ func sessionTokenOverride(ctx context.Context, github *core.GithubConfig) (*stri
 	return &token, nil
 }
 
-func GithubRepositories(bundle *core.ProjectBundle, networkSources map[string]core.NetworkGitSource, executor core.CommandExecutor) ([]GithubRepository, error) {
+// githubRepositories is the GitHub repositories of a configured bundle. Its
+// local paths are on this machine, so their remotes are read here.
+func githubRepositories(bundle *core.ProjectBundle, executor core.CommandExecutor) ([]GithubRepository, error) {
 	var repositories []GithubRepository
 	for index := range bundle.Repositories {
-		source, err := repositorySource(&bundle.Repositories[index], networkSources, executor)
-		if err != nil {
-			return nil, err
+		repository := &bundle.Repositories[index]
+		source := repository.Github
+		if source == nil && repository.Local != nil {
+			resolved, err := core.ResolveRepository(repository, executor)
+			if err != nil {
+				return nil, err
+			}
+			source = &resolved.FetchURL
 		}
-		if source == nil {
-			continue
-		}
-		if owner, name, ok := core.GithubOwnerRepo(*source); ok {
-			repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
+		if source != nil {
+			repositories = appendGithubRepository(repositories, *source)
 		}
 	}
+	return sortedGithubRepositories(repositories), nil
+}
+
+// ProjectGithubRepositories is the GitHub repositories of an accepted
+// project, from what it recorded: a repository's GitHub source, else its
+// network source, else the identity resolved where the project was
+// accepted. A local path is never read: a directory project's path is on
+// the session's host, which may be another machine with another repository
+// at the same path here (#2671). A nil project has none.
+func ProjectGithubRepositories(project *core.ProjectBundleSnapshot) []GithubRepository {
+	var repositories []GithubRepository
+	if project == nil {
+		return sortedGithubRepositories(repositories)
+	}
+	for index := range project.Bundle.Repositories {
+		repository := &project.Bundle.Repositories[index]
+		if repository.Github != nil {
+			repositories = appendGithubRepository(repositories, *repository.Github)
+			continue
+		}
+		if source, found := project.NetworkSources[repository.ID]; found {
+			repositories = appendGithubRepository(repositories, source.FetchURL)
+			continue
+		}
+		switch identity := project.Identities[repository.ID].(type) {
+		case core.RepositoryIdentityGithub:
+			repositories = append(repositories, GithubRepository{Owner: identity.Owner, Repository: identity.Repository})
+		case core.RepositoryIdentityNetwork:
+			// GitHub over ssh.github.com or an explicit port.
+			repositories = appendGithubRepository(repositories, identity.URL)
+		case core.RepositoryIdentityLocal, core.RepositoryIdentityRemoteDirectory, nil:
+		}
+	}
+	return sortedGithubRepositories(repositories)
+}
+
+func appendGithubRepository(repositories []GithubRepository, source string) []GithubRepository {
+	if owner, name, ok := core.GithubOwnerRepo(source); ok {
+		repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
+	}
+	return repositories
+}
+
+func sortedGithubRepositories(repositories []GithubRepository) []GithubRepository {
 	slices.SortFunc(repositories, func(a, b GithubRepository) int {
 		if c := strings.Compare(a.Owner, b.Owner); c != 0 {
 			return c
@@ -1003,27 +1052,7 @@ func GithubRepositories(bundle *core.ProjectBundle, networkSources map[string]co
 	if repositories == nil {
 		repositories = []GithubRepository{}
 	}
-	return repositories, nil
-}
-
-func repositorySource(repository *core.ProjectRepository, networkSources map[string]core.NetworkGitSource, executor core.CommandExecutor) (*string, error) {
-	if repository.Github != nil {
-		source := *repository.Github
-		return &source, nil
-	}
-	if source, found := networkSources[repository.ID]; found {
-		fetchURL := source.FetchURL
-		return &fetchURL, nil
-	}
-	if repository.Local != nil {
-		source, err := core.ResolveRepository(repository, executor)
-		if err != nil {
-			return nil, err
-		}
-		fetchURL := source.FetchURL
-		return &fetchURL, nil
-	}
-	return nil, nil
+	return repositories
 }
 
 // installationLookupError is why an installation lookup failed: NotFound, or

@@ -4,7 +4,7 @@ Keep directory contents to discard (8 B):
 Blockers:
   External worktrees & Git state
     - /workspace/outside
-    fix: unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending
+    fix: unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C '/workspace/clone' worktree remove --force '/workspace/outside'` or move it inside the clone
 
 === part of the keep directory unreadable ===
 Route: direct host-to-host (or daemon stream fallback)

@@ -493,6 +493,39 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 	}
 }
 
+// Git fetches from the first of origin's URLs, while `git config --get`
+// answers the last. The clone keeps the URL as configured, because the local
+// rewrites it copies give it the same fetch and push destinations.
+func TestManagedCloneOriginIsTheURLGitFetchesFromAsConfigured(t *testing.T) {
+	source := CommittedRepository(t)
+	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	fetch, push := t.TempDir(), t.TempDir()
+	store.TestGit(source, []string{"remote", "add", "origin", "team:project.git"})
+	store.TestGit(source, []string{"config", "--add", "remote.origin.url", "mirror:project.git"})
+	store.TestGit(source, []string{"config", "url." + fetch + "/.insteadOf", "team:"})
+	store.TestGit(source, []string{"config", "url." + push + "/.pushInsteadOf", "team:"})
+	checkout := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/clones/several-urls"),
+		Branch:                 "master",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             &base,
+	}
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+
+	clone := checkout.WorktreeRoot
+	if got := store.TestGit(clone, []string{"config", "--get-all", "remote.origin.url"}); got != "team:project.git" {
+		t.Fatalf("clone origin = %q, want the first URL as the source configures it", got)
+	}
+	for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
+		if got, want := store.TestGit(clone, args), store.TestGit(source, args); got != want {
+			t.Fatalf("git %s = %q in the clone, %q in the source", strings.Join(args, " "), got, want)
+		}
+	}
+}
+
 func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_CHOICE_CHILD") {
@@ -1079,11 +1112,18 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
 	executor := &ctlTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		want := []string{"-C", "/home/dev/project", "-c", core.GitRefLockWaitConfig, "config", "--get", "remote.origin.url"}
-		if !slices.Equal(command.Args, want) {
-			t.Errorf("args = %q, want %q", command.Args, want)
+		prefix := []string{"-C", "/home/dev/project", "-c", core.GitRefLockWaitConfig}
+		if !slices.Equal(command.Args[:len(prefix)], prefix) {
+			t.Errorf("args = %q, want the source repository", command.Args)
 		}
-		return core.CommandOutput{Status: 0, Stdout: []byte("git@github.com:example/project.git\n"), Stderr: []byte{}}, nil
+		// Git fetches from the first of origin's URLs.
+		switch args := command.Args[len(prefix):]; {
+		case slices.Equal(args, []string{"config", "--null", "--get-all", "remote.origin.url"}):
+			return core.CommandOutput{Stdout: []byte("git@github.com:example/project.git\x00git@github.com:example/mirror.git\x00")}, nil
+		default:
+			t.Errorf("unexpected Git command %q", args)
+			return core.CommandOutput{Status: 1}, nil
+		}
 	}
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	sessionID := session.ID
@@ -1094,6 +1134,31 @@ func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *test
 
 	if source.Key != "github:example/project" {
 		t.Fatalf("key = %q", source.Key)
+	}
+}
+
+// Git 2.46 and newer start a remote's URL list again after an empty value.
+func TestFirstActiveRemoteURLFollowsGitsURLListResets(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		want       string
+		wantOrigin bool
+	}{
+		{"several URLs", "first\x00second\x00", "first", true},
+		{"reset before a URL", "first\x00\x00second\x00third\x00", "second", true},
+		{"final reset", "first\x00\x00", "", false},
+		{"only a reset", "\x00", "", false},
+		{"URL with a newline", "line\nbreak\x00second\x00", "line\nbreak", true},
+		{"reset before a URL with a newline", "first\x00\x00line\nbreak\x00", "line\nbreak", true},
+		{"no values", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, origin := firstActiveRemoteURL([]byte(tc.configured))
+			if string(got) != tc.want || origin != tc.wantOrigin {
+				t.Fatalf("origin = %q, %t; want %q, %t", got, origin, tc.want, tc.wantOrigin)
+			}
+		})
 	}
 }
 

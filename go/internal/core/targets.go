@@ -5511,9 +5511,36 @@ func SshBareWorkerRoot(os SshHostOs, workerID string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
-// ContainerExec runs args in a container with stdin attached.
+// ContainerExec runs args in a container with stdin attached, as
+// InContainerArgs starts them.
 func ContainerExec(engine, containerID string, args []string) CommandSpec {
-	return EngineCommand(engine, append([]string{"exec", "-i", containerID}, args...)).InContainer()
+	return EngineCommand(engine, append([]string{"exec", "-i", containerID}, InContainerArgs(args)...)).InContainer()
+}
+
+// InContainerArgs is args, a command for a container's engine to exec, as
+// every daemon command in a container starts. The engine does not pass the
+// caller's environment on, so a shell in the container sees the image's ENV
+// and the target's --env settings, which may set bash's options; a shell, or
+// env (which may start one), starts without them, as WithoutBashOptions
+// does. Its env is the one on the container's PATH, as InEnglish's is: an
+// image need not have /usr/bin/env, and the image sets PATH. A program
+// started directly is left alone, so the engine still reports a missing one
+// as "not found", as launchfence expects.
+func InContainerArgs(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	switch program := args[0]; program[strings.LastIndexByte(program, '/')+1:] {
+	case "sh", "bash", "env":
+		return withoutBashOptionsBy("env", args)
+	}
+	return args
+}
+
+// ContainerShellWords is shell as InContainerArgs starts it, as text for a
+// host script that runs `engine exec <container> <words> -c …` itself.
+func ContainerShellWords(shell string) string {
+	return JoinRemoteCommand(InContainerArgs([]string{shell}))
 }
 
 // ContainerUpload copies source, a path of the engine's host, to destination in

@@ -474,18 +474,28 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			map[string]core.TargetTemplate{"box": box(bedrock)}, awsWorks,
 			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
 		{"another target does not", claude(token), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock where another needs a login", claude(nil), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"fixable harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"fixable harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target supplies the key", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "authentication is available"},
 		{"another target does not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on plain cannot use this profile"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
 		{"a target that spells the key differently", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on other cannot use this profile"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.other"}, "Sessions on other cannot use this profile"},
+		// Each target's own warning has an ID of its own (#2772), even for a
+		// target named like the old environment check.
+		{"two targets do not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"}), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.other", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
+		{"two targets select cloud providers", claude(token),
+			map[string]core.TargetTemplate{"environment": box(bedrock), "plain": plain, "vertex": box(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.environment", "warning harness.agent.targets.vertex"}, "environment of target vertex selects"},
+		{"no runtime takes sessions", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()), nil, alwaysFailingExecutor,
+			[]string{"fixable harness.agent"}, "MINIMAX_API_KEY"},
 		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "An Amazon Bedrock API key is available"},
@@ -501,11 +511,16 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
 			config.Targets = tc.targets
 			var got, details []string
+			ids := map[string]bool{}
 			for _, check := range harnessProfileChecks("agent", &tc.profile, &config, config.SessionSites(tc.profile.Kind), tc.executor()) {
+				if ids[check.ID] {
+					t.Errorf("check ID %s repeats", check.ID)
+				}
+				ids[check.ID] = true
 				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
 				details = append(details, check.Detail)
 				// A refusal names both tables a launch reads, never one alone.
-				if check.ID == "harness.agent.targets" && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
+				if strings.HasPrefix(check.Detail, "Sessions on ") && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
 					t.Fatalf("refusal remediation %v", check.Remediation)
 				}
 			}
