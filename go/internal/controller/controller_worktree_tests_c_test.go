@@ -196,13 +196,16 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	submodule := filepath.Join(worktree.WorktreeRoot, "vendor/library")
 	store.TestGit(submodule, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "unpushed"})
 	unpushed := store.TestGit(submodule, []string{"rev-parse", "HEAD"})
+	store.TestGit(worktree.WorktreeRoot, []string{"checkout", "--detach"})
+	store.TestGit(worktree.WorktreeRoot, []string{"commit", "--allow-empty", "-m", "detached"})
+	detached := store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "HEAD"})
 	submodules := filepath.Dir(filepath.Dir(store.TestGit(submodule, []string{"rev-parse", "--absolute-git-dir"})))
 	store.TestGit(repository, []string{"worktree", "lock", worktree.WorktreeRoot})
 
 	// An intact checkout keeps its registration.
 	requireNoError(t, unregisterMissingWorktree(core.ProcessExecutor{}, &worktree))
-	if got := store.TestGit(worktree.WorktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != worktree.Branch {
-		t.Fatalf("the intact worktree is on %q, want %q", got, worktree.Branch)
+	if got := store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != detached {
+		t.Fatalf("the intact worktree is at %s, want %s", got, detached)
 	}
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
@@ -233,7 +236,6 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 
 	// Without submodules nothing is refused, and a commit on no branch is kept.
 	recoveryRefs := "refs/mj/recovery/" + wtcSessionID + "/"
-	detached := ""
 	for range 2 {
 		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
 		requireNoError(t, err)
@@ -241,9 +243,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 			t.Fatal("the worktree was not recreated")
 		}
 		store.TestGit(repository, []string{"gc", "--quiet", "--prune=now"})
-		if detached != "" {
-			store.TestGit(repository, []string{"log", "-1", recoveryRefs + detached})
-		}
+		store.TestGit(repository, []string{"log", "-1", recoveryRefs + detached})
 		store.TestGit(worktree.WorktreeRoot, []string{"checkout", "--detach"})
 		store.TestGit(worktree.WorktreeRoot, []string{"commit", "--allow-empty", "-m", "detached"})
 		detached = store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "HEAD"})

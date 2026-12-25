@@ -4419,13 +4419,14 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 				return missingWorktreeRemoval{locked: true}, nil
 			}
 			if recoveryRefs != "" {
+				// First, because the user can remove a registration that is refused.
+				if err := keepMissingWorktreeHead(executor, worktree, entry.Name(), recoveryRefs); err != nil {
+					return missingWorktreeRemoval{}, err
+				}
 				submodules := filepath.Join(adminDir, "modules")
 				if _, err := os.Lstat(submodules); err == nil {
 					return missingWorktreeRemoval{submodules: submodules}, nil
 				} else if !errors.Is(err, os.ErrNotExist) {
-					return missingWorktreeRemoval{}, err
-				}
-				if err := keepMissingWorktreeHead(executor, worktree, entry.Name(), recoveryRefs); err != nil {
 					return missingWorktreeRemoval{}, err
 				}
 			}
@@ -4525,13 +4526,13 @@ for admin in "$wt_dir"/*; do
       exit 0
     fi
     if [ -n "$recovery_refs" ]; then
+      # Status 1: no commit yet.
+      head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
+      [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
       if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
         printf 'SUBMODULES\n%s\n' "$admin/modules"
         exit 0
       fi
-      # Status 1: no commit yet.
-      head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
-      [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
     fi
     rm -rf -- "$admin"
     exit 0
