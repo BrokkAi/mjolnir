@@ -117,6 +117,8 @@ export interface ToolCardProps {
   /** Runs just before the card expands, so follow is released first. */
   onBeforeExpand: () => void;
   compact?: boolean;
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
 }
 
 /** Whether a tool entry is waiting for approval and must stay outside collapsed lists. */
@@ -317,8 +319,9 @@ function ToolPreview({ preview }: { preview: BrowserToolPreview }) {
   );
 }
 
-export function ToolCard({ entry, sessionId, onBeforeExpand, compact }: ToolCardProps) {
-  const [expanded, setExpanded] = useState(false);
+export function ToolCard({ entry, sessionId, onBeforeExpand, compact, expanded: controlledExpanded, onToggleExpanded }: ToolCardProps) {
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? localExpanded;
   const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
   const displayLabel = inlineTools
     ? (entry.tool_title || entry.lines[0] || entry.label)
@@ -334,12 +337,17 @@ export function ToolCard({ entry, sessionId, onBeforeExpand, compact }: ToolCard
   );
 
   const onToggle = () => {
+    if (onToggleExpanded) {
+      if (!expanded) onBeforeExpand();
+      onToggleExpanded();
+      return;
+    }
     if (expanded) {
-      setExpanded(false);
+      setLocalExpanded(false);
       return;
     }
     onBeforeExpand();
-    setExpanded(true);
+    setLocalExpanded(true);
   };
 
   const duration =
@@ -455,33 +463,83 @@ interface ToolCallListProps {
 
 export const ToolCallList = memo(function ToolCallList({ items, sessionId, onBeforeExpand }: ToolCallListProps) {
   const [showAll, setShowAll] = useState(false);
-  const hiddenCount = items.length - DEFAULT_VISIBLE_TOOL_GROUP_SIZE;
-  const visible = showAll ? items : items.slice(-DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const cutoff = Math.max(0, items.length - DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
+  let visibleStart = showAll ? 0 : cutoff;
+  if (!showAll) {
+    for (let i = 0; i < cutoff; i++) {
+      if (expandedKeys.has(entryKey(items[i]))) {
+        visibleStart = i;
+        break;
+      }
+    }
+  }
+  const hiddenCount = visibleStart;
+  const showToggle = items.length > DEFAULT_VISIBLE_TOOL_GROUP_SIZE && (showAll || hiddenCount > 0);
+  const visible = items.slice(visibleStart);
   const Chevron = showAll ? ChevronDown : ChevronRight;
+
+  const toggleItem = (key: string) => {
+    setExpandedKeys(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleGroup = () => {
+    if (!showAll) {
+      onBeforeExpand();
+      setShowAll(true);
+      return;
+    }
+    setShowAll(false);
+    if (cutoff > 0 && expandedKeys.size > 0) {
+      const earlier = new Set(items.slice(0, cutoff).map(entryKey));
+      setExpandedKeys(prev => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const key of prev) {
+          if (earlier.has(key)) changed = true;
+          else next.add(key);
+        }
+        return changed ? next : prev;
+      });
+    }
+  };
 
   return (
     <div
       className="overflow-hidden rounded-lg border border-line/80 bg-surface divide-y divide-line/50 [overflow-anchor:none]"
       data-testid="tool-call-list"
     >
-      {hiddenCount > 0 && (
+      {showToggle && (
         <button
           type="button"
           data-testid="tool-group-toggle"
           aria-expanded={showAll}
-          onClick={() => {
-            if (!showAll) onBeforeExpand();
-            setShowAll(!showAll);
-          }}
+          onClick={toggleGroup}
           className="flex min-h-9 w-full items-center gap-1 px-2 text-xs text-muted hover:bg-raised/60 hover:text-fg sm:min-h-8"
         >
           <Chevron aria-hidden className="size-4" />
           {showAll ? t('Hide earlier') : tn(hiddenCount, '%d earlier tool call', '%d earlier tool calls', hiddenCount)}
         </button>
       )}
-      {visible.map(entry => (
-        <ToolCard key={entryKey(entry)} compact entry={entry} sessionId={sessionId} onBeforeExpand={onBeforeExpand} />
-      ))}
+      {visible.map(entry => {
+        const key = entryKey(entry);
+        return (
+          <ToolCard
+            key={key}
+            compact
+            entry={entry}
+            sessionId={sessionId}
+            onBeforeExpand={onBeforeExpand}
+            expanded={expandedKeys.has(key)}
+            onToggleExpanded={() => toggleItem(key)}
+          />
+        );
+      })}
     </div>
   );
 }, (prev, next) =>

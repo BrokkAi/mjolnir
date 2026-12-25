@@ -335,10 +335,11 @@ type transcriptRowInputs struct {
 	revision uint64
 	// localDay is the local day: a timestamp shows its date only on another
 	// day.
-	localDay chatLocalDay
-	language l10n.Localizer
-	mode     client.TranscriptRenderMode
-	tools    ToolDisplay
+	localDay         chatLocalDay
+	language         l10n.Localizer
+	mode             client.TranscriptRenderMode
+	tools            ToolDisplay
+	unfoldToolGroups bool
 }
 
 // transcriptGroupingInputs is what decides which tools are collapsed
@@ -509,6 +510,7 @@ func (s *TranscriptSnapshot) RichTailScrolled(width int, maximumLines int, scrol
 		currentRowSurface(width),
 		client.TranscriptRenderModeRich,
 		tools,
+		true,
 		nil, nil,
 		map[TranscriptDisclosureId]struct{}{},
 	)
@@ -916,7 +918,7 @@ func transcriptSaturatingAdd(a, b int) int {
 
 // prepareRenderCache drops the cached rows unless they were drawn from these
 // entries with these settings on this day. It reads no entry when they were.
-func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache, surface transcriptRowSurface, mode client.TranscriptRenderMode, tools ToolDisplay, expandedToolCalls, expandedToolGroups map[uint64]struct{}, expandedDisclosures map[TranscriptDisclosureId]struct{}) {
+func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache, surface transcriptRowSurface, mode client.TranscriptRenderMode, tools ToolDisplay, unfoldToolGroups bool, expandedToolCalls, expandedToolGroups map[uint64]struct{}, expandedDisclosures map[TranscriptDisclosureId]struct{}) {
 	inputs := transcriptRowInputs{
 		transcriptRowSurface: surface,
 		revision:             entries.Revision(),
@@ -924,6 +926,7 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 		language:             l10n.Current(),
 		mode:                 mode,
 		tools:                tools,
+		unfoldToolGroups:     unfoldToolGroups,
 	}
 	sameTools := maps.Equal(cache.expandedToolCalls, expandedToolCalls)
 	if cache.transcriptRowInputs == inputs &&
@@ -944,15 +947,31 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 }
 
 // visibleTools returns the source indices and the optional fold label.
-func (cache *TranscriptRenderCache) visibleTools(group client.StreakGroupInfo) ([]int, string) {
-	hidden := len(group.Tools) - client.DefaultVisibleToolGroupSize
-	if hidden <= 0 {
+// Read-only snapshots unfold every call because they have no click targets.
+// Interactive lists keep any explicitly opened call visible as newer calls roll
+// in, without breaking chronological order.
+func (cache *TranscriptRenderCache) visibleTools(group client.StreakGroupInfo, entries *client.EntryList) ([]int, string) {
+	if cache.unfoldToolGroups {
+		return group.Tools, ""
+	}
+	cutoff := len(group.Tools) - client.DefaultVisibleToolGroupSize
+	if cutoff <= 0 {
 		return group.Tools, ""
 	}
 	if _, open := cache.expandedToolGroups[group.Key]; open {
 		return group.Tools, ThemeGlyphs().Dropdown + " " + l10n.T("Hide earlier")
 	}
-	return group.Tools[hidden:], ThemeGlyphs().DisclosureClosed + " " + l10n.Count(hidden, "%d earlier tool call", "%d earlier tool calls", hidden)
+	visibleStart := cutoff
+	for i := 0; i < cutoff; i++ {
+		if _, open := cache.expandedToolCalls[entries.At(group.Tools[i]).StartSeq]; open {
+			visibleStart = i
+			break
+		}
+	}
+	if visibleStart == 0 {
+		return group.Tools, ""
+	}
+	return group.Tools[visibleStart:], ThemeGlyphs().DisclosureClosed + " " + l10n.Count(visibleStart, "%d earlier tool call", "%d earlier tool calls", visibleStart)
 }
 
 // collapsedStreakLines draws the newest thought and a rolling list of calls.
@@ -964,7 +983,7 @@ func collapsedStreakLines(entries *client.EntryList, group client.StreakGroupInf
 		thought := entries.At(group.Thought)
 		c.lines = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
 	}
-	tools, label := cache.visibleTools(group)
+	tools, label := cache.visibleTools(group, entries)
 	if len(tools) == 0 {
 		return c
 	}
@@ -1526,7 +1545,7 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 			rows = estimate.rows
 			if collapse.Kind == client.EntryCollapseSummary {
 				group := s.entries.CollapsedStreak(index, collapse.End)
-				tools, label := s.renderCache.visibleTools(group)
+				tools, label := s.renderCache.visibleTools(group, s.entries)
 				rows = len(tools)
 				if len(tools) > 0 {
 					rows++
@@ -1859,6 +1878,7 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 		surface,
 		s.renderMode,
 		s.toolDisplay,
+		false,
 		s.expandedToolCalls, s.expandedToolGroups,
 		s.expandedDisclosures,
 	)
@@ -2263,6 +2283,19 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 	} else if target.GroupToggle {
 		if _, open := s.expandedToolGroups[target.StartSeq]; open {
 			delete(s.expandedToolGroups, target.StartSeq)
+			for i, state := range s.renderCache.collapse {
+				if state.Kind != client.EntryCollapseSummary {
+					continue
+				}
+				group := s.entries.CollapsedStreak(i, state.End)
+				if group.Key == target.StartSeq {
+					cutoff := len(group.Tools) - client.DefaultVisibleToolGroupSize
+					for j := 0; j < cutoff; j++ {
+						delete(s.expandedToolCalls, s.entries.At(group.Tools[j]).StartSeq)
+					}
+					break
+				}
+			}
 		} else {
 			if s.expandedToolGroups == nil {
 				s.expandedToolGroups = map[uint64]struct{}{}

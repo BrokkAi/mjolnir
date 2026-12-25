@@ -366,5 +366,35 @@ describe('grouped tools', () => {
     expect(screen.getAllByTestId('tool-card')).toHaveLength(10);
     expect(screen.getAllByTestId('tool-card')[0]).toContainElement(screen.getByTestId('tool-card-body'));
     expect(fetchMock.calls).toHaveLength(1);
+    // Hiding earlier collapses an opened earlier call cleanly back to the newest six.
+    fireEvent.click(screen.getByTestId('tool-group-toggle'));
+    expect(labels()).toEqual(tools.slice(4, 10).map(item => item.lines[0]));
+    expect(screen.queryByTestId('tool-card-body')).toBeNull();
+  });
+
+  it('keeps an explicitly opened call mounted and focused when newer calls roll the list forward', async () => {
+    const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
+    const view = (count: number) => feed(tools.slice(0, count));
+    const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
+    const { rerender } = render(view(6));
+    const firstButton = screen.getByRole('button', { name: /Read file1, expand/ });
+    firstButton.focus();
+    fireEvent.click(firstButton);
+    await screen.findByText('hello from terminal');
+
+    // Tool 7 and 8 arrive while tool 1 is open: tool 1 stays mounted, open, and focused.
+    rerender(view(8));
+    expect(screen.getByRole('button', { name: /Read file1, collapse/ })).toBe(firstButton);
+    expect(document.activeElement).toBe(firstButton);
+    expect(screen.getByTestId('tool-card-body')).toHaveTextContent('hello from terminal');
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(8);
+    expect(screen.queryByTestId('tool-group-toggle')).toBeNull();
+    expect(fetchMock.calls).toHaveLength(1);
+
+    // Closing tool 1 restores the newest-6 fold cleanly.
+    fireEvent.click(firstButton);
+    expect(screen.queryByTestId('tool-card-body')).toBeNull();
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
   });
 });

@@ -2311,3 +2311,59 @@ func TestGroupedToolHydrationRefreshesHead(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestReadOnlyRichTailShowsAllToolsWithoutFoldToggle(t *testing.T) {
+	var entries []core.ChatEntry
+	for seq := uint64(1); seq <= 9; seq++ {
+		entries = append(entries, completedTool(seq, fmt.Sprintf("call-%02d", seq)))
+	}
+	snapshot := TranscriptSnapshotFromEntries(entries)
+	lines, applied := snapshot.RichTailScrolled(80, 6, 3, DefaultToolDisplay())
+	if applied != 3 {
+		t.Fatalf("scroll applied = %d, want 3", applied)
+	}
+	rendered := lineText(lines)
+	assertStrings(t, rendered, "✓ call-01", "✓ call-02", "✓ call-03", "✓ call-04", "✓ call-05", "✓ call-06")
+	for _, row := range rendered {
+		if strings.Contains(row, "earlier tool") {
+			t.Fatalf("unexpected fold toggle in read-only tail: %q", row)
+		}
+	}
+}
+
+func TestRollingToolListKeepsOpenDetailVisibleUntilClosedOrHidden(t *testing.T) {
+	chat := newTranscriptChat()
+	for seq := uint64(1); seq <= 6; seq++ {
+		tool := completedTool(seq, fmt.Sprintf("call-%02d", seq))
+		tool.ToolContent = []core.ToolDetail{{Text: fmt.Sprintf("detail-%02d", seq)}}
+		chat.entries.Append(tool)
+	}
+	draw := func() []string { return drawnTranscript(chat, 80, 30) }
+	click := func(text string) { clickRenderedText(t, chat, draw(), text) }
+
+	// Open the oldest visible call, then roll a 7th and 8th call into the list.
+	click("call-01")
+	chat.entries.Append(completedTool(7, "call-07"), completedTool(8, "call-08"))
+	rows := draw()
+	if !shows(rows, "detail-01") || !shows(rows, "call-08") || shows(rows, "earlier tool") {
+		t.Fatalf("opened call-01 should stay visible without fold toggle: %#v", rows)
+	}
+
+	// Closing call-01 restores the newest-6 fold.
+	click("call-01")
+	rows = draw()
+	if !shows(rows, "▸ 2 earlier tool calls") || shows(rows, "call-01") || shows(rows, "detail-01") {
+		t.Fatalf("closing call-01 should restore fold: %#v", rows)
+	}
+
+	// Expanding earlier calls, opening call-01, then clicking Hide earlier closes call-01 cleanly.
+	click("▸ 2 earlier")
+	click("call-01")
+	if rows = draw(); !shows(rows, "▾ Hide earlier") || !shows(rows, "detail-01") {
+		t.Fatalf("expected expanded earlier call-01: %#v", rows)
+	}
+	click("Hide earlier")
+	if rows = draw(); !shows(rows, "▸ 2 earlier tool calls") || shows(rows, "call-01") || shows(rows, "detail-01") {
+		t.Fatalf("Hide earlier should collapse opened earlier call: %#v", rows)
+	}
+}
