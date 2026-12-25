@@ -4841,20 +4841,23 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 		return SessionDiff{}, exportErr
 	}
 	repository = start.topLevel
-	head, err := headOID(runner, repository)
-	if err != nil {
-		return failed(fmt.Errorf("resolve the session diff head: %w", err))
-	}
-	result := SessionDiff{Base: start.commit, Head: head}
+	result := SessionDiff{Base: start.commit}
+	// Without a base, the start was chosen because HEAD names no commit.
+	// Reading HEAD again could find one the session has made since.
 	if start.commit != "" {
+		head, err := headOID(runner, repository)
+		if err != nil {
+			return failed(fmt.Errorf("resolve the session diff head: %w", err))
+		}
 		descends, err := descendsFrom(runner, repository, head, start.commit)
 		if err != nil {
 			return failed(err)
 		}
-		result.HeadDescendsFromBase = &descends
+		result.Head, result.HeadDescendsFromBase = head, &descends
 	}
 	switch {
 	case paths == nil:
+		var err error
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, nil); err != nil {
 			return failed(err)
 		}
