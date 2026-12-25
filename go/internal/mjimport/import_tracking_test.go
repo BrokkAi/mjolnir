@@ -324,6 +324,26 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/pages")
 			commit(t, app, "local")
 		}},
+		// origin's HEAD names a ref outside refs/remotes/origin/ that origin
+		// fetches by a shorthand refspec, the only ref it fetches.
+		{name: "remote HEAD naming a ref origin fetches into another namespace", live: "offline", base: "refs/remotes/cache/main", push: "refs/remotes/cache/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "remote.origin.fetch", "+main:refs/remotes/cache/main")
+			importTestGit(t, app, "update-ref", "refs/remotes/cache/main", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/cache/main")
+			commit(t, app, "local")
+		}},
+		// The upstream's cached commit shares no history with HEAD and is gone
+		// from the source, whose main the live check finds instead.
+		{name: "upstream whose cached commit is unrelated and gone", base: "main", push: "refs/heads/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/main", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			commit(t, app, "local")
+		}},
 		// The upstream and the remote's HEAD are taken over a closer ref.
 		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
@@ -426,7 +446,10 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 			}
 			if test.refusal != "" && test.live == "" {
-				_, err := importDeltaBase(app, "https://github.com/example/app.git")
+				_, unverifiable, err := importDeltaBase(app, "https://github.com/example/app.git")
+				if err == nil {
+					err = unverifiable
+				}
 				importTestErrorContains(t, err, test.refusal, "")
 				return
 			}

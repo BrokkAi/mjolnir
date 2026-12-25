@@ -581,11 +581,14 @@ func collectLocalRepository(
 	var history checkpoint.GitHistoryMode = checkpoint.GitHistoryModeNoBundle{}
 	var originOverride string
 	if source != nil {
-		local, err := importDeltaBase(path, source.FetchURL)
+		local, unverifiable, err := importDeltaBase(path, source.FetchURL)
 		if err != nil {
 			return checkpoint.RepositorySnapshot{}, err
 		}
 		base, err := liveImportBase(path, source.FetchURL, local, network)
+		if errors.Is(err, errImportSourceUnavailable) && unverifiable != nil {
+			return checkpoint.RepositorySnapshot{}, unverifiable
+		}
 		if errors.Is(err, errImportSourceUnavailable) {
 			base = local
 			*unverifiedSource = UnverifiedImportSource{RepositoryID: repository.ID, Source: core.DisplayURL(source.FetchURL)}
@@ -678,22 +681,24 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 
 // importDeltaBase is the upstream revision an imported repository deltas
 // from: the branch's upstream or the remote's HEAD when the source's remotes
-// fetch them from a branch or a tag, otherwise the nearest commit that such
-// remote-tracking refs have, and otherwise the upstream or the remote's HEAD
-// as imports took them before #2700. A repository without remote-tracking refs cannot
-// tell us which ancestry a newly provisioned clone has, and Hel never bundles
-// full history, so it fails here.
-func importDeltaBase(path string, fetchURL string) (string, error) {
+// own them, and otherwise the nearest commit that the remote-tracking refs of
+// the source's remotes have. When only an upstream or remote HEAD that the
+// fetch refspecs do not show to be the source's is left, it is returned
+// with unverifiable, the reason it may only serve as a hint that the live
+// source checks. A repository without remote-tracking refs cannot tell us
+// which ancestry a newly provisioned clone has, and Hel never bundles full
+// history, so it fails here.
+func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
 	remotes, _, err := gitOptionalText(path, "remote")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	all := importLines(remotes)
 	var matching []string
 	for _, remote := range all {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if !ok {
 			continue
@@ -712,117 +717,66 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 		}
 	}
 	if len(matching) == 0 {
-		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+		return "", nil, fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
 	}
 	// A ref names its remote by the fetch refspecs that write it, not by its
 	// path: a remote's name can hold a slash, and a refspec can write into
 	// another remote's refs/remotes/<name>/.
 	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	upstream, hasUpstream, err := gitOptionalRef(path, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{upstream}")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	var candidates []string
-	if hasUpstream {
-		candidates = append(candidates, upstream)
-	}
+	// Each remote's upstream or HEAD, looked up by name as before #2700, is
+	// the base when the source's remotes own the ref it names. A symbolic
+	// HEAD is checked by the ref it names.
+	var hint, hintRef string
 	for _, remote := range matching {
-		// The ref a symbolic HEAD names is the one to check.
-		head := "refs/remotes/" + remote + "/HEAD"
-		target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", head)
-		if err != nil {
-			return "", err
-		}
-		if !symbolic {
-			target = head
-		}
-		candidates = append(candidates, target)
-	}
-	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	if err != nil {
-		return "", err
-	}
-	// A clone has a ref's commit when a selected remote fetches the ref from
-	// a branch or a tag. The upstream and the remote's HEAD come first when
-	// they are such refs, then the nearest of all such refs. A candidate
-	// must share history with HEAD, or no delta can start from it; a branch
-	// with no commit has none to share.
-	revision := func(accept func(string) bool) (string, bool, error) {
-		for _, ref := range candidates {
-			if !accept(ref) {
-				continue
-			}
-			base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		prefix := "refs/remotes/" + remote + "/"
+		ref := prefix + "HEAD"
+		if hasUpstream && strings.HasPrefix(upstream, prefix) {
+			ref = upstream
+		} else {
+			target, symbolic, err := gitOptionalRef(path, "symbolic-ref", "--quiet", ref)
 			if err != nil {
-				return "", false, err
+				return "", nil, err
 			}
-			if !ok {
-				continue
+			if symbolic {
+				ref = target
 			}
-			if hasHead {
-				shared, err := sharesHistory(path, head, base)
-				if err != nil {
-					return "", false, err
-				}
-				if !shared {
-					continue
-				}
-			}
-			return base, true, nil
 		}
-		return "", false, nil
-	}
-	base, ok, err := revision(func(ref string) bool {
-		usable, _ := filter.Classify(ref)
-		return usable
-	})
-	if err != nil || ok {
-		return base, err
+		commit, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
+			continue
+		}
+		if filter.Owns(ref) {
+			return commit, nil, nil
+		}
+		if hint == "" {
+			hint, hintRef = commit, ref
+		}
 	}
 	base, ok, refusal, err := nearestRemoteTrackingBase(path, filter)
 	if err != nil || ok {
-		return base, err
+		return base, nil, err
 	}
-	// Without such a ref on HEAD's history, the upstream and the remote's
-	// HEAD are taken where imports took them before #2700: under a selected
-	// remote's refs/remotes/<name>/, unless another remote or a pull
-	// request's ref writes them. A checkout may fetch them with a HEAD or
-	// shorthand refspec, or keep them from before it had a refspec, and no
-	// offline check tells which of the remote's refs a shorthand names
-	// (#2726).
-	base, ok, err = revision(func(ref string) bool {
-		return filter.Owns(ref) && slices.ContainsFunc(matching, func(remote string) bool {
-			return strings.HasPrefix(ref, "refs/remotes/"+remote+"/")
-		})
-	})
-	if err != nil || ok {
-		return base, err
+	// Imports took such a ref before. The live source still shows whether a
+	// clone has its commit, or finds a base that it has.
+	if hint != "" {
+		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which the fetch refspecs of its remotes do not show to come from that source; import it again when the source can be reached, or fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, hintRef, matching[0]), nil
 	}
 	if refusal != nil {
-		return "", refusal
+		return "", nil, refusal
 	}
 	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
 	// branches (#2726), so a fetch with the same refspec would not help.
-	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
-}
-
-// sharesHistory tells whether commits a and b have a common ancestor.
-func sharesHistory(path, a, b string) (bool, error) {
-	output, err := runGit(path, nil, "merge-base", a, b)
-	if err != nil {
-		return false, err
-	}
-	switch output.Status.ExitCode() {
-	case 0:
-		return true, nil
-	case 1:
-		return false, nil
-	default:
-		return false, fmt.Errorf("git merge-base %s %s in %s failed: %s", a, b, path, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
+	return "", nil, fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
 }
 
 // nearestRemoteTrackingBase is the commit on HEAD's history that the
