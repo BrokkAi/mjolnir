@@ -2020,7 +2020,7 @@ func gzipSSHLine(line string, stdin bool, stdout bool) string {
 	}
 	if stdin || stdout {
 		// The wrappers are POSIX sh; the remote login shell may not be.
-		return "sh -c " + PosixQuote(line)
+		return JoinRemoteCommand(WithoutBashOptions([]string{"sh", "-c", line}))
 	}
 	return line
 }
