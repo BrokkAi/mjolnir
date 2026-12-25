@@ -21,6 +21,10 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 	if blocker.NormalizedKind() != "hidden_tracked_edits" || blocker.Title() != "Hidden tracked edits" || !blocker.IsAutoFixable() {
 		t.Fatalf("%q %q", blocker.NormalizedKind(), blocker.Title())
 	}
+	unreadable := SuspendBlocker{Kind: "unreadable_checkout"}
+	if unreadable.NormalizedKind() != "unreadable_checkout" || unreadable.Title() != "Folders Git cannot read" || unreadable.IsAutoFixable() {
+		t.Fatalf("%q %q", unreadable.NormalizedKind(), unreadable.Title())
+	}
 	encoded, err := json.Marshal(blocker)
 	if err != nil {
 		t.Fatal(err)

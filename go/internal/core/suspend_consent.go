@@ -415,6 +415,8 @@ func (b *SuspendBlocker) title(l l10n.Localizer) string {
 		return l.T("Origin depends on clone")
 	case "unrepresented_git_state":
 		return l.T("External worktrees & Git state")
+	case "unreadable_checkout":
+		return l.T("Folders Git cannot read")
 	case "hidden_tracked_edits":
 		return l.T("Hidden tracked edits")
 	case "intent_to_add":
@@ -461,6 +463,8 @@ func (b *SuspendBlocker) NormalizedKind() string {
 		return "origin_removed_by_teardown"
 	case "UnrepresentedGitState", "unrepresented_git_state":
 		return "unrepresented_git_state"
+	case "UnreadableCheckout", "unreadable_checkout":
+		return "unreadable_checkout"
 	case "HiddenTrackedEdits", "hidden_tracked_edits":
 		return "hidden_tracked_edits"
 	case "IntentToAdd", "intent_to_add":

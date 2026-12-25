@@ -183,6 +183,15 @@ func (r *snapRepo) startConflict(kind string) {
 	}
 }
 
+func TestUnreadableCheckoutRefusalRoundTrip(t *testing.T) {
+	t.Parallel()
+	want := SnapshotRefusedUnreadableCheckout(scoped(repositoryKey("workspace"), "Git warning\nsecond warning"))
+	got := snapMust(DecodeSnapshotRefused(snapMust(want.MarshalJSON())))
+	if got != want {
+		t.Fatalf("decoded refusal %#v, want %#v", got, want)
+	}
+}
+
 func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)

@@ -2182,6 +2182,7 @@
     "Focus pane up": "Focar o painel acima",
     "Focus the workspace strip": "Focar a faixa de espaços de trabalho",
     "Fold project": "Recolher o projeto",
+    "Folders Git cannot read": "Pastas que o Git não consegue ler",
     "Follow durable session events as line-delimited JSON": "Acompanhar os eventos duráveis das sessões como JSON delimitado por linhas",
     "Follow the system": "Seguir o sistema",
     "Follows the terminal": "Segue o terminal",

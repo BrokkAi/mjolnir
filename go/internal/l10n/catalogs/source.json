@@ -9325,6 +9325,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Folders Git cannot read": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Follow durable session events as line-delimited JSON": {
       "in": [
         "internal/cli/root.go"

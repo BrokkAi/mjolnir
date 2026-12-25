@@ -132,10 +132,10 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		// The user's configuration, or an ignore setting in .gitmodules, must
 		// not hide a file the snapshot leaves behind. Git runs another status in
 		// a nested repository, which gets only the -c settings.
-		status, err := submoduleGit(runner, submodule, []string{
+		status, err := gitScanWorktree(runner, submodule, &GitCommand{Arguments: []string{
 			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
 			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
-		})
+		}}, "inspect submodules")
 		if err != nil {
 			return err
 		}
@@ -533,9 +533,9 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
 			}
-			status, err := submoduleGit(runner, directory, []string{
+			status, err := gitScanWorktree(runner, directory, &GitCommand{Arguments: []string{
 				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
-			})
+			}}, "inspect submodules")
 			if err != nil {
 				return err
 			}
@@ -664,17 +664,14 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	if err := ensureInspected(&removed); err != nil {
 		return err
 	}
-	files, err := runner.Run(checkout, &GitCommand{
+	files, err := gitScanWorktree(runner, checkout, &GitCommand{
 		Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"},
 		Env:       env,
-	})
+	}, "inspect submodules")
 	if err != nil {
 		return err
 	}
-	if err := ensureInspected(&files); err != nil {
-		return err
-	}
-	for _, raw := range snapshotNonEmptyFields(files.Stdout, 0) {
+	for _, raw := range snapshotNonEmptyFields(files, 0) {
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
 			return err

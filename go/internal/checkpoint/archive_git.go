@@ -1921,9 +1921,10 @@ type treePair struct {
 // `update-index --remove` fails below a link (#2476). `git stash create` has
 // the same failure, and it keeps a file that a directory has replaced (#2477).
 func workingTrees(runner GitCommandRunner, checkout string, privateIndex string, head string, removed []byte, env [][2]string) (treePair, error) {
+	indexEnv := append([][2]string{{"GIT_INDEX_FILE", privateIndex}}, env...)
 	private := func(arguments []string, stdin []byte, action string) ([]byte, error) {
 		return gitSuccess(runner, checkout, &GitCommand{
-			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", privateIndex}}, env...),
+			Arguments: arguments, Stdin: stdin, Env: indexEnv,
 		}, action)
 	}
 	output, err := private([]string{"write-tree"}, nil, "write the index tree")
@@ -1938,8 +1939,8 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	// Without the setting, Git also lists a file whose time alone changed. Only
 	// the commit of a submodule is recorded. With `none`, Git also runs `status`
 	// in each submodule, and fails if one has lost its Git directory.
-	list := []string{"-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
-	onDisk, err := private(list, nil, "list the changed tracked files")
+	list := []string{"-c", "diff.autoRefreshIndex=true", "-c", "core.safecrlf=false", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
+	onDisk, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
 	if err != nil {
 		return treePair{}, err
 	}
@@ -2014,8 +2015,7 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	var empty B
 	var untracked []byte
 	if untrackedFiles != UntrackedFilesExclude {
-		listed, err := gitBytes(runner, repository,
-			[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+		listed, err := gitScanWorktree(runner, repository, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}}, "list nonignored untracked files")
 		if err != nil {
 			return empty, err
 		}
@@ -2078,23 +2078,32 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	// Git takes the paths only as arguments. When they may not fit on a
-	// command line it lists every untracked file instead; the result is the
-	// same. Quoting can double an argument, so they may take half the limit.
+	// Git 2.43 ls-files has no --pathspec-from-file. Keep each scan scoped
+	// to removed paths so unrelated unreadable folders cannot block it.
+	// Allow for quoting to double the command line length.
 	arguments := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
 	paths := slices.Sorted(maps.Keys(candidates))
-	if len(strings.Join(slices.Concat(arguments, paths), "   ")) < windowsCommandLineLimit/2 {
-		arguments = append(arguments, paths...)
-	}
-	output, err = gitBytes(runner, repository, arguments, nil, "find the removed files left on disk")
-	if err != nil {
-		return nil, err
-	}
 	var removed []byte
-	for _, raw := range snapshotNonEmptyFields(output, 0) {
-		if candidates[string(raw)] {
-			removed = append(append(removed, raw...), 0)
+	for len(paths) > 0 {
+		budget := windowsCommandLineLimit/2 - len(strings.Join(arguments, "   "))
+		n := 0
+		for _, path := range paths {
+			budget -= len(path) + 3
+			if budget <= 0 && n > 0 {
+				break
+			}
+			n++
 		}
+		output, err := gitScanWorktree(runner, repository, &GitCommand{Arguments: slices.Concat(arguments, paths[:n])}, "find the removed files left on disk")
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range snapshotNonEmptyFields(output, 0) {
+			if candidates[string(raw)] {
+				removed = append(append(removed, raw...), 0)
+			}
+		}
+		paths = paths[n:]
 	}
 	return removed, nil
 }
@@ -3606,6 +3615,48 @@ func runGit(runner GitCommandRunner, repository string, arguments []string, stdi
 	return runner.Run(repository, &GitCommand{Arguments: arguments, Stdin: stdin})
 }
 
+type unreadableCheckoutError struct {
+	Checkout string
+	Problems string
+}
+
+func (e *unreadableCheckoutError) Error() string {
+	return fmt.Sprintf("Git could not read part of %s: %s", e.Checkout, e.Problems)
+}
+
+// Git can skip files and still exit successfully. Keep partial stdout only
+// so untrackedPaths can attribute skipped directories without parsing warnings.
+func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) ([]byte, error) {
+	output, err := runner.Run(checkout, command)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, gitFailure(action, &output)
+	}
+	// Bound only the displayed diagnostic. Every nonblank line counts.
+	const displayLines = 5
+	var problems []string
+	omitted := 0
+	for line := range bytes.SplitSeq(output.Stderr, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if len(problems) < displayLines {
+			problems = append(problems, string(line))
+		} else {
+			omitted++
+		}
+	}
+	if omitted > 0 {
+		problems = append(problems, fmt.Sprintf("(+%d more lines)", omitted))
+	}
+	if len(problems) > 0 {
+		return output.Stdout, &unreadableCheckoutError{checkout, strings.Join(problems, "\n")}
+	}
+	return output.Stdout, nil
+}
+
 func gitSuccess(runner GitCommandRunner, repository string, command *GitCommand, action string) ([]byte, error) {
 	output, err := runner.Run(repository, command)
 	if err != nil {
@@ -3630,11 +3681,44 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 // untrackedPaths lists the untracked files Git reports, in its order, and then
 // the repositories that stand where the index holds a file.
 func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
-	if err != nil {
-		return nil, err
-	}
+	list := []string{"ls-files", "--others", "--exclude-standard", "-z"}
+	listed, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: list}, "list untracked files")
 	var paths []string
+	if _, partial := errors.AsType[*unreadableCheckoutError](err); partial {
+		dirs, listErr := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "--directory", "-z"}}, "list untracked directories")
+		if _, warning := errors.AsType[*unreadableCheckoutError](listErr); listErr != nil && !warning {
+			return nil, listErr
+		}
+		for _, raw := range snapshotNonEmptyFields(dirs, 0) {
+			if !bytes.HasSuffix(raw, []byte("/")) {
+				continue
+			}
+			path, decodeErr := core.FromGitBytes(raw)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			_, probeErr := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", path}}, "inspect untracked directory")
+			if _, warning := errors.AsType[*unreadableCheckoutError](probeErr); warning {
+				paths = append(paths, path)
+			} else if probeErr != nil {
+				return nil, probeErr
+			}
+		}
+	}
+	if err != nil {
+		if len(paths) == 0 {
+			return nil, err
+		}
+		// A warning from elsewhere, such as an unreadable .gitignore, can
+		// also appear in a directory probe. Verify the rest of the checkout.
+		verify := append(list, "--")
+		for _, dir := range paths {
+			verify = append(verify, ":(exclude,literal)"+dir)
+		}
+		if _, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: verify}, "verify remaining untracked files"); err != nil {
+			return nil, err
+		}
+	}
 	for _, raw := range snapshotNonEmptyFields(listed, 0) {
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
@@ -3653,8 +3737,7 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
-	output, err := gitBytes(runner, checkout,
-		[]string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil,
+	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
 		"list the tracked files that are gone")
 	if err != nil {
 		return nil, err
