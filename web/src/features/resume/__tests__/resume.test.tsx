@@ -604,6 +604,29 @@ it('shows captured checkout details without live counts', () => {
   expect(screen.queryByText('Host checkout retained')).not.toBeInTheDocument();
 });
 
+it('keeps the spaces of checkout names and shows every character', () => {
+  const exact = (text: string) => text;
+  render(<Preview preview={{
+    ...CONVERSION,
+    checkout: '/home/me/my  app\u202E',
+    destination: '/workspace/my  app',
+    branch: 'feat\u202Eure',
+    fetch_url: '/srv/git/my  app',
+    push_urls: ['/srv/push\tdir', 'esc\x1b[2J'],
+    default_branch: 'ma\nin',
+  }} />);
+  for (const [shown, tag] of [
+    ['Clone /srv/git/my  app (default branch "ma\\nin") into /workspace/my  app on branch "feat\\u202eure"; push to "/srv/push\\tdir", "esc\\x1b[2J".', 'P'],
+    ['"/home/me/my  app\\u202e"', 'DD'],
+    ['"feat\\u202eure"', 'DD'],
+    ['"/home/me/my  app\\u202e" stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.', 'P'],
+  ]) {
+    const element = screen.getByText(shown, { normalizer: exact });
+    expect(element.tagName).toBe(tag);
+    expect(element).toHaveClass('whitespace-pre-wrap');
+  }
+});
+
 // Hard-won: #2570: the preview said that untracked files are copied into the container
 it('says which uncommitted work a converted checkout loses', () => {
   const warnings = (preview: Partial<RawConversionPreview>) => {

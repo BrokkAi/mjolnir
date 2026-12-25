@@ -1585,9 +1585,51 @@ func TestAWaitThatSeesAFinishedSuspensionReportsSuccess(t *testing.T) {
 
 // Hard-won: 0877ce6d: the refusal named API fields instead of the --profile and --target flags.
 func TestARefusedStartNamesTheFlagsTheUserTyped(t *testing.T) {
-	refusal := nameLaunchFlags(fmt.Errorf("the Mjolnir API answered 400 Bad Request: name a profile_id; this instance has no saved default to fall back on"))
-	if want := "the Mjolnir API answered 400 Bad Request: name a --profile; this instance has no saved default to fall back on"; refusal.Error() != want {
-		t.Errorf("refusal = %q", refusal.Error())
+	const terminal = "provider_of_profile cannot be combined with profile_id or provider"
+	for input, want := range map[string]string{
+		"the Mjolnir API answered 400 Bad Request: name a `profile_id` or model; this instance has no saved default to fall back on":                                  "the Mjolnir API answered 400 Bad Request: name a --profile or model; this instance has no saved default to fall back on",
+		"Could not discover a project in /src/profile_id/app for target target_id: missing remote. Supply a `bundle_id`, or use a bare target to open the directory.": "Could not discover a project in /src/profile_id/app for target target_id: missing remote. Supply a --bundle, or use a bare target to open the directory.",
+		terminal: terminal,
+	} {
+		if got := nameLaunchFlags(fmt.Errorf("%s", input)).Error(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// Translations keep the backticked API field names, so a refused start names
+// the flags in every language and nothing backticked is left for the user.
+func TestEveryLaunchRefusalNamesTheFlagsInEveryLanguage(t *testing.T) {
+	for _, refusal := range []struct {
+		message l10n.Text
+		args    []any
+		flags   []string
+	}{
+		{"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.", []any{"/src/profile_id/app", "t", "no remote"}, []string{"--bundle"}},
+		{"`at` requires `bundle_id`: it checks out the bundle's primary repository", nil, []string{"--at", "--bundle"}},
+		{"`bundle_id` is required for container targets", nil, []string{"--bundle"}},
+		{"container targets require `bundle_id`, not `project_directory`", nil, []string{"--bundle", "--project-directory"}},
+		{"harness conflicts with `profile_id`", nil, []string{"--profile"}},
+		{"invalid `%s`; use 1-64 ASCII letters, digits, '.', '-' or '_'", []any{"bundle_id"}, []string{"--bundle"}},
+		{"invalid `project_directory`: %v", []any{"not absolute"}, []string{"--project-directory"}},
+		{"name a `profile_id` or model; this instance has no saved default to fall back on", nil, []string{"--profile"}},
+		{"`project_directory` is required exactly for bare targets", nil, []string{"--project-directory"}},
+		{"supply `bundle_id` or a `project_directory` on the controller host containing a Git checkout with a network remote", nil, []string{"--bundle", "--project-directory"}},
+		{"supply `bundle_id`, `project_directory`, or both", nil, []string{"--bundle", "--project-directory"}},
+		{"the saved default names an unknown profile \"%s\"; name a `profile_id`", []any{"p"}, []string{"--profile"}},
+		{"the saved default names an unknown target \"%s\"; name a `target_id`", []any{"t"}, []string{"--target"}},
+	} {
+		for _, language := range l10n.Languages() {
+			got := nameLaunchFlags(fmt.Errorf("%s", l10n.For(language).F(refusal.message, refusal.args...))).Error()
+			if strings.Contains(got, "`") {
+				t.Errorf("%s: %q still names an API field", language, got)
+			}
+			for _, flag := range refusal.flags {
+				if !strings.Contains(got, flag) {
+					t.Errorf("%s: %q does not name %s", language, got, flag)
+				}
+			}
+		}
 	}
 }
 
