@@ -110,7 +110,7 @@ case "$1" in
         printf '8788/tcp -> %s\n' "$api" ;;
     esac ;;
   rm)
-    case "$2 $3 $state" in '--force mj-daemon-'*' legacy-idle') ;; *) exit 64 ;; esac
+    [ "$2 $3 $state" = '--force test-container-id legacy-idle' ] || exit 64
     echo removed > "$MJ_DATA_DIR/engine.state" ;;
   run)
     [ "$state" = removed ] || exit 64
@@ -449,7 +449,7 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		if strings.Contains(launch, "top test-container-id pid state args") == step.pending {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
-		if strings.Contains(calls, "rm --force "+spec.name) != step.recreate {
+		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		if strings.Contains(calls, "stop test-container-id") {

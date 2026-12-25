@@ -234,35 +234,44 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 // replaced. A container that can hold workers is not, and an ordinary failure
 // to create one is reported as it is.
 func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
-	const start, remove, create = "start", "rm --force", "run --detach"
+	const start, stop, remove, create = "start id", "stop id", "rm --force id", "run --detach"
+	const freeName = "rm --force NAME"
 	const refusal = "simulated refusal"
 	for name, engine := range map[string]struct {
 		status string // "" lists no container
 		// refuses is "once" when the engine refuses start and run until rm,
 		// and "always" when nothing helps.
 		refuses string
+		stopped string // the status that a refused stop leaves; "" means the stop works
 		rm      string // how rm answers when there is nothing to remove
 		leaves  string // the status a refused run leaves behind
 		calls   []string
 		failure string
 	}{
-		"running":                {status: "running"},
-		"running, Podman 4.0":    {status: "Up 2 hours ago"},
-		"stopped":                {status: "exited", calls: []string{start}},
-		"stopped, Podman 4.0":    {status: "Exited (0) 2 hours ago", calls: []string{start}},
-		"created, start works":   {status: "created", calls: []string{start}},
-		"conmon still runs":      {status: "created", refuses: "once", calls: []string{start, remove, create}},
-		"start cut off":          {status: "exited", refuses: "once", calls: []string{start, remove, create}},
-		"stop cut off":           {status: "stopping", refuses: "once", calls: []string{remove, create}},
+		"running":              {status: "running"},
+		"running, Podman 4.0":  {status: "Up 2 hours ago"},
+		"stopped":              {status: "exited", calls: []string{start}},
+		"stopped, Podman 4.0":  {status: "Exited (0) 2 hours ago", calls: []string{start}},
+		"created, start works": {status: "created", calls: []string{start}},
+		"conmon still runs":    {status: "created", refuses: "once", calls: []string{start, remove, create}},
+		"start cut off":        {status: "exited", refuses: "once", calls: []string{start, remove, create}},
+		// rm before the stop is finished would lose live processes on Podman 4.0 to 4.3.
+		"stop cut off": {status: "stopping", refuses: "once", calls: []string{stop, remove, create}},
+		"stop ends by itself": {
+			status: "stopping", refuses: "once", stopped: "exited", calls: []string{stop, remove, create},
+		},
+		"stop cannot be finished": {
+			status: "stopping", refuses: "once", stopped: "stopping", calls: []string{stop}, failure: refusal,
+		},
 		"rm cut off":             {status: "removing", refuses: "once", calls: []string{remove, create}},
 		"docker rm failed":       {status: "dead", refuses: "once", calls: []string{remove, create}},
 		"absent":                 {calls: []string{create}},
-		"absent, but name taken": {refuses: "once", calls: []string{create, remove, create}},
+		"absent, but name taken": {refuses: "once", calls: []string{create, freeName, create}},
 		"run fails": {
-			refuses: "always", rm: "exit 0", calls: []string{create, remove}, failure: refusal,
+			refuses: "always", rm: "exit 0", calls: []string{create, freeName}, failure: refusal,
 		},
 		"run fails, rm reports a missing container": {
-			refuses: "always", rm: "exit 1", calls: []string{create, remove}, failure: refusal,
+			refuses: "always", rm: "exit 1", calls: []string{create, freeName}, failure: refusal,
 		},
 		"run fails and leaves a container": {
 			refuses: "always", leaves: "created", calls: []string{create}, failure: refusal,
@@ -276,6 +285,7 @@ func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
 			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
 			t.Setenv("MJ_TEST_LEAVES", engine.leaves)
+			t.Setenv("MJ_TEST_STOPPED", engine.stopped)
 			t.Setenv("MJ_TEST_RM", engine.rm)
 			t.Setenv("MJ_TEST_REFUSAL", refusal)
 			spec := testContainerSpec(nil)
@@ -300,8 +310,12 @@ case "$1" in
       echo "$MJ_TEST_REFUSAL" >&2
       exit 125
     fi ;;
-  rm)
+  stop)
     echo "$1 $2" >> calls
+    printf '%s' "${MJ_TEST_STOPPED:-exited}" > status
+    if [ -n "$MJ_TEST_STOPPED" ]; then echo "$MJ_TEST_REFUSAL" >&2; exit 125; fi ;;
+  rm)
+    echo "$1 $2 $3" >> calls
     [ "$(cat refuses)" != always ] || $MJ_TEST_RM
     : > refuses
     : > status
@@ -320,7 +334,7 @@ esac
 				t.Fatal(err)
 			}
 			want := strings.Join(engine.calls, "\n")
-			if got := strings.TrimSpace(strings.ReplaceAll(string(calls), "start id", start)); got != want {
+			if got := strings.TrimSpace(strings.ReplaceAll(string(calls), spec.name, "NAME")); got != want {
 				t.Fatalf("calls = %q, want %q", got, want)
 			}
 		})
@@ -331,38 +345,64 @@ esac
 // cannot be removed blocks the launch for as long as it may have processes.
 func TestAnEarlierContainerThatCannotBeRemovedBlocksOnlyWhileItMayRun(t *testing.T) {
 	for name, engine := range map[string]struct {
-		before, after string // the status before and after the failed rm
-		blocks        bool
+		status, stopped, removed string // the status at first, after stop and after the failed rm
+		calls                    string
+		failure                  string // "" when the launch may go on
 	}{
-		"a cut-off stop goes on":    {before: "stopping", after: "stopping", blocks: true},
-		"the stop finished":         {before: "stopping", after: "exited"},
-		"ended":                     {before: "exited", after: "exited"},
-		"status no longer tellable": {before: "exited", after: "frozen", blocks: true},
+		"its stop cannot be finished": {
+			status: "stopping", stopped: "stopping",
+			calls: "stop id", failure: "simulated stop failure",
+		},
+		"its stop ended by itself": {
+			status: "stopping", stopped: "exited", removed: "exited", calls: "stop id\nrm --force id",
+		},
+		"it ended": {status: "exited", removed: "exited", calls: "rm --force id"},
+		"rm was cut short in its stop": {
+			status: "exited", removed: "stopping", calls: "rm --force id", failure: "simulated rm failure",
+		},
+		"its status cannot be told": {
+			status: "exited", removed: "frozen", calls: "rm --force id", failure: "simulated rm failure",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
-			t.Setenv("MJ_TEST_AFTER", engine.after)
-			check(t, os.WriteFile(filepath.Join(root, "status"), []byte(engine.before), 0o600))
+			t.Setenv("MJ_TEST_STOPPED", engine.stopped)
+			t.Setenv("MJ_TEST_REMOVED", engine.removed)
+			check(t, os.WriteFile(filepath.Join(root, "status"), []byte(engine.status), 0o600))
+			// Once a change was asked for, another container has the name: only
+			// the ID still leads to the earlier one.
 			core.InstallFakeCommand(root, "podman", `
 cd "$MJ_TEST_ENGINE_ROOT" || exit 64
 case "$*" in
   'ps --all --format={{.Names}} '*) echo earlier ;;
-  'ps '*'{{.State}}'*) printf '%s\tearlier\n' "$(cat status)" ;;
-  'ps '*) printf 'id\tearlier\n' ;;
-  'rm --force earlier')
-    printf '%s' "$MJ_TEST_AFTER" > status
+  'ps '*'id=id '*'{{.State}}'*) printf '%s\tearlier\n' "$(cat status)" ;;
+  'ps '*'id=id '*) echo id ;;
+  'ps '*'name='*) if [ -e calls ]; then printf 'other\tearlier\n'; else printf 'id\tearlier\n'; fi ;;
+  'stop id')
+    echo "$*" >> calls
+    printf '%s' "$MJ_TEST_STOPPED" > status
+    echo 'simulated stop failure' >&2
+    exit 125 ;;
+  'rm --force id')
+    echo "$*" >> calls
+    printf '%s' "$MJ_TEST_REMOVED" > status
     echo 'simulated rm failure' >&2
     exit 125 ;;
-  *) exit 64 ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
 esac
 `)
 			err := removeIdlePredecessors(context.Background(), "podman", testContainerSpec(nil))
-			if !engine.blocks {
+			if engine.failure == "" {
 				check(t, err)
-			} else if err == nil || !strings.Contains(err.Error(), "simulated rm failure") {
-				t.Fatalf("error = %v, want the failed removal", err)
+			} else if err == nil || !strings.Contains(err.Error(), engine.failure) {
+				t.Fatalf("error = %v, want %q", err, engine.failure)
+			}
+			calls, err := os.ReadFile(filepath.Join(root, "calls"))
+			check(t, err)
+			if got := strings.TrimSpace(string(calls)); got != engine.calls {
+				t.Fatalf("calls = %q, want %q", got, engine.calls)
 			}
 		})
 	}
