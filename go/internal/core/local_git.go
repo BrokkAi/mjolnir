@@ -804,7 +804,9 @@ func checkRepairRepository(repository ProjectRepository, executor CommandExecuto
 	case err == nil, errors.As(err, &repair):
 		return err
 	case errors.As(err, &absent):
-		return repositoryNeedsNetworkRemotes(repository.ID).Wrap(err)
+		return RefusalPreconditionf(
+			"Project %s is not a Git repository. Restore the checkout or choose another directory.", debugString(repository.ID),
+		).Wrap(err)
 	}
 	return fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 }

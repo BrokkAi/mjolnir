@@ -3130,6 +3130,7 @@
     "Profiles pane": "Volet Profils",
     "Profiles pane menu": "Menu du volet Profils",
     "Project %s is no longer configured.": "Le projet %s n'est plus configuré.",
+    "Project %s is not a Git repository. Restore the checkout or choose another directory.": "Le projet %s n'est pas un dépôt Git. Restaurez la copie de travail ou choisissez un autre répertoire.",
     "Project %s is used by a session: %s. Destroy those sessions before removing it.": "Le projet %s est utilisé par une session : %s. Détruisez ces sessions avant de le retirer.",
     "Project %s is used by sessions: %s. Destroy those sessions before removing it.": "Le projet %s est utilisé par des sessions : %s. Détruisez ces sessions avant de le retirer.",
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": "Le projet %s utilise une autre connexion SSH (%s). Sélectionnez le projet %s pour utiliser cette connexion, ou configurez un projet avec un autre dossier de copie de travail pour l'autre connexion.",

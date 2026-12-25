@@ -233,6 +233,11 @@ func TestABrowserPreflightDistinguishesAMissingCheckoutFromAGitFailure(t *testin
 	if !server.IsCallerFailure(err) || newPreflightFailure(err, false, false) != (server.PreflightFailureInvalidRepository{}) {
 		t.Fatalf("expected invalid repository, got %v", err)
 	}
+	// A loopback client reads only the refusal's own sentence.
+	want := `Project "hel" is not a Git repository. Restore the checkout or choose another directory.`
+	if refusal, _ := core.RefusalOf(err); refusal.Message() != want {
+		t.Errorf("refusal = %q, want %q", refusal.Message(), want)
+	}
 	probe := failedProjectProbe{output: core.CommandOutput{Status: 128, Stderr: []byte("fatal: failed to read config")}}
 	_, err = runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
 	if err == nil || server.IsCallerFailure(err) {

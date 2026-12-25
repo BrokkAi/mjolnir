@@ -143,7 +143,10 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		// of stopping at the daemon log.
 		source, err := ResolveLocalRepository(*repository.Local, executor)
 		if err != nil {
-			refusal := repositoryNeedsNetworkRemotes(repository.ID)
+			refusal := RefusalPreconditionf(
+				"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
+				debugString(repository.ID),
+			)
 			return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
 		}
 		return source, nil
@@ -151,13 +154,6 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
 	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
-}
-
-func repositoryNeedsNetworkRemotes(id string) Refusal {
-	return RefusalPreconditionf(
-		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
-		debugString(id),
-	)
 }
 
 // githubCredentialHelper answers Git's credential request for github.com

@@ -14045,6 +14045,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Project %s is not a Git repository. Restore the checkout or choose another directory.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Project %s is used by a session: %s. Destroy those sessions before removing it.": {
       "in": [
         "internal/core/state.go"
