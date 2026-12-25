@@ -96,6 +96,10 @@ func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
 		{name: "API key", kind: core.HarnessKindClaude, environment: map[string]string{"ANTHROPIC_API_KEY": "key"}, signedIn: true},
 		{name: "token beside Vertex", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_AUTH_TOKEN": "token"}, needsNone: true},
 		{name: "login beside Foundry", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, login: true, needsNone: true},
+		{name: "login beside Claude Platform on AWS", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, login: true, needsNone: true},
+		{name: "no login beside Claude Platform on Google Cloud", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "true"}, needsNone: true},
+		{name: "login beside Mantle", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, login: true, needsNone: true},
+		{name: "login beside a gateway switch alone", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1"}, login: true, signedIn: true},
 		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
 		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
 	} {

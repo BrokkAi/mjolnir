@@ -66,7 +66,7 @@ export function OverlaySheet({
         <header className="flex shrink-0 items-start gap-3 border-b border-line px-4 py-3">
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-[15px] font-semibold text-fg">{title}</h2>
-            {subtitle && <p className="mt-0.5 truncate text-xs text-muted">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 overflow-hidden text-ellipsis whitespace-pre text-xs text-muted">{subtitle}</p>}
           </div>
           <button
             type="button"

@@ -13,7 +13,8 @@ import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
-import { UntrackedLists, countUntracked, operationsLeftBehind, pathList } from './UntrackedLists';
+import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind, pathList } from './UntrackedLists';
+import { visiblePath } from '../../visibleText';
 
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
 
@@ -65,7 +66,7 @@ function KeepDirectory({ id, path, title, initiallyOpen = false, date }: {
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
         className="flex min-h-8 w-full items-center gap-1 rounded px-1 text-left font-medium hover:bg-raised">
         <ChevronRight aria-hidden className={`size-4 shrink-0 ${open ? 'rotate-90' : ''}`} />
-        <span className="min-w-0 flex-1 break-all">{title}</span>
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{title}</span>
         {date}
       </button>
       {open && <KeepListing id={id} path={path} />}
@@ -120,10 +121,10 @@ function KeepListing({ id, path }: { id: string; path: string }) {
         return entry.kind === 'directory' ? (
           <KeepDirectory key={entryKey(entry)} id={id}
             path={entry.encoded_path ?? path + encodeURIComponent(separator + entry.name)}
-            title={entry.name + '/'} date={date} />
+            title={visiblePath(entry.name) + '/'} date={date} />
         ) : (
           <li key={entryKey(entry)} className="flex items-center gap-2 py-1 pl-6 pr-1">
-            <span className="min-w-0 flex-1 break-all">{entry.name}</span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{visiblePath(entry.name)}</span>
             {entry.kind === 'file' && <span className="shrink-0 text-muted">{formatBytes(entry.size)}</span>}
             {date}
           </li>
@@ -317,7 +318,7 @@ export function SuspendDialog({
               </p>
             )}
 
-            {leftBehind && <p className="rounded-lg bg-warn/10 p-2 text-xs text-warn">{leftBehind}</p>}
+            {leftBehind && <p className="whitespace-pre-wrap break-words rounded-lg bg-warn/10 p-2 text-xs text-warn">{leftBehind}</p>}
 
             {preflight.interrupting && (
               <p className="text-xs text-warn">
@@ -336,17 +337,7 @@ export function SuspendDialog({
 
             {blockers.length > 0 && (
               <Section title={t('Cannot suspend until these blockers are resolved')} tone="danger">
-                <ul className="flex flex-col gap-2">
-                  {blockers.map((blocker, index) => (
-                    <li key={`${blocker.kind}-${index}`} className="rounded-lg bg-danger/10 p-2.5">
-                      <p className="text-xs font-semibold text-danger">
-                        {blocker.kind.replaceAll('_', ' ')}
-                      </p>
-                      <div className="mt-1">{pathList(blocker.paths, t('No paths reported.'))}</div>
-                      <p className="mt-1 text-xs text-muted">{tf('Fix: %s', blocker.remedy)}</p>
-                    </li>
-                  ))}
-                </ul>
+                <BlockerList blockers={blockers} />
               </Section>
             )}
 
@@ -391,7 +382,7 @@ export function SuspendDialog({
 
             {operations.length > 0 && (
               <Section title={t('In-progress Git operations will not be kept')} tone="danger">
-                <p className="text-xs text-fg">
+                <p className="whitespace-pre-wrap break-words text-xs text-fg">
                   {tf(
                     '%s: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
                     operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
@@ -420,7 +411,7 @@ export function SuspendDialog({
                     preflight.children_not_handed_back.length,
                   )}
                 </p>
-                {pathList(preflight.children_not_handed_back, tc('file list', 'None'))}
+                {pathList(preflight.children_not_handed_back, tc('file list', 'None'), 20)}
               </Section>
             )}
 

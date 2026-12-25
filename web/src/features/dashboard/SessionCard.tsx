@@ -18,6 +18,7 @@ import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { failureDismissalTarget, notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 const OPERATION_LABELS: Record<string, () => string> = {
   create: () => t('Starting'),
@@ -527,7 +528,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           </span>
         )}
         {session.display_location && (
-          <span className="min-w-0 break-words">{session.display_location}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words">{visiblePath(session.display_location)}</span>
         )}
       </div>
     </article>

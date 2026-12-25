@@ -19,6 +19,7 @@ import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 export interface SuspendedSessionsProps {
   workspaceId: string;
@@ -314,8 +315,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                 <span className="truncate text-sm font-medium text-fg">{row.title || row.id}</span>
                 <span className="shrink-0 text-xs text-muted">{recency(row.updated_at)}</span>
               </span>
-              <span className="truncate text-xs text-muted">
-                {row.display_location || row.target_id} · {row.profile_id}
+              <span className="overflow-hidden text-ellipsis whitespace-pre text-xs text-muted">
+                {row.display_location ? visiblePath(row.display_location) : row.target_id} · {row.profile_id}
                 {row.state ? ` · ${row.state}` : ''}
               </span>
             </button>
@@ -390,8 +391,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
             <>
               <div>
                 <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
-                <p className="mt-0.5 text-xs text-muted">
-                  {detail.lifecycle} · {detail.display_location || detail.target_id} · {detail.profile_id}
+                <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted">
+                  {detail.lifecycle} · {detail.display_location ? visiblePath(detail.display_location) : detail.target_id} · {detail.profile_id}
                 </p>
                 {detail.configuration_issue && (
                   <p className="mt-1 text-sm text-danger">{detail.configuration_issue}</p>
@@ -567,10 +568,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               )}
 
               {bareTarget && !!detail.additional_mounts?.length && (
-                <p className="text-xs text-muted">
+                <p className="whitespace-pre-wrap break-words text-xs text-muted">
                   {tf(
                     'A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.',
-                    detail.additional_mounts.map(mount => mount.source).join(', '),
+                    detail.additional_mounts.map(mount => visiblePath(mount.source)).join(', '),
                   )}
                 </p>
               )}

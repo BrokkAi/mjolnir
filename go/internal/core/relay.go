@@ -415,7 +415,10 @@ const (
 	// every park. The worker refuses it because work arrived, or accepts no
 	// new work from then on. An older worker is stopped without being asked.
 	RelayParkCommitProtocol uint32 = 132
-	RelayProtocolVersion           = RelayParkCommitProtocol
+	// RelayMergeAutostashProtocol: a live sync keeps edits Git set aside for
+	// `git merge --squash --autostash` (#2695).
+	RelayMergeAutostashProtocol uint32 = 133
+	RelayProtocolVersion               = RelayMergeAutostashProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

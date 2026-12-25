@@ -163,7 +163,7 @@ func TestAProviderWithoutAQuotaEndpointReportsUsagePricing(t *testing.T) {
 
 // Hard-won: bd326e2b: Bedrock Claude probed subscription quota despite using AWS credentials.
 func TestCloudClaudeReportsUsagePricingWithoutAnOauthLogin(t *testing.T) {
-	for _, provider := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
+	for _, provider := range core.ClaudeCloudProviderVariables {
 		t.Run(provider, func(t *testing.T) {
 			home := t.TempDir()
 			profile := core.NewHarnessProfile(core.HarnessKindClaude, home)

@@ -434,7 +434,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 		},
 	}
 
-	selection, err := ResolveSubagentPolicySelection(context.Background(), backend, "codex-1",
+	selection, err := ResolveSubagentPolicySelection(context.Background(), CandidateHost{}, backend, "codex-1",
 		&core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false},
 		core.SubagentTaskTypeStraightforward)
 	if err != nil {
@@ -613,7 +613,7 @@ func TestStartWithoutASavedTargetRequiresAnExplicitTarget(t *testing.T) {
 		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
 	}
 	message := startErrorMessage(t, response)
-	if !strings.Contains(message, "target_id") {
+	if !strings.Contains(message, "`target_id`") {
 		t.Fatalf("%s", message)
 	}
 	if !strings.Contains(message, "no saved default") {

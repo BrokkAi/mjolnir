@@ -126,7 +126,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
 		}
-		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices)
+		selection, err := server.ResolveOracleSelection(ctx, server.CandidateHost{SessionID: primaryID}, a.asSubagentBackend(), primary.LastProfile, choices)
 		if err != nil {
 			if found {
 				return a.askLiveOracle(ctx, oracle, question, request)

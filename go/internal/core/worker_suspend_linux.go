@@ -5,16 +5,14 @@ package core
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", w.Pid))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+	if procGone(err) {
 		return false, nil
 	}
 	if err != nil {

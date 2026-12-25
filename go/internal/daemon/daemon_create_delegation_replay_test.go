@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -84,7 +85,7 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
-	candidates, err := backend.SessionProfileCandidates(t.Context(), nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +166,89 @@ func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 			if selected != "kimi" {
 				t.Fatalf("selected %q", selected)
 			}
+		}
+	}
+}
+
+// A new session's profile drawn before its target was chosen is checked again
+// there. A Codex profile without auth.json whose key is spelled
+// `OpenAI_Api_Key`, or a custom provider whose `env_key = "MY_KEY"` is supplied
+// as `my_key`, is usable on a Windows runtime only, so another OpenAI profile
+// is drawn for a POSIX target. A Move keeps the profile it names: whether it
+// keeps its recorded runtime is decided when it is prepared, and the launch
+// checks the profile there.
+func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	root := core.CurrentDataLayout().Root()
+	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
+	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	signedIn := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-signed-in"))
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-proxy"))
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"my_key": "key"})
+	for _, home := range []string{windowsOnly.Home, signedIn.Home, proxy.Home} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(signedIn.Home, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MY_KEY", "")
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn, "codex-proxy": proxy}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("pre-drawn selection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := runtimeTestSession("moved", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&moved); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	selectAt := func(profile, target string, move *string) (string, error) {
+		provider := config.Profiles[profile].QuotaProvider()
+		return runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: provider, ProfileID: &profile, TargetTemplateID: &target, MoveSessionID: move})
+	}
+	for _, move := range []*string{nil, &moved.ID} {
+		for _, profile := range []string{"codex-windows", "codex-proxy"} {
+			if got, err := selectAt(profile, "win", move); err != nil || got != profile {
+				t.Errorf("move %v of %s to win: selected %q, %v", move != nil, profile, got, err)
+			}
+		}
+	}
+	if got, err := selectAt("codex-windows", "pos", nil); err != nil || got != "codex-signed-in" {
+		t.Errorf("new session to pos: selected %q, %v; want codex-signed-in", got, err)
+	}
+	for _, profile := range []string{"codex-windows", "codex-proxy"} {
+		if got, err := selectAt(profile, "pos", &moved.ID); err != nil || got != profile {
+			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
 	}
 }

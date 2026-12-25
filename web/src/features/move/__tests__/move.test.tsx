@@ -193,6 +193,18 @@ describe('move session', () => {
     expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
   });
 
+  it('keeps the spaces of the session location and shows every character', () => {
+    const exact = (text: string) => text;
+    const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+    const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+    useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { ...SESSION, display_location: name })], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
+    mockFetch({});
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByText(`p1 · t1 · ${shown}`, { normalizer: exact })).toHaveClass('whitespace-pre-wrap');
+  });
+
   it('preserves pinned models, applies checkbox dependencies and omits a reverted edit', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: {
       mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,
@@ -469,6 +481,29 @@ describe('move session', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
       await waitFor(() => expect(moves).toHaveLength(1));
       expect(moves[0].request.preparation).toMatchObject({ fingerprint: 'fingerprint-2', selection: selections[1] });
+    });
+
+    it('draws names with their spaces and quotes names a browser would hide or reorder', async () => {
+      const exact = (text: string) => text;
+      daemon(() => ({
+        untracked: [file('notes  draft.txt')],
+        nested_repositories: [{ checkout: { ...checkout, checkout_path: ' wt' }, path: 'abc\u202Efdp.exe' }],
+        untracked_stashes: [{ checkout: { ...checkout, checkout_path: 'wt\n2' }, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
+        operations: [{ checkout: { ...checkout, checkout_path: 'work  tree' }, kind: 'Merge' }],
+        blockers: [{
+          kind: 'unsupported_path',
+          paths: [' lead', 'a, b', 'two  spaces', ...Array.from({ length: 21 }, (_, index) => `more-${index}`)],
+          remedy: 'rename\nit',
+        }],
+      }), { skip_keep_sizes: [['cache  big\t.bin', 2048]] });
+      await openPrepared();
+      for (const shown of [
+        'notes  draft.txt', '" wt/abc\\u202efdp.exe" (nested repository)', '"wt\\n2": stash 01234567 (WIP\\x1b[2J)',
+        '" lead"', 'a, b', 'two  spaces', 'more-20', 'Fix: rename\\nit', '"cache  big\\t.bin"',
+        'In-flight Merge in work  tree: main.',
+      ]) {
+        expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
+      }
     });
 
     it('keeps every earlier answer when another one, or a changed file list, prepares again', async () => {

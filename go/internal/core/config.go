@@ -2791,7 +2791,7 @@ type SessionSite struct {
 func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 	sites := []SessionSite{}
 	for id, target := range c.SessionTargets(harness) {
-		site := LaunchSite{OS: target.HostOS(), Environment: TargetTemplateEnvironment(target)}
+		site := TemplateSite(target)
 		index := slices.IndexFunc(sites, func(known SessionSite) bool { return known.Same(site) })
 		if index < 0 {
 			sites = append(sites, SessionSite{LaunchSite: site})

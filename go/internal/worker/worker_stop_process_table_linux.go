@@ -57,10 +57,16 @@ func processTableList() ([]processEntry, error) {
 
 // processTableParse reads one /proc/<pid>/stat text. The command name may
 // hold spaces and parentheses, so fields are counted from the last `)`. The
-// tail starts at field 3 (state): ppid is field 4, pgrp 5 and starttime 22. A
-// process caught mid-exit reads as an empty stat or as state `X` with
-// placeholder (-1) fields; either way it is gone, and the second result is
-// false.
+// tail starts at field 3 (state): ppid is field 4, pgrp 5, num_threads 20 and
+// starttime 22. A process caught mid-exit reads as an empty stat or as state
+// `X` with placeholder (-1) fields; either way it is gone, and the second
+// result is false.
+//
+// The state is the thread-group leader's. A leader that has exited reads `Z`
+// while the process's other threads still run and hold its files, so a
+// process is a zombie only once the leader is the last thread left: each
+// other thread leaves the count only after it has closed its files
+// (exit_files comes before exit_notify in the kernel's do_exit).
 func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 	if text == "" {
 		return processEntry{}, false, nil
@@ -110,6 +116,10 @@ func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 	if err != nil {
 		return processEntry{}, false, err
 	}
+	threads, err := number(17, 32)
+	if err != nil {
+		return processEntry{}, false, err
+	}
 	start, err := number(19, 64)
 	if err != nil {
 		return processEntry{}, false, err
@@ -119,6 +129,6 @@ func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 		ppid:   uint32(ppid),
 		pgid:   uint32(pgid),
 		start:  start,
-		zombie: state == "Z",
+		zombie: state == "Z" && threads <= 1,
 	}, true, nil
 }
