@@ -338,6 +338,7 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 // metadata otherwise.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
+	saveID         uint64
 	sessionID      string
 	metadata       dashboardMetadata
 	upgradePreview *core.ContainerUpgradePreview
@@ -1547,13 +1548,16 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateContainerSettings:
 		switch {
 		case update.err != nil:
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings failed for %s: %s",
-				c.sessionNoticeName(update.sessionID), update.err.Error(),
-			))
+			if !c.dashboard.ContainerSettingsFailed(update.saveID, update.err) {
+				c.dashboard.SetNotice(l10n.F(
+					"Container settings failed for %s: %s",
+					c.sessionNoticeName(update.sessionID), update.err.Error(),
+				))
+			}
 		case update.upgradePreview != nil:
-			c.dashboard.ShowContainerUpgradePreview(*update.upgradePreview, true)
+			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
+			c.dashboard.ContainerSettingsSaved(update.saveID)
 			c.applyControllerMetadata(update.metadata)
 			c.dashboard.SetConfig(c.controller.Config)
 			c.dashboard.SetState(c.controller.State)
