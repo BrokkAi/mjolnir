@@ -149,6 +149,11 @@
       "minimized": "minimizado",
       "standard": "estándar"
     },
+    "plan step": {
+      "completed": "completado",
+      "pending": "pendiente",
+      "running": "en curso"
+    },
     "profiles": {
       "none configured": "ninguno configurado"
     },
@@ -1839,6 +1844,9 @@
     "Daemon protocol: %d": "Protocolo del daemon: %d",
     "Daemon stderr:": "Salida de error del daemon:",
     "Decision": "Decisión",
+    "Decision: %s\n%s": "Decisión: %s\n%s",
+    "Decision: %s\nDismissed": "Decisión: %s\nTarjeta descartada",
+    "Decision: %s\nSelected: %s": "Decisión: %s\nOpción elegida: %s",
     "Decline": "Rechazar",
     "DeepSeek API key": "Clave de API de DeepSeek",
     "Default": "Predeterminado",

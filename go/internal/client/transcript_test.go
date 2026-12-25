@@ -742,6 +742,10 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if last := longRow.Lines[len(longRow.Lines)-1]; len(last) != 5_000 {
 		t.Fatalf("long decision note truncated to %d bytes", len(last))
 	}
+	// Nor is it when the response is worded for its reader.
+	if want := []string{"Décision : Ship it?", "Option choisie : Ship now (ship)", "", strings.Repeat("x", 5_000)}; !slices.Equal(longRow.WordedIn(l10n.For("fr")).Lines, want) {
+		t.Fatalf("worded for a French reader the long note reads %q", longRow.WordedIn(l10n.For("fr")).Lines)
+	}
 	// Agent and thought entries also carry MessageID, so they must still
 	// respect the browser line truncation limit.
 	longText := strings.Repeat("a", 5_000)
