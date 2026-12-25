@@ -148,21 +148,32 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 }
 
 // drawMoveProfile asks the daemon, in the background, for the account
-// request describes, unless that draw is already in flight. A different
-// draw in flight is superseded: the new generation drops its reply. Only the
-// reply to the current draw may choose the account
+// request (the current moveDraw) describes, unless that draw is already in
+// flight. A different draw in flight is superseded: the new generation drops
+// its reply. Only the reply to the current draw may choose the account
 // (applyProviderProfileSelection).
 func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.ProviderProfileSelectionRequest) DashboardAction {
 	d.mode = ModeResume{wizard}
-	revision := d.config.Revision()
-	if pending := wizard.picker.profileSelectionRequest; pending != nil && providerSelectionRequestsEqual(&pending.Request, &request) && pending.ConfigRevision == revision {
+	if wizard.drawCurrent(d, wizard.picker.profileSelectionRequest) {
 		return DashboardActionNone{}
 	}
 	d.invalidateSessionPreflight()
 	generation := d.SessionPreflightGeneration()
-	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, ConfigRevision: revision}
+	wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, ConfigRevision: d.config.Revision()}
 	d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
 	return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+}
+
+// drawCurrent is the one answer to whether pending, a Move's draw in flight,
+// still answers what the draft asks: asked under the current check and
+// configuration, for the draw moveDraw names now. Its reply may choose the
+// account only then, and a draw that is not current is dropped at once.
+func (w *ResumeWizard) drawCurrent(d *DashboardState, pending *ProviderSelection) bool {
+	if pending == nil || pending.Generation != d.SessionPreflightGeneration() || pending.ConfigRevision != d.config.Revision() {
+		return false
+	}
+	current := d.moveDraw(w)
+	return current != nil && providerSelectionRequestsEqual(&pending.Request, current)
 }
 
 // ensureMoveAccount is shared by preparation, preparation replies and

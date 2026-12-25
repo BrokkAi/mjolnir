@@ -9369,6 +9369,42 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	pressBack(t, d)
 	drawMoveProvider(t, d)
+
+	// A second target the session can use comes online while a draw for the
+	// only one is in flight. The profile step no longer knows the target, so
+	// the draw is dropped at once instead of holding Next until its reply,
+	// and the reply is refused.
+	d = dashboardWithSession(session)
+	second := bareSshTarget().(core.TargetTemplateSshBare)
+	second.SSH.Host = "second.example.com"
+	d.config.Mut().Targets = map[string]core.TargetTemplate{"a-local": core.TargetTemplateLocalBare{}, "b-ssh": bareSshTarget(), "c-ssh": second}
+	answerAvailability(d, func(d *DashboardState) wiretypes.RuntimeAvailability {
+		answer := availabilityAnswer(d, nil, nil)
+		answer.Targets["c-ssh"] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "unreachable"}
+		return answer
+	})
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	lone, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || *lone.Request.TargetTemplateID != "b-ssh" {
+		t.Fatalf("lone-target draw %#v", lone)
+	}
+	w = resumeWizard(d)
+	revision := d.config.Revision()
+	answerTargetChecks(d, nil)
+	capturedDrawn(d, 120, 30)
+	if d.config.Revision() != revision || !d.targetOffered("c-ssh") {
+		t.Fatalf("fixture: revision moved %v, c-ssh offered %v", d.config.Revision() != revision, d.targetOffered("c-ssh"))
+	}
+	if w.SelectionPending() || !w.ProfileAdvanceEnabled(d) {
+		t.Fatal("an obsolete draw still holds the profile step")
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(lone.Generation, "codex-2", nil), DashboardActionNone{})
+	if w.step != WizardStepProfile || w.destinationProfile() != "" {
+		t.Fatalf("an obsolete draw applied: step %v choice %+v", w.step, w.picker.profile)
+	}
+	chooseMoveProvider(t, d)
 }
 
 func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {

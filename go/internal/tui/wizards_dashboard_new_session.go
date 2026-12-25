@@ -187,9 +187,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		picker.profileSelectionRequest = nil
 
 		// Only a draft that still asks the same question takes the answer.
-		current := d.moveDraw(wizard)
-		if generation != d.SessionPreflightGeneration() || current == nil || !providerSelectionRequestsEqual(&stamp.Request, current) ||
-			stamp.ConfigRevision != d.config.Revision() || !picker.providerOffered(d, stamp.Request.Provider) {
+		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
