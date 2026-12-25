@@ -948,6 +948,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		origin:                origin,
 		moveOperationID:       moveOperationID,
 		restartIntent:         nil,
+		retireRefusedRestart:  false,
 		upgradeWork:           upgradeWork,
 		phase:                 phase,
 		operationID:           operationReference,
@@ -1386,10 +1387,11 @@ func (t *lifecycleTask) run() {
 		failure.localStore = unsavedWake
 	}
 	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
+	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
-			state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
+			failureRecorded = state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 		default:
 		}
 	}
@@ -1551,6 +1553,23 @@ func (t *lifecycleTask) run() {
 			pendingNotice = &notice
 		} else {
 			slog.Warn("could not persist failed session action notice", "session_id", sessionID, "error", errorChainText(err))
+		}
+	}
+	// A Restart refused for good retires its intent only after its refusal
+	// is saved. Until then the intent stays, and the next daemon start
+	// replays it and tells the person again.
+	if failureRecorded && pendingNotice != nil {
+		refused := withOwner(state, func(owner *runtimeStateOwner) *string {
+			if active, ok := owner.lifecycle[sessionID]; ok && active.retireRefusedRestart && active.restartIntent != nil {
+				intent := *active.restartIntent
+				return &intent
+			}
+			return nil
+		})
+		if refused != nil {
+			if err := state.releaseRestartIntent(ctx, sessionID, *refused); err != nil {
+				slog.Warn("could not retire a refused Restart; the next daemon start replays it", "session_id", sessionID, "error", errorChainText(err))
+			}
 		}
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {

@@ -869,7 +869,8 @@ func TestDoctorJudgesAProfileWhereSessionsStartWhenNoRuntimeIsUsable(t *testing.
 // A credential added to a profile or a target after `mj login --setup-token`
 // keeps that target's sessions off the stored token; doctor names those
 // sites, and every variable there that must go for sessions to use the
-// stored token, not only the one that wins now (#2866).
+// stored token, not only the one that wins now (#2866). A stored token a
+// launch cannot read or accept is named with the reason instead (#2885).
 func TestGoldenDoctorNamesWhereAConfiguredCredentialKeepsSessionsOffTheStoredSetupToken(t *testing.T) {
 	box := func(environment map[string]string) core.TargetTemplate {
 		template := container("example.test/dev:1")
@@ -885,11 +886,14 @@ func TestGoldenDoctorNamesWhereAConfiguredCredentialKeepsSessionsOffTheStoredSet
 		profile  map[string]string
 		disabled bool
 		stored   string
-		targets  map[string]core.TargetTemplate
-		off      []string
+		// directory puts a directory where the stored token belongs.
+		directory bool
+		targets   map[string]core.TargetTemplate
+		off       []string
 	}{
 		{name: "no stored token", profile: key, targets: map[string]core.TargetTemplate{"plain": plain}},
 		{name: "an unreadable stored token", profile: key, stored: "not a token", targets: map[string]core.TargetTemplate{"plain": plain}},
+		{name: "a directory where the stored token belongs", directory: true, targets: map[string]core.TargetTemplate{"plain": plain}},
 		{name: "nothing goes ahead", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"plain": plain}},
 		{name: "a disabled profile", profile: key, disabled: true, stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"plain": plain}},
 		{name: "one target has a key", stored: "sk-ant-oat01-stored", targets: map[string]core.TargetTemplate{"keyed": box(key), "plain": plain}},
@@ -918,8 +922,13 @@ func TestGoldenDoctorNamesWhereAConfiguredCredentialKeepsSessionsOffTheStoredSet
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			path := core.ClaudeOauthTokenPath("claude")
+			if tc.directory {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.stored != "" {
-				path := core.ClaudeOauthTokenPath("claude")
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatal(err)
 				}

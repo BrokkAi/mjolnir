@@ -28,7 +28,6 @@ import (
 	"math"
 	"reflect"
 	"strings"
-	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -1513,7 +1512,8 @@ type ChatEntry struct {
 	ToolPresentation *ToolCallPresentation `json:"tool_presentation,omitempty"`
 	// ToolInput holds the ACP arguments, kept separately so result updates
 	// cannot erase them.
-	ToolInput json.RawMessage `json:"tool_input,omitempty"`
+	ToolInput       json.RawMessage `json:"tool_input,omitempty"`
+	ToolUpdateState ToolUpdateState `json:"-"`
 	// ToolError is a diagnostic reported in ACP rawOutput.error, kept
 	// separate from textual tool content so partial result updates can
 	// replace it.
@@ -1565,6 +1565,17 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	}
 	return transcriptMarshal(p)
 }
+
+// ToolUpdateState keeps the original identity, raw location paths, and parsed
+// output command for partial ACP updates. Rendered location details may include
+// a line number.
+type ToolUpdateState struct {
+	Name          *string
+	LocationPaths []string
+	OutputCommand any
+}
+
+func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }
 
 // TranscriptSource is a handle on the transcript item an entry was derived
 // from. Unchanged items keep the same pointer from one projection to the
@@ -1761,8 +1772,10 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 	}
 }
 
-// SanitizeTerminalText removes terminal controls while preserving
-// user-visible whitespace.
+// SanitizeTerminalText draws prose for a terminal: it removes escape
+// sequences and every other draw control (see visible_text.go), turns a lone
+// carriage return into a line break, and keeps line feeds, tabs and all other
+// text, including the invisible runes emoji and translations need.
 func SanitizeTerminalText(text string) string {
 	var sanitized strings.Builder
 	sanitized.Grow(len(text))
@@ -1786,14 +1799,15 @@ func SanitizeTerminalText(text string) string {
 			if i >= len(chars) || chars[i] != '\n' {
 				sanitized.WriteByte('\n')
 			}
-		case ch == '\n' || ch == '\t' || !unicode.IsControl(ch):
+		case ch == '\n' || ch == '\t' || !drawControl(ch):
 			sanitized.WriteRune(ch)
 		}
 	}
 	return sanitized.String()
 }
 
-// SanitizeTerminalLine sanitizes terminal text for a single-line display.
+// SanitizeTerminalLine is SanitizeTerminalText for a single line: runs of
+// white space, line breaks included, become one space.
 func SanitizeTerminalLine(text string) string {
 	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
 }

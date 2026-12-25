@@ -220,20 +220,16 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			spawnCreateBundle(progressNotice{}, action.RequestID, []string{mode.Directory}, c.dashboardIoTx, c.criticalOperations)
 		}
 	case tui.DashboardActionGoLaunch:
-		if mode := c.dashboard.GoMode(); mode != nil {
-			directory := mode.Directory
-			c.cancelStartupSession()
-			workspaceID, _ := c.dashboard.ActiveWorkspaceID()
-			retry := tui.DashboardAction(tui.DashboardActionGoLaunch{Recipe: action.Recipe})
-			recipe := action.Recipe
-			c.dashboard.SetNotice(l10n.T("Preparing session…"))
-			config := c.controller.Config
-			spawnCriticalIO(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
-				func() (core.GoRecipe, error) { return resolveGoRecipe(&config, directory, recipe) },
-				func(resolved core.GoRecipe, err error) dashboardIoUpdate {
-					return dashboardIoUpdateGoPrepared{workspaceID: workspaceID, retry: retry, recipe: resolved, err: err}
-				})
-		}
+		// The launch carries the workspace and folder it began in.
+		launch := action
+		c.cancelStartupSession()
+		c.dashboard.SetNotice(l10n.T("Preparing session…"))
+		config := c.controller.Config
+		spawnCriticalIO(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
+			func() (core.GoRecipe, error) { return resolveGoRecipe(&config, launch.Directory, launch.Recipe) },
+			func(resolved core.GoRecipe, err error) dashboardIoUpdate {
+				return dashboardIoUpdateGoPrepared{launch: launch, recipe: resolved, err: err}
+			})
 	case tui.DashboardActionSaveSpinnerStyle:
 		spawnSpinnerStyleSave(action.Style, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionQuitDetach:

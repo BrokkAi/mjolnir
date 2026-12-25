@@ -6,10 +6,10 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -342,70 +342,149 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 	}
 }
 
-// A Restart recovered after a daemon replacement that the fallback refuses
-// tells each reader why in their language: the refusal inside the notice too,
-// not only the sentence around it. An error that is not a refusal keeps its
-// whole English chain, and the log keeps the chain either way.
-func TestRestartRecoveryNoticeWordsTheRefusalInEachReadersLanguage(t *testing.T) {
-	isolateTestStore(t)
-	cfg := core.DefaultConfig()
-	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
-	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
-	id := "session-1"
-	containerID, err := core.ResourceName(id)
+// A Restart that an older daemon left in its fallback phase can never finish
+// on a container session, because Restart never replaces a container. Once it
+// is refused with guidance that replaces a retry, it is retired: the refusal
+// stays on the session, and the next daemon start has nothing to replay. One
+// that fails without such a refusal is kept for the next start, and so is one
+// whose daemon shut down before it saved the refusal.
+func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	// The older daemon's fallback suspended "session-gone" and removed its
+	// container, and nothing is left to resume from. "session-kept" has a
+	// target that is not a container, which the fallback cannot inspect.
+	for _, id := range []string{"session-gone", "session-kept"} {
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+		session.TargetTemplateID = "docker"
+		native := "native-" + id
+		session.NativeSessionID = &native
+		if id == "session-kept" {
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+		}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.BeginSessionRestart(id, "legacy-"+id, new(atomic.Bool), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AdvanceSessionRestart(id, "legacy-"+id, store.SessionRestartPhaseFallback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, err := store.LoadSessionRestart("session-kept")
+	if err != nil || kept == nil {
+		t.Fatalf("kept intent = %+v (%v)", kept, err)
+	}
+	// startDaemon runs the restart recovery of one daemon start, waits for it,
+	// and returns the sessions it recovered and the daemon that recovered
+	// them. Each recovery saves its outcome before its lifecycle stops running.
+	startDaemon := func() (map[string]struct{}, *RuntimeState) {
+		t.Helper()
+		state := testRuntimeStateFollowingStore(t)
+		intents, err := store.LoadSessionRestarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned, err := state.recoverRestarts(t.Context(), intents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lifecycleRegistryWait(t, "Restart recovery", func() bool {
+			_, busy := state.anyLifecycleBusy()
+			return !busy
+		})
+		return owned, state
+	}
+
+	// Shutdown stops this daemon after the refusal but before it is saved.
+	stopping := testRuntimeStateFollowingStore(t)
+	legacy, err := store.LoadSessionRestart("session-gone")
+	if err != nil || legacy == nil {
+		t.Fatalf("legacy intent = %+v (%v)", legacy, err)
+	}
+	key := "recovery:" + legacy.OperationID
+	started, err := stopping.admitLifecycleMode(t.Context(), "session-gone", lifecycleKindRestart, lifecycleStart{
+		origin:     core.LifecycleOriginAutomatic,
+		requestKey: &key,
+		phase:      lifecyclePhaseExecuting{},
+	}, nil, admissionModeReplay, false, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+		// Shutdown stops the operation without cancelling the work.
+		control.interruptCancelledCleanup()
+		return state.restartAdmittedInner(ctx, &admission, sessionID, control, *legacy, prepared)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs strings.Builder
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	for _, tc := range []struct {
-		name   string
-		status int
-	}{
-		{"removal interrupted", core.ContainerExistsRemovalInterrupted},
-		{"engine unreachable", 125},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logs.Reset()
-			projection := state.controllerProjection()
-			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
-			session.TargetTemplateID = "podman"
-			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-			session.Checkpoint = &core.CheckpointMetadata{ArchivePath: "session.tar"}
-			projection.State.Sessions.Insert(id, session)
-			refused := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status}, new(atomic.Bool))
-			// What the recovery's waiter reads back from the lifecycle result.
-			failure := lifecycleFailureOf(fmt.Errorf("restart session %s: %w", id, refused))
-			waited := lifecycleResultError(&failure)
-			chain := errorChainText(waited)
+	_, stoppedErr := waitStartedLifecycle(t.Context(), started)
+	if refusal, ok := core.RefusalOf(stoppedErr); !ok || !refusal.IsFinal() {
+		t.Fatalf("stopped Restart error = %v, want the final refusal", stoppedErr)
+	}
+	assertRestartIntents(t, []store.SessionRestartIntent{*legacy, *kept})
+	if saved, err := store.LoadSessionRecord("session-gone"); err != nil || saved == nil || saved.LastError != nil {
+		t.Fatalf("record after shutdown = %+v (%v), want no recorded failure", saved, err)
+	}
+	if notices, err := store.LoadSessionNotices("session-gone"); err != nil || len(notices) != 0 {
+		t.Fatalf("notices after shutdown = %+v (%v), want none", notices, err)
+	}
 
-			state.reportRestartRecoveryFailure(id, waited)
-			notices := state.notices.Lock()
-			notice := (*notices)[len(*notices)-1].notice
-			state.notices.Unlock()
-
-			if !strings.Contains(logs.String(), chain) {
-				t.Fatalf("log = %q, want the whole chain %q", logs.String(), chain)
-			}
-			refusal, isRefusal := core.RefusalOf(waited)
-			if !isRefusal {
-				if want := "Restart could not recover automatically: " + chain; notice.Text != want {
-					t.Fatalf("notice = %q, want %q", notice.Text, want)
-				}
-				return
-			}
-			for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
-				l := l10n.For(language)
-				want := l.F("Restart could not recover automatically: %s", refusal.Words().In(l))
-				if got := notice.In(l).Text; got != want {
-					t.Fatalf("%s notice = %q, want %q", language, got, want)
-				}
-				if strings.Contains(want, refusal.Message()) {
-					t.Fatalf("%s has no translation of the refusal %q", language, refusal.Message())
-				}
-			}
+	both := map[string]struct{}{"session-gone": {}, "session-kept": {}}
+	recovered, first := startDaemon()
+	if !reflect.DeepEqual(recovered, both) {
+		t.Fatalf("the first start recovered %v, want %v", recovered, both)
+	}
+	// The recovery's waiter forgets the retired Restart only after it has
+	// seen the refusal. By then the refusal is told once, in last_error and
+	// the conversation notice below, and not again as a passing notice.
+	lifecycleRegistryWait(t, "the recovery's waiter", func() bool {
+		return withOwner(first, func(owner *runtimeStateOwner) bool {
+			_, held := owner.lifecycle["session-gone"]
+			return !held
 		})
+	})
+	surface := first.notices.Lock()
+	for _, notice := range *surface {
+		if notice.notice.SessionID == "session-gone" {
+			t.Errorf("passing notice %q repeats the recorded refusal", notice.notice.Text)
+		}
+	}
+	first.notices.Unlock()
+	assertRestartIntents(t, []store.SessionRestartIntent{*kept})
+	refused, err := store.LoadSessionRecord("session-gone")
+	if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, "Start a new session") {
+		t.Fatalf("saved record = %+v (%v), want the refusal in last_error", refused, err)
+	}
+	notices, err := store.LoadSessionNotices("session-gone")
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("notices = %+v (%v), want the one refusal", notices, err)
+	}
+	// Both tell each reader the refusal itself in their language, not only
+	// the sentence around it.
+	for name, words := range map[string]*l10n.Message{"last_error": refused.LastErrorWords(), "notice": notices[0].Words} {
+		if words == nil {
+			t.Fatalf("%s has no words", name)
+		}
+		for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
+			if text := words.In(l10n.For(language)); strings.Contains(text, "Start a new session") {
+				t.Errorf("%s %s = %q, want the refusal translated", language, name, text)
+			}
+		}
+	}
+	if failed, err := store.LoadSessionRecord("session-kept"); err != nil || failed == nil || failed.LastError == nil {
+		t.Fatalf("kept record = %+v (%v), want its failure recorded", failed, err)
+	}
+
+	only := map[string]struct{}{"session-kept": {}}
+	if recovered, _ := startDaemon(); !reflect.DeepEqual(recovered, only) {
+		t.Fatalf("the next start recovered %v, want %v", recovered, only)
+	}
+	assertRestartIntents(t, []store.SessionRestartIntent{*kept})
+	again, err := store.LoadSessionRecord("session-gone")
+	if err != nil || !reflect.DeepEqual(again, refused) {
+		t.Fatalf("the next start changed the record\nbefore %+v\n after %+v (%v)", refused, again, err)
+	}
+	if after, err := store.LoadSessionNotices("session-gone"); err != nil || !reflect.DeepEqual(after, notices) {
+		t.Fatalf("notices after the next start = %+v (%v), want %+v", after, err, notices)
 	}
 }

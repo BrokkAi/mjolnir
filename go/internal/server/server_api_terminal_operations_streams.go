@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -54,7 +55,7 @@ func streamsRoutes() *Router {
 // adoption and the login terminal.
 type TerminalStreams interface {
 	TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (wiretypes.RuntimeFrame, error)
-	TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, shutdown context.Context, upgradeGate *core.Gate) TerminalStream
+	TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, localizer l10n.Localizer, shutdown context.Context, upgradeGate *core.Gate) TerminalStream
 	// TerminalOpenLogin answers the terminal id and its output stream.
 	TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error)
 	TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error
@@ -252,7 +253,7 @@ func adoptRecovery(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
-	return ndjsonResponse(ctx, backend.TerminalAdoptRecovery(request, state.shutdown, state.upgradeGate)), nil
+	return ndjsonResponse(ctx, backend.TerminalAdoptRecovery(request, requestLocalizer(ctx), state.shutdown, state.upgradeGate)), nil
 }
 
 // openLoginTerminal: Json<client.LoginTerminalRequest>; the response carries
