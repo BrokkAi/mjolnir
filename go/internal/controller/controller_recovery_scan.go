@@ -110,7 +110,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	scan.InstanceID = identity.String()
 	var found []core.RecoveryCandidate
 	for _, group := range recoveryScanGroups(&c.Config) {
-		candidates, err := scanTargetWorkers(group, c.Config.Targets, executor)
+		candidates, err := scanTargetWorkers(group, c.Config.Targets, executor, "")
 		if err != nil {
 			scan.Warnings = append(scan.Warnings, l10n.CountMsg(len(group), "target %[1]s: %[2]s", "targets %[1]s: %[2]s", strings.Join(group, ", "), err))
 			continue
@@ -186,7 +186,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 		return scan, fmt.Errorf("cannot resolve this daemon's ownership identity: %w", err)
 	}
 	scan.InstanceID = identity.String()
-	candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor)
+	candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor, "")
 	if err != nil {
 		return scan, fmt.Errorf("target %s: %w", targetID, err)
 	}
@@ -314,17 +314,28 @@ func dropMisnamedContainers(scan *OrphanScan) {
 // caller removes the worker, chooses a container or an EC2 instance only when
 // resource names it (#2659). A bare machine has one worker for each session
 // and no name for it. An adoption removes nothing, and acts on what it finds.
-func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, resource *string, allInstances, removes bool) (core.RecoveryCandidate, error) {
+func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, resource *string, allInstances, removes bool, executor core.CommandExecutor) (core.RecoveryCandidate, error) {
 	var none core.RecoveryCandidate
 	var refused error
 	var found, elsewhere []core.RecoveryCandidate
+	listings := map[string][]core.RecoveryCandidate{}
 	for _, candidate := range scan.Candidates {
 		if candidate.SessionID != sessionID || (resource != nil && candidate.Resource() != *resource) {
 			continue
 		}
 		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
 			refused = cmp.Or(refused, err)
-		} else if resource == nil && c.listedElsewhere(&candidate, targetID) {
+			continue
+		}
+		if resource != nil {
+			found = append(found, candidate)
+			continue
+		}
+		elsewhereToo, err := c.listedElsewhere(&candidate, targetID, listings, executor)
+		if err != nil {
+			return none, err
+		}
+		if elsewhereToo {
 			elsewhere = append(elsewhere, candidate)
 		} else {
 			found = append(found, candidate)
@@ -391,11 +402,41 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 }
 
 // listedElsewhere reports whether a full scan lists the worker under another
-// target than targetID, because its marker names one that lists the same place.
+// target than targetID, because its marker names that one. A target that shares
+// targetID's scan lists the same workers. An EC2 target of the same region with
+// another profile or login may not: it can use another account or lack access,
+// and then a full scan lists the worker under targetID (#2863). So that target's
+// own scan is asked, and it must list the instance with the marker read through
+// it, which mergeRecoveryEC2 ranks first. A scan that fails lists nothing there,
+// as in a full scan. listings keeps each answer for the rest of the command.
 // A bare machine has one worker for each session, which all its targets share.
-func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID string) bool {
-	return candidate.Ownership != nil && candidate.Resource() != "" &&
-		listsOtherTarget(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
+func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID string, listings map[string][]core.RecoveryCandidate, executor core.CommandExecutor) (bool, error) {
+	if candidate.Ownership == nil || candidate.Resource() == "" {
+		return false, nil
+	}
+	other := candidate.Ownership.TargetTemplateID
+	if !listsOtherTarget(&c.Config, targetID, other) {
+		return false, nil
+	}
+	if sharesRecoveryScan(&c.Config, targetID, other) {
+		return true, nil
+	}
+	rows, asked := listings[other]
+	if !asked {
+		var err error
+		rows, err = scanTargetWorkers([]string{other}, c.Config.Targets, executor, candidate.SessionID)
+		if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
+			return false, err
+		}
+		if err != nil {
+			slog.Warn("recovery could not ask another target whether it lists a worker; the worker stays with the requested target",
+				"session_id", candidate.SessionID, "target_id", targetID, "other_target_id", other, "error", err.Error())
+		}
+		listings[other] = rows
+	}
+	return slices.ContainsFunc(rows, func(row core.RecoveryCandidate) bool {
+		return row.SessionID == candidate.SessionID && sameResource(row.Locator, candidate.Locator) && recoveryEC2Rank(row) == 0
+	}), nil
 }
 
 // mayBelongElsewhere reports whether targetID could not read an EC2 worker's
@@ -420,10 +461,11 @@ func listsOtherTarget(config *core.Config, targetID, other string) bool {
 	return configured && other != targetID && listSamePlace(config, targetID, other)
 }
 
-// listSamePlace reports whether two targets list the same workers, so that a full
-// scan has one row for a worker they both see. EC2 targets of one region can do
-// that with different profiles and logins, which do not share a scan. For other
-// accounts it answers yes too, but then no instance is in both listings.
+// listSamePlace reports whether two targets can list the same workers, so that a
+// full scan has one row for a worker they both see. EC2 targets of one region can
+// do that with different profiles and logins, which do not share a scan. For
+// other accounts, or a profile without access, it answers yes too, but then no
+// instance is in both listings: it is not evidence that the other target sees one.
 func listSamePlace(config *core.Config, left, right string) bool {
 	leftEC2, leftIsEC2 := config.Targets[left].(core.TargetTemplateAwsEc2)
 	rightEC2, rightIsEC2 := config.Targets[right].(core.TargetTemplateAwsEc2)
@@ -730,7 +772,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances, false)
+		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances, false, executor)
 		if err != nil {
 			return err
 		}
@@ -903,7 +945,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		var created *string
 		if _, ok := c.Config.Targets[targetID]; ok {
-			if candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor); err == nil {
+			if candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor, ""); err == nil {
 				for _, candidate := range candidates {
 					if sameResource(locator, candidate.Locator) {
 						created = candidate.InstanceID
@@ -1120,7 +1162,7 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 	scan.Warnings = nil
 	var leftover core.RecoveryCandidate
 	if err == nil {
-		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances, false)
+		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances, false, executor)
 	}
 	var none noOrphanError
 	switch {
@@ -1332,7 +1374,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances, true)
+	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances, true, executor)
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
@@ -1618,7 +1660,9 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 // first target. The targets of a group share a scan (sharesRecoveryScan), or
 // group is the one target the caller named. Each worker is listed under the
 // target its marker names when that is in the group, else under the first.
-func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
+// A sessionID that is not empty keeps only that session's workers, and reads
+// only their markers.
+func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate, executor core.CommandExecutor, sessionID string) (_ []core.RecoveryCandidate, err error) {
 	targetID := group[0]
 	template := templates[targetID]
 	var candidates []core.RecoveryCandidate
@@ -1678,7 +1722,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 			if listErr != nil {
 				err = listErr
 			} else {
-				return sshBareCandidates(group, template, []byte(strings.Join(markers, "\n")), executor), nil
+				return sshBareCandidates(group, template, []byte(strings.Join(markers, "\n")), executor, sessionID), nil
 			}
 		} else {
 			var output core.CommandOutput
@@ -1686,7 +1730,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 				sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
 				"scan bare SSH worker markers")
 			if err == nil {
-				return sshBareCandidates(group, template, output.Stdout, executor), nil
+				return sshBareCandidates(group, template, output.Stdout, executor, sessionID), nil
 			}
 		}
 	default:
@@ -1694,6 +1738,9 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	}
 	if err != nil {
 		return nil, err
+	}
+	if sessionID != "" {
+		candidates = slices.DeleteFunc(candidates, func(candidate core.RecoveryCandidate) bool { return candidate.SessionID != sessionID })
 	}
 	for index := range candidates {
 		marker, marked := readRecoveryOwnership(template, &candidates[index], executor)
@@ -1728,7 +1775,8 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 }
 
 // sshBareCandidates is the workers a bare SSH host's `ownership.json`
-// markers name. A marker path that is not valid is skipped and logged.
+// markers name. A marker path that is not valid is skipped and logged. A
+// filterSessionID that is not empty keeps only that session's worker.
 //
 // The workspace is the one the worker's files record, whatever the target's
 // workspace_prefix is now and whichever target the marker names: it is the
@@ -1737,7 +1785,7 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 // so the same for every target of group. When that is refused too,
 // the locator's workspace is empty until settleBareWorkspaces reports the
 // worker.
-func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
+func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor, filterSessionID string) []core.RecoveryCandidate {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
@@ -1754,6 +1802,9 @@ func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdo
 		}
 		if _, err := core.ResourceName(sessionID); err != nil {
 			slog.Debug("recovery scan skipped an invalid session id", "session_id", sessionID, "error", err.Error())
+			continue
+		}
+		if filterSessionID != "" && sessionID != filterSessionID {
 			continue
 		}
 		marker, recorded, marked := readRecoveryMarker(&host, core.SshBareWorkerRoot(ssh.Os, sessionID), sessionID, executor)
