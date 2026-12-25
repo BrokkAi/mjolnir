@@ -335,7 +335,7 @@ func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes
 		if targetMissing {
 			PublishView(target.SessionID, client.ManagedSessionView{Snapshot: current.Snapshot}, viewTx, updates)
 		}
-		schedule.after(0)
+		schedule.noLaterThan(0)
 	}
 	return true
 }
@@ -861,7 +861,7 @@ func (a *sessionActor) beginPass() bool {
 	handled := a.handledCommand
 	a.handledCommand = false
 	if handled && (a.connection != nil || a.failures == 0) {
-		a.syncWithin(a.syncDelay())
+		a.schedule.noLaterThan(a.syncDelay())
 	}
 	a.lifecycle.SetRetirementRequested(a.retirement.BorrowAndUpdate())
 	return a.lifecycle.ShouldStop()
@@ -1116,7 +1116,7 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 		}
 		a.recoveryWaiting = nil
 		a.lastRecoveryProbe = time.Time{}
-		a.schedule.after(0)
+		a.schedule.noLaterThan(0)
 	case evRepairGate:
 		a.handleRepairGate(event.ready)
 	case evPolicy:
@@ -1172,7 +1172,7 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	}
 	// The tick publishes what this catch-up applies; an idle session's next one
 	// can be seconds away.
-	a.syncWithin(0)
+	a.schedule.noLaterThan(0)
 	if _, err := a.connection.SyncInPlace(ctx); err != nil {
 		if errors.Is(err, errPollingStopped) {
 			return errSyncCancelled
@@ -1194,7 +1194,7 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 			a.livePending = &trigger
 		}
 		if activity.Guardian || (a.connection != nil && !a.connection.FollowsClosely()) {
-			a.syncWithin(0)
+			a.schedule.noLaterThan(0)
 		}
 	case ConnectionActivityGuardianCompleted:
 		var delivered error
@@ -1207,7 +1207,7 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 		if delivered != nil {
 			slog.Debug("guardian response delivery lost its relay", "session_id", a.target.SessionID, "error", delivered)
 			a.dropConnection()
-			a.syncWithin(0)
+			a.schedule.noLaterThan(0)
 		}
 	}
 	return false
@@ -1283,7 +1283,7 @@ func (a *sessionActor) handleStorage() {
 		slog.Info("target disk has room again; resuming relay worker recovery", "session_id", a.target.SessionID, "host", host)
 		a.storageWait = nil
 		a.lastRecoveryProbe = time.Time{}
-		a.schedule.after(0)
+		a.schedule.noLaterThan(0)
 	}
 }
 
@@ -1616,7 +1616,7 @@ func (a *sessionActor) syncFailed(err error) bool {
 	if a.storeFailures == 0 {
 		slog.Warn("the daemon's store fails; retrying the session sync until it works", "session_id", id, "worker_connected", a.connection != nil, "error", err)
 		a.storeFailures = 1
-		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
+		a.schedule.backOffForOutage(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
 	}
 	a.harnessReadiness.LostContact()
 	a.updates.PublishCPU(id, nil)
@@ -1632,16 +1632,9 @@ func (a *sessionActor) syncCompleted() {
 		return
 	}
 	a.storeFailures = 0
+	a.schedule.endOutage()
 	slog.Info("the daemon's store works again", "session_id", a.target.SessionID)
 	a.publishConnected(a.connection.Snapshot())
-}
-
-// syncWithin brings the next sync forward to at most delay from now. While the
-// store fails, its own backoff decides when to sync again.
-func (a *sessionActor) syncWithin(delay time.Duration) {
-	if a.storeFailures == 0 {
-		a.schedule.noLaterThan(delay)
-	}
 }
 
 // tickFailed handles a failed tick: the connection is lost, and the actor
@@ -1653,7 +1646,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	if a.syncFailed(err) {
 		if outage > 0 {
 			a.storeFailures = saturatingAddU32(outage, 1)
-			a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
+			a.schedule.backOffForOutage(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
 		}
 		slog.Debug("session sync could not use the daemon's store", "session_id", id, "consecutive_failures", a.storeFailures, "error", err)
 		return false
@@ -3329,8 +3322,13 @@ func DriveReviewer(ctx context.Context, relay *RelayClient, role *string, action
 // lease restarts it); every other event may only bring it forward through
 // noLaterThan. A fixed interval cannot express "slow while quiet", which is
 // why this replaced one. The actor owns it.
+//
+// A deadline that the backoff of a store outage set stays where it is: a sync
+// before it would only find the store failing again. The next deadline set by
+// anything else, such as a worker's failure once the store answers, ends that.
 type syncSchedule struct {
 	deadline time.Time
+	outage   bool
 }
 
 func syncScheduleImmediately() syncSchedule {
@@ -3339,10 +3337,22 @@ func syncScheduleImmediately() syncSchedule {
 
 func (s *syncSchedule) after(delay time.Duration) {
 	s.deadline = time.Now().Add(delay)
+	s.outage = false
+}
+
+// backOffForOutage is after for the backoff of a store outage.
+func (s *syncSchedule) backOffForOutage(delay time.Duration) {
+	s.deadline = time.Now().Add(delay)
+	s.outage = true
+}
+
+// endOutage lets events bring the deadline forward again, where it is.
+func (s *syncSchedule) endOutage() {
+	s.outage = false
 }
 
 func (s *syncSchedule) noLaterThan(delay time.Duration) {
-	if next := time.Now().Add(delay); next.Before(s.deadline) {
+	if next := time.Now().Add(delay); !s.outage && next.Before(s.deadline) {
 		s.deadline = next
 	}
 }
