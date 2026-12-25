@@ -6816,6 +6816,16 @@
         "internal/daemon/daemon_availability.go"
       ]
     },
+    "Could not check what this Move would discard. The daemon log has the reason.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Could not check what this Move would discard: %s": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Could not check whether image %s is present in local Podman storage: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -15799,6 +15809,11 @@
     "Run in": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Run the command again to check again.": {
+      "in": [
+        "internal/cli/move_consent.go"
       ]
     },
     "Run the daemon's build instead.": {

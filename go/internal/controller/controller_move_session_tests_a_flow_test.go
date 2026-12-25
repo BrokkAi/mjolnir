@@ -203,16 +203,9 @@ type noticeRecorder struct {
 
 func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
 
-// The Move wizard and the daemon have to agree on what a bare target takes. A
-// list that names the session's directories is refused; without a list the
-// daemon drops them and says so.
-func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
-		return
-	}
+func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*Controller, core.SessionRecord, func(*[]core.AdditionalMount) (core.MovePreparation, error)) {
+	t.Helper()
 	installIsolatedWriter(t)
-	dir := t.TempDir()
 	store.TestGit(dir, []string{"init", "-q"})
 	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
 	config := core.DefaultConfig()
@@ -233,7 +226,6 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	controller.State.Sessions.Insert(session.ID, session)
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	bare := "bare"
-	executor := &noticeRecorder{}
 	prepare := func(mounts *[]core.AdditionalMount) (core.MovePreparation, error) {
 		selection := core.MoveSelection{
 			SessionID:               session.ID,
@@ -244,6 +236,20 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		}
 		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
 	}
+	return &controller, session, prepare
+}
+
+// The Move wizard and the daemon have to agree on what a bare target takes. A
+// list that names the session's directories is refused; without a list the
+// daemon drops them and says so.
+func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	dir := t.TempDir()
+	executor := &noticeRecorder{}
+	_, session, prepare := bareMoveFixture(t, dir, executor)
 	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
 		t.Fatalf("a list with a directory: %v", err)
 	}

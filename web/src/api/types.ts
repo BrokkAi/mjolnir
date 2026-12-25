@@ -1639,6 +1639,7 @@ export interface MovePreparation {
   destination_checks?: DestinationChecks;
   route_preview?: RoutePreview;
   suspend_preflight?: SuspendPreflight;
+  suspend_preflight_failure?: { detail?: string };
   /** `[path, bytes]` pairs. */
   skip_keep_sizes?: [string, number][];
   source_unavailable?: boolean;

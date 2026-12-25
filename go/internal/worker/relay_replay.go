@@ -22,9 +22,14 @@ type rawRelayAttach struct {
 	afterOrdinal     uint64
 	afterDigest      string
 	knownStateDigest *string
+	// assembling is the relay's replayPageAssembly.
+	assembling func()
 }
 
 func (a *rawRelayAttach) finishPayload() (core.RelayResponsePayload, error) {
+	if a.assembling != nil {
+		a.assembling()
+	}
 	page, err := a.page.decode(a.afterOrdinal, a.afterDigest)
 	if err != nil {
 		// One self-invalid event mid-page: serve the readable prefix
@@ -140,6 +145,7 @@ func (r *DurableRelay) prepareRawAttach(requestID string, protocolVersion uint32
 		afterOrdinal:     afterOrdinal,
 		afterDigest:      afterDigest,
 		knownStateDigest: known,
+		assembling:       r.replayPageAssembly,
 	}, nil
 }
 
