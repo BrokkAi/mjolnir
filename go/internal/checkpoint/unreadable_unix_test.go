@@ -725,11 +725,10 @@ func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
 }
 
 // While a submodule's folder, or the folder of the submodule holding it,
-// cannot be searched, nobody can tell whether the submodule uses its Git
-// directory, and removing that directory would delete its repository. The
-// structure audit leaves it to the unreadable blocker, finding it by its
-// core.worktree even when .gitmodules names the submodule differently, and
-// still reports a retained Git directory beside it.
+// cannot be searched, nobody can tell which Git directory the submodule
+// uses, and removing it would delete the submodule's repository. The
+// structure audit leaves unclaimed Git directories to the unreadable
+// blocker until the folder can be searched, then reports the retained one.
 func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -774,20 +773,22 @@ func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing
 			dir := filepath.Join(r.checkout, tc.folder)
 			t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
 			snapMustDo(os.Chmod(dir, 0600))
-			inv := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
 			root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
-			var got []string
-			for _, blocker := range inv.Blockers {
-				for _, path := range blocker.Paths {
-					got = append(got, fmt.Sprintf("%s %s:%s", blocker.Kind.refusedKind(), path.Checkout.CheckoutPath, strings.TrimPrefix(path.Value, root)))
+			blockers := func() []string {
+				var got []string
+				for _, blocker := range snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).Blockers {
+					for _, path := range blocker.Paths {
+						got = append(got, fmt.Sprintf("%s %s:%s", blocker.Kind.refusedKind(), path.Checkout.CheckoutPath, strings.TrimPrefix(path.Value, root)))
+					}
 				}
+				return got
 			}
-			want := []string{
-				fmt.Sprintf("unreadable_checkout %s:%s", tc.key, tc.name),
-				"unrepresented_git_state :.git/modules/vendor/old",
-			}
-			if !slices.Equal(got, want) {
+			if got, want := blockers(), []string{fmt.Sprintf("unreadable_checkout %s:%s", tc.key, tc.name)}; !slices.Equal(got, want) {
 				t.Errorf("blockers %q, want %q", got, want)
+			}
+			snapMustDo(os.Chmod(dir, 0755))
+			if got, want := blockers(), []string{"unrepresented_git_state :.git/modules/vendor/old"}; !slices.Equal(got, want) {
+				t.Errorf("blockers once searchable %q, want %q", got, want)
 			}
 		})
 	}
