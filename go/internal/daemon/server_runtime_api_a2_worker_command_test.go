@@ -52,6 +52,8 @@ type controlStager struct {
 	script      string
 	createsRoot bool
 	staged      *atomic.Int64
+	// home is the directory a remote target's relative root is under.
+	home string
 }
 
 func (controlStager) RunWindowsStoreOperation(core.CommandExecutor, *core.TargetsTargetLocator, []string) (core.CommandOutput, error) {
@@ -60,6 +62,7 @@ func (controlStager) RunWindowsStoreOperation(core.CommandExecutor, *core.Target
 
 func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.TargetsTargetLocator, _ string, root string) error {
 	s.staged.Add(1)
+	root = filepath.Join(s.home, root)
 	if s.createsRoot {
 		if err := os.MkdirAll(root, 0o777); err != nil {
 			return err
@@ -112,7 +115,7 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 
 	// A staged worker that does not know the subcommand either is not asked
 	// again: the caller is told to resume, and nothing loops.
-	_, staged, untouched, err = run("#!/bin/sh\nexit 2\n")
+	_, staged, untouched, err = run("#!/bin/sh\necho \"error: unrecognized subcommand '$2'\" >&2\nexit 2\n")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected an upgrade refusal, got %#v", err)
@@ -125,60 +128,63 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 	}
 }
 
-// An absent `hel` reports a local `NotFound` error, while a remote root
-// reports 127 through its shell. Both mean the same thing, and both must
-// stage the current build's control worker beside the root and rerun.
+// An absent `hel`, or an absent root, reports a local `NotFound` error. Both
+// must stage the current build's control worker beside the root and rerun.
 func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
 	skipLocalBareOnWindows(t)
-	runCase := func(missingRoot bool, hel string) ([]byte, int64, error) {
+	for _, missingRoot := range []bool{true, false} {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
 		if !missingRoot {
 			if err := os.MkdirAll(workerRoot, 0o777); err != nil {
 				t.Fatal(err)
 			}
-			core.InstallScriptOnlyFake(workerRoot, "hel", hel)
 		}
 		layout := localBareLayout(workerRoot)
 		count := new(atomic.Int64)
 		stager := controlStager{script: "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n", createsRoot: true, staged: count}
 		result, err := workerCommandStaging(t.Context(), layout, workerCommandTestSession, []string{"bundle"}, "session bundle", nil, stager)
-		return result, count.Load(), err
-	}
-
-	for _, testCase := range []struct {
-		missingRoot bool
-		hel         string
-	}{{true, ""}, {false, "#!/bin/sh\nexit 127\n"}} {
-		result, staged, err := runCase(testCase.missingRoot, testCase.hel)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasSuffix(string(result), "/hel-control.script") {
 			t.Errorf("the staged control worker ran the command: %q", result)
 		}
-		if staged != 1 {
+		if staged := count.Load(); staged != 1 {
 			t.Errorf("staged = %d, want 1", staged)
 		}
 	}
 
-	// A transport failure on a remote target is not proof that its `hel` is
-	// missing: only a local failed lookup stages.
-	missing := func() async.Result[core.CommandOutput] {
-		return async.Result[core.CommandOutput]{Err: fmt.Errorf("no such file: %w", fs.ErrNotExist)}
-	}
+	// On a remote target the executor starts SSH, so its `NotFound` is the
+	// SSH client's, not proof that the root's `hel` is missing.
+	missing := async.Result[core.CommandOutput]{Err: fmt.Errorf("no such file: %w", fs.ErrNotExist)}
 	remote := core.TargetsTargetLocator{
 		Kind:      core.TargetsTargetLocatorSshBare,
 		SSH:       &core.SshTarget{Destination: "builder", SSHArgs: []string{}},
 		Workspace: ".local/share/hel/workspaces/x",
 		WorkerID:  nil,
 	}
-	if shouldStageControlWorker(&remote, missing()) {
-		t.Error("a remote transport failure must not stage")
+	if stage, err := shouldStageControlWorker(core.ProcessExecutor{}, &remote, "root", "session bundle", missing); stage || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a remote transport failure: (stage, err) = (%v, %v), want (false, the failure)", stage, err)
 	}
-	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/workers/x"}
-	if !shouldStageControlWorker(&local, missing()) {
-		t.Error("a local failed lookup must stage")
+}
+
+// probeFailingExecutor answers every command, the root probe included, with
+// one transport failure.
+type probeFailingExecutor struct{ core.ProcessExecutor }
+
+func (probeFailingExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{}, errors.New("connection reset")
+}
+
+// A worker command that failed on a remote target, followed by a failed
+// check for its worker, is an error naming both, never a reason to stage.
+func TestAFailedCheckForTheWorkerIsAnErrorAndDoesNotStage(t *testing.T) {
+	remote := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "builder", SSHArgs: []string{}}}
+	failed := async.Result[core.CommandOutput]{Value: core.CommandOutput{Status: 1, Stderr: []byte("disk I/O error\n")}}
+	stage, err := shouldStageControlWorker(probeFailingExecutor{}, &remote, "root", "session bundle", failed)
+	if stage || err == nil || !strings.Contains(err.Error(), "disk I/O error") || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("(stage, err) = (%v, %v)", stage, err)
 	}
 }
 
@@ -319,7 +325,7 @@ func TestReadLinesFromARootWithoutReadLinesStagesTheControlWorker(t *testing.T) 
 		t.Errorf("(staged, untouched) = (%d, %v), want (1, true)", staged, untouched)
 	}
 
-	_, staged, untouched, err = run("#!/bin/sh\nexit 2\n")
+	_, staged, untouched, err = run("#!/bin/sh\necho \"error: unrecognized subcommand '$2'\" >&2\nexit 2\n")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected an upgrade refusal, got %#v", err)
@@ -569,7 +575,7 @@ func TestPagedListingRetriesOlderWorkerUsageError(t *testing.T) {
 	layout.ReportRoot = layout.WorkspaceRoot
 	// An older worker knows fetch --list but rejects the new flags.
 	core.InstallScriptOnlyFake(root, "hel", `case "$*" in
- *--list*--sort*) exit 2 ;;
+ *--list*--sort*) echo "error: unexpected argument '--sort' found" >&2; exit 2 ;;
  *) exit 1 ;;
  esac`)
 	args, err := fetchArguments(&layout, layout.WorkspaceRoot, checkpoint.FetchMode{
