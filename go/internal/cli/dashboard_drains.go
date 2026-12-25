@@ -843,15 +843,18 @@ func (c *dashboardContext) drainImportTasks() {
 			}
 			switch result := update.result.(type) {
 			case dashboardImportTaskResultNeedsBundle:
-				pending := update.pending
-				c.pendingImport = &pending
-				c.dashboard.ShowImportBundleConfirmation(
+				if !c.dashboard.ShowImportBundleConfirmation(
 					result.prompt.dirtyGitRoots,
 					result.prompt.omittedNonGitDirs,
 					result.prompt.scratchGitRoots,
 					result.prompt.managedWorktree,
 					result.prompt.recordedRoot,
-				)
+				) {
+					c.dashboard.SetNotice(l10n.T("Import cancelled; no Mjolnir files were changed."))
+					continue
+				}
+				pending := update.pending
+				c.pendingImport = &pending
 			case dashboardImportTaskResultImported:
 				c.dashboard.FinishImport()
 				c.dashboard.SetNotice(l10n.T("Saving imported session…"))

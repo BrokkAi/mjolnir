@@ -9127,6 +9127,11 @@
         "internal/wiretypes/review.go"
       ]
     },
+    "Finish or close this dialog first, then open Settings.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
     "Finished": {
       "in": [
         "internal/tui/notify.go"
@@ -18432,6 +18437,16 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
+    "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18757,6 +18772,11 @@
     "The reply was withdrawn": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The restart of %s needs your confirmation. Choose Restart agent again.": {
+      "in": [
+        "internal/tui/dialogs.go"
       ]
     },
     "The retained suspend target is missing. Resume the session to recover its runtime.": {

@@ -110,15 +110,19 @@ func (b *keepBrowser) load() DashboardAction {
 }
 
 func (d *DashboardState) ApplyKeepListing(request *DashboardActionListKeep, page wiretypes.SessionListing, err error) {
-	dialog, ok := d.mode.(ModeConfirm)
-	if !ok {
-		return
-	}
-	c, ok := dialog.confirmation.(ConfirmationSuspendSession)
-	if !ok || c.keep == nil || c.keep.pending != request || c.SessionID != request.SessionID {
-		return
-	}
-	b := c.keep
+	d.inMode(func(mode Mode) bool {
+		dialog, ok := mode.(ModeConfirm)
+		if !ok {
+			return false
+		}
+		c, ok := dialog.confirmation.(ConfirmationSuspendSession)
+		return ok && c.keep != nil && c.keep.pending == request && c.SessionID == request.SessionID
+	}, func() {
+		d.mode.(ModeConfirm).confirmation.(ConfirmationSuspendSession).keep.apply(page, err)
+	})
+}
+
+func (b *keepBrowser) apply(page wiretypes.SessionListing, err error) {
 	b.stop()
 	l := b.current()
 	if err != nil {

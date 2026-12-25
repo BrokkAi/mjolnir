@@ -325,8 +325,9 @@ func setupActionIsNone(action DashboardAction) bool {
 func (d *DashboardState) takeProfileHydration() DashboardAction {
 	// This is Settings' existing prerequisite poll after every background
 	// reply. Complete an accepted Save before starting optional capability
-	// hydration.
-	if dialog := setupDialogMut(d.mode); dialog != nil {
+	// hydration. A save waits while a confirmation, such as the one that
+	// discards the draft, is open over Settings.
+	if dialog, ok := d.mode.(ModeSetup); ok {
 		if _, ready := dialog.pendingSave.(PendingSaveReady); ready {
 			dialog.pendingSave = PendingSaveIdle{}
 			if action := dialog.save(&d.profileCapabilities); !setupActionIsNone(action) {
