@@ -3058,20 +3058,13 @@ func (c *targetChild) waitExit(timeout time.Duration) bool {
 // drain ends.
 const targetsIODrainTimeout = 2 * time.Second
 
-// pipePollInterval is how long a pipe reader waits for data before it looks
-// at its stop flag again. A child pipe is read with a deadline, so its
-// reader can be stopped while a descendant still holds the write end. Where
-// the pipe cannot take a deadline (Windows), a read blocks until the pipe
-// closes, as Rust's non-Unix build does.
-const pipePollInterval = 25 * time.Millisecond
-
 // PipeCollector collects one child pipe on its own goroutine. Stopping it
 // drops the goroutine's end of the pipe, so a descendant that keeps the pipe
 // open cannot hold the reader past the drain.
 type PipeCollector struct {
 	mu    sync.Mutex
 	bytes []byte
-	stop  *atomic.Bool
+	pipe  *os.File
 	task  PipeTask
 }
 
@@ -3099,7 +3092,7 @@ func pipeCollectorSpawnOutput(pipe *os.File, gate *StartGate, output *os.File) *
 }
 
 func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File, observer CommandOutputObserver) *PipeCollector {
-	collector := &PipeCollector{stop: new(atomic.Bool), task: PipeTask{done: make(chan struct{})}}
+	collector := &PipeCollector{pipe: pipe, task: PipeTask{done: make(chan struct{})}}
 	go func() {
 		defer close(collector.task.done)
 		// Stopping drops this end of the pipe.
@@ -3124,11 +3117,7 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 		chunk := make([]byte, 8192)
 		var passed []byte
 		err := func() error {
-			pollable := true
-			for !collector.stop.Load() {
-				if pollable && pipe.SetReadDeadline(time.Now().Add(pipePollInterval)) != nil {
-					pollable = false
-				}
+			for {
 				count, err := pipe.Read(chunk)
 				if count > 0 {
 					data := chunk[:count]
@@ -3144,14 +3133,14 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 					}
 				}
 				switch {
-				case err == nil, errors.Is(err, os.ErrDeadlineExceeded):
-				case errors.Is(err, io.EOF):
+				case err == nil:
+				case errors.Is(err, io.EOF), errors.Is(err, os.ErrClosed):
+					// The end of the stream, or close.
 					return nil
 				default:
 					return err
 				}
 			}
-			return nil
 		}()
 		if err == nil && scan != nil {
 			passed = passed[:0]
@@ -3197,7 +3186,7 @@ func (c *PipeCollector) finish(stream string, deadline time.Time) ([]byte, error
 		}
 		timer.Stop()
 	}
-	c.stop.Store(true)
+	c.close()
 	c.join()
 	if c.task.err != nil {
 		return nil, fmt.Errorf("read command %s: %w", stream, c.task.err)
@@ -3212,8 +3201,14 @@ func (c *PipeCollector) finish(stream string, deadline time.Time) ([]byte, error
 	return collected, nil
 }
 
-// close stops the reader (Rust: Drop).
-func (c *PipeCollector) close() { c.stop.Store(true) }
+// close stops the reader (Rust: Drop) by closing its end of the pipe, which
+// ends its current read. It is the only thing that interrupts a read, so no
+// read is cancelled while its output is still wanted: on Windows, output a
+// command writes at the moment a read is cancelled can be lost, with no error
+// to the command or to the reader.
+func (c *PipeCollector) close() {
+	_ = c.pipe.Close() // the reader may have closed it already
+}
 
 // terminateCancellableChild ends the child and its process group, and reaps the
 // child. It asks the group to end first, and kills what is left of it after

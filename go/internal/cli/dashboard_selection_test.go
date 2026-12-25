@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -35,21 +34,7 @@ func TestDraggingInsideAPaneCopiesOnlyThatPanesRows(t *testing.T) {
 	dashboard := populatedDashboard()
 	terminal := newDashboardTerminal(120, 30)
 	selection := chat.NewSelectionState()
-	// Hard-won: quota review: the Profiles rows raced background provider
-	// discovery, so the copied rows sometimes read "CODEX (RESOLVING)".
-	// Each draw polls discovery; redraw until the Codex profile is placed.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		drawWithSelection(terminal, dashboard, &selection)
-		screen := strings.Join(terminal.rows(), "\n")
-		if !strings.Contains(screen, "RESOLVING") {
-			break
-		}
-		if !time.Now().Before(deadline) {
-			t.Fatal("quota provider discovery did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	drawWithSelection(terminal, dashboard, &selection)
 	registered := dashboard.FrameSurfaces().Surface(chat.SurfaceIdDashboardPane(2))
 	if registered == nil {
 		t.Fatal("quotas pane registered")

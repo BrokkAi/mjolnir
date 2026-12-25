@@ -266,7 +266,7 @@ func TestWindowsMonitorDiscoveryDoesNotHoldCheckpointAndShutdownKillsIt(t *testi
 	var contents []byte
 	for {
 		contents, err = os.ReadFile(marker)
-		if err == nil {
+		if err == nil && len(contents) > 0 {
 			break
 		}
 		select {

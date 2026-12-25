@@ -659,7 +659,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ANTHROP  │modified src/module-13.rs       +14 −13                                       │         │
 │ + refr  │                                                                              │         │
 │OPENAI   │  Refresh (r)     Close                                                       │         │
-│ + 2 re  ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│ + 2 re  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────╯         │
 ╰───────                                                                                    ───────╯
 Enter op
 
@@ -685,7 +685,7 @@ Enter op
 │ANTHROP  │modified src/module-23.rs       +24 −23                                       │         │
 │ + refr  │                                                                              │         │
 │OPENAI   │  Refresh (r)     Close                                                       │         │
-│ + 2 re  ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│ + 2 re  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────╯         │
 ╰───────                                                                                    ───────╯
 Enter op
 action: ProbeGitStatus { session_id: "session-1" }

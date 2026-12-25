@@ -648,7 +648,7 @@ action: None
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 project request: Github { query: "" }
@@ -670,7 +670,7 @@ project request: Github { query: "" }
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_tabs_and_single_repository_choice_work_on_small_terminals (60x20) ===
@@ -691,7 +691,7 @@ project request: Github { query: "" }
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_tabs_and_single_repository_choice_work_on_small_terminals (60x20) ===
@@ -712,7 +712,7 @@ project request: Github { query: "" }
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_tabs_and_single_repository_choice_work_on_small_terminals (60x20) ===
@@ -733,7 +733,7 @@ project request: Github { query: "" }
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 action: CreateBundle { sources: ["owner/visible"] }
@@ -763,7 +763,7 @@ project request: Github { query: "" }
   │                                                                          │
   │                                                                          │
   │   Cancel     Back     Use 3 repositories                                 │
-  ╰──────────────────────────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────╯
 
 
 action: CreateBundle { sources: ["owner/app", "owner/shared", "owner/docs", "owner/next"] }
@@ -787,7 +787,7 @@ project request: Github { query: "" }
   │   next  owner/next                                   │
   │                                                      │
   │   Cancel     Back     Use 3 repositories             │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 action: CreateBundle { sources: ["owner/app", "owner/shared", "owner/docs", "owner/next"] }
@@ -1349,7 +1349,7 @@ action: None
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use 1 repository               │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
@@ -1370,7 +1370,7 @@ action: None
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use 1 repository               │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
@@ -1391,7 +1391,7 @@ action: None
   │                                                      │
   │                                                      │
   │   Cancel     Back     Use 1 repository               │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
@@ -1412,7 +1412,7 @@ action: None
   │   Add repository     Make main     Remove            │
   │                                                      │
   │   Cancel     Back     Use 1 repository               │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 === project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
@@ -1433,7 +1433,7 @@ action: None
   │   Add repository     Make main     Remove            │
   │                                                      │
   │   Cancel     Back     Use 1 repository               │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 action: None
@@ -1695,7 +1695,7 @@ action: None
   │   Use the existing repository                        │
   │                                                      │
   │   Cancel     Back     Create project                 │
-  ╰──────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
 
 
 action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:true TargetID: Directory:} RequestID:2}
@@ -1798,7 +1798,7 @@ action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false 
   │ /work/fresh: no route to host                                            │
   │                                                                          │
   │   Cancel     Add machine…     Create project                             │
-  ╰──────────────────────────────────────────────────────────────────────────╯
+  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────╯
 
 
 action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:true TargetID:local Directory:/work/fresh} RequestID:2}

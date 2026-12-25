@@ -191,7 +191,7 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 		_ = reportWrite.Close()
 		return 0, fmt.Errorf("create detached spawn pid pipe: %w", err)
 	}
-	intermediate := exec.Command(spawnDetachedProgram())
+	intermediate := exec.Command(RunningProgram())
 	intermediate.Args = []string{"mj-spawn-detached"}
 	intermediate.Env = reexecHelperEnv(spawnDetachedHelperVariable + "=1")
 	intermediate.Stdin, intermediate.Stdout, intermediate.Stderr = command.Stdin, command.Stdout, command.Stderr
@@ -248,9 +248,9 @@ type spawnDetachedError struct {
 func (e *spawnDetachedError) Error() string { return e.message }
 func (e *spawnDetachedError) Unwrap() error { return e.errno }
 
-// spawnDetachedProgram is this program, run again as the intermediate. On
-// Linux /proc/self/exe still names it after an upgrade replaced the file.
-func spawnDetachedProgram() string {
+// RunningProgram is the path that runs this program again. On Linux
+// /proc/self/exe still names it after an upgrade replaced the file.
+func RunningProgram() string {
 	if runtime.GOOS == "linux" {
 		return "/proc/self/exe"
 	}
