@@ -865,28 +865,6 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 	return &token, nil
 }
 
-// TokenForRepositoryPreflight: repository source preflight only needs a token
-// when one of its fetches would use it, the same test the fetch makes
-// (core.FetchUsesGithubToken). That includes a directory whose accepted
-// network source is GitHub over HTTPS (#2923), and excludes an SSH source,
-// whose fetch would not use a token that the App may be unable to mint.
-// Preserve the legacy path's lazy lookup so unrelated resumes do not spawn
-// `gh auth token`.
-func TokenForRepositoryPreflight(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
-	usesToken := false
-	if session := state.Sessions.GetShared(sessionID); session != nil {
-		if bundle := session.ProjectBundle(config); bundle != nil {
-			usesToken = slices.ContainsFunc(bundle.Repositories, func(repository core.ProjectRepository) bool {
-				return core.FetchUsesGithubToken(&repository, session.Project.NetworkSource(repository.ID))
-			})
-		}
-	}
-	if !usesToken {
-		return nil, nil
-	}
-	return TokenForSession(ctx, config, state, sessionID)
-}
-
 func AppTokenForSession(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
 	app := config.Github.App
 	if app == nil {
