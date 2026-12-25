@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -434,7 +435,9 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 // temporary directory.
 //
 // Containment is checked after symlinks are resolved, so neither a `..` nor
-// a link can reach the rest of the filesystem. A root that does not exist is
+// a link can reach the rest of the filesystem. The path is then opened below
+// its root through directory handles, so a link that a session process plants
+// after the check is not followed either. A root that does not exist is
 // skipped: nothing can lie inside it. Inside a directory, symlinks are stored
 // or listed as links and never followed. A refusal is a SessionExportError
 // refusal; any other failure is a SessionExportError failure. It takes
@@ -449,10 +452,98 @@ func FetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	return fetched, err
 }
 
-// resolveFetchPath resolves path after symlinks and accepts it only inside
-// one of roots or, when temp is set, inside this machine's temporary
-// directory. It returns the resolved path and its display form.
-func resolveFetchPath(path string, roots []string, temp bool) (string, string, error) {
+// fetchTarget is a shared path that is held open, so what is read is what was
+// checked, whatever a session process does to the path meanwhile.
+type fetchTarget struct {
+	// path is the path after symlinks were resolved.
+	path string
+	// dir is the directory at path or, when path is not a directory, the one
+	// that holds it as name.
+	dir  *os.Root
+	name string
+	info fs.FileInfo
+}
+
+func (t *fetchTarget) close() {
+	t.dir.Close() //nolint:errcheck // read-only directory handle
+}
+
+// display is path as text.
+func (t *fetchTarget) display() string { return strings.ToValidUTF8(t.path, "�") }
+
+// errFetchLink reports a link in a path that openBelow must not follow.
+var errFetchLink = errors.New("the path goes through a symbolic link")
+
+// openBelow opens path, which lies in root, one name at a time and without
+// following a link. A resolved path has no links, so one that is there now was
+// planted after it was resolved. Root itself is opened by name: it is whatever
+// directory has the name that the session shares.
+func openBelow(root, path string) (_ *fetchTarget, err error) {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	target := &fetchTarget{path: path, dir: dir}
+	defer func() {
+		if err != nil {
+			target.close()
+		}
+	}()
+	if relative == "." {
+		target.name = relative
+		target.info, err = dir.Stat(relative)
+		return target, err
+	}
+	names := strings.Split(relative, string(filepath.Separator))
+	for index, name := range names {
+		info, err := target.dir.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if core.ModeIsLink(info.Mode()) {
+			return nil, errFetchLink
+		}
+		target.name, target.info = name, info
+		if index == len(names)-1 && !info.IsDir() {
+			break
+		}
+		next, err := core.OpenCheckedDirectory(target.dir, name, info)
+		if err != nil {
+			return nil, err
+		}
+		target.close()
+		target.dir = next
+	}
+	return target, nil
+}
+
+// openRegularFile opens the regular file name in dir. The file is checked once
+// it is open. A link that took its place cannot lead out of dir, and a FIFO is
+// opened without waiting for its writer.
+func openRegularFile(dir *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	file, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is no longer a regular file", strings.ToValidUTF8(name, "�"))
+	}
+	if err != nil {
+		file.Close() //nolint:errcheck // read-only handle
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
+// openFetchPath resolves path after symlinks and opens it only inside one of
+// roots or, when temp is set, inside this machine's temporary directory. With
+// keep, path must also be in a keep directory without going through a link.
+func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, error) {
 	allowed := slices.Clone(roots)
 	if temp {
 		allowed = append(allowed, os.TempDir())
@@ -478,39 +569,61 @@ func resolveFetchPath(path string, roots []string, temp bool) (string, string, e
 			continue
 		}
 		if err != nil {
-			return "", "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
+			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
 		}
 		resolvedRoots = append(resolvedRoots, resolved)
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", "", SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
+		return nil, SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
 	}
 	if err != nil {
-		return "", "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	if !slices.ContainsFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) }) {
-		return "", "", SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
+	within := slices.IndexFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) })
+	if within < 0 {
+		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
 			path, strings.Join(allowed, ", ")))
 	}
-	return resolved, strings.ToValidUTF8(resolved, "�"), nil
+	opened := resolved
+	linked := SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
+	if keep {
+		if opened, err = keepPath(path); err != nil {
+			return nil, err
+		}
+		// Only a link leads from a keep directory to another root.
+		if !archivePathStartsWith(opened, resolvedRoots[within]) {
+			return nil, linked
+		}
+	}
+	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
+		return nil, SessionExportErrorFailed{err}
+	}
+	target, err := openBelow(resolvedRoots[within], opened)
+	if keep && errors.Is(err, errFetchLink) {
+		return nil, linked
+	}
+	if err != nil {
+		return nil, SessionExportErrorFailed{fmt.Errorf("open %s: %w", strings.ToValidUTF8(resolved, "�"), err)}
+	}
+	target.path = resolved
+	return target, nil
 }
 
-// refuseOutsideKeep accepts a path that resolved to itself from its first
-// `.mj/keep` down. A link there makes the two differ: Suspend deletes such a
-// link and not what it leads to, so its contents are not a preview of what is
-// lost. Links above `.mj` lead to the same keep directory. Windows resolves a
-// name to the letter case it is stored in, so case does not count there.
-func refuseOutsideKeep(path, resolved string) error {
-	shown := strings.ToValidUTF8(path, "�")
-	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", shown))
+// keepPath is path with the links above its first `.mj/keep` resolved, and
+// refuses a path that has none. Links above `.mj` lead to the same keep
+// directory. A link from `.mj` down stays in the result, for openBelow to
+// refuse: Suspend deletes such a link and not what it leads to, so its
+// contents are not a preview of what is lost.
+func keepPath(path string) (string, error) {
+	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
 	// Cleaning would undo a link that a `..` follows.
 	if slices.Contains(core.PathComponents(path), "..") {
-		return outside
+		return "", outside
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+		return "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
 	same := func(a, b string) bool {
 		return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
@@ -522,45 +635,35 @@ func refuseOutsideKeep(path, resolved string) error {
 		}
 	}
 	if checkout == "" {
-		return outside
+		return "", outside
 	}
 	within, err := filepath.Rel(checkout, absolute)
 	if err != nil {
-		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+		return "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
 	canonical, err := core.Canonicalize(checkout)
 	if err != nil {
-		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", checkout, err)}
+		return "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", checkout, err)}
 	}
-	if !slices.EqualFunc(core.PathComponents(resolved), core.PathComponents(filepath.Join(canonical, within)), same) {
-		return SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", shown))
-	}
-	return nil
+	return filepath.Join(canonical, within), nil
 }
 
 func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
-	resolved, display, err := resolveFetchPath(path, roots, temp)
+	target, err := openFetchPath(path, roots, temp, mode.Keep)
 	if err != nil {
 		return nil, err
 	}
-	if mode.Keep {
-		if err := refuseOutsideKeep(path, resolved); err != nil {
-			return nil, err
-		}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return nil, SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", resolved, err)}
-	}
+	defer target.close()
+	display := target.display()
 	var kind FetchedKind
 	switch {
 	case mode.List:
-		if err := listPath(resolved, info, mode, payload); err != nil {
+		if err := listPath(target, mode, payload); err != nil {
 			return nil, err
 		}
 		kind = FetchedKindListing
-	case info.Mode().IsRegular():
-		file, err := os.Open(resolved)
+	case target.info.Mode().IsRegular():
+		file, _, err := openRegularFile(target.dir, target.name)
 		if err != nil {
 			return nil, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 		}
@@ -570,15 +673,15 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 			return nil, SessionExportErrorFailed{fmt.Errorf("read %s: %w", display, err)}
 		}
 		kind = FetchedKindFile
-	case info.IsDir():
-		if err := zipDirectory(resolved, payload); err != nil {
+	case target.info.IsDir():
+		if err := zipDirectory(target.dir, target.path, payload); err != nil {
 			return nil, err
 		}
 		kind = FetchedKindDirectory
 	default:
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
 	}
-	fetched, err := FetchedPathFromFile(kind, resolved, payload)
+	fetched, err := FetchedPathFromFile(kind, target.path, payload)
 	if err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
@@ -635,21 +738,19 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("end_line %d is before start_line %d", end, start))
 		}
 	}
-	resolved, display, err := resolveFetchPath(path, roots, temp)
+	target, err := openFetchPath(path, roots, temp, false)
 	if err != nil {
 		return ReadLinesResult{}, err
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", resolved, err)}
-	}
-	if info.IsDir() {
+	defer target.close()
+	display := target.display()
+	if target.info.IsDir() {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", display))
 	}
-	if !info.Mode().IsRegular() {
+	if !target.info.Mode().IsRegular() {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
 	}
-	file, err := os.Open(resolved)
+	file, _, err := openRegularFile(target.dir, target.name)
 	if err != nil {
 		return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
 	}
@@ -778,7 +879,7 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 	}
 	result := ReadLinesResult{
 		Path:        display,
-		EncodedPath: core.EncodedPathOf(resolved),
+		EncodedPath: core.EncodedPathOf(target.path),
 		TotalLines:  totalLines,
 		StartLine:   start,
 		EndLine:     start - 1,
@@ -846,42 +947,18 @@ func completeRunes(content []byte) int {
 	return len(content)
 }
 
-// listPath writes a SessionListing of path as JSON.
-func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) error {
-	display := strings.ToValidUTF8(path, "�")
+// listPath writes a SessionListing of target as JSON.
+func listPath(target *fetchTarget, mode FetchMode, writer io.Writer) error {
+	path, display := target.path, target.display()
 	listing := wiretypes.SessionListing{Path: display}
-	infos := []fs.FileInfo{info}
+	infos := []fs.FileInfo{target.info}
 	total := uint64(1)
-	if !info.IsDir() {
+	if !target.info.IsDir() {
 		infos = fetchPage(mode, infos)
 	} else {
-		children, err := os.ReadDir(path)
-		if err != nil {
+		var err error
+		if infos, total, err = listDirectory(target.dir, mode); err != nil {
 			return SessionExportErrorFailed{fmt.Errorf("list %s: %w", display, err)}
-		}
-		total = uint64(len(children))
-		if mode.Sort == nil {
-			// ReadDir's name order is final, so inspect only this page.
-			children = fetchPage(mode, children)
-		}
-		infos = make([]fs.FileInfo, 0, len(children))
-		for _, child := range children {
-			childInfo, err := child.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", filepath.Join(path, child.Name()), err)}
-			}
-			infos = append(infos, childInfo)
-		}
-		if mode.Sort != nil {
-			// Preserve ReadDir's name order on ties. The wire timestamps lose subseconds.
-			slices.SortStableFunc(infos, func(a, b fs.FileInfo) int {
-				return b.ModTime().Compare(a.ModTime())
-			})
-			total = uint64(len(infos))
-			infos = fetchPage(mode, infos)
 		}
 	}
 	if mode.paged() {
@@ -889,14 +966,14 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 	}
 	for _, item := range infos {
 		entryPath, name := path, display
-		if info.IsDir() {
+		if target.info.IsDir() {
 			entryPath = filepath.Join(path, item.Name())
 			name = strings.ToValidUTF8(item.Name(), "�")
 		} else if components := archivePathComponents(path); len(components) > 0 &&
 			components[len(components)-1].kind == archiveComponentNormal {
 			name = strings.ToValidUTF8(components[len(components)-1].text, "�")
 		}
-		entry, err := listedEntry(entryPath, name, item)
+		entry, err := listedEntry(target.dir, name, item)
 		if errors.Is(err, fs.ErrNotExist) { // A symlink vanished before Readlink.
 			continue
 		}
@@ -916,13 +993,70 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 	return nil
 }
 
-func listedEntry(path, name string, info fs.FileInfo) (wiretypes.ListedEntry, error) {
+// directoryNames is the names in dir, in name order.
+func directoryNames(dir *os.Root) ([]string, error) {
+	directory, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close() //nolint:errcheck // read-only directory handle
+	names, err := directory.Readdirnames(-1)
+	slices.Sort(names)
+	return names, err
+}
+
+// listDirectory is the entries of dir that mode asks for, and how many there
+// are in all. Every entry is inspected through dir's handle.
+func listDirectory(dir *os.Root, mode FetchMode) ([]fs.FileInfo, uint64, error) {
+	if mode.Sort == nil && runtime.GOOS != "windows" {
+		// The name order is final, so inspect only this page.
+		names, err := directoryNames(dir)
+		if err != nil {
+			return nil, 0, err
+		}
+		var infos []fs.FileInfo
+		for _, name := range fetchPage(mode, names) {
+			info, err := dir.Lstat(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, 0, err
+			}
+			infos = append(infos, info)
+		}
+		return infos, uint64(len(names)), nil
+	}
+	// Windows reads a directory's names and what they are at once. Lstat there
+	// fails for a file that another process has locked.
+	directory, err := dir.Open(".")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer directory.Close() //nolint:errcheck // read-only directory handle
+	infos, err := directory.Readdir(-1)
+	if err != nil {
+		return nil, 0, err
+	}
+	slices.SortFunc(infos, func(a, b fs.FileInfo) int {
+		if mode.Sort != nil {
+			// The wire timestamps lose subseconds.
+			if order := b.ModTime().Compare(a.ModTime()); order != 0 {
+				return order
+			}
+		}
+		return strings.Compare(a.Name(), b.Name())
+	})
+	return fetchPage(mode, infos), uint64(len(infos)), nil
+}
+
+func listedEntry(dir *os.Root, name string, info fs.FileInfo) (wiretypes.ListedEntry, error) {
 	entry := wiretypes.ListedEntry{Name: name, Size: uint64(info.Size())}
 	switch mode := info.Mode(); {
 	case mode&fs.ModeSymlink != 0:
-		target, err := os.Readlink(path)
+		target, err := dir.Readlink(info.Name())
 		if err != nil {
-			return wiretypes.ListedEntry{}, fmt.Errorf("read link %s: %w", path, err)
+			return wiretypes.ListedEntry{}, fmt.Errorf("read link %s: %w", filepath.Join(dir.Name(), info.Name()), err)
 		}
 		// Unix's lstat gives a link's size as its target's length; Windows
 		// gives 0, so the size is taken from the target itself.
@@ -943,124 +1077,89 @@ func listedEntry(path, name string, info fs.FileInfo) (wiretypes.ListedEntry, er
 	return entry, nil
 }
 
-// fetchEntryKind is the kind of a fetchEntry (Rust's private Entry enum).
-type fetchEntryKind int
-
-const (
-	fetchEntryDirectory fetchEntryKind = iota
-	fetchEntryFile
-	fetchEntrySymlink
-)
-
-// fetchEntry is one entry of a zipped directory: its path relative to the
-// directory's parent, and for a symlink, where it points.
-type fetchEntry struct {
-	name   string
-	kind   fetchEntryKind
-	target string
-}
-
-// collectEntries lists every entry below directory, in name order, keyed by
-// its path relative to the directory's parent so the archive unpacks into one
-// directory.
-func collectEntries(directory, name string, entries *[]fetchEntry) error {
-	*entries = append(*entries, fetchEntry{name: name, kind: fetchEntryDirectory})
-	children, err := os.ReadDir(directory)
-	if err != nil {
-		return fmt.Errorf("list %s: %w", directory, err)
+// zipDirectory archives dir, whose path is path, so that it unpacks into one
+// directory of the same name.
+func zipDirectory(dir *os.Root, path string, output io.Writer) error {
+	name := "root"
+	if components := archivePathComponents(path); len(components) > 0 &&
+		components[len(components)-1].kind == archiveComponentNormal {
+		name = components[len(components)-1].text
 	}
-	// os.ReadDir sorts by name, byte for byte, as Rust sorts OsStrings.
-	for _, child := range children {
-		path := filepath.Join(directory, child.Name())
-		childName := filepath.Join(name, child.Name())
-		info, err := os.Lstat(path)
-		if err != nil {
-			return fmt.Errorf("inspect %s: %w", path, err)
-		}
-		switch mode := info.Mode(); {
-		case mode&fs.ModeSymlink != 0:
-			target, err := os.Readlink(path)
-			if err != nil {
-				return fmt.Errorf("read link %s: %w", path, err)
-			}
-			*entries = append(*entries, fetchEntry{name: childName, kind: fetchEntrySymlink, target: target})
-		case mode.IsDir():
-			if err := collectEntries(path, childName, entries); err != nil {
-				return err
-			}
-		case mode.IsRegular():
-			*entries = append(*entries, fetchEntry{name: childName, kind: fetchEntryFile})
-		}
-		// Sockets, FIFOs and devices have no content to archive.
+	writer := zip.NewWriter(output)
+	err := zipEntries(writer, dir, path, strings.ToValidUTF8(name, "�"))
+	if err == nil {
+		err = writer.Close()
+	}
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("archive %s: %w", path, err)}
 	}
 	return nil
 }
 
-func zipDirectory(directory string, output io.Writer) error {
-	name := "root"
-	if components := archivePathComponents(directory); len(components) > 0 &&
-		components[len(components)-1].kind == archiveComponentNormal {
-		name = components[len(components)-1].text
+// zipEntries archives dir as zipName and then everything below it, in name
+// order. Zip names use `/` whatever the target's separator is.
+func zipEntries(writer *zip.Writer, dir *os.Root, path, zipName string) error {
+	if _, err := writer.CreateHeader(archiveFileHeader(zipName+"/", zip.Store, fs.ModeDir|0o755)); err != nil {
+		return err
 	}
-	var entries []fetchEntry
-	if err := collectEntries(directory, name, &entries); err != nil {
-		return SessionExportErrorFailed{err}
+	names, err := directoryNames(dir)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", path, err)
 	}
-	failed := func(err error, entry string) error {
-		return SessionExportErrorFailed{fmt.Errorf("archive %s: %w", entry, err)}
-	}
-	parent := filepath.Dir(directory)
-	writer := zip.NewWriter(output)
-	for _, entry := range entries {
-		// Zip names use `/` whatever the target's separator is.
-		var parts []string
-		for _, component := range archivePathComponents(entry.name) {
-			parts = append(parts, strings.ToValidUTF8(component.text, "�"))
-		}
-		zipName := strings.Join(parts, "/")
-		path := filepath.Join(parent, entry.name)
-		switch entry.kind {
-		case fetchEntryDirectory:
-			if _, err := writer.CreateHeader(archiveFileHeader(zipName+"/", zip.Store, fs.ModeDir|0o755)); err != nil {
-				return failed(err, path)
-			}
-		case fetchEntrySymlink:
-			link, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
-			if err == nil {
-				_, err = io.WriteString(link, strings.ToValidUTF8(entry.target, "�"))
-			}
-			if err != nil {
-				return failed(err, path)
-			}
-		case fetchEntryFile:
-			// archive/zip switches to ZIP64 by itself, which also covers a
-			// file that grows past 4 GiB while it is read.
-			mode := fs.FileMode(0o644)
-			if runtime.GOOS != "windows" {
-				info, err := os.Stat(path)
-				if err != nil {
-					return SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", path, err)}
-				}
-				mode = info.Mode().Perm()
-			}
-			content, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Deflate, mode))
-			if err != nil {
-				return failed(err, path)
-			}
-			file, err := os.Open(path)
-			if err != nil {
-				return SessionExportErrorFailed{fmt.Errorf("open %s: %w", path, err)}
-			}
-			_, err = io.Copy(content, file)
-			file.Close() //nolint:errcheck // read-only handle
-			if err != nil {
-				return SessionExportErrorFailed{fmt.Errorf("archive %s: %w", path, err)}
-			}
+	for _, name := range names {
+		if err := zipEntry(writer, dir, name, filepath.Join(path, name), zipName+"/"+strings.ToValidUTF8(name, "�")); err != nil {
+			return err
 		}
 	}
-	if err := writer.Close(); err != nil {
-		return failed(err, directory)
+	return nil
+}
+
+func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) error {
+	// Archiving the entries before this one can have taken minutes.
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", path, err)
 	}
+	switch mode := info.Mode(); {
+	case mode&fs.ModeSymlink != 0:
+		target, err := dir.Readlink(name)
+		if err != nil {
+			return fmt.Errorf("read link %s: %w", path, err)
+		}
+		link, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Store, fs.ModeSymlink|0o777))
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(link, strings.ToValidUTF8(target, "�"))
+		return err
+	case mode.IsDir():
+		child, err := core.OpenCheckedDirectory(dir, name, info)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		defer child.Close() //nolint:errcheck // read-only directory handle
+		return zipEntries(writer, child, path, zipName)
+	case mode.IsRegular():
+		file, info, err := openRegularFile(dir, name)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		defer file.Close() //nolint:errcheck // read-only handle
+		permissions := fs.FileMode(0o644)
+		if runtime.GOOS != "windows" {
+			permissions = info.Mode().Perm()
+		}
+		// archive/zip switches to ZIP64 by itself, which also covers a
+		// file that grows past 4 GiB while it is read.
+		content, err := writer.CreateHeader(archiveFileHeader(zipName, zip.Deflate, permissions))
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(content, file); err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+	}
+	// Sockets, FIFOs and devices have no content to archive.
 	return nil
 }
 
