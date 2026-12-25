@@ -1,6 +1,8 @@
 package targets
 
 import (
+	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,10 @@ import (
 // fakeHostPodman answers like Podman from files in $FAKE_STATE, one per
 // container and volume holding "managed|session", and writes each call to
 // $FAKE_LOG, one argument per bracket. $FAKE_FAIL names a verb that fails.
+// state-<container> holds a state that an interrupted command left, and
+// process-<container> stands for a process that still runs. How Podman treats
+// those states, as version $FAKE_PODMAN does, was recorded from real 4.3.1,
+// 4.9.3 and 5.7.0 engines; for a paused container it was read in their source.
 // $FAKE_TRACE records what each container listing matched: once on Windows CI
 // a listing answered nothing, and this tells a missed match from lost output.
 const fakeHostPodman = `#!/bin/sh
@@ -30,6 +36,8 @@ shift
 [ "${FAKE_FAIL:-}" != "$verb" ] || { echo "fake $verb failure" >&2; exit 125; }
 last=
 for argument in "$@"; do last=$argument; done
+# A container's ID is its name after "id-".
+last=${last#id-}
 labels() {
     managed= session= name=
     for argument in "$@"; do
@@ -39,20 +47,68 @@ labels() {
         esac
     done
 }
+# state_of is the state of the container that a state file holds, or else what
+# this fake did to it.
+state_of() {
+    if [ -f "$state/state-$1" ]; then cat "$state/state-$1"
+    elif [ -f "$state/stopped" ]; then echo exited
+    else echo running; fi
+}
+# listed is a state as the engine's listing words it.
+listed() {
+    case "${FAKE_PODMAN:-5.7.0} $1" in
+        '4.3.1 exited') echo 'Exited (137) 1 second ago' ;;
+        '4.3.1 running') echo 'Up 2 seconds' ;;
+        '4.3.1 stopping') echo Stopping ;;
+        '4.3.1 removing') echo Removing ;;
+        '4.3.1 paused') echo Paused ;;
+        *) echo "$1" ;;
+    esac
+}
+refuse() { echo "Error: $1" >&2; exit "${2:-125}"; }
 case $verb in
     'image exists') [ -z "${FAKE_NO_IMAGE:-}" ] ;;
     'volume create') labels "$@"; printf '%s' "$managed|$session" >"$state/volume-$last" ;;
-    'volume inspect') [ -f "$state/volume-$last" ] && cat "$state/volume-$last" || { echo "no such volume $last" >&2; exit 125; } ;;
+    'volume inspect')
+        [ -f "$state/volume-$last" ] || { echo "no such volume $last" >&2; exit 125; }
+        owner=$(cat "$state/volume-$last")
+        case "$*" in
+            *--format*) printf '%s' "$owner" ;;
+            *) printf '[{"Name":"%s","Labels":{"dev.mj.managed":"%s","dev.mj.session":"%s"}}]\n' "$last" "${owner%%|*}" "${owner#*|}" ;;
+        esac ;;
     'volume rm') rm -f "$state/volume-$last" ;;
     'volume ls') for file in "$state"/volume-*; do [ ! -f "$file" ] || echo "${file#"$state/volume-"}"; done ;;
     'container ls')
-        for file in "$state"/container-*; do [ ! -f "$file" ] || echo "0123456789abcdef ${file#"$state/container-"}"; done
+        only=
+        for argument in "$@"; do
+            case $argument in
+                label=dev.mj.managed=*) only="${argument##*=}|" ;;
+                label=dev.mj.session=*) only="$only${argument##*=}" ;;
+            esac
+        done
+        for file in "$state"/container-*; do
+            [ -f "$file" ] || continue
+            [ -z "$only" ] || [ "$(cat "$file")" = "$only" ] || continue
+            name=${file#"$state/container-"}
+            case "$*" in
+                *'|{{.State}}'*) echo "id-$name $name|$(listed "$(state_of "$name")")" ;;
+                *) echo "id-$name $name" ;;
+            esac
+        done
         echo "$state matched $(echo "$state"/container-*)" >>"$FAKE_TRACE" ;;
     'container inspect')
         [ -f "$state/container-$last" ] || { echo "no such container $last" >&2; exit 125; }
+        now=$(state_of "$last")
+        [ "$now" != removing ] || refuse 'layer not known'
+        running=false
+        case $now in running | restarting) running=true ;; esac
         case "$*" in
-            *State.Running*) if [ -f "$state/stopped" ]; then echo false; else echo true; fi ;;
-            *) cat "$state/container-$last" ;;
+            *State.Running*) echo "$running" ;;
+            *--format*) cat "$state/container-$last" ;;
+            *)
+                owner=$(cat "$state/container-$last")
+                printf '[{"Id":"id-%s","Name":"%s","Image":"sha256:image","HostConfig":{},"Mounts":[],"Config":{"Image":"image","Labels":{"dev.mj.managed":"%s","dev.mj.session":"%s","dev.mj.container-upgrade":"upgrade-test"}},"State":{"Running":%s,"Status":"%s"}}]\n' \
+                    "$last" "$last" "${owner%%|*}" "${owner#*|}" "$running" "$now" ;;
         esac ;;
     run)
         labels "$@"
@@ -67,9 +123,27 @@ case $verb in
             previous=$argument
         done
         printf '%s' "$managed|$session" >"$state/container-$name"
-        echo 0123456789abcdef ;;
-    stop) : >"$state/stopped" ;;
-    rm) rm -f "$state/container-$last" ;;
+        echo "id-$name" ;;
+    stop)
+        case $(state_of "$last") in
+            removing | paused) refuse "container $last is running or paused, refusing to clean up" ;;
+            restarting) exit 0 ;; # started again by its restart policy
+        esac
+        rm -f "$state/state-$last" "$state/process-$last"
+        : >"$state/stopped" ;;
+    unpause) rm -f "$state/state-$last" ;;
+    start)
+        case $(state_of "$last") in
+            stopping | removing) refuse "container $last must be in Created or Stopped state to be started" ;;
+        esac
+        rm -f "$state/stopped" ;;
+    rm)
+        case "${FAKE_PODMAN:-5.7.0} $(state_of "$last") $*" in
+            '4.3.1 stopping '*) ;; # forgets the container, not its process
+            *' stopping '*--force* | *' exited '* | *' removing '*--force* | *' running '*--force*) rm -f "$state/process-$last" ;;
+            *) refuse "cannot remove container $last as it is $(state_of "$last")" 2 ;;
+        esac
+        rm -f "$state/container-$last" "$state/state-$last" ;;
     exec)
         case "$*" in
             *'id -u'*) printf '1000:1000' ;;
@@ -129,6 +203,17 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 	helpedLocator := localPodmanLocator(name, managed)
 	ours, foreign := "true|"+session, "true|someone-else"
 	full := map[string]string{"container-" + name: ours, "volume-" + temporary: ours, "volume-" + workspace.Name: ours}
+	podman43 := map[string]string{"FAKE_PODMAN": "4.3.1"}
+	// left is the container as an interrupted command left it. Its process
+	// is still there while it is stopping or paused.
+	left := func(state string) map[string]string {
+		seed := maps.Clone(full)
+		seed["state-"+name] = state
+		if state != "removing" {
+			seed["process-"+name] = ""
+		}
+		return seed
+	}
 
 	launch := func(template *core.TargetsContainerTemplate, gate LaunchImageGate) func(*testing.T) []core.CommandSpec {
 		return func(t *testing.T) []core.CommandSpec {
@@ -159,6 +244,17 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		return plan.Commands
+	}
+	finish := func(t *testing.T) []core.CommandSpec {
+		var captured core.CommandSpec
+		executor := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			captured = command.Clone()
+			return core.CommandOutput{}, nil
+		}}
+		if err := finishContainerRemoval(&core.ImageHost{Kind: core.ImageHostLocalPodman}, name, session, executor); err != nil {
+			t.Fatal(err)
+		}
+		return []core.CommandSpec{captured}
 	}
 	exists := func(t *testing.T) []core.CommandSpec {
 		plan, err := TargetRecoveryPlan(locator, session)
@@ -198,7 +294,20 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		}},
 		{name: "quiesce", seed: full, commands: quiesce},
 		{name: "quiesce a foreign container", seed: map[string]string{"container-" + name: foreign}, commands: quiesce},
+		{name: "quiesce after an interrupted stop", seed: left("stopping"), environment: podman43, commands: quiesce},
+		{name: "quiesce when an interrupted stop cannot finish", seed: left("stopping"), environment: map[string]string{"FAKE_FAIL": "stop"}, commands: quiesce},
+		{name: "quiesce a paused container", seed: left("paused"), environment: podman43, commands: quiesce},
+		{name: "quiesce when a paused container stays paused", seed: left("paused"), environment: map[string]string{"FAKE_FAIL": "unpause"}, commands: quiesce},
+		{name: "quiesce after an interrupted removal", seed: left("removing"), environment: podman43, commands: quiesce},
 		{name: "cleanup", seed: full, commands: cleanup(locator)},
+		{name: "cleanup after an interrupted stop", seed: left("stopping"), environment: podman43, commands: cleanup(locator)},
+		{name: "cleanup when an interrupted stop cannot finish", seed: left("stopping"), environment: map[string]string{"FAKE_PODMAN": "4.3.1", "FAKE_FAIL": "stop"}, commands: func(t *testing.T) []core.CommandSpec {
+			// A refused container ends the cleanup.
+			return cleanup(locator)(t)[:1]
+		}},
+		{name: "cleanup after an interrupted removal", seed: left("removing"), commands: cleanup(locator)},
+		{name: "finish an interrupted removal", seed: left("removing"), environment: podman43, commands: finish},
+		{name: "finish no removal of a stopping container", seed: left("stopping"), commands: finish},
 		{name: "cleanup with a foreign volume", seed: map[string]string{"volume-" + workspace.Name: foreign}, commands: cleanup(locator)},
 		{name: "cleanup of a helper workspace", seed: map[string]string{"workspace-" + managed.Resource: ""}, commands: cleanup(helpedLocator)},
 		{name: "absent", commands: absence(workspace)},
@@ -206,6 +315,8 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "absence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: absence(workspace)},
 		{name: "helper workspace left", seed: map[string]string{"workspace-" + managed.Resource: ""}, commands: absence(managed)},
 		{name: "exists", seed: full, commands: exists},
+		{name: "exists after an interrupted stop", seed: left("stopping"), environment: podman43, commands: exists},
+		{name: "exists after an interrupted removal", seed: left("removing"), environment: podman43, commands: exists},
 		{name: "does not exist", commands: exists},
 		{name: "existence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: exists},
 		{name: "setup smoke test", commands: func(t *testing.T) []core.CommandSpec {
@@ -229,6 +340,154 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		golden: "podman-host-steps",
 		tools:  map[string]string{"podman": fakeHostPodman, "mj-test-helper": fakeWorkspaceHelper},
 	})
+}
+
+// An interrupted `podman stop` or `podman rm` leaves a state Podman never
+// leaves by itself. Recovery finishes the stop, which keeps the container's
+// files, and leaves a removal for the user to decide.
+func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	locator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{})
+	plan, err := TargetRecoveryPlan(locator, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked, err := ParkedContainerOf(locator, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installHostTools(t, map[string]string{"podman": fakeHostPodman})
+	for _, version := range []string{"4.3.1", "4.9.3", "5.7.0"} {
+		// engine is the container of session as a command that failed left it.
+		engine := func(t *testing.T, state, session, fail string) (root string, changes func() string) {
+			root = t.TempDir()
+			writeFile(t, filepath.Join(root, "container-"+name), "true|"+session)
+			writeFile(t, filepath.Join(root, "state-"+name), state)
+			writeFile(t, filepath.Join(root, "log"), "")
+			for key, value := range map[string]string{
+				"FAKE_STATE": filepath.ToSlash(root), "FAKE_LOG": filepath.ToSlash(filepath.Join(root, "log")),
+				"FAKE_TRACE": filepath.ToSlash(filepath.Join(root, "trace")), "FAKE_FAIL": fail, "FAKE_PODMAN": version,
+			} {
+				t.Setenv(key, value)
+			}
+			return root, func() string {
+				if _, err := os.Stat(filepath.Join(root, "container-"+name)); err != nil {
+					t.Errorf("the container is gone: %v", err)
+				}
+				var verbs []string
+				for line := range strings.Lines(engineChanges(readFile(t, filepath.Join(root, "log")))) {
+					if !strings.Contains(line, "[exec]") {
+						verbs = append(verbs, strings.TrimSpace(line))
+					}
+				}
+				return strings.Join(verbs, "; ")
+			}
+		}
+		t.Run(version+" stopping", func(t *testing.T) {
+			_, changes := engine(t, "stopping", testSession, "")
+			state, err := parked.State(core.ProcessExecutor{})
+			if err != nil || state != ContainerStateStopped || changes() != "" {
+				t.Fatalf("state = %v, %v after %q", state, err, changes())
+			}
+			if err := parked.Start(core.ProcessExecutor{}); err != nil {
+				t.Fatal(err)
+			}
+			if want := "podman [stop] [--time] [0] [" + name + "]; podman [start] [" + name + "]"; changes() != want {
+				t.Fatalf("recovery ran %q, want %q", changes(), want)
+			}
+		})
+		t.Run(version+" stop that cannot finish", func(t *testing.T) {
+			_, changes := engine(t, "stopping", testSession, "stop")
+			if _, err := EnsureRecoveryTargetRunning(core.ProcessExecutor{}, plan); err == nil || !strings.Contains(err.Error(), "stopping") {
+				t.Fatalf("recovery: %v", err)
+			}
+			if strings.Contains(changes(), "[start]") {
+				t.Fatalf("recovery started a container that is stopping: %q", changes())
+			}
+		})
+		t.Run(version+" stopping container of another session", func(t *testing.T) {
+			_, changes := engine(t, "stopping", "another-session", "")
+			if _, err := EnsureRecoveryTargetRunning(core.ProcessExecutor{}, plan); err == nil || changes() != "" {
+				t.Fatalf("recovery: %v after %q", err, changes())
+			}
+		})
+		t.Run(version+" removing", func(t *testing.T) {
+			_, changes := engine(t, "removing", testSession, "")
+			if state, err := parked.State(core.ProcessExecutor{}); err != nil || state != ContainerStateRemovalInterrupted {
+				t.Fatalf("state = %v, %v", state, err)
+			}
+			if _, err := EnsureRecoveryTargetRunning(core.ProcessExecutor{}, plan); !errors.Is(err, ErrContainerRemovalInterrupted) || changes() != "" {
+				t.Fatalf("recovery: %v after %q", err, changes())
+			}
+		})
+	}
+}
+
+// A container upgrade must go on after the removal of its retired source was
+// interrupted, and a Resume must free the name of a container whose removal
+// was. Neither may remove a container whose stop is unfinished as if nothing
+// ran in it.
+func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
+	installHostTools(t, map[string]string{"podman": fakeHostPodman})
+	upgrade := ContainerUpgradeTestPlan(testSession)
+	upgrade.SourceID = "id-" + upgrade.BackupName
+	// replaced is an upgrade whose backup name another container took.
+	replaced := upgrade
+	replaced.SourceID = "id-of-the-source"
+	workspace := upgrade.Locator.WorkspaceStorage.Name
+	template := containerTemplate("example.test/session:1", core.ImagePullPolicyMissing, nil,
+		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
+	resume := func(requireExistingWorkspace bool) error {
+		_, err := RecoverRemovedContainer(&upgrade.Locator, &template, testSession, "test-instance", nil, "/workspace", requireExistingWorkspace, core.ProcessExecutor{})
+		return err
+	}
+	for _, test := range []struct {
+		name, container, state string
+		run                    func() error
+		refused                string
+	}{
+		{"finish the upgrade", upgrade.BackupName, "removing", func() error { return upgrade.Finish(testSession, core.ProcessExecutor{}) }, ""},
+		{"destroy after the upgrade", upgrade.BackupName, "removing", func() error { return upgrade.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, ""},
+		{"resume", upgrade.Name, "removing", func() error { return resume(true) }, ""},
+		{"finish beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.Finish(testSession, core.ProcessExecutor{}) }, "running source"},
+		{"destroy beside a source that is stopping", upgrade.BackupName, "stopping", func() error { return upgrade.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "running backup"},
+		{"finish beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.Finish(testSession, core.ProcessExecutor{}) }, "layer not known"},
+		{"destroy beside another container with the backup name", upgrade.BackupName, "removing", func() error { return replaced.RetireBackupForDestroy(testSession, core.ProcessExecutor{}) }, "layer not known"},
+		{"resume over a container that is stopping", upgrade.Name, "stopping", func() error { return resume(true) }, "already exists"},
+		// The startup repair of a shipped recreation has no request by the user.
+		{"repair without the user", upgrade.Name, "removing", func() error { return resume(false) }, "layer not known"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			ours := "true|" + testSession
+			for file, content := range map[string]string{
+				"container-" + upgrade.Name: ours, "container-" + test.container: ours, "state-" + test.container: test.state,
+				"process-" + test.container: "", "volume-" + workspace: ours, "volume-" + upgrade.Name + "-tmp": ours, "log": "",
+			} {
+				writeFile(t, filepath.Join(root, file), content)
+			}
+			for key, value := range map[string]string{
+				"FAKE_STATE": filepath.ToSlash(root), "FAKE_LOG": filepath.ToSlash(filepath.Join(root, "log")),
+				"FAKE_TRACE": filepath.ToSlash(filepath.Join(root, "trace")), "FAKE_FAIL": "", "FAKE_NO_IMAGE": "", "FAKE_PODMAN": "4.3.1",
+			} {
+				t.Setenv(key, value)
+			}
+			err := test.run()
+			_, left := os.Stat(filepath.Join(root, "state-"+test.container))
+			if test.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refused) || left != nil || strings.Contains(readFile(t, filepath.Join(root, "log")), "podman [rm]") {
+					t.Fatalf("error = %v, container left: %v\n%s", err, left, readFile(t, filepath.Join(root, "log")))
+				}
+				return
+			}
+			if err != nil || !os.IsNotExist(left) {
+				t.Fatalf("error = %v, container left: %v\n%s", err, left, readFile(t, filepath.Join(root, "log")))
+			}
+			if _, err := os.Stat(filepath.Join(root, "volume-"+workspace)); err != nil {
+				t.Fatalf("the workspace volume: %v", err)
+			}
+		})
+	}
 }
 
 // fakeHostDocker is fakeHostPodman as `docker`: Docker has no `image exists`,
@@ -331,6 +590,7 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "home directory", commands: homeDirectory},
 		{name: "stop", seed: full, commands: stop},
 		{name: "stop a foreign container", seed: map[string]string{"container-" + name: foreign}, commands: stop},
+		{name: "stop a container that keeps restarting", seed: map[string]string{"container-" + name: ours, "state-" + name: "restarting"}, commands: stop},
 		{name: "stop what is not there", commands: stop},
 		{name: "close", seed: full, commands: closing},
 		{name: "close a foreign container", seed: map[string]string{"container-" + name: foreign, "volume-" + temporary: ours}, commands: closing},
@@ -364,18 +624,12 @@ type hostStepsTranscript struct {
 	compareEngineChanges bool
 }
 
-// checkHostStepsTranscript runs each scenario's commands in their sh form, and
-// on Windows in their PowerShell form too, and compares both with one golden
-// transcript.
-func checkHostStepsTranscript(t *testing.T, scenarios []hostStepsScenario, transcriptOptions hostStepsTranscript) {
-	// The sh form runs on every platform. A Windows controller runs the
-	// PowerShell form, which must produce the same transcript.
-	forms := []string{"sh"}
-	if runtime.GOOS == "windows" {
-		forms = append(forms, "powershell")
-	}
+// installHostTools puts fake host programs, by name, first in PATH and returns
+// their directory.
+func installHostTools(t *testing.T, programs map[string]string) string {
+	t.Helper()
 	tools := t.TempDir()
-	for name, script := range transcriptOptions.tools {
+	for name, script := range programs {
 		core.InstallFakeCommand(tools, name, script)
 	}
 	path := tools + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -389,6 +643,20 @@ func checkHostStepsTranscript(t *testing.T, scenarios []hostStepsScenario, trans
 	t.Setenv("PATH", path)
 	// Keep Mjolnir from choosing a Podman connection through the fake.
 	t.Setenv("CONTAINER_CONNECTION", "fake")
+	return tools
+}
+
+// checkHostStepsTranscript runs each scenario's commands in their sh form, and
+// on Windows in their PowerShell form too, and compares both with one golden
+// transcript.
+func checkHostStepsTranscript(t *testing.T, scenarios []hostStepsScenario, transcriptOptions hostStepsTranscript) {
+	// The sh form runs on every platform. A Windows controller runs the
+	// PowerShell form, which must produce the same transcript.
+	forms := []string{"sh"}
+	if runtime.GOOS == "windows" {
+		forms = append(forms, "powershell")
+	}
+	tools := installHostTools(t, transcriptOptions.tools)
 
 	for _, form := range forms {
 		t.Run(form, func(t *testing.T) {
@@ -404,7 +672,7 @@ func checkHostStepsTranscript(t *testing.T, scenarios []hostStepsScenario, trans
 					writeFile(t, filepath.Join(state, file), content)
 				}
 				writeFile(t, log, "")
-				environment := map[string]string{"FAKE_STATE": filepath.ToSlash(state), "FAKE_LOG": filepath.ToSlash(log), "FAKE_FAIL": "", "FAKE_NO_IMAGE": ""}
+				environment := map[string]string{"FAKE_STATE": filepath.ToSlash(state), "FAKE_LOG": filepath.ToSlash(log), "FAKE_FAIL": "", "FAKE_NO_IMAGE": "", "FAKE_PODMAN": ""}
 				for key, value := range scenario.environment {
 					environment[key] = value
 				}

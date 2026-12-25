@@ -1808,6 +1808,9 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return outcome, true, nil
 	}
 	outcome, recovered, err := recover()
+	if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
+		return removalInterruptedRefusal(record.HasRecoveryCopy())
+	}
 	if err != nil && record.State == core.SessionStateClosing {
 		err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}

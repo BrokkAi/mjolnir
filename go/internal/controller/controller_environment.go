@@ -1025,6 +1025,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 			return targets.TargetAvailabilityReachable, nil
 		case output.Status == 0:
 			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
+				return targets.TargetAvailabilityMissing, nil
+			}
 			if err != nil {
 				return 0, err
 			}
@@ -1032,7 +1035,9 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 				return targets.TargetAvailabilityMissing, nil
 			}
 			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 1:
+		case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
+			// Podman cannot start or inspect a container whose removal was
+			// interrupted, so only what is stored outside it can be reused.
 			return targets.TargetAvailabilityMissing, nil
 		case output.Status == 125:
 			return targets.TargetAvailabilityUnreachable, nil
@@ -1371,6 +1376,18 @@ func placementEc2Operation(runtime *core.TargetRuntimeSettings) string {
 
 func placementEc2Terminated(runtime *core.TargetRuntimeSettings) (store.Ec2TerminatedOperationRecord, bool, error) {
 	return store.LoadEc2TerminatedOperation(placementEc2Operation(runtime))
+}
+
+// SessionConfirmedTerminatedEc2 reports whether session's recorded EC2 host
+// (or, for legacy borrowers without a recorded runtime, its matching
+// environment placement) is confirmed terminated in SQLite.
+func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
+	runtime, err := EffectiveSessionTargetRuntime(session)
+	if err != nil {
+		return false, err
+	}
+	_, terminated, err := placementEc2Terminated(runtime)
+	return terminated, err
 }
 
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {

@@ -70,8 +70,9 @@ container)
     case "$*" in
     'container ls'*)
         # The engine's listing: ID and name of each container.
+        case "$*" in *label=dev.mj.session=*) case "$*" in *"label=dev.mj.session=$FAKE_SESSION "*) ;; *) exit 0 ;; esac ;; esac
         if [ -f "$state/container" ]; then
-            printf 'fakeid %s\n' "$(cat "$state/container")"
+            printf 'fakeid %s|exited\n' "$(cat "$state/container")"
         fi
         ;;
     *Mounts*)
@@ -572,13 +573,13 @@ case "$1 $2" in
                 exit 1 ;;
             live)
                 if [ "$2" = ls ] && [ "$1" = container ]; then
-                    printf '%s other,%s\n' "$MJ_PODMAN_TEST_ID" "$n"
+                    printf '%s other,%s|exited\n' "$MJ_PODMAN_TEST_ID" "$n"
                 else
                     printf '%s\n%s-tmp\n' "$n-workspace" "$n"
                 fi ;;
             sibling)
                 if [ "$1" = container ]; then
-                    printf '%s %s-move-0123456789abcdef\n' "$MJ_PODMAN_TEST_ID" "$n"
+                    printf '%s %s-move-0123456789abcdef|exited\n' "$MJ_PODMAN_TEST_ID" "$n"
                 else
                     printf '%s-workspace-old\n' "$n"
                 fi ;;
