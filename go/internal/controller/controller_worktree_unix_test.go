@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -100,15 +101,38 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 		requireNoError(t, os.WriteFile(path, []byte("unsaved\n"), 0o644))
 	}
 	type answer struct{ dirty, unknown bool }
+	// Git LFS and other clean filters write to standard error as they read a
+	// file, and Git still exits with status 0 (#2740).
+	noisyFilter := func(t *testing.T, worktree string) {
+		store.TestGit(worktree, []string{"config", "filter.noisy.clean", "echo 'filtering a file' >&2; cat"})
+		common := store.TestGit(worktree, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"})
+		requireNoError(t, os.WriteFile(filepath.Join(common, "info", "attributes"), []byte("* filter=noisy\n"), 0o644))
+		// Git reads a file through its filter when its time differs from the index's.
+		later := time.Now().Add(time.Hour)
+		requireNoError(t, os.Chtimes(filepath.Join(worktree, ".gitmodules"), later, later))
+	}
+	unreadableConfiguration := func(t *testing.T, _ string) {
+		config := filepath.Join(t.TempDir(), "config")
+		requireNoError(t, os.MkdirAll(filepath.Join(config, "git"), 0o755))
+		requireNoError(t, os.Chmod(config, 0))
+		t.Cleanup(func() { _ = os.Chmod(config, 0o755) })
+		t.Setenv("XDG_CONFIG_HOME", config)
+	}
 	for _, test := range []struct {
 		state string
 		// The folder in the worktree that gets the mode.
 		folder string
 		mode   os.FileMode
 		work   []string
-		want   answer
+		// What else the worktree or its user has.
+		setup func(t *testing.T, worktree string)
+		want  answer
 	}{
 		{state: "nothing unsaved", want: answer{}},
+		{state: "nothing unsaved and a clean filter that writes to standard error", setup: noisyFilter, want: answer{}},
+		{state: "nothing unsaved and configuration Git cannot read", setup: unreadableConfiguration, want: answer{}},
+		{state: "a changed file in a folder that cannot be searched and a clean filter that writes to standard error", folder: "nested", mode: 0o600, work: []string{"nested/file.txt"}, setup: noisyFilter, want: answer{unknown: true}},
+		{state: "a new file in a folder that cannot be listed and a clean filter that writes to standard error", folder: "new", work: []string{"new/file"}, setup: noisyFilter, want: answer{unknown: true}},
 		{state: "a changed file in a folder that cannot be searched", folder: "nested", mode: 0o600, work: []string{"nested/file.txt"}, want: answer{unknown: true}},
 		{state: "a new file in a folder that cannot be listed", folder: "new", work: []string{"new/file"}, want: answer{unknown: true}},
 		{state: "a new file in a submodule below a folder that cannot be searched", folder: "lib", mode: 0o600, work: []string{"lib/sub/new"}, want: answer{unknown: true}},
@@ -133,6 +157,9 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 				worktree.Target = target
 				for _, path := range test.work {
 					write(filepath.Join(worktree.WorktreeRoot, path))
+				}
+				if test.setup != nil {
+					test.setup(t, worktree.WorktreeRoot)
 				}
 				if os.Geteuid() == 0 {
 					// Git refuses another user's repository.
@@ -171,6 +198,23 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 	}}
 	config := core.DefaultConfig()
 	config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}}
+	t.Run("tracking a deleted remote", func(t *testing.T) {
+		directory := CommittedRepository(t)
+		store.TestGit(directory, []string{"remote", "add", "origin", "https://github.com/acme/repo.git"})
+		branch := store.TestGit(directory, []string{"branch", "--show-current"})
+		store.TestGit(directory, []string{"config", "branch." + branch + ".remote", "missing"})
+		controller := worktreeTestsController(config, RawSessionOn("builder", directory))
+		err := controller.ValidateProjectDirectory("builder", directory, host)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindPrecondition || !errors.As(err, new(core.LocalRemoteRepair)) {
+			t.Fatalf("expected tracking repair refusal, got %v", err)
+		}
+		// The refusal's own sentence is all a client reads.
+		want := "Branch " + branch + " tracks missing remote missing. Set its tracking remote to origin."
+		if refusal.Message() != want {
+			t.Errorf("refusal = %q, want %q", refusal.Message(), want)
+		}
+	})
 	t.Run("Git missing", func(t *testing.T) {
 		directory := t.TempDir()
 		controller := worktreeTestsController(config, RawSessionOn("builder", directory))

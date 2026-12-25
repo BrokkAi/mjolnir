@@ -58,6 +58,7 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
+			checks = append(checks, setupTokenChecks(id, &profile, sites)...)
 		}
 	}
 	return checks
@@ -173,6 +174,49 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		}
 	}
 	return checks
+}
+
+// setupTokenChecks warns when a Claude profile has a stored setup token
+// (`mj login --setup-token`) and the launch environment at some of sites has
+// a credential that keeps sessions off it
+// (core.ClaudeCredentialsBlockingSetupToken). `mj login` names those it finds
+// when it stores the token; this check names those added later (#2866). One check covers the profile and names each
+// credential with the targets whose sessions have it set.
+func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.SessionSite) []DoctorCheck {
+	if profile.Kind != core.HarnessKindClaude || !core.ClaudeSetupTokenStored(id) {
+		return nil
+	}
+	var credentials []string
+	where := map[string][]string{}
+	for _, site := range sites {
+		for _, credential := range core.ClaudeCredentialsBlockingSetupToken(profile.EnvironmentAt(site.LaunchSite), site.OS) {
+			if _, seen := where[credential]; !seen {
+				credentials = append(credentials, credential)
+			}
+			where[credential] = append(where[credential], site.TargetIDs...)
+		}
+	}
+	if len(credentials) == 0 {
+		return nil
+	}
+	details := make([]string, 0, len(credentials))
+	for _, credential := range credentials {
+		// Only the site that stands for this machine when no runtime takes a
+		// session names no target, and it is then the only site.
+		names := where[credential]
+		if len(names) == 0 {
+			details = append(details, l10n.F("Sessions of this profile have %s set, which keeps them from using the stored setup token.", credential))
+			continue
+		}
+		slices.Sort(names)
+		details = append(details, l10n.F("Sessions on %s have %s set, which keeps them from using the stored setup token.", strings.Join(names, ", "), credential))
+	}
+	return []DoctorCheck{doctorCheckWarning(
+		fmt.Sprintf("harness.%s.setup-token", id),
+		l10n.F("Claude setup token for profile %s", id),
+		strings.Join(details, " "),
+		l10n.F("For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.", core.ClaudeOauthTokenPath(id)),
+	)}
 }
 
 // mainCoversProfileCloudProvider reports whether the main warning already

@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Ec2Record is the local record of one create. AWS tags own cloud
@@ -484,4 +486,46 @@ func Ec2ExecuteSSH(executor core.CommandExecutor, ssh *core.SshConnection, scrip
 		return core.CommandOutput{}, err
 	}
 	return core.CheckedCommandOutput(&command, output)
+}
+
+// CheckEc2RecordsOwner warns when stores share provisioning records but
+// keep separate termination histories. Callers can still clean up hosts.
+func CheckEc2RecordsOwner(root string) error {
+	// Startup and create can run before the database or EC2 directory exists.
+	path, err := filepath.Abs(store.DatabasePath())
+	if err != nil {
+		return err
+	}
+	current := canonicalizeMissingPath(path)
+	marker := filepath.Join(root, core.Ec2OwnerFile)
+	if body, err := os.ReadFile(marker); err == nil && core.HostPathEqual(strings.TrimSpace(string(body)), current) {
+		return nil
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	lock, err := core.AcquireFileLockBlocking(filepath.Join(root, core.Ec2OwnerLockFile))
+	if err != nil {
+		return err
+	}
+	defer lock.Drop()
+	body, err := os.ReadFile(marker)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		owner := strings.TrimSpace(string(body))
+		if owner != "" {
+			if core.HostPathEqual(owner, current) {
+				return nil
+			}
+			if info, err := os.Stat(owner); err == nil {
+				if here, err := os.Stat(current); err == nil && os.SameFile(info, here) {
+					return nil
+				}
+			}
+			return l10n.NewError("EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.", root, owner, current, marker)
+		}
+	}
+	return core.AtomicWrite(marker, []byte(current))
 }

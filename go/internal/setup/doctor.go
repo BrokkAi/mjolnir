@@ -724,11 +724,11 @@ func AllReady(checks []DoctorCheck) bool {
 
 func RenderHuman(checks []DoctorCheck, output io.Writer) error {
 	for _, check := range checks {
-		if _, err := fmt.Fprintln(output, l10n.F("%s %s: %s", check.Status.Label(), check.Title, check.Detail)); err != nil {
+		if _, err := fmt.Fprintln(output, core.VisibleReport(l10n.F("%s %s: %s", check.Status.Label(), check.Title, check.Detail))); err != nil {
 			return err
 		}
 		if check.Remediation != nil {
-			if _, err := fmt.Fprintln(output, l10n.F("  remediation: %s", *check.Remediation)); err != nil {
+			if _, err := fmt.Fprintln(output, core.VisibleReport(l10n.F("  remediation: %s", *check.Remediation))); err != nil {
 				return err
 			}
 		}

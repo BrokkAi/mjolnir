@@ -35,6 +35,10 @@ func TestAttachmentAndLegacyEntriesKeepTheirMigrationSemantics(t *testing.T) {
 		{"config.toml", knownClassification(MigrateActionCopy)},
 		{"config.toml/..", Classification{Kind: ClassificationUnknown}},
 		{"config.toml/\xff", Classification{Kind: ClassificationUnknown}},
+		{"ec2", knownClassification(MigrateActionCopy)},
+		{"ec2/x/key", knownClassification(MigrateActionCopy)},
+		{"ec2/" + Ec2OwnerFile, knownClassification(MigrateActionSkip)},
+		{"ec2/" + Ec2OwnerLockFile, knownClassification(MigrateActionSkip)},
 	} {
 		if got := ClassifyConfigEntry(entry.path); got != entry.expected {
 			t.Fatalf("%q: %+v, want %+v", entry.path, got, entry.expected)

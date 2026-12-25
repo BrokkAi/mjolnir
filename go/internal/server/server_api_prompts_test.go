@@ -426,6 +426,7 @@ func TestAPromptToAFailedSessionSaysItFailedAndHowToGoOn(t *testing.T) {
 		// A checkpoint from an earlier suspension is what makes resume a
 		// way out (launch finding R6-1).
 		session.HasCheckpoint = true
+		session.ResumeSource = true
 		session.Capabilities.Prompt = false
 		session.Capabilities.Resume = true
 		session.Capabilities.Destroy = true

@@ -258,6 +258,12 @@ func removeImportedEc2Termination(root string, record *controller.Ec2Record) err
 func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) error {
 	// Older builds kept termination evidence only in resources.json.
 	root := core.Ec2RecordsDir()
+	if err := controller.CheckEc2RecordsOwner(root); err != nil {
+		slog.Warn("EC2 records ownership check returned a warning", "error", err)
+		if worded, ok := err.(l10n.Worded); ok {
+			r.pushNoticeMsg("", worded.Words())
+		}
+	}
 	records, failures, err := controller.Ec2RecordsTolerant(root)
 	if err != nil {
 		slog.Warn("could not scan EC2 records for terminated hosts", "error", err)

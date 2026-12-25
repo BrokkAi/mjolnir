@@ -274,9 +274,9 @@ func connectRemote(ctx context.Context) (choiceRemote, error) {
 		placement := core.DefaultDaemonConfig()
 		placement.Runtime = core.DaemonRuntimeSsh
 		placement.Host = &host
-		fmt.Println(l10n.F("Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)", host))
+		printReportLine(l10n.F("Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)", host))
 		if err := tryConnect(ctx, &placement); err != nil {
-			fmt.Println(l10n.F("Could not use the daemon on %s: %s", host, err))
+			printReportLine(l10n.F("Could not use the daemon on %s: %s", host, err))
 			fmt.Println()
 			continue
 		}
@@ -286,11 +286,11 @@ func connectRemote(ctx context.Context) (choiceRemote, error) {
 		if err := placement.ReplacePlacement(core.ConfigPath(), nil); err != nil {
 			// The connection worked; only the saving did not. Report it and
 			// leave the menu open so local remains a choice.
-			fmt.Println(l10n.F("The connection works, but it could not be saved: %s", err))
+			printReportLine(l10n.F("The connection works, but it could not be saved: %s", err))
 			fmt.Println()
 			continue
 		}
-		fmt.Println(l10n.F("This computer will use the daemon on %s. To change that, edit [daemon] in %s.", host, core.ConfigPath()))
+		printReportLine(l10n.F("This computer will use the daemon on %s. To change that, edit [daemon] in %s.", host, core.ConfigPath()))
 		return choiceRemoteSaved, nil
 	}
 }

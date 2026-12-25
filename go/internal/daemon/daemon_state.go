@@ -938,7 +938,9 @@ func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID
 	}
 }
 
-func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, kind core.SessionFailureKind) {
+// recordLifecycleFailure saves a lifecycle failure on the session and reports
+// whether it was saved.
+func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, kind core.SessionFailureKind) bool {
 	cause := failure.publicWords(kind.PrefixWords(), reference)
 	reason := failure.reason
 	applied, err := blocking(ctx, func() (bool, error) {
@@ -957,6 +959,7 @@ func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID str
 		}
 		r.publishRevision()
 	}
+	return err == nil && applied
 }
 
 // Retire the public lifecycle failure observed when a new turn started.

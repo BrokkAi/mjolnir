@@ -828,7 +828,7 @@ func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 		// Do not let disposable blocking reads delay process exit.
 		shutdownDashboardRuntime(runtime)
 		if detached != nil {
-			fmt.Println(*detached)
+			printReportLine(*detached)
 		}
 	default:
 		core.Shutdown(runtime, core.BlockingWorkAwait{}, runtimeShutdownGrace)
@@ -1040,7 +1040,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 			failures = append(failures, fmt.Sprintf("%s: %s", result.name, result.err))
 			continue
 		}
-		fmt.Println(l10n.F(result.outcome, result.name))
+		printReportLine(l10n.F(result.outcome, result.name))
 	}
 	if len(failures) == 0 {
 		return count, nil
@@ -1491,8 +1491,8 @@ func upgradeContainer(ctx context.Context, parsed commandUpgradeContainer) error
 	if preview.TargetImageID != nil {
 		targetID = *preview.TargetImageID
 	}
-	fmt.Println(l10n.F("Current image: %s (%s)", preview.CurrentImage, preview.CurrentImageID))
-	fmt.Println(l10n.F("Target image: %s (%s)", preview.TargetImage, targetID))
+	printReportLine(l10n.F("Current image: %s (%s)", preview.CurrentImage, preview.CurrentImageID))
+	printReportLine(l10n.F("Target image: %s (%s)", preview.TargetImage, targetID))
 	fmt.Println(core.ContainerUpgradeWarning) //l10n:ignore the daemon words its warnings and sends them in English (Milestone 6)
 	if !parsed.acknowledgeWritableLayerLoss {
 		fmt.Println(l10n.T("Review this preview, then pass --acknowledge-writable-layer-loss to queue the upgrade."))
@@ -1557,7 +1557,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			}
 			fmt.Println(string(encoded))
 		} else {
-			fmt.Println(l10n.F("Move cancellation requested for %s. If its dispatch release was already committed, the Move is finishing rather than cancelling.", args.session))
+			printReportLine(l10n.F("Move cancellation requested for %s. If its dispatch release was already committed, the Move is finishing rather than cancelling.", args.session))
 		}
 		return nil
 	}
@@ -2328,7 +2328,7 @@ func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubage
 			out.WriteString(formatMoveBlockers(preflight.Blockers))
 		}
 	}
-	return out.String()
+	return core.VisibleReport(out.String())
 }
 
 // moveErrorOutcome is a failed outcome for a prepared move.
@@ -2365,19 +2365,19 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 		if outcome.Recovery != nil {
 			sentence = l10n.F("%s Recovery: %s", sentence, *outcome.Recovery)
 		}
-		return sentence
+		return core.VisibleReport(sentence)
 	}
 	switch outcome.Outcome {
 	case "completed":
-		fmt.Println(l10n.F("Moved %s to %s; ready and idle. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
+		printReportLine(l10n.F("Moved %s to %s; ready and idle. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "unchanged":
-		fmt.Println(l10n.F("%s is already on %s; unchanged. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
+		printReportLine(l10n.F("%s is already on %s; unchanged. (operation %s)", outcome.SessionID, destination, outcome.OperationID))
 	case "interrupted":
 		if outcome.Error != nil || outcome.Recovery != nil {
 			fmt.Println(withDetail(l10n.F("Move interrupted for %s (operation %s)", outcome.SessionID, outcome.OperationID)))
 			return
 		}
-		fmt.Println(l10n.F("Move for %s will continue after daemon upgrade. (operation %s)", outcome.SessionID, outcome.OperationID))
+		printReportLine(l10n.F("Move for %s will continue after daemon upgrade. (operation %s)", outcome.SessionID, outcome.OperationID))
 	case "failed":
 		fmt.Println(withDetail(l10n.F("Move failed for %s (operation %s)", outcome.SessionID, outcome.OperationID)))
 	case "cancelled":
@@ -2946,11 +2946,11 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			// No endpoint file is the ordinary stopped state.
 			if stopped, ok := client.DaemonNotRunningOf(err); ok {
-				fmt.Println(l10n.F("Mjolnir daemon is stopped (no %s).", stopped.MetadataPath))
+				printReportLine(l10n.F("Mjolnir daemon is stopped (no %s).", stopped.MetadataPath))
 				if fence, err := readStoreFence(); err != nil {
-					fmt.Println(l10n.F("Could not read the store fence: %s", strings.Join(core.ErrorChain(err), ": ")))
+					printReportLine(l10n.F("Could not read the store fence: %s", strings.Join(core.ErrorChain(err), ": ")))
 				} else if fence != nil {
-					fmt.Println(l10n.F("The store is fenced. %s", fence.Refusal(core.CurrentDataLayout().Root()).Error()))
+					printReportLine(l10n.F("The store is fenced. %s", fence.Refusal(core.CurrentDataLayout().Root()).Error()))
 				}
 				return nil
 			}
@@ -2973,18 +2973,18 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if build, err := client.BuildIdentityParse(status.BuildVersion); err == nil {
 			version = build.Describe()
 		}
-		fmt.Println(l10n.F("Mjolnir daemon %s (version %s) started %s; %s; web viewer %s",
+		printReportLine(l10n.F("Mjolnir daemon %s (version %s) started %s; %s; web viewer %s",
 			location, version, status.StartedAt,
 			l10n.Count(status.AttachedClients, "%d attached client", "%d attached clients", status.AttachedClients),
 			status.PhoneStatus))
 		if telemetryStatus, err := daemon.TelemetryStatus(ctx); err == nil {
-			fmt.Println(telemetryStatusLine(telemetryStatus))
+			printReportLine(telemetryStatusLine(telemetryStatus))
 		} else if !telemetryStatusUnsupported(err) {
-			fmt.Println(l10n.F("Telemetry status is unavailable: %v", err))
+			printReportLine(l10n.F("Telemetry status is unavailable: %v", err))
 		}
 		if identity.Placement.Kind == client.DaemonPlacementKindHost {
 			if worker, ok := core.FindWorkerAncestor(status.Pid); ok {
-				fmt.Println(core.DaemonAncestryWarning(&worker))
+				printReportLine(core.DaemonAncestryWarning(&worker))
 			}
 		}
 		// Two builds can report the same version, so the version line
@@ -3003,7 +3003,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 				if build, err := client.BuildIdentityParse(identity.BuildVersion); err == nil {
 					daemonBuild = build.Describe()
 				}
-				fmt.Println(l10n.F("This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.",
+				printReportLine(l10n.F("This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.",
 					daemonBuild, client.ThisBuild().Describe()))
 			}
 		}
@@ -3046,7 +3046,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			fmt.Println(l10n.T("Mjolnir daemon stopped."))
 			return nil
 		}
-		fmt.Println(l10n.F("Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.", mjCommand("daemon stop --suspend-sessions")))
+		printReportLine(l10n.F("Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.", mjCommand("daemon stop --suspend-sessions")))
 	case daemonCommandFence:
 		outcome, err := fenceStore(ctx, command.args.to, command.args.note)
 		if err != nil {
@@ -3056,9 +3056,9 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			fmt.Println(l10n.T("Stopped the Mjolnir daemon."))
 		}
 		if outcome.replaced != nil {
-			fmt.Println(l10n.F("Replaced an earlier fence to %s.", outcome.replaced.Destination))
+			printReportLine(l10n.F("Replaced an earlier fence to %s.", outcome.replaced.Destination))
 		}
-		fmt.Println(l10n.F("Fenced the store in %s to %s. No daemon will start on it, and clients will not spawn one, until `%s`. Detached workers keep running.",
+		printReportLine(l10n.F("Fenced the store in %s to %s. No daemon will start on it, and clients will not spawn one, until `%s`. Detached workers keep running.",
 			outcome.fence.FencedDataDir, outcome.fence.Destination, mjCommand("daemon unfence")))
 	case daemonCommandUnfence:
 		previous, err := unfenceStore(ctx)
@@ -3066,7 +3066,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			return err
 		}
 		if previous != nil {
-			fmt.Println(l10n.F("Removed the fence to %s. The next `mj` command starts a daemon on this store.", previous.Destination))
+			printReportLine(l10n.F("Removed the fence to %s. The next `mj` command starts a daemon on this store.", previous.Destination))
 		} else {
 			fmt.Println(l10n.T("The store is not fenced."))
 		}
@@ -3272,7 +3272,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			if resource := candidate.Resource(); resource != "" {
 				row = append(row, resource)
 			}
-			fmt.Println(strings.Join(row, "\t"))
+			printReportLine(strings.Join(row, "\t"))
 		}
 		guessed := false
 		for _, candidate := range scan.Candidates {
@@ -3316,7 +3316,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}, func(event client.RecoveryAdoptionProgress) {
 			switch event := event.(type) {
 			case client.RecoveryAdoptionProgressWaiting:
-				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Waiting for %s.", core.SanitizeTerminalText(strings.Join(event.Blockers, "; ")))))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Waiting for %s.", strings.Join(event.Blockers, "; "))))
 				if event.DestroyCommand != nil {
 					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("If the worker never becomes idle, the only way forward is to destroy it: %s", *event.DestroyCommand)))
 				}
@@ -3329,7 +3329,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 					// The guess is the adoption's own: on a retry the setting can
 					// have changed since.
 					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
-						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target))))
+						event.SessionID, core.VisiblePath(event.GuessedWorkspace), command.target))))
 				}
 			}
 		})
@@ -3345,14 +3345,14 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("adopted worker %s", command.session))
+		printReportLine(l10n.F("adopted worker %s", command.session))
 		return nil
 	case recoverCommandDestroy:
 		outcome, err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances)
 		if err != nil {
 			return err
 		}
-		fmt.Println(recoveryDestroyReport(command.session, command.target, outcome))
+		printReportLine(recoveryDestroyReport(command.session, command.target, outcome))
 		return nil
 	}
 	return nil
@@ -3373,7 +3373,7 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 // warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
 	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
-		sessionID, core.SanitizeTerminalText(workspace), targetID))))
+		sessionID, core.VisiblePath(workspace), targetID))))
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for
