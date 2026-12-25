@@ -10,8 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// The directories the live sessions on one target write to, including the
-// build cache each mounted when it was provisioned.
+// The directories the live sessions on one target write to.
 func sessionStoragePaths(state *core.StateState, targetID string) []string {
 	paths := []string{}
 	for _, session := range state.Sessions.All() {
@@ -28,9 +27,6 @@ func sessionStoragePaths(state *core.StateState, targetID string) []string {
 		}
 		storage := core.SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
 		paths = append(paths, storage.All()...)
-		if session.BuildCache != nil {
-			paths = append(paths, session.BuildCache.HostPaths()...)
-		}
 	}
 	return paths
 }
@@ -137,8 +133,8 @@ func hasActiveSession(activeRecords iter.Seq[*core.SessionRecord], targetID stri
 // (#2934), so a failing engine's storage is still measured. A missing one's
 // is not, because the probe would measure the nearest existing ancestor
 // (`/var/lib` for `/var/lib/docker`) instead. A switched-off runtime takes no
-// new work (core.Config.EnsureTargetEnabled), so only its live sessions'
-// own directories still need measuring.
+// new work (core.Config.EnsureTargetEnabled); the daemon still measures it
+// while a session runs there (DeploymentCapacityTargets).
 func StoredTargets(config *core.Config) core.Config {
 	path, pathOK := os.LookupEnv("PATH")
 	local := config.WithLocalTargets()
@@ -150,15 +146,19 @@ func StoredTargets(config *core.Config) core.Config {
 // DeploymentCapacityTargets adds the probes and storage paths to CapacityHosts.
 // readLocalStoragePaths supplies the local mbx paths and must not be nil.
 //
-// Every host CapacityHosts groups keeps its own paths, and every live
-// session its directories, but a runtime's own paths are measured only for
-// the runtimes StoredTargets keeps.
+// Every host CapacityHosts groups keeps its own paths. A runtime's own paths
+// (engine storage, worker roots, workspace prefix, build cache) are measured
+// while StoredTargets keeps it or a session still runs on it: a switched-off
+// runtime's sessions keep writing there. That is the session-record input
+// CapacityHosts reads for a Nitro host's memory. The first session on a
+// switched-off runtime and the end of its last change the schedule identity
+// once; the reading survives, because SameSource ignores paths.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	hosts := CapacityHosts(config, state.Sessions.Values())
 	stored := StoredTargets(config)
 	measured := func(targetID string) bool {
-		_, ok := stored.Targets[targetID]
-		return ok
+		_, offered := stored.Targets[targetID]
+		return offered || hasActiveSession(state.Sessions.Values(), targetID)
 	}
 	for index := range hosts {
 		host := &hosts[index]

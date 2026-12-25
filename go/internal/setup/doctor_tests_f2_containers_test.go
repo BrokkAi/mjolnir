@@ -664,10 +664,9 @@ func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
 // since a full disk can be why it does not start (#2934). They skip the
 // engine's storage when the engine is not installed, where the probe would
 // measure the nearest existing ancestor instead, and when the runtime is
-// switched off (#2907, #2949), unless a session still runs there. A live
-// session's build cache is measured where its record says it was mounted,
-// not where the configuration now puts it, and measuring a live session's
-// directories does not change the schedule identity.
+// switched off (#2907, #2949), unless a session still runs there. The same
+// holds for a switched-off runtime's build cache. The daemon's projection
+// carries no environment-owner bindings, so the live session here has none.
 func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.T) {
 	type engine struct {
 		id, program, storage string
@@ -743,38 +742,18 @@ func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.
 					return
 				}
 				live := core.SessionRecord{ID: "live", TargetTemplateID: e.id, State: core.SessionStateRunning, Target: e.locator}
-				state.EnvironmentOwners.Insert(live.ID, live.ID)
 				state.Sessions.Insert(live.ID, live)
 				busy := localHost(&daemon, &state)
 				if !slices.Contains(busy.LocalStoragePaths, e.storage) {
 					t.Errorf("daemon: %s is not measured under a live session: %v", e.storage, busy.LocalStoragePaths)
 				}
-				if !idle.SameScheduleIdentity(&busy) {
-					t.Errorf("daemon: a live session changed the schedule identity: %v, then %v", idle.StableIdentity, busy.StableIdentity)
+				if configured && !slices.Contains(busy.LocalStoragePaths, cache) {
+					t.Errorf("daemon: build cache is not measured under a live session: %v", busy.LocalStoragePaths)
 				}
-				if !configured {
-					return
-				}
-				// A session that runs without a cache mounts none.
-				if slices.Contains(busy.LocalStoragePaths, cache) {
-					t.Errorf("daemon: a session without a build cache measures the configured one: %v", busy.LocalStoragePaths)
-				}
-				// A session provisioned before the cache moved keeps the
-				// directory and the outside target root it mounted.
-				recorded, root := filepath.Join(t.TempDir(), "mbx"), filepath.Join(t.TempDir(), "targets")
-				live.BuildCache = &core.SessionBuildCache{Host: "local", Directory: recorded, TargetRoot: &root}
-				state.Sessions.Insert(live.ID, live)
-				busy = localHost(&daemon, &state)
-				for _, path := range []string{recorded, root} {
-					if !slices.Contains(busy.LocalStoragePaths, path) {
-						t.Errorf("daemon: the recorded build cache path %s is not measured: %v", path, busy.LocalStoragePaths)
-					}
-				}
-				if slices.Contains(busy.LocalStoragePaths, cache) {
-					t.Errorf("daemon: the configured build cache is measured instead of the recorded one: %v", busy.LocalStoragePaths)
-				}
-				if !idle.SameScheduleIdentity(&busy) {
-					t.Errorf("daemon: a live session's build cache changed the schedule identity: %v, then %v", idle.StableIdentity, busy.StableIdentity)
+				// Only a switched-off runtime's first session adds paths
+				// to the schedule identity.
+				if idle.SameScheduleIdentity(&busy) != c.want {
+					t.Errorf("daemon: same schedule identity = %v, want %v: %v, then %v", !c.want, c.want, idle.StableIdentity, busy.StableIdentity)
 				}
 			})
 		}
