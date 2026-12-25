@@ -3389,7 +3389,6 @@
     "Restart a running session's agent (replaces pre-release workers in place)": "Reiniciar o agente de uma sessão em execução (substitui no local os workers de prévia)",
     "Restart agent": "Reiniciar o agente",
     "Restart agent keeps the current container and its filesystem; it interrupts any running turn.": "Reiniciar o agente mantém o contêiner atual e o sistema de arquivos dele; isso interrompe qualquer turno em andamento.",
-    "Restart could not recover automatically: %s": "A reinicialização não pôde ser recuperada automaticamente: %s",
     "Restart failed": "A reinicialização falhou",
     "Restart now": "Reiniciar agora",
     "Restart the Mjolnir daemon": "Reiniciar o daemon do Mjolnir",

@@ -220,11 +220,13 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		channel := result.Clone()
 		goLogged("restart recovery", func() {
 			defer channel.Close()
+			// A failure is the lifecycle's to report, as for a Restart a
+			// person asked for: it logs it, saves it in last_error and tells
+			// the conversation. One that yielded to a daemon handoff reports
+			// nothing, because the next daemon replays the intent.
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			result.Close()
-			if err != nil {
-				state.reportRestartRecoveryFailure(sessionID, err)
-			} else {
+			if err == nil {
 				switch outcome.(type) {
 				case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:
 				case daemonLifecycleResultMove, daemonLifecycleResultPark:
@@ -235,13 +237,6 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		})
 	}
 	return owned, nil
-}
-
-// reportRestartRecoveryFailure tells the person that a Restart recovered after
-// a daemon replacement failed.
-func (r *RuntimeState) reportRestartRecoveryFailure(sessionID string, err error) {
-	slog.Warn("interrupted Restart needs attention", "session_id", sessionID, "error", errorChainText(err))
-	r.pushNoticef(sessionID, "Restart could not recover automatically: %s", errorChainWords(err))
 }
 
 // retireCancelledUpgradeLocked starts the lifecycle that ends an upgrade whose

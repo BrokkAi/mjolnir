@@ -3389,7 +3389,6 @@
     "Restart a running session's agent (replaces pre-release workers in place)": "Redémarrer l'agent d'une session en cours d'exécution (remplace sur place les workers de préversion)",
     "Restart agent": "Redémarrer l'agent",
     "Restart agent keeps the current container and its filesystem; it interrupts any running turn.": "Redémarrer l'agent conserve le conteneur actuel et son système de fichiers ; cela interrompt tout tour en cours.",
-    "Restart could not recover automatically: %s": "Le redémarrage n'a pas pu être récupéré automatiquement : %s",
     "Restart failed": "Le redémarrage a échoué",
     "Restart now": "Redémarrer maintenant",
     "Restart the Mjolnir daemon": "Redémarrer le démon Mjolnir",

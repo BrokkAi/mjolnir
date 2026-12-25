@@ -15309,11 +15309,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Restart could not recover automatically: %s": {
-      "in": [
-        "internal/daemon/daemon_restart.go"
-      ]
-    },
     "Restart failed": {
       "in": [
         "internal/core/state.go"
