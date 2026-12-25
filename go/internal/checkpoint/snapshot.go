@@ -83,6 +83,16 @@ func scoped[T any](checkout CheckoutKey, value T) Scoped[T] {
 	return Scoped[T]{Checkout: checkout, Value: value}
 }
 
+// nestedCheckoutKey names the checkout at path inside parent. A checkout path
+// is a wire value with forward slashes on every host: a controller on another
+// system reads it, and CheckoutKey.DisplayPath joins it with a slash.
+func nestedCheckoutKey(parent CheckoutKey, path string) CheckoutKey {
+	return CheckoutKey{
+		RepositoryID: parent.RepositoryID,
+		CheckoutPath: filepath.ToSlash(gitJoin(parent.CheckoutPath, path)),
+	}
+}
+
 // WorkspaceSnapshot is the metadata of one captured checkout and its pack.
 type WorkspaceSnapshot struct {
 	Metadata WorkspaceSnapshotMetadata `json:"metadata"`
@@ -4984,10 +4994,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	repositories := []originRepository{{checkout, inventory.Checkout, originOverride}}
 	for _, entry := range snapshotTreesWithPaths(inventory) {
 		for _, module := range entry.tree.InitializedSubmodules {
-			key := CheckoutKey{
-				RepositoryID: entry.tree.Checkout.RepositoryID,
-				CheckoutPath: gitJoin(entry.tree.Checkout.CheckoutPath, module.Value.Path),
-			}
+			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
 			repositories = append(repositories, originRepository{gitJoin(entry.tree.sourceDirectory, module.Value.Path), key, nil})
 		}
 	}
@@ -4996,10 +5003,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		for _, origin := range entry.tree.uninitializedOrigins {
 			configKey := origin.configKey
 			candidates = append(candidates, originCandidate{
-				key: CheckoutKey{
-					RepositoryID: entry.tree.Checkout.RepositoryID,
-					CheckoutPath: gitJoin(entry.tree.Checkout.CheckoutPath, origin.owner),
-				},
+				key:          nestedCheckoutKey(entry.tree.Checkout, origin.owner),
 				moduleURLKey: &configKey,
 				route:        origin.route,
 			})
@@ -5165,7 +5169,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}
 	for _, entry := range submodules.intentToAdd {
 		intent = append(intent, Scoped[string]{
-			Checkout: CheckoutKey{RepositoryID: key.RepositoryID, CheckoutPath: gitJoin(key.CheckoutPath, entry[0])},
+			Checkout: nestedCheckoutKey(key, entry[0]),
 			Value:    entry[1],
 		})
 	}
@@ -5337,7 +5341,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 				children = append(children, child)
 			}
 		}
-		nestedKey := CheckoutKey{RepositoryID: key.RepositoryID, CheckoutPath: gitJoin(key.CheckoutPath, tree.relative)}
+		nestedKey := nestedCheckoutKey(key, tree.relative)
 		inventory, err := inventoryCollect(runner, tree.directory, raw, children, nestedKey, originOverride, historyCutoff)
 		return NestedInventory{Path: tree.relative, Inventory: inventory}, err
 	})

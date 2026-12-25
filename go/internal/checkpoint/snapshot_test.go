@@ -3739,7 +3739,7 @@ func TestSuspendPreflightLinkedWorktreeConsent(t *testing.T) {
 	snapMustDo(os.WriteFile(filepath.Join(tree, "notes.txt"), []byte("scratch"), 0o600))
 	spec := core.WorkerSuspendPreflightSpec{SessionID: "s", Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout}}}
 	result := snapMust(SuspendPreflight(&spec, fileGit{}))
-	if len(result.Untracked) != 1 || filepath.ToSlash(result.Untracked[0].Checkout.CheckoutPath) != linked || result.Untracked[0].Path != "notes.txt" {
+	if len(result.Untracked) != 1 || result.Untracked[0].Checkout.CheckoutPath != linked || result.Untracked[0].Path != "notes.txt" {
 		t.Fatalf("linked inventory: %+v", result)
 	}
 	preflight := core.SuspendPreflight{Untracked: result.Untracked}
