@@ -159,6 +159,16 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 // grok.com login only.
 var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
 
+// AntigravityLoginEnvironment are the variables through which agy 1.6.1
+// answers `/usage` for something other than the login saved in its home.
+// Asking `agy -p /usage` for quota with a saved login, a local server and one
+// variable at a time showed them: AGY_ADC_AUTH replaces the saved login with
+// Google's application default credentials, AGY_LLM_GATEWAY_URL switches agy
+// to an LLM gateway that reports no allowances, and CLOUD_CODE_URL sends the
+// quota request to another Code Assist server. Gemini and Google API keys,
+// credential file paths and project names changed nothing.
+var AntigravityLoginEnvironment = []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "CLOUD_CODE_URL"}
+
 // ClaudeEnvironmentAuthFromForTarget is how Claude Code on target
 // authenticates given environment, when not with its own login: the first
 // cloud provider switch that is on, else the first token that is set.
