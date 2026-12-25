@@ -598,6 +598,11 @@ When `head_descends_from_base` is false, the session's HEAD is no longer a
 descendant of the base, so the diff includes history changes as well as
 session work. In text mode, `mj diff` reports this on standard error.
 
+On a branch that has no commit, for example after `git switch --orphan`, `head`
+is empty. The comparison still uses the base, so files that are only in the base
+show as deleted. When the session also has no recorded base, the comparison is
+with an empty tree, and `base` is empty too.
+
 Every session lives in a workspace that the dashboard and the web viewer list,
 so `mj new` needs `--workspace <name>` (or `--workspace-id <id>`). Without it,
 `mj new` fails, lists the instance's workspaces with their session counts, and

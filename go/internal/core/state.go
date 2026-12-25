@@ -1428,9 +1428,9 @@ func (s SessionState) IsActive() bool {
 }
 
 // HasRelayActor reports whether the session manager drives the worker of a
-// session in this state, provided the session has a target. See
-// sessionruntime.SessionTargetIsPollable for why the other active states have
-// no actor.
+// session in this state, provided the session has a target: see
+// SessionRecord.HasPollableTarget. sessionruntime.SessionTargetIsPollable says
+// why the other active states have no actor.
 func (s SessionState) HasRelayActor() bool {
 	switch s {
 	case SessionStateRunning, SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing:
@@ -3326,6 +3326,13 @@ func (r *SessionRecord) CurrentPublication() *PublicationAssessment {
 // published mirror to recover from.
 func (r *SessionRecord) HasRecoveryCopy() bool {
 	return r.Checkpoint != nil || r.PublishedMirrorAtMs != nil
+}
+
+// HasPollableTarget reports whether the session manager has an actor for the
+// session, and so whether views of its worker are published. Who polls the
+// worker and who waits for those views both ask here.
+func (r *SessionRecord) HasPollableTarget() bool {
+	return r.State.HasRelayActor() && r.Target != nil
 }
 
 // HasResumeSource reports whether Resume has something to work from: a

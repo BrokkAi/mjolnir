@@ -48,5 +48,5 @@ func SessionTargetIsPollable(session *core.SessionRecord) bool {
 	if core.TestFixturesEnabled() {
 		pollabilityVisits.Add(1)
 	}
-	return session.State.HasRelayActor() && session.Target != nil
+	return session.HasPollableTarget()
 }

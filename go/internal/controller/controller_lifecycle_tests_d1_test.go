@@ -351,6 +351,10 @@ func (f *sshBareTargetWireFake) ExecuteWithoutDeadline(command *core.CommandSpec
 	if strings.Contains(joined, "identity-alive") || command.Purpose == "probe Mjolnir worker daemon liveness" {
 		return lifecycleDAliveAnswer(f.workerAlive.Load()), nil
 	}
+	if command.Purpose == "stop Mjolnir worker daemon" {
+		f.workerAlive.Store(false)
+		return lifecycleDEmptyOutput(), nil
+	}
 	if strings.Contains(joined, "quiesce") {
 		// Extract --operation and --checkout and record request + receipt, then mark dead.
 		operation := lifecycleDQuiesceArgument(command, "--operation", "op")
@@ -550,11 +554,23 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	_, err = load()
 	requireErrorContains(t, err, "different checkout")
 
-	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), fake))
-	reason, present, err := attempt.restartReason(fake)
+	fake.files.put(core.WorkerSuspendAccepted, lifecycleDSerdeJSON(attempt.captureScope()))
+	fake.files.put(core.WorkerSuspendRestart, lifecycleDSerdeJSON(core.SuspendReceipt{Operation: "other", Error: ctlStr("stale")}))
+	attempt, err = load()
 	requireNoError(t, err)
-	if !present || reason != "cancelled" {
-		t.Fatalf("restart reason = %q, present = %v; want \"cancelled\"", reason, present)
+	before := len(fake.recordedCommands())
+	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), fake))
+	requireNoError(t, attempt.recordRestart(errors.New("retry"), fake))
+	if n := len(fake.recordedCommands()) - before; n != 1 {
+		t.Fatalf("rollback issued %d commands, want just the first write", n)
+	}
+	attempt, err = load()
+	requireNoError(t, err)
+	requireNoError(t, attempt.recordRestart(errors.New("takeover"), fake))
+	attempt, err = load()
+	requireNoError(t, err)
+	if attempt.restart == nil || *attempt.restart != "cancelled" {
+		t.Fatal("lost restart reason")
 	}
 	requireNoError(t, attempt.clearAfterRestart(fake))
 
@@ -683,7 +699,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		command       string
 		loseStopReply bool
 	}{
-		{false, "read suspend acceptance and request", false},
+		{false, "read suspend acceptance, request and restart", false},
 		{true, readRequest, true},
 		{true, "wait for suspend worker exit", false},
 		{false, "probe Mjolnir worker daemon liveness", false},
@@ -703,7 +719,6 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 				nil,
 				nil,
 				SourceTargetDispositionDestroy,
-				checkpointExportPolicyOriginDelta,
 				&consent,
 				beforeClose,
 				nil,
@@ -775,18 +790,32 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 			if want := lifecycleDSerdeJSON(request); !slices.Equal(recorded, want) {
 				t.Fatalf("recorded request = %s, want %s", recorded, want)
 			}
-		} else if !(command == "read suspend acceptance and request" && !step.loseStopReply) {
+		} else if !(command == "read suspend acceptance, request and restart" && !step.loseStopReply) {
 			t.Fatalf("the recorded stop disappeared during %s", command)
 		}
 	}
 	fake.failedStopObservation = nil
 
-	// Let the same worker finish. Retry must see its actual refusal and run
-	// the existing rollback, which this fixture stops before harness launch.
-	fake.workerAlive.Store(false)
+	// The stop was refused. A missing profile will make restart fail
+	// before it can issue a new launch.
 	clear(controller.Config.Profiles)
 	refusal := "worker could not drain a checkout holder"
 	fake.files.put(core.WorkerSuspendReceipt, lifecycleDSerdeJSON(core.SuspendReceipt{Operation: operation, Error: &refusal}))
+
+	// The daemon can fail to observe a restart while a live harness
+	// already owns the checkout. Only a later, confirmed exit permits cleanup.
+	attempt, err = load()
+	requireNoError(t, err)
+	fake.workerAlive.Store(true)
+	_, err = store.RunAdmitted(ctx, &admission, sessionID, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.restartAfterRefusedOriginDelta(ctx, &admission, sessionID, fake, &manager.Control, &attempt, closing, core.RefusalPrecondition(refusal))
+	})
+	if !fake.workerAlive.Load() || !fake.files.has(core.WorkerSuspendRestart) {
+		t.Fatal("failed observation stopped the live harness or cleared the restart")
+	}
+	requireErrorContains(t, err, "session profile is missing")
+	lifecycleCRequireDurableState(t, sessionID, core.SessionStateClosing, err.Error())
+	fake.workerAlive.Store(false)
 	_, closeErr := controller.RecoverInterruptedCloseManaged(
 		ctx,
 		&admission,
@@ -805,17 +834,13 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	if !ok {
 		t.Fatal(alternateErrorText(closeErr))
 	}
-	if refused.Message() != refusal {
-		t.Fatalf("refusal = %q, want %q", refused.Message(), refusal)
+	record := lifecycleCRequireDurableState(t, sessionID, core.SessionStateError, closeErr.Error())
+	if !strings.Contains(refused.Message(), "--history-only") || record.LastCheckpointError == nil ||
+		!strings.Contains(*record.LastCheckpointError, refusal) || !strings.Contains(*record.LastCheckpointError, "session profile is missing") {
+		t.Fatalf("lost refusal or failed restart: %s", alternateErrorText(closeErr))
 	}
-	restartBytes, ok := fake.files.get(core.WorkerSuspendRestart)
-	if !ok {
-		t.Fatal("the restart record is missing")
-	}
-	var restart core.SuspendReceipt
-	requireNoError(t, json.Unmarshal(restartBytes, &restart))
-	if restart.Operation != operation {
-		t.Fatalf("restart operation = %q, want %q", restart.Operation, operation)
+	if _, ok := fake.files.get(core.WorkerSuspendRestart); ok {
+		t.Fatal("failed restart left a retry record")
 	}
 }
 

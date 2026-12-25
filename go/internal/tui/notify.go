@@ -402,6 +402,46 @@ func (d *DashboardState) withdrawOpenReport() {
 	d.openReport = openReport{}
 }
 
+// SetFeedFailure records what keeps this dashboard from following the daemon,
+// or nil once it follows it again.
+func (d *DashboardState) SetFeedFailure(failure *string) {
+	d.feedFailure = failure
+	d.showContinuingFailure()
+}
+
+// ReportStoreFailure records that the daemon cannot keep a session current
+// because its own store fails.
+func (d *DashboardState) ReportStoreFailure(sessionID string, detail string) {
+	if len(d.storeFailureSessions) == 0 {
+		d.storeFailure = l10n.F("Mjolnir cannot use its database: %s", detail)
+	}
+	d.storeFailureSessions[sessionID] = struct{}{}
+	d.showContinuingFailure()
+}
+
+// ClearStoreFailure ends a session's part in a failure of the daemon's store.
+func (d *DashboardState) ClearStoreFailure(sessionID string) {
+	if _, reported := d.storeFailureSessions[sessionID]; !reported {
+		return
+	}
+	delete(d.storeFailureSessions, sessionID)
+	d.showContinuingFailure()
+}
+
+// showContinuingFailure is the one place that decides which continuing failure
+// the notices show, until it ends. A feed failure comes first: while the
+// dashboard cannot follow the daemon, what it knows of the store is old.
+func (d *DashboardState) showContinuingFailure() {
+	switch {
+	case d.feedFailure != nil:
+		d.notices.SetPersistentFailure(d.feedFailure)
+	case len(d.storeFailureSessions) > 0:
+		d.notices.SetPersistentFailure(&d.storeFailure)
+	default:
+		d.notices.SetPersistentFailure(nil)
+	}
+}
+
 // ReportOpenFailure reports that a session could not be opened, naming it,
 // so a failure from a restored pane says which of its sessions it was
 // about.

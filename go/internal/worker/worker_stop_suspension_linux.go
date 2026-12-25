@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,6 +56,9 @@ func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOw
 
 func checkoutHolders(checkout string) ([]string, error) {
 	checkout, err := core.Canonicalize(checkout)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
