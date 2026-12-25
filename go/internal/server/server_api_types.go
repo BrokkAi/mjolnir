@@ -791,6 +791,21 @@ type LaunchHost struct {
 	HasError   bool     `json:"has_error"`
 }
 
+// OpenLaunchChoice describes a field the caller must supply.
+type OpenLaunchChoice struct {
+	Field      string
+	Candidates []string
+}
+
+// Describe words the choice after label, which names the field the way the
+// caller's user supplies it.
+func (choice OpenLaunchChoice) Describe(label string) string {
+	if len(choice.Candidates) == 0 {
+		return label + " (none is configured)" //l10n:ignore shared English candidate description for the API and CLI
+	}
+	return label + " (one of: " + strings.Join(choice.Candidates, ", ") + ")" //l10n:ignore shared English candidate description for the API and CLI
+}
+
 // ResolveLaunchChoices decides the profile and target of a new session from
 // what the caller named, the saved default, and what is configured. The
 // daemon's start route and `mj new` both call it, so a caller that is told
@@ -807,7 +822,7 @@ func ResolveLaunchChoices(
 	needProfile bool,
 	profiles, targets []string,
 	saved *LaunchDefault,
-) (profileID *string, targetID string, open []string) {
+) (profileID *string, targetID string, open []OpenLaunchChoice) {
 	choose := func(field string, named, saved *string, candidates []string) *string {
 		if named != nil {
 			value := *named
@@ -821,11 +836,7 @@ func ResolveLaunchChoices(
 			only := candidates[0]
 			return &only
 		}
-		if len(candidates) == 0 {
-			open = append(open, "a "+field+" (none is configured)")
-		} else {
-			open = append(open, "a "+field+" (one of: "+strings.Join(candidates, ", ")+")")
-		}
+		open = append(open, OpenLaunchChoice{Field: field, Candidates: candidates})
 		return nil
 	}
 	var savedProfile, savedTarget *string

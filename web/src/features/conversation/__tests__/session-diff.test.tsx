@@ -119,3 +119,31 @@ it('asks for a file while changed files are listed and none is picked', async ()
   render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
   expect(await screen.findByText('No tracked changes.')).toBeVisible();
 });
+
+it('keeps the spaces of file names and shows every character', async () => {
+  const exact = (text: string) => text;
+  const names = ['notes  draft.txt', ' lead ', 'tab\there', 'line\nbreak', 'esc\x1b[2J', 'abc\u202Efdp.exe', 'two  spaces\u202E.txt'];
+  mockFetch({
+    '/api/v1/sessions/a/diff': url => jsonResponse(url.includes('path=')
+      ? { diff: '' }
+      : { tracked_files: names.map(path => ({ path })), untracked_files: names }),
+  });
+  render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
+  await screen.findAllByText('notes  draft.txt', { normalizer: exact });
+  for (const shown of [
+    'notes  draft.txt', '" lead "', '"tab\\there"', '"line\\nbreak"', '"esc\\x1b[2J"', '"abc\\u202efdp.exe"', '"two  spaces\\u202e.txt"',
+  ]) {
+    const [tracked, untracked] = screen.getAllByText(shown, { normalizer: exact });
+    expect(tracked.closest('button')).not.toBeNull();
+    expect(tracked).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(tracked).not.toHaveClass('truncate');
+    expect(untracked.tagName).toBe('LI');
+    expect(untracked).toHaveClass('whitespace-pre-wrap');
+    expect(untracked).not.toHaveClass('truncate');
+  }
+
+  fireEvent.click(screen.getAllByText('"two  spaces\\u202e.txt"', { normalizer: exact })[0]);
+  const subtitle = await screen.findByText('Filtered to "two  spaces\\u202e.txt"', { normalizer: exact });
+  expect(subtitle).toHaveClass('whitespace-pre');
+  expect(subtitle).not.toHaveClass('truncate');
+});

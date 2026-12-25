@@ -190,7 +190,7 @@ func TestContainerTargetMissingOrInvalidBundleIdNamesField(t *testing.T) {
 	if withDirectory.status != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", withDirectory.status)
 	}
-	if withDirectory.message != "container targets require bundle_id, not project_directory" {
+	if withDirectory.message != "container targets require `bundle_id`, not `project_directory`" {
 		t.Fatalf("message = %q", withDirectory.message)
 	}
 
@@ -198,7 +198,7 @@ func TestContainerTargetMissingOrInvalidBundleIdNamesField(t *testing.T) {
 	if withoutDirectory.status != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", withoutDirectory.status)
 	}
-	if withoutDirectory.message != "bundle_id is required for container targets" {
+	if withoutDirectory.message != "`bundle_id` is required for container targets" {
 		t.Fatalf("message = %q", withoutDirectory.message)
 	}
 
@@ -206,7 +206,7 @@ func TestContainerTargetMissingOrInvalidBundleIdNamesField(t *testing.T) {
 	if badID.status != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", badID.status)
 	}
-	if badID.message != "invalid bundle_id; use 1-64 ASCII letters, digits, '.', '-' or '_'" {
+	if badID.message != "invalid `bundle_id`; use 1-64 ASCII letters, digits, '.', '-' or '_'" {
 		t.Fatalf("message = %q", badID.message)
 	}
 }
