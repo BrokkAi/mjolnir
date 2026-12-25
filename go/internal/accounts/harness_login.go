@@ -272,6 +272,21 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	if profile.Kind != core.HarnessKindClaude {
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
+	// Sessions keep these profile variables beside the stored token, and
+	// Claude Code 2.1.354 uses each of them ahead of it: a CLAUDE_CODE_OAUTH_TOKEN
+	// of the profile's own replaces the stored one (ApplyClaudeSetupToken),
+	// and the API key, its file descriptor and ANTHROPIC_AUTH_TOKEN take
+	// precedence over CLAUDE_CODE_OAUTH_TOKEN. A blank entry clears the
+	// variable, so it is no credential (#2844).
+	profileEnvironment := profile.Environment.Resolved(core.ThisMachineOS())
+	for _, name := range []string{core.ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_AUTH_TOKEN"} {
+		if value, ok := core.LookupEnvironmentForTarget(profileEnvironment, name, core.ThisMachineOS()); ok && strings.TrimSpace(value) != "" {
+			return fmt.Errorf(
+				"profile %s sets %s in its environment, which takes precedence over a stored setup token; remove %s from the profile before running `mj login --setup-token`",
+				profileID, name, name,
+			)
+		}
+	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
 	fmt.Printf("Running `claude setup-token` against %s.\n", profile.Home)

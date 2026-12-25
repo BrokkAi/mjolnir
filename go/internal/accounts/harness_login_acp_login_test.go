@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,6 +136,40 @@ func TestTheSetupTokenCheckSeesOnlyTheMintedToken(t *testing.T) {
 			}
 		})
 	}
+	// A credential the profile sets reaches its sessions beside the stored
+	// token and wins over it, so the sign-in refuses before minting one.
+	for _, configured := range []string{core.ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Run("profile sets "+configured, func(t *testing.T) {
+			profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+			setProfileVariable(profile, configured, "sk-ant-oat01-configured")
+
+			err := storeClaudeSetupToken(t.Context(), "claude", profile)
+
+			if err == nil || !strings.Contains(err.Error(), "sets "+configured+" in its environment") {
+				t.Fatalf("a profile that sets %s was accepted: %v", configured, err)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(used), "setup-token-ran")); !os.IsNotExist(err) {
+				t.Fatalf("`claude setup-token` ran: %v", err)
+			}
+			if _, err := os.Stat(core.ClaudeOauthTokenPath("claude")); !os.IsNotExist(err) {
+				t.Fatalf("a token was stored: %v", err)
+			}
+		})
+	}
+	// A blank profile entry clears the variable, so it neither refuses nor
+	// lets this process's value through.
+	t.Run("profile clears ANTHROPIC_API_KEY", func(t *testing.T) {
+		profile, used := setupTokenFixture(t, minted, `{"loggedIn":true,"authMethod":"%s"}`)
+		setProfileVariable(profile, "ANTHROPIC_API_KEY", "")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-exported")
+
+		if err := storeClaudeSetupToken(t.Context(), "claude", profile); err != nil {
+			t.Fatal(err)
+		}
+		if sent, err := os.ReadFile(used); err != nil || strings.TrimSpace(string(sent)) != minted {
+			t.Fatalf("the check authenticated with %q (%v)", sent, err)
+		}
+	})
 	t.Run("no method reported", func(t *testing.T) {
 		profile, _ := setupTokenFixture(t, minted, `{"loggedIn":true}`)
 
@@ -144,6 +179,12 @@ func TestTheSetupTokenCheckSeesOnlyTheMintedToken(t *testing.T) {
 			t.Fatalf("a status without a method was accepted: %v", err)
 		}
 	})
+}
+
+func setProfileVariable(profile *core.HarnessProfile, name, value string) {
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
+	environment[name] = value
+	profile.Environment = core.EnvironmentFromMap(environment)
 }
 
 // setupTokenFixture is a Claude profile whose managed Claude Code mints
@@ -174,7 +215,7 @@ func setupTokenFixture(t *testing.T, minted, report string) (*core.HarnessProfil
 	used := filepath.Join(root, "used")
 	acpWriteScript(bin, "claude", fmt.Sprintf(`#!/bin/sh
 case "$1" in
-setup-token) printf 'Store this token:\n%%s\n' %s ;;
+setup-token) : > %s; printf 'Store this token:\n%%s\n' %s ;;
 auth)
 	if [ -n "$ANTHROPIC_API_KEY" ]; then sent="x-api-key $ANTHROPIC_API_KEY"; method=api_key
 	elif [ -n "$CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" ]; then sent="x-api-key from a descriptor"; method=api_key
@@ -186,7 +227,7 @@ auth)
 	printf '%%s\n' "$sent" > %s
 	printf '%s' "$method" ;;
 esac
-`, core.PosixQuote(minted), core.PosixQuote(used), report))
+`, core.PosixQuote(filepath.Join(root, "setup-token-ran")), core.PosixQuote(minted), core.PosixQuote(used), report))
 	acpWriteManifest(t, install, core.HarnessKindClaude)
 	environment := acpHome(root)
 	environment["PATH"] = tools + ":/usr/bin:/bin"
