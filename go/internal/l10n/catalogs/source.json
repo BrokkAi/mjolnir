@@ -2898,11 +2898,6 @@
         "internal/cli/daemon_container.go"
       ]
     },
-    "%s could not start %s (%s): %s": {
-      "in": [
-        "internal/cli/daemon_container.go"
-      ]
-    },
     "%s could not start mj daemon-run in %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -7253,6 +7248,7 @@
     },
     "Could not save: %s": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/setup_results.go"
       ]
     },
@@ -15900,7 +15896,8 @@
     },
     "Saving container size and mounts…": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Saving imported session…": {
@@ -22264,6 +22261,11 @@
       ]
     },
     "daemon container %s disappeared before launch": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "daemon container %s is paused; run `%s unpause %s` to resume it": {
       "in": [
         "internal/cli/daemon_container.go"
       ]

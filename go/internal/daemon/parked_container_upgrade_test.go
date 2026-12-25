@@ -1,0 +1,422 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// An upgrade wakes a parked session before it records anything, so a wake that
+// fails leaves no upgrade that would withdraw Restart and a second upgrade. A
+// confirmation that no longer matches the container wakes nothing. Until the
+// upgrade is accepted, a daemon handoff ends the request whatever it waits for:
+// a stalled engine, a fence of the host, or the wake's launch.
+func TestParkedContainerUpgrade(t *testing.T) {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-settings", "parked-moving"} {
+		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
+	}
+}
+
+func checkParkedContainerUpgrade(t *testing.T, mode string) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id = core.LatchRelaySession
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	dir := fakeUpgradeEngine(t, id, mode)
+	path := func(name string) string { return filepath.Join(dir, name) }
+	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0700)) }
+	write("source", "worker"+string(core.WorkerBuildStamp()))
+	must(os.Symlink(path("source"), path("hel")))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: path("source")}},
+	}})
+	t.Setenv("MJ_TEST_RELAY", fmt.Sprintf(`%s | {
+	IFS= read -r hello
+	printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
+	cat
+}`, controller.LatchRelayProxyCommand(filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")), core.WorkerBuildID()))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	write("release", "") // Uploads are not what this test orders.
+	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
+		locator, template := upgradeTestTarget(t, id)
+		session.Target = locator
+		session.NoProjectMemory = true
+		config.Targets["podman"] = template
+		session.TargetTemplateID = "podman"
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		session.TargetRuntime = &runtime
+	})
+	controller.WaitUntilTheActorServesAgain(ctx, handle)
+	must(ctl.Config.Save())
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
+	}
+	state := moveTestRuntime(t, ctl, channels.Control)
+	defer func() {
+		// Nothing the fake engine holds may outlive the test.
+		for _, latch := range []string{"unstall", "resume", "continue"} {
+			write(latch, "")
+		}
+		startupTestWaitUntil(t, daemonTestWait, "end", func() bool { return !fencedLifecycleRunning(state, id) })
+		if t.Failed() {
+			log, _ := os.ReadFile(path("log"))
+			t.Logf("%s", log)
+		}
+	}()
+	noUpgrade := func() {
+		t.Helper()
+		saved, err := store.LoadSessionRestart(id)
+		must(err)
+		if saved != nil {
+			t.Fatalf("an upgrade is recorded: %+v", saved)
+		}
+	}
+
+	// Nothing can run in a stopped container, so its preview cannot check tar.
+	selection, err := state.PreviewContainerUpgrade(ctx, id)
+	must(err)
+	if mode == "parked-stale" {
+		template := ctl.Config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		template.ContainerTemplate.Image = "newer"
+		ctl.Config.Targets["podman"] = template
+		must(ctl.Config.Save())
+	}
+	// engineStalls returns once an inspection hangs, and engineStopped once that
+	// command is gone.
+	var engine int
+	engineStalls := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the stalled inspection", func() bool { return exists("stalled") })
+		pid, err := os.ReadFile(path("stalled"))
+		must(err)
+		engine, err = strconv.Atoi(strings.TrimSpace(string(pid)))
+		must(err)
+		must(os.Remove(path("stalled")))
+	}
+	engineStopped := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the end of the stalled inspection", func() bool {
+			return errors.Is(syscall.Kill(engine, 0), syscall.ESRCH)
+		})
+	}
+	if mode == "parked-stalled" {
+		write("stall", "")
+		reading, leave := context.WithCancel(ctx)
+		defer leave()
+		left := make(chan error, 1)
+		go func() {
+			_, err := state.PreviewContainerUpgrade(reading, id)
+			left <- err
+		}()
+		engineStalls()
+		if held := core.UpgradeActiveLabels(); len(held) != 0 {
+			t.Errorf("a stalled preview holds a handoff: %v", held)
+		}
+		leave()
+		if err := <-left; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the abandoned preview answered %v", err)
+		}
+		engineStopped()
+	}
+	// The wake queues behind this request, so that a Move can fail while the
+	// upgrade is already on its way to the wake's admission.
+	ahead := &lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginAutomatic}}
+	queued := func() int {
+		return withOwner(state, func(owner *runtimeStateOwner) int { return len(owner.lifecycleIntents[id]) })
+	}
+	if mode == "parked-moving" {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.lifecycleIntents[id] = append(owner.lifecycleIntents[id], ahead.ticket)
+			return struct{}{}
+		})
+	}
+	if mode == "parked-settings" {
+		selection.Settings = &core.ContainerSettingsChange{}
+	}
+	if mode == "parked-fenced" {
+		_, release, ok := state.reserveFenceGroup([]string{id})
+		if !ok {
+			t.Fatal("the session could not be fenced")
+		}
+		defer release()
+	}
+	commands, err := os.ReadFile(path("log"))
+	must(err)
+	done := make(chan error, 1)
+	go func() {
+		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
+	}()
+	if mode == "parked-moving" {
+		startupTestWaitUntil(t, daemonTestWait, "the queued wake", func() bool { return queued() == 2 })
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		saveHeldMove(t, record)
+		ahead.Drop()
+	}
+	const handoff = "a daemon upgrade handoff is waiting"
+	upgrade := core.UpgradeGate()
+	reached := map[string]func(){
+		"parked-stalled": engineStalls,
+		"parked-fenced": func() {
+			startupTestWaitUntil(t, daemonTestWait, "the wait for the fence", func() bool { return state.sessionInputRouting(id) })
+		},
+		"parked-launching": func() {
+			startupTestWaitUntil(t, daemonTestWait, "the wake", func() bool { return exists("waking") })
+		},
+	}[mode]
+	if reached != nil {
+		reached()
+		upgrade.BeginDraining()
+		defer upgrade.ExpireDrainForTest()
+	}
+	if refusal := map[string]string{
+		"parked-broken":    "no space left on device",
+		"parked-stale":     "refresh the upgrade preview",
+		"parked-stalled":   handoff,
+		"parked-fenced":    handoff,
+		"parked-launching": handoff,
+		"parked-settings":  "review settings again",
+		"parked-moving":    "a Move still owns this environment",
+	}[mode]; refusal != "" {
+		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
+		} else if isUpgradeHandoffRefusal(err) != (refusal == handoff) {
+			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, refusal != handoff)
+		}
+		if mode == "parked-stalled" {
+			engineStopped()
+			if held := core.UpgradeActiveLabels(); len(held) != 0 {
+				t.Errorf("the refused upgrade holds a handoff: %v", held)
+			}
+		}
+		noUpgrade()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
+			t.Fatalf("the refused upgrade left the session %s, container started %v", record.State, exists("started"))
+		}
+		if after, _ := os.ReadFile(path("log")); mode == "parked-fenced" && string(after) != string(commands) {
+			t.Errorf("the fenced upgrade went on after the handoff: %s", after[len(commands):])
+		}
+		if mode == "parked-moving" {
+			checkMoveHeld(t, id)
+		}
+		if mode == "parked-launching" {
+			// The wake outlives the request. It waits for the handoff to give up.
+			write("resume", "")
+			must(upgrade.WaitForResumableWaiterForTest(ctx))
+			if exists("start") {
+				t.Fatal("the wake launched during the handoff")
+			}
+			upgrade.ExpireDrainForTest()
+			write("continue", "")
+			startupTestWaitUntil(t, daemonTestWait, "the wake's end", func() bool { return !fencedLifecycleRunning(state, id) })
+			noUpgrade()
+			record, err := store.ReadDurableSessionRecord(id)
+			must(err)
+			if record.State != core.SessionStateRunning || exists("replaced") {
+				t.Fatalf("the wake left the session %s, container replaced %v", record.State, exists("replaced"))
+			}
+		}
+		return
+	}
+	startupTestWaitUntil(t, daemonTestWait, "the wake's launch", func() bool { return exists("start") || len(done) != 0 })
+	if len(done) != 0 {
+		t.Fatalf("the upgrade answered before the wake: %v", <-done)
+	}
+	noUpgrade()
+	if !state.sessionInputRouting(id) {
+		t.Error("the woken session may park before its upgrade is accepted")
+	}
+	if (mode == "parked-stopped") != exists("started") {
+		t.Errorf("container started: %v", exists("started"))
+	}
+	write("continue", "")
+	must(<-done)
+	if state.sessionInputRouting(id) {
+		t.Error("the accepted upgrade still forbids parking")
+	}
+	startupTestWaitUntil(t, daemonTestWait, "the upgrade", func() bool { return !fencedLifecycleRunning(state, id) })
+	noUpgrade()
+	record, err := store.ReadDurableSessionRecord(id)
+	must(err)
+	if starts, _ := os.ReadFile(path("start")); record.State != core.SessionStateRunning || !exists("replaced") || string(starts) != "x\nx\n" {
+		t.Fatalf("session %s, replaced %v, worker starts %q", record.State, exists("replaced"), starts)
+	}
+}
+
+// saveHeldMove records a failed Move across targets that still needs the
+// session's container for a retry.
+func saveHeldMove(t *testing.T, record *core.SessionRecord) {
+	t.Helper()
+	operation := retainedStartupTestMove(record)
+	operation.SourceTarget = record.Target
+	operation.Phase, operation.QueueAdmissionStarted = core.MovePhaseFailed, false
+	resumeMust(t, store.SaveMoveOperation(&operation))
+	checkMoveHeld(t, record.ID)
+}
+
+func checkMoveHeld(t *testing.T, sessionID string) {
+	t.Helper()
+	operation, err := store.LoadMoveOperation(sessionID)
+	resumeMust(t, err)
+	if operation == nil || !operation.HoldsSourceEnvironment() {
+		t.Fatalf("the Move does not hold its source: %+v", operation)
+	}
+}
+
+// A running session needs no wake, so only the admitted upgrade can find the
+// Move that holds its container.
+func TestContainerUpgradeLeavesTheRunningSourceOfAFailedMove(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "upgrade-move-source", core.SessionStateRunning)
+	saveHeldMove(t, &record)
+	state := testRuntimeStateLoadingTheStore(t)
+	err := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{Selection: core.ContainerUpgradePreview{SessionID: record.ID, Available: true}, AcknowledgeWritableLayerLoss: true})
+	if err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
+		t.Fatalf("upgrade of a held Move source: %v", err)
+	}
+	saved, err := store.LoadSessionRestart(record.ID)
+	resumeMust(t, err)
+	if saved != nil {
+		t.Fatalf("an upgrade is recorded: %+v", saved)
+	}
+	checkMoveHeld(t, record.ID)
+}
+
+// An automatic suspension that is past its commit still shows the sub-agent as
+// parked. An upgrade that meets it waits, and is then refused as for any
+// suspended session. It never resumes the sub-agent.
+func TestContainerUpgradeNeverResumesASubagentBeingSuspended(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const parentID, childID = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	configureTopLevel(t, core.HarnessKindCodex)
+	engine := fakeUpgradeEngine(t, childID, "parked-stopped")
+	locator, template := upgradeTestTarget(t, childID)
+	config, err := core.ConfigLoad()
+	resumeMust(t, err)
+	config.Targets["podman"] = template
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("suspension")
+	resumeMust(t, err)
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	child.Target, child.TargetTemplateID, child.TargetRuntime = locator, "podman", &runtime
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, parentID), true)
+	resumeMust(t, store.SaveParkedSubagentSession(&child, child.UpdatedAt))
+	state := testRuntimeStateLoadingTheStore(t)
+	selection, err := state.PreviewContainerUpgrade(t.Context(), childID)
+	resumeMust(t, err)
+
+	finish, suspension := async.NewWatch[*lifecycleResult](nil)
+	defer finish.Close()
+	control := NewLifecycleControl()
+	control.GrantCommit()
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycle[childID] = &activeLifecycle{kind: lifecycleKindSuspend, origin: core.LifecycleOriginAutomatic, idleAutoSuspend: true,
+			phase: lifecyclePhaseExecuting{}, control: control, result: suspension, upgradeWork: async.NewMutex[*core.UpgradeWork](nil), progress: newLifecycleProgress()}
+		return struct{}{}
+	})
+	var resumed atomic.Bool
+	hook := func(context.Context) { resumed.Store(true) }
+	resumeProvisioningTestHook.Store(&hook)
+	defer resumeProvisioningTestHook.Store(nil)
+	waiters := finish.ReceiverCount()
+	done := make(chan error, 1)
+	go func() {
+		done <- state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
+	}()
+	startupTestWaitUntil(t, daemonTestWait, "the wait for the suspension", func() bool { return finish.ReceiverCount() > waiters || len(done) != 0 })
+	if len(done) != 0 {
+		t.Fatalf("the upgrade did not wait for the suspension: %v", <-done)
+	}
+
+	_, err = store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil })
+	resumeMust(t, err)
+	stopped := child
+	stopped.State, stopped.Target = core.SessionStateStopped, nil
+	resumeMust(t, store.SaveSuspendedSessionWithCloseKind(&stopped, core.CloseKindSuspend))
+	resumeMust(t, state.ReloadController(t.Context()))
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycle[childID].phase = lifecyclePhaseCompleted{value: lifecycleResult{Value: daemonLifecycleResultDone{}}}
+		return struct{}{}
+	})
+	finish.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDone{}})
+	if err := <-done; err == nil || !strings.Contains(err.Error(), controller.RefuseRestartOfState(&stopped).Error()) {
+		t.Errorf("container upgrade of a suspended sub-agent: %v", err)
+	}
+	saved, err := store.LoadSessionRestart(childID)
+	resumeMust(t, err)
+	_, started := os.Stat(filepath.Join(engine, "started"))
+	if _, life, _, _ := state.ChildParkSnapshot(childID); life != core.ChildLifeAutoSuspended || resumed.Load() || saved != nil || started == nil {
+		t.Fatalf("the refused upgrade left life=%v resumed=%v upgrade=%+v, container started %v", life, resumed.Load(), saved, started == nil)
+	}
+}
+
+// fakeUpgradeEngine puts testdata/container-upgrade.sh on the PATH as podman,
+// with the session's container in it, and returns the directory it works in.
+func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("MJ_TEST_REMOTE", dir)
+	t.Setenv("MJ_TEST_ID", sessionID)
+	t.Setenv("MJ_TEST_NAME", targets.ContainerUpgradeTestPlan(sessionID).Name)
+	t.Setenv("MJ_TEST_MODE", mode)
+	t.Setenv("MJ_TEST_BUILD", core.WorkerBuildID())
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	podman, err := os.ReadFile("testdata/container-upgrade.sh")
+	resumeMust(t, err)
+	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), podman, 0700))
+	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching"}, mode) {
+		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
+	}
+	return dir
+}
+
+func upgradeTestTarget(t *testing.T, sessionID string) (core.TargetLocator, core.TargetTemplate) {
+	t.Helper()
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container)) // Its defaults come from decoding.
+	container.Image = "target"
+	return core.TargetLocatorLocalPodman{ContainerID: targets.ContainerUpgradeTestPlan(sessionID).Name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}},
+		core.TargetTemplateLocalPodman{ContainerTemplate: container}
+}

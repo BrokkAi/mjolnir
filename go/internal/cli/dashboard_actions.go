@@ -745,6 +745,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			resourceAllocation = &allocation
 		}
 		spawnDashboardContainerSettings(progress, containerSettingsRequest{
+			saveID:             action.SaveID,
 			sessionID:          action.SessionID,
 			resourceAllocation: resourceAllocation,
 			additionalMounts:   action.AdditionalMounts,

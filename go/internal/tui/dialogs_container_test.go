@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -215,6 +216,130 @@ func TestContainerPathCheckIsNotAskedForAMissingSession(t *testing.T) {
 	}
 	if source := containerEditor(t, dashboard).source.Value(); source != "~/old" {
 		t.Fatalf("source %q", source)
+	}
+}
+
+// savingContainerEditor is the editor of a session with an attached directory,
+// waiting for its first save after the CPUs were set to 4.
+func savingContainerEditor(t *testing.T) (*DashboardState, DashboardActionSaveContainerSettings) {
+	t.Helper()
+	dashboard := dashboardWithContainerSession()
+	return dashboard, saveContainerCpus(t, dashboard)
+}
+
+func saveContainerCpus(t *testing.T, dashboard *DashboardState) DashboardActionSaveContainerSettings {
+	t.Helper()
+	dashboard.beginContainerEdit()
+	dashboard.HandleKey(key('4'))
+	containerEditor(t, dashboard).memory.SetValue("8")
+	action, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
+	if !ok {
+		t.Fatal("Enter did not save")
+	}
+	return action
+}
+
+// The answer to a save is about the values that were sent, so nothing changes
+// them or sends them again before it comes. A failure gives them back.
+func TestContainerEditsWaitForTheirSave(t *testing.T) {
+	dashboard, action := savingContainerEditor(t)
+	draft := func() string {
+		editor := containerEditor(t, dashboard)
+		return editor.cpus.Value() + "/" + editor.memory.Value() + "/" + editor.directoryDraft() + "/" + strconv.Itoa(len(editor.mounts)+len(editor.suggestions))
+	}
+	sent := draft()
+	press := func(what string, handle func() DashboardAction) {
+		t.Helper()
+		if follow := handle(); !wizardActionIsNone(follow) {
+			t.Fatalf("%s while saving: %#v", what, follow)
+		}
+		if now := draft(); now != sent || containerEditor(t, dashboard).saving != action.SaveID {
+			t.Fatalf("%s while saving: draft %s, want %s", what, now, sent)
+		}
+		dialogsContainerDraw(dashboard, 100, 40)
+	}
+	// A second Enter follows the first before and after the next frame.
+	press("Enter", func() DashboardAction { return dashboard.HandleKey(key(tea.KeyEnter)) })
+	press("Enter", func() DashboardAction { return dashboard.HandleKey(key(tea.KeyEnter)) })
+	containerEditor(t, dashboard).form.Focus(ContainerEditFocusSave)
+	dialogsContainerDraw(dashboard, 100, 40)
+	press("Enter on Save", func() DashboardAction { return dashboard.HandleKey(key(tea.KeyEnter)) })
+	for _, focus := range []ContainerEditFocus{
+		ContainerEditFocusCpus, ContainerEditFocusSource, ContainerEditFocusAccess, ContainerEditFocusMounts, ContainerEditFocusSuggestions,
+	} {
+		containerEditor(t, dashboard).form.Focus(focus)
+		dialogsContainerDraw(dashboard, 100, 40)
+		for _, event := range []tea.KeyPressMsg{key('d'), key('?'), key(tea.KeyDelete), key(' '), key(tea.KeyDown), dialogsControlKey(' '), key(tea.KeyEnter)} {
+			containerEditor(t, dashboard).form.Focus(focus)
+			press(event.String(), func() DashboardAction { return dashboard.HandleKey(event) })
+		}
+		press("paste", func() DashboardAction { dashboard.HandlePaste("/srv/new"); return DashboardActionNone{} })
+	}
+
+	containerEditor(t, dashboard).form.Focus(ContainerEditFocusCpus)
+	dashboard.HandleKey(dialogsControlKey('v'))
+	pasting := dashboard.PasteTarget()
+	if !dashboard.ContainerSettingsFailed(action.SaveID, errors.New("offline")) {
+		t.Fatal("the editor did not take its failure")
+	}
+	if dashboard.ApplyClipboardText(&pasting, "2") {
+		t.Error("the text asked for during the save was applied")
+	}
+	if now := draft(); now != sent {
+		t.Fatalf("draft after the failure %s, want %s", now, sent)
+	}
+	// The failed edits are unsaved again, so Escape asks about them.
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if !containerEditor(t, dashboard).form.ConfirmationOpen() {
+		t.Fatal("Escape discards the edits unasked")
+	}
+	dashboard.HandleKey(key(tea.KeyEscape))
+	containerEditor(t, dashboard).form.Focus(ContainerEditFocusCpus)
+	again, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
+	if !ok || again.SaveID == action.SaveID {
+		t.Fatalf("second save %#v", again)
+	}
+	again.SaveID = action.SaveID
+	if !reflect.DeepEqual(again, action) {
+		t.Fatalf("second save %#v, want %#v", again, action)
+	}
+}
+
+// The person can leave a save to itself. Its answer then finds no editor, also
+// when another one is open for the same session, saving or not.
+func TestALateContainerSaveLeavesANewerEditorAlone(t *testing.T) {
+	preview := core.ContainerUpgradePreview{SessionID: "session-1", Available: true, Settings: &core.ContainerSettingsChange{}}
+	for name, answer := range map[string]func(*DashboardState, uint64){
+		"saved": func(d *DashboardState, id uint64) { d.ContainerSettingsSaved(id) },
+		"failed": func(d *DashboardState, id uint64) {
+			if d.ContainerSettingsFailed(id, errors.New("offline")) {
+				t.Error("a closed editor took the failure")
+			}
+		},
+		"recreate": func(d *DashboardState, id uint64) { d.ContainerSettingsNeedRecreation(id, preview) },
+	} {
+		for _, saving := range []bool{false, true} {
+			dashboard, first := savingContainerEditor(t)
+			dashboard.HandleKey(key(tea.KeyEscape))
+			if !isMode[ModeDashboard](dashboard.mode) {
+				t.Fatalf("Escape while saving leaves %T", dashboard.mode)
+			}
+			if saving {
+				saveContainerCpus(t, dashboard)
+			} else {
+				dashboard.beginContainerEdit()
+			}
+			editor := containerEditor(t, dashboard)
+			before := dialogsContainerDraw(dashboard, 100, 40)
+			answer(dashboard, first.SaveID)
+			if containerEditor(t, dashboard) != editor {
+				t.Errorf("%s, saving %v: the newer editor was replaced", name, saving)
+			}
+			dashboard.notices.ClearAny()
+			if after := dialogsContainerDraw(dashboard, 100, 40); !slices.Equal(after, before) {
+				t.Errorf("%s, saving %v: the newer editor shows\n%s", name, saving, strings.Join(after, "\n"))
+			}
+		}
 	}
 }
 
