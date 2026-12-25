@@ -162,6 +162,8 @@ func InstallGitPlan(boundary ExecutionBoundary) core.CommandPlan {
 // never mixes batches across plans.
 const bundleRepositoriesParallelGroup uint32 = 1
 
+// CloneCommands clones bundle's repositories below workspace, the only place
+// they write. wrap runs one of them on the target.
 func CloneCommands(bundle *core.ProjectBundleSpec, workspace string, githubToken *string, wrap func(args []string) core.CommandSpec) []core.CommandSpec {
 	cloning := core.ProvisionStage{Kind: core.ProvisionStageCloning}
 	commands := []core.CommandSpec{

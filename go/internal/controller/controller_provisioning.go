@@ -2092,7 +2092,7 @@ func inheritedGitSettingCommands(locator *core.TargetsTargetLocator, sessionID s
 		core.SshTrafficClassControl,
 		locator,
 		sessionID,
-		core.StepScript(steps),
+		core.InEnglishAt(locator, core.StepScript(steps)),
 		"inherit session Git settings",
 	)
 	if err != nil {
