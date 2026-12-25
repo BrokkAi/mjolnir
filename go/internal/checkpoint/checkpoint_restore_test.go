@@ -242,10 +242,7 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 	}
 	for _, test := range []struct {
 		name string
-		// saved names the archived branch anew.
-		saved string
-		// branch is the restored worktree's, "" for detached; "?" when the
-		// disk decides, because it may take two names for one.
+		// branch is the restored worktree's, "" for detached.
 		branch  string
 		prepare func(clone string)
 	}{
@@ -255,13 +252,6 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 			gitLine(clone, "worktree", "add", "--detach", "other")
 			gitLine(filepath.Join(clone, "other"), "switch", "--orphan", "pages")
 		}},
-		{name: "branch below its name", prepare: func(clone string) { gitLine(clone, "branch", "pages/site") }},
-		{name: "branch at a directory of its name", saved: "pages/site", prepare: func(clone string) {
-			gitLine(clone, "branch", "pages")
-		}},
-		{name: "branch below its name in other case", branch: "?", prepare: func(clone string) {
-			gitLine(clone, "branch", "Pages/site")
-		}},
 	} {
 		root := filepath.Join(temp, test.name)
 		checkpointMkdirAll(t, root)
@@ -269,11 +259,7 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 		restored := filepath.Join(root, "app")
 		test.prepare(restored)
 		before := gitLine(restored, "for-each-ref", "refs/heads")
-		worktrees := slices.Clone(snapshot.LinkedWorktrees)
-		if test.saved != "" {
-			worktrees[0].Metadata.Branch = &test.saved
-		}
-		saved := *worktrees[0].Metadata.Branch
+		worktrees := snapshot.LinkedWorktrees
 		notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t)
 		if retried := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t); len(retried) != 0 {
 			t.Fatalf("%s: the retry said %q", test.name, retried)
@@ -283,8 +269,8 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 			t.Fatalf("%s: restored\n%s\nwant\n%s", test.name, got, want)
 		}
 		branch := gitLine(copy, "branch", "--show-current")
-		if want := test.branch; branch != want && (want != "?" || (branch != "" && branch != saved)) {
-			t.Fatalf("%s: branch = %q, want %q", test.name, branch, want)
+		if branch != test.branch {
+			t.Fatalf("%s: branch = %q, want %q", test.name, branch, test.branch)
 		}
 		if status := gitLine(copy, "status", "--porcelain=v2", "--branch"); branch != "" &&
 			!strings.Contains(status, "# branch.oid (initial)\n") {
@@ -319,35 +305,6 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 			!strings.Contains(err.Error(), "is not a worktree of this repository") {
 			t.Fatalf("%s: restored over it: %v", name, err)
 		}
-	}
-}
-
-// A worktree whose branch the clone cannot make beside a ref of its own is
-// restored detached at its commit.
-func TestALinkedWorktreeOnABranchTheCloneCannotMakeIsRestoredDetached(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	spec, _ := checkpointFixture(t, temp)
-	repository := filepath.Join(spec.WorkspaceRoot, "app")
-	head := gitLine(repository, "rev-parse", "HEAD")
-	gitLine(repository, "branch", "pages/site")
-	branch := "pages"
-	snapshot := LinkedWorktreeSnapshot{
-		Metadata:      core.LinkedWorktreeMetadata{Path: ".mj/lanes/a", HeadCommit: head, Branch: &branch},
-		StagedPatch:   []byte{},
-		UnstagedPatch: []byte{},
-		UntrackedTar:  []byte{},
-	}
-	notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repository, []LinkedWorktreeSnapshot{snapshot}))(t)
-	if len(notices) != 1 || !strings.Contains(notices[0], "Git cannot create the branch here") {
-		t.Fatalf("notices = %q", notices)
-	}
-	lane := filepath.Join(repository, ".mj/lanes/a")
-	if got := gitLine(lane, "branch", "--show-current"); got != "" {
-		t.Fatalf("branch = %q, want detached", got)
-	}
-	if got := gitLine(lane, "rev-parse", "HEAD"); got != head {
-		t.Fatalf("HEAD = %s, want %s", got, head)
 	}
 }
 
