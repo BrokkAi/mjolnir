@@ -97,7 +97,7 @@ func TestPendingPlanIsAppliedBeforeCommandRejectsMissingTarget(t *testing.T) {
 	_, commandsRx := async.NewMpsc[ActorCommand](1)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, _ := async.NewWatch(client.ManagedSessionView{
+	viewTx := async.NewWatchCell(client.ManagedSessionView{
 		Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "old workspace missing"},
 	})
 	updates, _ := CoalescedUpdateChannel()
@@ -473,7 +473,8 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, view := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	view := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actorDone := make(chan struct{})
@@ -893,7 +894,7 @@ func TestShutdownSuppressesAutomaticTicksButAllowsFinalReconnect(t *testing.T) {
 		_, recovery := async.NewWatch(target.WorkerRecovery)
 		commands, rx := async.NewMpsc[ActorCommand](1)
 		_, retirement := async.NewWatch(false)
-		view, _ := async.NewWatch(client.ManagedSessionView{})
+		view := async.NewWatchCell(client.ManagedSessionView{})
 		updates, _ := CoalescedUpdateChannel()
 		actor := newSessionActor(t.Context(), target, NewActorCommandQueue(rx, target.SessionID),
 			async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
@@ -948,7 +949,7 @@ func TestTriggerLiveSyncSchedulesWithoutDisturbingFinal(t *testing.T) {
 	_, actorRx := async.NewMpsc[ActorCommand](1)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirement := async.NewWatch(false)
-	view, _ := async.NewWatch(client.ManagedSessionView{})
+	view := async.NewWatchCell(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	actor := newSessionActor(ctx, target, NewActorCommandQueue(actorRx, "session-1"), releases, retirement, view, updates, recoveryRx)
 	defer actor.stopStorage()
@@ -1023,7 +1024,7 @@ func TestKeepS3RetryPreservesUrgentTrigger(t *testing.T) {
 			_, actorRx := async.NewMpsc[ActorCommand](1)
 			releases := async.NewUnbounded[ReturnedConnection]()
 			_, retirement := async.NewWatch(false)
-			view, _ := async.NewWatch(client.ManagedSessionView{})
+			view := async.NewWatchCell(client.ManagedSessionView{})
 			updates, _ := CoalescedUpdateChannel()
 			target := smTarget("sh")
 			_, recovery := async.NewWatch(target.WorkerRecovery)

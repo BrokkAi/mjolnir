@@ -1817,6 +1817,14 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		stopPolling()
 		polling.Wait()
 		if result.err != nil {
+			// After any other failure the Move may still be running, so no
+			// outcome is printed.
+			if args.json && isConfirmedRefusal(result.err) {
+				outcome := moveErrorOutcome(&preparation, result.err.Error())
+				if printErr := printMoveJSON(&outcome); printErr != nil {
+					return printErr
+				}
+			}
 			return withDaemonHandoffMoveHint(result.err)
 		}
 		outcome = result.outcome

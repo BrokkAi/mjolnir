@@ -100,13 +100,11 @@ export class ViewerEventStream {
     this.setStatus('idle');
   }
 
-  /** Drop the connection and reconnect now for a fresh snapshot. */
+  /** Drop the connection and reconnect for a fresh snapshot, now or once the browser is online. */
   restartFresh(): void {
     if (!this.running) return;
-    this.clearTimer();
-    this.closeSource();
     this.needsSnapshot = true;
-    this.connect();
+    this.reconnectNow();
   }
 
   /** Reconnect from the caller's latest cursor, bypassing any pending backoff. */

@@ -4086,6 +4086,11 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Mjolnir is not connected. Your notification action will apply when the connection returns.": {
+      "in": [
+        "desktop/src/app/systemAttention.ts"
+      ]
+    },
     "Mjolnir is not installed on this computer: no `mj` command was found.": {
       "in": [
         "desktop/electron/daemon.ts"

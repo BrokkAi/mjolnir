@@ -21669,7 +21669,8 @@
     },
     "cannot move until these blockers are resolved:\n%s": {
       "in": [
-        "internal/cli/move_consent.go"
+        "internal/cli/move_consent.go",
+        "internal/core/suspend_consent.go"
       ]
     },
     "cannot parse float from empty string": {
