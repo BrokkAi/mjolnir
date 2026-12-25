@@ -125,10 +125,33 @@ func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 		return processEntry{}, false, err
 	}
 	return processEntry{
-		pid:    pid,
-		ppid:   uint32(ppid),
-		pgid:   uint32(pgid),
-		start:  start,
-		zombie: state == "Z" && threads <= 1,
+		pid:          pid,
+		ppid:         uint32(ppid),
+		pgid:         uint32(pgid),
+		start:        start,
+		zombie:       state == "Z" && threads <= 1,
+		leaderExited: state == "Z" && threads > 1,
 	}, true, nil
+}
+
+// directories are the /proc directories that show the process's memory,
+// open files and working directory, its own first. They are the leader
+// thread's, so once the leader has exited they read as refused or empty;
+// then the process's other threads follow, which share its memory and, unless
+// they unshared them, its files. Any of those threads can exit while it is read.
+func (e *processEntry) directories() []string {
+	own := fmt.Sprintf("/proc/%d", e.pid)
+	directories := []string{own}
+	if !e.leaderExited {
+		return directories
+	}
+	// A listing that fails finds the process gone, and its own directory
+	// reports that.
+	threads, _ := os.ReadDir(own + "/task")
+	for _, thread := range threads {
+		if thread.Name() != strconv.FormatUint(uint64(e.pid), 10) {
+			directories = append(directories, own+"/task/"+thread.Name())
+		}
+	}
+	return directories
 }

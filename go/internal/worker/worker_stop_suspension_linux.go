@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -77,18 +78,15 @@ func checkoutHolders(checkout string) ([]string, error) {
 		if process.zombie {
 			continue
 		}
-		directory := fmt.Sprintf("/proc/%d", process.pid)
-		holdsFiles := inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root"))
-		if !holdsFiles {
-			if entries, err := os.ReadDir(filepath.Join(directory, "fd")); err == nil {
-				for _, entry := range entries {
-					if inside(filepath.Join(directory, "fd", entry.Name())) {
-						holdsFiles = true
-						break
-					}
-				}
+		holdsFiles := slices.ContainsFunc(process.directories(), func(directory string) bool {
+			if inside(filepath.Join(directory, "cwd")) || inside(filepath.Join(directory, "root")) {
+				return true
 			}
-		}
+			entries, _ := os.ReadDir(filepath.Join(directory, "fd"))
+			return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+				return inside(filepath.Join(directory, "fd", entry.Name()))
+			})
+		})
 		if !holdsFiles {
 			continue
 		}
@@ -100,7 +98,7 @@ func checkoutHolders(checkout string) ([]string, error) {
 			// The short command name, never the arguments: an unrelated
 			// process's command line can carry credentials, and this text
 			// reaches the user's refusal.
-			name, _ := os.ReadFile(filepath.Join(directory, "comm"))
+			name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", process.pid))
 			holders = append(holders, fmt.Sprintf("%d %s", process.pid, strings.TrimSpace(strings.ToValidUTF8(string(name), "�"))))
 		}
 	}
@@ -112,6 +110,6 @@ func suspensionPathStartsWith(path, base string) bool {
 	return path == base || strings.HasPrefix(path, strings.TrimSuffix(base, "/")+"/")
 }
 
-func markedProcess(pid uint32, sessionID string) bool {
-	return sessionMarker(pid, []byte("MJ_SESSION_ID="+sessionID)) == WorkFactsMarkerPresent
+func markedProcess(process *processEntry, sessionID string) bool {
+	return sessionMarker(process, []byte("MJ_SESSION_ID="+sessionID)) == WorkFactsMarkerPresent
 }

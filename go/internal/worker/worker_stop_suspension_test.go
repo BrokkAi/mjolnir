@@ -349,7 +349,7 @@ func spawnMarkedChild(t *testing.T, sessionID string) *exec.Cmd {
 			time.Sleep(10 * time.Millisecond)
 		}
 	})
-	if !markedProcess(uint32(child.Process.Pid), sessionID) {
+	if !markedProcess(&processEntry{pid: uint32(child.Process.Pid)}, sessionID) {
 		t.Fatal("test child must carry its session marker")
 	}
 	return child

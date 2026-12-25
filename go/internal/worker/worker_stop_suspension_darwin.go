@@ -62,8 +62,8 @@ func checkoutHolders(checkout string) ([]string, error) {
 	return classifyDarwinLsofHolders(checkout, output.Status.ExitCode(), output.Stdout, output.Stderr)
 }
 
-func markedProcess(pid uint32, sessionID string) bool {
-	return darwinHasMarker(pid, []byte("MJ_SESSION_ID="+sessionID))
+func markedProcess(process *processEntry, sessionID string) bool {
+	return darwinHasMarker(process.pid, []byte("MJ_SESSION_ID="+sessionID))
 }
 
 // darwinHasMarker reads the raw Darwin environment for signalling. The

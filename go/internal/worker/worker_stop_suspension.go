@@ -138,7 +138,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		return false
 	}
 	owns := func(entry *processEntry) bool {
-		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(entry.pid, id) }) ||
+		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(entry, id) }) ||
 			(cooperative && treeContains(entry))
 	}
 
