@@ -828,10 +828,10 @@ func PosixQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-// ListNames starts an `ls` command whose names are read. GNU ls quotes them as
-// QUOTING_STYLE says, also when it does not write to a terminal (#2613). BSD ls
-// ignores the variable. `env` sets it in every login shell, csh included.
-const ListNames = "env QUOTING_STYLE=literal ls"
+// FindLiteral escapes what `find -name` reads as a pattern. Target probes read
+// names with find, not ls: GNU ls quotes them as QUOTING_STYLE says (#2613),
+// and BusyBox ls prints `?` for each byte outside ASCII in the C locale (#2697).
+var FindLiteral = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 // VerifyLocator refuses a locator that does not belong to sessionID.
 func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {

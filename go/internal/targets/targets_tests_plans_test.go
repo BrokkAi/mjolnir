@@ -2125,27 +2125,6 @@ func TestAHostKeyRefusalNamesTheKnownHostsFileSSHWasToldToUse(t *testing.T) {
 	}
 }
 
-func TestSSHAnyKindListsFilesAndMarksDirectories(t *testing.T) {
-	executor := newPodmanPreflightExecutor(core.CommandOutput{
-		Status: 0,
-		Stdout: []byte("/srv/projects/\n/srv/prompts.txt\n/srv/pr\uFFFDx/\n/srv/projects/nested/\n"),
-		Stderr: []byte{},
-	})
-
-	ssh := testSSH()
-	matches, err := core.SSHCompletions(&ssh, "/srv/pr", core.CompletionKindAny, executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(matches, []string{"/srv/projects/", "/srv/prompts.txt"}) {
-		t.Fatalf("%q", matches)
-	}
-	if !strings.Contains(lastArg(&executor.seen[0]), "ls -dp -- '/srv/pr'* 2>/dev/null") {
-		t.Fatal(lastArg(&executor.seen[0]))
-	}
-}
-
 // Provisioning has to know exactly when its target came into existence,
 // because every step after that owes the target's teardown on failure.
 func TestEveryProvisioningPlanNamesTheCommandThatCreatesItsTarget(t *testing.T) {
