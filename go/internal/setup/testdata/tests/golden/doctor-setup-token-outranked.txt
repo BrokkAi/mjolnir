@@ -1,10 +1,10 @@
 ## no stored token
 ## an unreadable stored token
 warning Claude setup token for profile claude: The setup token stored at <stored token> cannot be used: Claude setup token must be non-empty and contain no whitespace. Sessions of this profile start without it.
-  remediation: Remove <stored token>, then run `mj login --profile claude --setup-token` to store a new token. If no session of this profile should use one, removing it is enough.
+  remediation: To store a new token, run `mj login --profile claude --setup-token`; if <stored token> is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.
 ## a directory where the stored token belongs
 warning Claude setup token for profile claude: The setup token stored at <stored token> cannot be used: Claude setup token <stored token> is not a regular file. Sessions of this profile start without it.
-  remediation: Remove <stored token>, then run `mj login --profile claude --setup-token` to store a new token. If no session of this profile should use one, removing it is enough.
+  remediation: To store a new token, run `mj login --profile claude --setup-token`; if <stored token> is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.
 ## nothing goes ahead
 ## a disabled profile
 ## one target has a key

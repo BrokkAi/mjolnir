@@ -14901,11 +14901,6 @@
         "internal/core/profile_capabilities.go"
       ]
     },
-    "Remove %s, then run `mj login --profile %s --setup-token` to store a new token. If no session of this profile should use one, removing it is enough.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
     "Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -20144,6 +20139,11 @@
     "To recover it, open Workspaces and choose Drafts.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Toggle transcript rendering": {
