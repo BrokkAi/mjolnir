@@ -112,6 +112,9 @@ with socket.socket(socket.AF_UNIX) as peer:
         error.close()
         return process
 
+    def container_of(self, session):
+        return self.container_ids[self.sessions.index(session)]
+
     def genesis_orphan(self, workspace, title):
         hook = "adoption_orphan_before_serving"
         for suffix in ["reached", "continue"]:
@@ -222,7 +225,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         self.wait(lambda: "live harness terminal" in (self.root / "terminal-only.stderr").read_text(), "terminal blocker notice")
         notice = (self.root / "terminal-only.stderr").read_text()
         assert "only way forward" in notice
-        assert f"mj --instance '{self.instance}' recover destroy --session '{session}' --target 'podman' --confirm '{session}'" in notice
+        assert f"mj --instance '{self.instance}' recover destroy --session '{session}' --target 'podman' --confirm '{session}' --resource '{self.container_of(session)}'" in notice
         assert waiting.poll() is None
         (self.hooks / f"{terminal_hook}.continue").touch()
         (self.runtime_root / "releases" / "terminal-exit").touch()
@@ -252,7 +255,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         assert submitted.wait(timeout=WAIT) != 0
         cancellation = (self.root / "accepted-before-disconnect.stderr").read_text()
         assert "outcome unknown" in cancellation and "session state before retrying" in cancellation
-        destroy = self.start_recovery("destroy", session, "destroy-after-write", "--confirm", session)
+        destroy = self.start_recovery("destroy", session, "destroy-after-write", "--confirm", session, "--resource", self.container_of(session))
         self.wait(lambda: "client request" in json.dumps(self.daemon_request({"action":"upgrade_blockers"})), "destroy waiting for install ownership")
         assert destroy.poll() is None
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
@@ -289,12 +292,13 @@ with socket.socket(socket.AF_UNIX) as peer:
         # The adoption winner owns its worker; a later destructive orphan
         # action cannot treat the same resource as untracked.
         assert self.command("recover", "destroy", "--session", session, "--target", "podman",
-                            "--confirm", session, check=False).returncode != 0
+                            "--confirm", session, "--resource", self.container_of(session), check=False).returncode != 0
         self.hook_name = "adoption_cut_before_install"
         session, root = self.genesis_orphan(workspace, "genesis-destroy-race")
         racing = self.start_adoption(session, "destroy-race")
         self.wait(lambda: (self.hooks / "adoption_cut_before_install.reached").exists(), "adoption before guarded install")
-        self.command("recover", "destroy", "--session", session, "--target", "podman", "--confirm", session)
+        self.command("recover", "destroy", "--session", session, "--target", "podman", "--confirm", session,
+                     "--resource", self.container_of(session))
         (self.hooks / "adoption_cut_before_install.continue").touch()
         assert racing.wait(timeout=WAIT) != 0
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
