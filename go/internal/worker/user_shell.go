@@ -52,8 +52,8 @@ type UserShellSpec struct {
 type userShellCancellation struct {
 	// requested is set once a cancellation was sent (Rust took the sender).
 	requested bool
-	// cancel is closed to cancel the shell.
-	cancel chan struct{}
+	// cancel cancels the shell.
+	cancel context.CancelFunc
 	// finished is closed once the supervisor stopped listening for
 	// cancellation (Rust's dropped oneshot receiver).
 	finished <-chan struct{}
@@ -113,20 +113,24 @@ func (r *UserShellRegistry) completionTracker() *sync.WaitGroup {
 	return r.lifetimes
 }
 
-func (r *UserShellRegistry) Start(requestID string, command string) error {
+// Start runs command and reports its output and result as runtime events, a
+// shell that cannot start included. It does not wait for the start, which can
+// take as long as the checkout's file system does to answer.
+func (r *UserShellRegistry) Start(requestID string, command string) {
 	spec := UserShellSpec{
 		Command:     command,
 		Cwd:         r.cwd,
 		Environment: maps.Clone(r.environment),
 	}
-	cancel := make(chan struct{})
+	cancelled, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
-	task, err := spawnUserShell(requestID, spec, cancel, finished, r.events, r.stopped, r.lifetimes)
-	if err != nil {
-		slog.Warn("could not start user shell",
-			"request_id", requestID, "operation", "user_shell_start", "error", err)
-		return err
-	}
+	r.lifetimes.Add(1)
+	task := core.Spawn(func() struct{} {
+		defer r.lifetimes.Done()
+		defer close(finished)
+		runUserShell(cancelled, requestID, spec, r.events, r.stopped)
+		return struct{}{}
+	})
 	r.cancellations[requestID] = &userShellCancellation{cancel: cancel, finished: finished}
 	r.tasks[requestID] = core.Spawn(func() struct{} {
 		if _, err := task.Join(context.Background()); err != nil {
@@ -134,7 +138,6 @@ func (r *UserShellRegistry) Start(requestID string, command string) error {
 		}
 		return struct{}{}
 	})
-	return nil
 }
 
 func (r *UserShellRegistry) Cancel(requestID string) UserShellCancelOutcome {
@@ -156,7 +159,7 @@ func (r *UserShellRegistry) Cancel(requestID string) UserShellCancelOutcome {
 		return UserShellCancelOutcomeAlreadyRequested
 	default:
 	}
-	close(cancellation.cancel)
+	cancellation.cancel()
 	return UserShellCancelOutcomeRequested
 }
 
@@ -185,45 +188,47 @@ func (r *UserShellRegistry) Close() {
 	for requestID, cancellation := range r.cancellations {
 		if !cancellation.requested {
 			cancellation.requested = true
-			close(cancellation.cancel)
+			cancellation.cancel()
 		}
 		delete(r.cancellations, requestID)
 	}
 }
 
-// spawnUserShell starts spec's command and a supervisor that reports its
-// output and result on events. lifetimes counts the supervisor until it has
-// stopped the shell's process group. The supervisor closes finished once it
-// no longer listens for cancellation (Rust's dropped oneshot receiver), and
-// gives its result up once stopped ends (Rust's dropped event receiver).
-func spawnUserShell(
-	requestID string,
-	spec UserShellSpec,
-	cancelled <-chan struct{},
-	finished chan<- struct{},
-	events *RuntimeEventSender,
-	stopped context.Context,
-	lifetimes *sync.WaitGroup,
-) (*core.JoinHandle[struct{}], error) {
+// runUserShell starts spec's command and supervises it until its process group
+// has stopped. It gives its result up once stopped ends (Rust's dropped event
+// receiver).
+func runUserShell(cancelled context.Context, requestID string, spec UserShellSpec, events *RuntimeEventSender, stopped context.Context) {
 	environment := maps.Clone(spec.Environment)
 	removeEnvKey(environment, "GH_TOKEN")
 	removeEnvKey(environment, "GITHUB_TOKEN")
 	command, shell, err := userShellCommand(environment, spec.Command)
-	if err != nil {
-		return nil, err
+	var stdout, stderr *os.File
+	var group userShellTree
+	if err == nil {
+		command.Dir = spec.Cwd
+		if stdout, stderr, group, err = startUserShell(cancelled, command); err != nil {
+			err = fmt.Errorf("start shell %s: %w", shell, err)
+		}
 	}
-	command.Dir = spec.Cwd
-	stdout, stderr, group, err := startUserShell(command)
-	if err != nil {
-		return nil, fmt.Errorf("start shell %s: %w", shell, err)
+	switch {
+	case err == nil:
+		superviseUserShell(requestID, spec.Command, command, group, stdout, stderr, cancelled.Done(), events, stopped)
+	case cancelled.Err() != nil:
+		reportUserShell(requestID, core.UserShellResult{Command: spec.Command, Status: core.UserShellStatusCancelled}, events, stopped)
+	default:
+		slog.Warn("could not start user shell",
+			"request_id", requestID, "operation", "user_shell_start", "error", err)
+		message := err.Error()
+		reportUserShell(requestID, core.UserShellResult{Command: spec.Command, Status: core.UserShellStatusFailed, Error: &message}, events, stopped)
 	}
-	lifetimes.Add(1)
-	return core.Spawn(func() struct{} {
-		defer lifetimes.Done()
-		defer close(finished)
-		superviseUserShell(requestID, spec.Command, command, group, stdout, stderr, cancelled, events, stopped)
-		return struct{}{}
-	}), nil
+}
+
+// reportUserShell sends a shell's result to the relay coordinator.
+func reportUserShell(requestID string, result core.UserShellResult, events *RuntimeEventSender, stopped context.Context) {
+	if events.Send(stopped, core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}) != nil {
+		slog.Warn("user shell result was lost because the relay coordinator stopped",
+			"request_id", requestID, "operation", "user_shell_finished")
+	}
 }
 
 // superviseUserShell waits for the shell, drains its output for at most
@@ -364,10 +369,7 @@ drain:
 		joined := strings.Join(readErrors, "; ")
 		result.Error = &joined
 	}
-	if events.Send(stopped, core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}) != nil {
-		slog.Warn("user shell result was lost because the relay coordinator stopped",
-			"request_id", requestID, "operation", "user_shell_finished")
-	}
+	reportUserShell(requestID, result, events, stopped)
 }
 
 // userShellDrainPipe reads one of the shell's pipes into its buffer and

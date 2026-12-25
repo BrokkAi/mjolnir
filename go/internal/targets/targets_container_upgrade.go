@@ -1043,7 +1043,7 @@ func (r *RetainedContainer) CaptureControlState(executor core.CommandExecutor) e
 	args := []string{
 		"sh",
 		"-c",
-		`set -eu; mkdir -p -- "$1"; chmod -- 700 "$1"; shift; exec "$@"`,
+		`export LC_ALL=C; set -eu; mkdir -p -- "$1"; chmod -- 700 "$1"; shift; exec "$@"`,
 		"mj-container-control-state",
 		state.StagingDirectory,
 		"tar",
@@ -1091,7 +1091,7 @@ func (r *RetainedContainer) RestoreControlState(executor core.CommandExecutor) e
 	// every member with './'. Strip that component so --unlink-first never
 	// tries to unlink the root '.' directory, then restore just that
 	// directory's metadata without extracting files.
-	const script = `set -eu; state=$1; root=$2; exec flock -x "$state/restore.lock" sh -c 'set -eu; [ ! -f "$1/restore-complete" ] || exit 0; mkdir -p -- "$2"; tar --unlink-first --strip-components=1 -C "$2" -xf "$1/state.tar"; tar --no-recursion --occurrence=1 -C "$2" -xf "$1/state.tar" .; touch "$1/restore-complete"' mj-control-restore "$state" "$root"`
+	const script = `export LC_ALL=C; set -eu; state=$1; root=$2; exec flock -x "$state/restore.lock" sh -c 'set -eu; [ ! -f "$1/restore-complete" ] || exit 0; mkdir -p -- "$2"; tar --unlink-first --strip-components=1 -C "$2" -xf "$1/state.tar"; tar --no-recursion --occurrence=1 -C "$2" -xf "$1/state.tar" .; touch "$1/restore-complete"' mj-control-restore "$state" "$root"`
 	restore := core.LocatorCommand(core.SshTrafficClassBulk, &r.Locator, []string{
 		"sh",
 		"-c",

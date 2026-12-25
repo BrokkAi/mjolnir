@@ -393,12 +393,12 @@ func TransferPlan(locator *core.TargetsTargetLocator, sessionID string, remoteAr
 					WithPurpose("copy local bare checkpoint"),
 			}
 		case core.TargetsTargetLocatorSshHostBare:
-			script := "set -eu; (umask 077; mkdir -p -- .local/share/hel/transfers); chmod 0700 .local/share/hel/transfers; " +
+			script := "export LC_ALL=C; set -eu; (umask 077; mkdir -p -- .local/share/hel/transfers); chmod 0700 .local/share/hel/transfers; " +
 				`ln -f -- "$1" "$2" 2>/dev/null || cp -f -- "$1" "$2"; printf '` + remoteHomeMarker + `%s\n' "$HOME"`
 			commands = []core.CommandSpec{
 				core.SSHCommandOwned(core.SshTrafficClassBulk, locator.SSH, []string{
 					"sh", "-c", script, "hel-checkpoint-stage", remoteArchive, staging,
-				}).WithPurpose("stage remote host checkpoint"),
+				}).WithPurpose("stage remote host checkpoint").WithWritesPath(staging),
 				core.SCPDownload(locator.SSH, staging, local).
 					WithPurpose("download checkpoint over SSH"),
 			}

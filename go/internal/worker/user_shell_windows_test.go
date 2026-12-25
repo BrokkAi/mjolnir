@@ -19,9 +19,7 @@ func TestUserShellReportsTheExitCodeOfAProgramPowerShellRan(t *testing.T) {
 	eventsQueue := newRuntimeEventQueue(64)
 	shells := NewUserShellRegistry(t.TempDir(), userShellTestEnvironment(), RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start("exit-code", `cmd.exe /c exit 7`); err != nil {
-		t.Fatal(err)
-	}
+	shells.Start("exit-code", `cmd.exe /c exit 7`)
 	result := userShellFinished(t, eventsQueue.rx, 30*time.Second, "user shell did not finish")
 	if result.Status != core.UserShellStatusExited || result.ExitCode == nil || *result.ExitCode != 7 {
 		t.Fatalf("%+v", result)
@@ -36,11 +34,9 @@ func TestCancellingAUserShellStopsTheProgramsItStarted(t *testing.T) {
 	defer shells.Close()
 	// The shell prints the id of a child that would outlive every deadline
 	// here, then waits for it.
-	if err := shells.Start("cancelled",
+	shells.Start("cancelled",
 		`$child = Start-Process ping.exe -ArgumentList '-n','600','127.0.0.1' -PassThru -WindowStyle Hidden; `+
-			`[Console]::Out.WriteLine($child.Id); $child.WaitForExit()`); err != nil {
-		t.Fatal(err)
-	}
+			`[Console]::Out.WriteLine($child.Id); $child.WaitForExit()`)
 	deadline := time.After(30 * time.Second)
 	child := 0
 	for child == 0 {

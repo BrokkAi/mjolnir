@@ -400,7 +400,7 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 	}
 	// The temporary file is created inside the copy directory so the final
 	// rename is atomic whatever filesystem the source is on.
-	script := "set -eu; umask 077; root=$1; dir=$2; tmp=$3; final=$4; source=$5; remove_source=$6; " +
+	script := "export LC_ALL=C; set -eu; umask 077; root=$1; dir=$2; tmp=$3; final=$4; source=$5; remove_source=$6; " +
 		"expected=$7; [ -f \"$source\" ] || exit 44; p=$source; " + portableSHA256Snippet +
 		"[ \"$actual\" = \"$expected\" ] || exit 46; " +
 		"trap 'rm -f -- \"$tmp\"; rmdir -- \"$dir\" 2>/dev/null || true' EXIT; " +
@@ -424,7 +424,7 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 		promotion.SourceHostPath,
 		removeSource,
 		strings.ToLower(sha256Arg),
-	}).WithPurpose("promote host archive into snapshot cache")
+	}).WithPurpose("promote host archive into snapshot cache").WithWritesPath(finalPath)
 	var failure error
 	var nothingWritten bool
 	output, execErr := executor.Execute(&command)
@@ -590,10 +590,10 @@ func stageVerifiedHostCacheToTarget(executor core.CommandExecutor, locator *core
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorAppleContainer:
 		return uploadCheckpointSpec(executor, locator, sessionID, cachedPath, remoteArchive)
 	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
-		script := "set -eu; src=$1; dst=$2; mkdir -p -- \"$(dirname -- \"$dst\")\"; cp -f -- \"$src\" \"$dst\""
+		script := "export LC_ALL=C; set -eu; src=$1; dst=$2; mkdir -p -- \"$(dirname -- \"$dst\")\"; cp -f -- \"$src\" \"$dst\""
 		command := core.SSHCommandOwned(core.SshTrafficClassControl, locator.SSH, []string{
 			"sh", "-c", script, "hel-snapshot-cache-stage", cachedPath, remoteArchive,
-		}).WithPurpose("stage host snapshot cache archive on SSH bare target")
+		}).WithPurpose("stage host snapshot cache archive on SSH bare target").WithWritesPath(remoteArchive)
 		output, err := executor.Execute(&command)
 		if err != nil {
 			return err
@@ -752,14 +752,8 @@ func RetireHostSnapshotCacheForSSHIdentity(identityFile string) (int, error) {
 		if !isSSH {
 			continue
 		}
-		matches := false
-		for _, identity := range core.SSHIdentityFiles(&sshHost.value) {
-			if core.HostPathEqual(identity, identityFile) {
-				matches = true
-				break
-			}
-		}
-		if !matches {
+		// Another host's extra_args can name the destroyed host's key too.
+		if identity, ok := core.SSHMachineIdentity(&sshHost.value); !ok || !core.HostPathEqual(identity, identityFile) {
 			continue
 		}
 		deleted, err := store.DeleteHostSnapshotCacheEntry(entry.ID)

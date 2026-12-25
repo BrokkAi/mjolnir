@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +18,7 @@ import (
 // spawnTerminalShell starts line under `sh -c` in its own process group,
 // with exactly spawn's environment, a null stdin and piped stdout and
 // stderr.
-func spawnTerminalShell(line string, spawn *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
+func spawnTerminalShell(ctx context.Context, line string, spawn *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
 	environment := map[string]string{}
 	for _, pair := range spawn.Env {
 		environment[pair[0]] = pair[1]
@@ -32,7 +33,7 @@ func spawnTerminalShell(line string, spawn *TerminalSpawn) (*exec.Cmd, io.ReadCl
 	//
 	// Own the group so a kill reaches descendants holding the pipes open.
 	setOwnProcessGroup(command)
-	stdout, stderr, err := startWithOutputPipes(command)
+	stdout, stderr, err := startWithOutputPipes(ctx, command)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("spawn client terminal: %s: %w", line, err)
 	}
