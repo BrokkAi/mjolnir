@@ -1724,9 +1724,14 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 		}
 		return with(formAction{kind: actionCancel})
 	}
-	// A button has no use for Home, so it returns the body to its first row.
-	if ordinary && f.viewportPaged && code == tea.KeyHome && (!hasFocused || controlKindIsButton(f.kind(focusedID))) {
-		f.scrollViewportTo(0)
+	// A button has no use for Home and End, so they show the body's first and
+	// last rows.
+	if ordinary && f.viewportPaged && (code == tea.KeyHome || code == tea.KeyEnd) && (!hasFocused || controlKindIsButton(f.kind(focusedID))) {
+		offset := 0
+		if code == tea.KeyEnd {
+			offset = f.viewport.contentHeight
+		}
+		f.scrollViewportTo(offset)
 		return handled()
 	}
 	if ordinary && f.viewportPaged && (code == tea.KeyPgUp || code == tea.KeyPgDown) &&
