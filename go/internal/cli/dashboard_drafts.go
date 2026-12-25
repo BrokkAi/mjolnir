@@ -598,12 +598,11 @@ func (c *dashboardContext) trackPathInput(cancelled *atomic.Bool) {
 
 // trackCompletion remembers the completion request in flight. Only one is
 // useful at a time, so a new one cancels the last.
-func (c *dashboardContext) trackCompletion(cancelled *atomic.Bool) {
-	previous := c.completionJob
-	c.completionJob = &pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: cancelled}
-	if previous != nil {
+func (c *dashboardContext) trackCompletion(job *pathInputJob) {
+	if previous := c.completionJob; previous != nil {
 		previous.cancelled.Store(true)
 	}
+	c.completionJob = job
 }
 
 func (c *dashboardContext) cancelStalePathInput() {

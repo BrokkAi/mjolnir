@@ -173,7 +173,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 		candidates = append(candidates, fmt.Sprintf("~/caches-%d/", index))
 	}
 	container.HandleKey(dialogsControlKey(' '))
-	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates})
+	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates}, nil)
 	drawn(container, 60, 15)
 	container.HandleKey(key(tea.KeyPgDown))
 	state("container: Page Down moves in the open completions", container, 60, 15)
@@ -194,7 +194,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	container.HandleKey(key(tea.KeyPgUp))
 	container.HandleKey(key(tea.KeyPgUp))
 	drawn(container, 60, 15)
-	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates})
+	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates}, nil)
 	state("container: completions return to the field", container, 60, 15)
 	container.HandleKey(key(tea.KeyEscape))
 	for containerEditor(t, container).focused() != ContainerEditFocusAccess {
@@ -258,7 +258,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	newWizard(wizard).form.Focus(WizardControlMountSource)
 	drawn(wizard, 60, 14)
 	wizard.HandleKey(dialogsControlKey(' '))
-	wizard.ApplyPathCompletions(wizard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}})
+	wizard.ApplyPathCompletions(wizard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}}, nil)
 	state("wizard: completions beside their field", wizard, 60, 14)
 	for range 20 {
 		wizard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: 4, Button: tea.MouseWheelUp})
@@ -1386,7 +1386,7 @@ func TestEnterTakesOnlyACompletionTheFrameShows(t *testing.T) {
 		newWizard(dashboard).form.Focus(WizardControlMountSource)
 		drawn(dashboard, 60, 30)
 		dashboard.HandleKey(dialogsControlKey(' '))
-		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}})
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}}, nil)
 		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "/opt/one/")
 		field := newWizard(dashboard).form.Shows(WizardControlMountSource)
 		dashboard.HandleKey(key(tea.KeyEnter))

@@ -435,7 +435,7 @@ func TestADshProfilePatchIsStagedFromEitherPlaceWithoutItsPathGrants(t *testing.
 			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}, patch(profileCase.used, "")},
 		} {
 			staged := t.TempDir()
-			if err := StageProfile(&profile, core.SkillSources{}, staged); err != nil {
+			if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := OmitProfilePathGrants(core.HarnessKindDsh, staged, &test.backend); err != nil {
