@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -83,11 +85,16 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 		}
 		result <- err
 	}()
+	requireHandoff(t, ctx, cancel, result)
+}
+
+func requireHandoff(t *testing.T, ctx context.Context, cancel context.CancelFunc, result <-chan error) {
+	t.Helper()
 	// At the admission wait, the repair cannot advance until handoff closes
 	// or expires. A single close attempt must succeed at this point.
 	gate := core.UpgradeGate()
 	if err := gate.WaitForResumableWaiterForTest(ctx); err != nil {
-		t.Errorf("repair never waited for handoff: %v", err)
+		t.Errorf("operation never waited for handoff: %v", err)
 		gate.ExpireDrainForTest()
 	} else if !gate.TryClose() {
 		t.Errorf("handoff blocked by %v", gate.ActiveLabels())
@@ -97,6 +104,7 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 	select {
 	case err := <-result:
 		if t.Failed() {
+			t.Logf("operation returned %v", err)
 			return
 		}
 		reason, _ := core.RefusalOf(err)
@@ -105,6 +113,118 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 			t.Fatalf("expected handoff refusal, got %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("repair did not return after handoff")
+		t.Fatal("operation did not return after handoff")
+	}
+}
+
+// Model the admission slot of a sub-agent suspend. Staging a control
+// worker yields admission only when the lifecycle still owns the slot.
+type suspendHandoffExecutor struct {
+	core.CommandExecutor
+	label       string
+	slot        *core.UpgradeWork
+	interrupted bool
+	attempted   bool
+}
+
+func (e *suspendHandoffExecutor) BeginResumableWork() error {
+	e.slot.Release()
+	e.slot = nil
+	return nil
+}
+
+func (e *suspendHandoffExecutor) YieldAdmissionIfResumable() bool {
+	if e.slot == nil {
+		return false
+	}
+	return e.BeginResumableWork() == nil
+}
+
+func (e *suspendHandoffExecutor) EndResumableWork(label string) error {
+	work, err := core.UpgradeGate().EnterAfterDraining(label)
+	if err != nil {
+		e.interrupted = true
+		return err
+	}
+	e.slot.Release()
+	e.slot = work
+	return nil
+}
+
+func (e *suspendHandoffExecutor) ShutdownInterrupted() bool { return e.interrupted }
+
+func (e *suspendHandoffExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "stop Mjolnir worker daemon" && slices.Contains(core.UpgradeActiveLabels(), e.label) {
+		if !e.attempted {
+			e.attempted = true
+			core.UpgradeGate().BeginDraining()
+			return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
+		}
+		// Fail the retry so the test needs no replacement process.
+		return core.CommandOutput{Status: 1}, nil
+	}
+	return e.CommandExecutor.Execute(command)
+}
+
+func TestSuspendWorkerControlInstallYieldsToHandoff(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	const id = core.LatchRelaySession
+	o := originDeltaSuspend{sessionID: id, backend: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: fixture.WorkerRoot}, root: fixture.WorkerRoot}
+	executor := &suspendHandoffExecutor{CommandExecutor: stagedMoveExecutor(), label: startWorkerLabel}
+	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
+		_, err := o.startWorker(ctx, &fixture.Controller, admission, id, executor, nil, core.WorkerRunModeCheckpointOnly, false, true)(ctx)
+		return err
+	})
+}
+
+func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = core.LatchRelaySession
+	ctx := t.Context()
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	// This fixture has no daemon consuming session updates. Release their
+	// admissions so only the suspend can block handoff.
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.PopPending(); !ok {
+			break
+		}
+	}
+	projectDirectory := filepath.Join(os.Getenv("MJ_DATA_DIR"), "project")
+	requireNoError(t, os.MkdirAll(projectDirectory, 0o777))
+	session := controller.State.Sessions.GetMut(id)
+	session.ProjectDirectory = &projectDirectory
+	requireNoError(t, store.SaveSession(session))
+	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
+	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
+		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+	})
+}
+
+func (e *suspendHandoffExecutor) testHandoff(t *testing.T, run func(context.Context, *core.SessionAdmission) error) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	admission := store.SessionAdmission(id)
+	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
+	requireNoError(t, err)
+	defer owner.Release()
+	requireNoError(t, e.EndResumableWork("suspend"))
+	result := make(chan error, 1)
+	go func() { result <- run(owner.Scope(ctx), &admission) }()
+	requireHandoff(t, ctx, cancel, result)
+	if !t.Failed() && !e.ShutdownInterrupted() {
+		t.Fatal("suspend was not interrupted for shutdown")
 	}
 }
