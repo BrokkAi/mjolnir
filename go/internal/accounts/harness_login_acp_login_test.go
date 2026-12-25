@@ -326,12 +326,8 @@ func TestAnAPIKeyProfileReportsNoInteractiveLogin(t *testing.T) {
 	directory := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindDsh, directory)
 	profile.Environment.Insert("DEEPSEEK_API_KEY", "secret")
-	outcome, err := acpLogin(t.Context(), &profile, nil)
-	if err != nil {
+	if _, err := Login(t.Context(), "keyed", &profile, LoginOptions{}); err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY") {
 		t.Fatal(err)
-	}
-	if noLogin, ok := outcome.(acpLoginOutcomeNoLogin); !ok || !strings.Contains(noLogin.Value, "DEEPSEEK_API_KEY") {
-		t.Fatalf("%#v", outcome)
 	}
 }
 

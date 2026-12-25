@@ -486,7 +486,7 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 		if saveShortcut {
 			if !review.canSave() {
 				message := l10n.T("Choose 1–3 reviewers for automatic review.")
-				review.saveError = &message
+				review.setSaveError(&message)
 				dialog.reviewEditor = review
 				d.mode = ModeSetup{dialog}
 				return DashboardActionNone{}
@@ -497,7 +497,7 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 				dialog.prepare()
 				d.mode = ModeSetup{dialog}
 			} else {
-				review.saveError = setupCopyString(dialog.notice)
+				review.setSaveError(setupCopyString(dialog.notice))
 				dialog.reviewEditor = review
 				d.mode = ModeSetup{dialog}
 			}
@@ -532,7 +532,7 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 			dialog.form = chat.NewDialog[SetupControl]()
 			action = dialog.save(&d.profileCapabilities)
 			if !dialog.saving && !dialog.anyFieldError() {
-				review.saveError = setupCopyString(dialog.notice)
+				review.setSaveError(setupCopyString(dialog.notice))
 				dialog.reviewEditor = review
 				dialog.prepare()
 			}

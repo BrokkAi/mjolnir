@@ -1358,3 +1358,30 @@ func TestCommandExecutorContextShutdownOnly(t *testing.T) {
 		t.Fatalf("shutdown error: %v", err)
 	}
 }
+
+// Hard-won: #2278: on Windows a command's output was lost; its pipe had no
+// buffer, so a write needed a read that was waiting at that moment.
+func TestAnOutputPipeKeepsWhatIsWrittenWhileNobodyReads(t *testing.T) {
+	const output = "written unread"
+	read, write, err := outputPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close() //nolint:errcheck // read end: it also ends a write that is still waiting
+	written := make(chan error, 1)
+	go func() {
+		_, err := write.WriteString(output)
+		written <- errors.Join(err, write.Close())
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write waited for a read")
+	}
+	if got, err := io.ReadAll(read); err != nil || string(got) != output {
+		t.Fatalf("read %q, %v", got, err)
+	}
+}

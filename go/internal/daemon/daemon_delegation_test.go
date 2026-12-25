@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -191,6 +192,129 @@ func TestSlowQuotaSourceReadDoesNotBlockRuntimeRevisionHandling(t *testing.T) {
 			t.Fatal(result.Err)
 		}
 	})
+}
+
+// A person's refresh runs a cycle, which ends the dashboard's notice and
+// answers `mj quota --refresh`, even when the scan it started fails: with the
+// profiles of the last scan that worked, or with none before the first one. A
+// failure is not retried until something asks for another scan.
+func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
+	if !isolatedDelegationTest(t, "MJ_TEST_QUOTA_SOURCE_FAILURE", "quota-source-failure-2661") {
+		return
+	}
+	installIsolatedWriter(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Shutdown.Close)
+	recovery := manager.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(manager.Control, recovery)
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	state := runtimeStateNewWithControllerLoader(
+		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(), nil,
+		func() (controller.Controller, error) {
+			return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
+		})
+
+	var scans atomic.Int64
+	// The profiles the next scans find; nil makes them panic.
+	var sources atomic.Pointer[[]accounts.QuotaRefreshRequest]
+	reader := func(controller.Controller) []accounts.QuotaRefreshRequest {
+		scans.Add(1)
+		found := sources.Load()
+		if found == nil {
+			panic("this test's quota source scan fails")
+		}
+		return *found
+	}
+	_, updates := sessionruntime.DelegationChannel()
+	stop, cancelStop := context.WithCancel(t.Context())
+	defer cancelStop()
+	services, task := spawnWithQuotaSourceReader(state, manager.Control, *updates, stop, reader)
+
+	within := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not happen", what)
+			}
+		}
+	}
+	// What `mj quota --refresh` and the dashboard read.
+	requireCycle := func(cycles uint64, reported ...string) {
+		t.Helper()
+		var snapshot wiretypes.QuotaSnapshot
+		within(fmt.Sprintf("quota cycle %d", cycles), func() bool {
+			board := state.quota.Lock()
+			defer state.quota.Unlock()
+			snapshot = *board.snapshot.Get()
+			return snapshot.Cycles >= cycles
+		})
+		if got := slices.Sorted(maps.Keys(snapshot.Reports)); snapshot.Cycles != cycles || !slices.Equal(got, reported) {
+			t.Fatalf("after %d cycles the reports are %v, want %d and %v", snapshot.Cycles, got, cycles, reported)
+		}
+	}
+	refresh := func() {
+		t.Helper()
+		if err := state.requestQuotaRefresh(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// No scan has worked yet: the one at startup fails too.
+	refresh()
+	requireCycle(1)
+
+	sources.Store(&[]accounts.QuotaRefreshRequest{probelessRequest("a")})
+	refresh()
+	requireCycle(2, "a")
+
+	sources.Store(nil)
+	refresh()
+	requireCycle(3, "a")
+
+	// A quota read that asked for other sources is not woken by the failed
+	// scan. It would ask again at once, and so on without end.
+	scanned := scans.Load()
+	read, err := services.Backend.quotaReport("claude", "edited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, waits := read.(quotaReadPending)
+	if !waits {
+		t.Fatalf("quota report = %T, want a pending read", read)
+	}
+	within("the requested scan", func() bool { return scans.Load() > scanned })
+	quiet, cancelQuiet := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelQuiet()
+	if err := pending.value.wait(quiet); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the failed scan published quota reports: %v", err)
+	}
+	if got := scans.Load() - scanned; got != 1 {
+		t.Fatalf("one request ran %d scans", got)
+	}
+
+	// A changed configuration still scans again.
+	sources.Store(&[]accounts.QuotaRefreshRequest{probelessRequest("a"), probelessRequest("b")})
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		changed := core.DeepClone(owner.controller().Config)
+		changed.Phone.Enabled = !changed.Phone.Enabled
+		owner.installConfig(changed)
+		return struct{}{}
+	})
+	state.publishRevision()
+	requireCycle(4, "a", "b")
+
+	cancelStop()
+	result, err := task.Join(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
 }
 
 // busyThenParkedExports is `BusyThenParked`.

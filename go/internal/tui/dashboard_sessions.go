@@ -1403,6 +1403,10 @@ func (d *DashboardState) SetGitStatus(sessionID string, result client.DaemonResu
 	if d.gitStatus == nil {
 		d.gitStatus = map[string]client.DaemonResult[core.SessionGitStatus]{}
 	}
+	if mode, ok := d.mode.(ModeChangedFiles); ok && mode.sessionID == sessionID && !reviewOptionalEqual(d.gitStatus[sessionID].Err, result.Err) {
+		// Another failure, or files in place of one, is read from its start.
+		mode.form.RevealTop()
+	}
 	d.gitStatus[sessionID] = result
 }
 

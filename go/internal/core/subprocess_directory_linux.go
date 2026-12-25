@@ -78,7 +78,7 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	// program does or prints, so they go through a pipe.
 	command.Env = reexecHelperEnv()
 	command.Args = append([]string{enterDirectoryName, strconv.Itoa(3 + len(files)), directory, path}, argv...)
-	command.Path, command.Dir = spawnDetachedProgram(), ""
+	command.Path, command.Dir = RunningProgram(), ""
 	command.ExtraFiles = append(slices.Clip(files), reportWrite, environmentRead)
 	err = SpawnChild(command)
 	command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles = path, args, asked, directory, files

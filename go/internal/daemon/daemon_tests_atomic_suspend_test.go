@@ -113,7 +113,8 @@ func TestSuspendRealWorkerProxyChild(t *testing.T) {
 // that answers suspend reservations the way a scenario needs.
 type atomicSuspendStandIn struct {
 	t        *testing.T
-	listener net.Listener
+	listener *core.LocalListener
+	socket   *core.SocketGuard
 	relayMu  sync.Mutex
 	relay    *worker.DurableRelay
 	root     string
@@ -148,12 +149,17 @@ func rootIsGone(root string) bool {
 func (s *atomicSuspendStandIn) accept() {
 	defer s.acceptor.Done()
 	for {
-		conn, err := s.listener.Accept()
+		pending, err := s.listener.AcceptPending()
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				s.t.Errorf("accept a stand-in connection: %v", err)
 			}
 			return
+		}
+		conn, err := pending.Finish()
+		if err != nil {
+			s.t.Errorf("authenticate a stand-in connection: %v", err)
+			continue
 		}
 		connectionID := s.connections.Add(1)
 		s.mu.Lock()
@@ -172,6 +178,7 @@ func (s *atomicSuspendStandIn) stop() {
 		if err := s.listener.Close(); err != nil {
 			s.t.Errorf("close the stand-in listener: %v", err)
 		}
+		s.socket.Drop()
 		s.acceptor.Wait()
 		s.mu.Lock()
 		for conn := range s.open {
@@ -347,23 +354,36 @@ func (s *atomicSuspendStandIn) serve(conn net.Conn, connectionID int64) {
 // a stand-in relay that reserves the suspend, while the daemon suspends the
 // session the scenario names. The scenarios are "spoiled", "borrow-sealed",
 // "closing", "startup", "late-mail", "mail", "untracked", "borrow-monitor",
-// "monitor", "interrupt", "error-monitor" and "unreadable".
+// "monitor", "interrupt", "error-monitor" and "unreadable". The session is on
+// a local bare target; "unreadable" runs on every placement this host has.
 func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	t.Helper()
 	if _, isChild := os.LookupEnv(atomicSuspendChild); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
-			Env(atomicSuspendChild, "1").
-			IsolatedStore(t.TempDir()))
+		placements := []fencedPlacement{fencedOnLocalBare}
+		if scenario == "unreadable" {
+			placements = fencedPlacements()
+		}
+		for _, placement := range placements {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+				Env(atomicSuspendChild, "1").
+				Env(fencedPlacementKey, string(placement)).
+				IsolatedStore(t.TempDir()))
+		}
 		return
 	}
-	const id = atomicSuspendSessionID
+	inContainer := currentFencedPlacement(t) == fencedInContainer
+	id := atomicSuspendSessionID
+	if inContainer {
+		// The stand-in container is this session's.
+		id = core.LatchRelaySession
+	}
 	installIsolatedWriter(t)
 	directory := core.ShortTempDir(t)
 	root := filepath.Join(directory, id)
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	stopMarker := filepath.Join(root, "worker-stop-called")
+	stopMarker := filepath.Join(root, standInWorkerStopMarker)
 	core.InstallScriptOnlyFake(root, "hel", "#!/bin/sh\ntouch '"+stopMarker+"'\nexit 1\n")
 	relay, err := worker.DurableRelayOpen(root, id, "1.0.0")
 	if err != nil {
@@ -391,13 +411,14 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 			t.Fatalf("execution = %v, want Closed", got)
 		}
 	}
-	listener, err := net.Listen("unix", filepath.Join(root, "control.sock"))
+	listener, socket, err := core.BindOwnedLocalListener(filepath.Join(root, "control.sock"))
 	if err != nil {
 		t.Fatalf("bind the stand-in control socket: %v", err)
 	}
 	standIn := &atomicSuspendStandIn{
 		t:        t,
 		listener: listener,
+		socket:   socket,
 		relay:    relay,
 		root:     root,
 		monitor:  scenario == "monitor" || scenario == "borrow-monitor" || scenario == "error-monitor",
@@ -414,7 +435,35 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	}
 	repository := controller.CommittedRepository(t)
 	remoteParent, remote := controller.NetworkRemoteFor(t, repository)
+	record := store.CheckpointTestSession(id)
 	clone := filepath.Join(remote, ".mj", "clones", id)
+	if inContainer {
+		if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			workerRoot := placeInStandInContainer(t, config, &record)
+			installStandInContainerWorker(t, workerRoot)
+			stopMarker = filepath.Join(workerRoot, standInWorkerStopMarker)
+			bundle := store.LocalBundle(repository)
+			config.Bundles[record.BundleID] = bundle
+			clone = filepath.Join(os.Getenv(standInContainerRootKey),
+				filepath.FromSlash(core.ContainerWorkspace), bundle.Repositories[0].Destination)
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		record.TargetTemplateID = "local"
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+		record.ProjectDirectory = &clone
+		record.ManagedWorktree = &core.ManagedWorktree{
+			SourceRepository:       remote,
+			SourceProjectDirectory: remote,
+			WorktreeRoot:           clone,
+			Branch:                 "master",
+			BaseCommit:             nil,
+			Kind:                   core.ManagedCheckoutKindClone,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(clone), 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -424,24 +473,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	if scenario == "unreadable" {
-		if err := os.Chmod(unconsented, 0o000); err != nil {
-			t.Fatal(err)
-		}
-
-	}
-
-	record := store.CheckpointTestSession(id)
-	record.TargetTemplateID = "local"
-	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
-	record.ProjectDirectory = &clone
-	record.ManagedWorktree = &core.ManagedWorktree{
-		SourceRepository:       remote,
-		SourceProjectDirectory: remote,
-		WorktreeRoot:           clone,
-		Branch:                 "master",
-		BaseCommit:             nil,
-		Kind:                   core.ManagedCheckoutKindClone,
-		Target:                 core.ManagedWorktreeTargetLocal{},
+		makeUnreadable(t, unconsented)
 	}
 	record.NoProjectMemory = true
 	if scenario == "borrow-monitor" || scenario == "borrow-sealed" || scenario == "child-closing" {

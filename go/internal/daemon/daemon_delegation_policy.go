@@ -521,17 +521,31 @@ func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]account
 		slog.Debug("discarding obsolete quota source scan and reconciling current sources")
 		return
 	}
-	if result.Err == nil {
-		p.applySourceScan(intent, result.Value)
+	if result.Err != nil {
+		// Only a scan decides which profiles are checked, so a failed one
+		// changes neither them nor their reports (#2704). Publishing those
+		// would wake a quota read waiting for other sources, which would ask
+		// for another scan and see it fail, without end. A person's refresh
+		// still gets its cycle, for the profiles the poller already has.
+		if _, force := intent.(quotaRefreshIntentForce); force {
+			p.refreshAll()
+		}
+		return
 	}
+	p.applySourceScan(intent, result.Value)
+}
+
+// refreshAll asks the poller for one check of every profile in the batch.
+func (p *policy) refreshAll() {
+	p.batch.Generation = saturatingAddUint64(p.batch.Generation, 1)
+	p.batch.RefreshSequence++
+	p.profilesTx.SendReplace(p.batch.clone())
 }
 
 func (p *policy) applySourceScan(intent quotaRefreshIntent, requests []accounts.QuotaRefreshRequest) {
 	if _, force := intent.(quotaRefreshIntentForce); force {
-		p.batch.Generation = saturatingAddUint64(p.batch.Generation, 1)
 		p.batch.Profiles = requests
-		p.batch.RefreshSequence++
-		p.profilesTx.SendReplace(p.batch.clone())
+		p.refreshAll()
 	} else {
 		replaceSourceRequests(&p.batch, p.profilesTx, slices.Clone(requests))
 	}

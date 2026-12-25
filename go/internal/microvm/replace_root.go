@@ -17,7 +17,10 @@
 //
 //   - `stage` records the target image in `replace-root.json` in the VM's
 //     directory. The record is the pin: `image prune` keeps the image while a
-//     record names it, and removing the VM removes the record.
+//     record names it, and removing the VM removes the record. A stage for
+//     another operation replaces a record that holds no root disk (the
+//     controller has one upgrade per VM, so the new one is the owner and the
+//     old one was abandoned), and refuses one that set the old disk aside.
 //   - `apply` swaps the root disk of a stopped VM and gives the VM a new id (a
 //     container created from another image has another id, and the controller
 //     tells source from replacement by it). Every step is ordered so that a
@@ -228,14 +231,32 @@ func microvmReplaceRootStageChecked(layout MicrovmLayout, name string, operation
 	if err != nil {
 		return "", err
 	}
-	if existing != nil {
-		if existing.Operation != operation {
-			return "", fmt.Errorf("container %s already has a root replacement in progress (operation %s); release it first", name, existing.Operation)
-		}
+	if existing != nil && existing.Operation == operation {
 		if existing.ImageID != id {
 			return "", fmt.Errorf("operation %s staged another image for container %s", operation, name)
 		}
 		return id, nil
+	}
+	if existing != nil {
+		// The controller stages one operation per VM at a time, so a record of
+		// another one was abandoned, typically by a release that could not
+		// reach the host. While nothing was set aside, the record is only a
+		// pin and `root.next` is scratch, so both go and the new record
+		// replaces the old one. Once the old root disk is `root.previous`, the
+		// record is what keeps it, and it stays.
+		setAside, err := microvmReplaceRootSetAside(layout, name)
+		if err != nil {
+			return "", err
+		}
+		if setAside && state.ID == existing.NewID {
+			return "", fmt.Errorf("container %s still keeps, as %s, the root disk it had before operation %s, which was never released; another upgrade would replace it", name, microvmReplaceRootPrevious, existing.Operation)
+		}
+		if setAside {
+			return "", fmt.Errorf("the root replacement of container %s by operation %s was interrupted; start the container to finish it", name, existing.Operation)
+		}
+		if err := microvmRemoveIfPresent(filepath.Join(layout.VM(name), microvmReplaceRootNext)); err != nil {
+			return "", err
+		}
 	}
 	newID, err := microvmRandomID()
 	if err != nil {
@@ -272,6 +293,22 @@ func microvmReplaceRootTakeOver(state MicrovmVmState, record microvmReplaceRootR
 	return state
 }
 
+// microvmReplaceRootSetAside is whether name's previous root disk exists:
+// a swap started and was not released. Only absence answers no; an error
+// reading the directory is not taken for it, because a no lets a caller
+// discard what the record keeps.
+func microvmReplaceRootSetAside(layout MicrovmLayout, name string) (bool, error) {
+	path := filepath.Join(layout.VM(name), microvmReplaceRootPrevious)
+	_, err := os.Lstat(path)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("inspect %s: %w", path, microvmIOError(err))
+}
+
 func microvmValidateOperation(operation string) error {
 	valid := operation != "" && len(operation) <= 128
 	for i := 0; valid && i < len(operation); i++ {
@@ -295,7 +332,14 @@ func MicrovmReplaceRootObserved(layout MicrovmLayout, name string, state Microvm
 	if err != nil {
 		return MicrovmVmState{}, err
 	}
-	if record != nil && state.ID != record.NewID && microvmExists(filepath.Join(layout.VM(name), microvmReplaceRootPrevious)) {
+	if record == nil || state.ID == record.NewID {
+		return state, nil
+	}
+	setAside, err := microvmReplaceRootSetAside(layout, name)
+	if err != nil {
+		return MicrovmVmState{}, err
+	}
+	if setAside {
 		state = microvmReplaceRootTakeOver(state, *record)
 	}
 	return state, nil
@@ -314,7 +358,14 @@ func MicrovmResumeInterruptedLocked(layout MicrovmLayout, name string) error {
 	if err != nil || record == nil {
 		return err
 	}
-	if state.ID != record.NewID && microvmExists(filepath.Join(layout.VM(name), microvmReplaceRootPrevious)) {
+	if state.ID == record.NewID {
+		return nil
+	}
+	setAside, err := microvmReplaceRootSetAside(layout, name)
+	if err != nil {
+		return err
+	}
+	if setAside {
 		activity, err := MicrovmVMActivity(name)
 		if err != nil {
 			return err
@@ -384,7 +435,11 @@ func microvmReplaceRootApplyStopped(layout MicrovmLayout, name string, operation
 	root := filepath.Join(directory, microvmReplaceRootRoot)
 	next := filepath.Join(directory, microvmReplaceRootNext)
 	previous := filepath.Join(directory, microvmReplaceRootPrevious)
-	if !microvmExists(previous) {
+	setAside, err := microvmReplaceRootSetAside(layout, name)
+	if err != nil {
+		return "", err
+	}
+	if !setAside {
 		// The swap has not started. A half-written clone from an interrupted
 		// attempt is scratch.
 		if err := microvmRemoveIfPresent(next); err != nil {
@@ -479,7 +534,11 @@ func MicrovmReplaceRootRelease(layout MicrovmLayout, name string, operation stri
 	} else {
 		// Never swapped, or interrupted mid-swap; only the former may be
 		// released, because the old root disk is the only one in the latter.
-		if microvmExists(previous) {
+		setAside, err := microvmReplaceRootSetAside(layout, name)
+		if err != nil {
+			return err
+		}
+		if setAside {
 			return fmt.Errorf("the root replacement of container %s was interrupted; apply it again", name)
 		}
 		if err := microvmRemoveIfPresent(filepath.Join(directory, microvmReplaceRootNext)); err != nil {

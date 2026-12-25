@@ -197,14 +197,19 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// same session actor. Anything accepted before the admission hold is
 	// reflected here; anything after it was refused by the actor.
 	view := handle.CurrentView()
-	if !view.Connected {
-		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
-			return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
-		}
-		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
+	// A store outage reads as connecting too, so it is asked first. Until the
+	// daemon's first attach to the worker ends, for example just after a daemon
+	// restart, the worker may be fine: only one that cannot be reached needs a
+	// Resume.
+	if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
+		return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
 	}
-	if view.Snapshot == nil {
-		return Prepared{}, StartRefusal("this session has no transcript yet")
+	switch view.Connectivity() {
+	case client.RelayConnected:
+	case client.RelayConnecting:
+		return Prepared{}, StartRefusal("Mjolnir is still connecting to the session's worker; request the review again once it has connected")
+	case client.RelayUnreachable:
+		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
 	}
 	snapshot := view.Snapshot
 	var protocol uint32

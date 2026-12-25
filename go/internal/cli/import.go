@@ -469,7 +469,7 @@ func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
 }
 
 func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscript, targets *mjimport.SessionEditTargets, requestedBundle *string) (string, *core.ProjectBundle, error) {
-	resolution, err := mjimport.ResolveBundle(config, transcript.Cwd, targets, requestedBundle)
+	resolution, err := mjimport.ResolveBundle(config, targets, requestedBundle)
 	if err != nil {
 		return "", nil, err
 	}

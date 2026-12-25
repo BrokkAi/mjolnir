@@ -86,6 +86,7 @@ func sessionEditTargetsWithScratchPrefixes(
 		}
 	}
 	return SessionEditTargets{
+		CwdRoot:         cwdRoot,
 		GitRoots:        gitRoots.paths(),
 		ScratchGitRoots: scratchGitRoots.paths(),
 		NonGitDirs:      nonGitDirs.paths(),

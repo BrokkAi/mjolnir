@@ -1222,30 +1222,42 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	if err != nil {
 		return nil, err
 	}
+	// Each source comes before the read of its opening value, and the read
+	// goes through it and marks that value seen, so a value published at any
+	// later moment is delivered by the feed and none is applied twice.
 	runtimeStateSource := daemonfeed.NewWatchSource(remoteWorker.State)
+	healthSource := daemonfeed.NewWatchSource(remoteWorker.Health)
+	reviewSource := daemonfeed.NewWatchSource(remoteWorker.Reviews)
+	noticeSource := daemonfeed.NewWatchSource(remoteWorker.Notices)
+	decisionCardSource := daemonfeed.NewWatchSource(remoteWorker.DecisionCards)
+	uiRequestSource := daemonfeed.NewWatchSource(remoteWorker.UIRequests)
+	quotaSource := daemonfeed.NewWatchSource(remoteWorker.Quotas)
+	profileCapabilitySource := daemonfeed.NewWatchSource(remoteWorker.ProfileCapabilities)
+	configSource := daemonfeed.NewWatchSource(remoteWorker.Config)
+	initialState := runtimeStateSource.BorrowAndUpdate()
 	// Apply bootstrap lifecycle and resource views even when the first
 	// delta contains no changes and therefore causes no watch wakeup.
 	runtimeStateSource.MarkChanged()
-	initialState := remoteWorker.State.Borrow()
 	dashboard.SetSessionVerdicts(initialState.Verdicts)
 	dashboard.SetMoveSnapshot(initialState.Moves)
 	dashboard.SetRecentLaunch(initialState.RecentLaunch)
 	dashboard.SetContainerCapacities(initialState.ContainerCapacities)
+	dashboard.SetFeedFailure(healthSource.BorrowAndUpdate().Error())
 	runtimeReviewViews := map[string][]wiretypes.RuntimeReviewView{}
 	var reviews []wiretypes.RuntimeReviewView
-	for _, review := range remoteWorker.Reviews.Borrow() {
+	for _, review := range reviewSource.BorrowAndUpdate() {
 		runtimeReviewViews[review.SessionID] = append(runtimeReviewViews[review.SessionID], review)
 	}
 	for _, sessionID := range sortedKeys(runtimeReviewViews) {
 		reviews = append(reviews, runtimeReviewViews[sessionID]...)
 	}
 	dashboard.SetSessionReviews(reviews)
-	dashboard.SetDecisionCards(remoteWorker.DecisionCards.Borrow())
+	dashboard.SetDecisionCards(decisionCardSource.BorrowAndUpdate())
 	// Notices already queued when this surface attaches belong to whatever
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.
 	var reportedNoticeID *uint64
-	for _, notice := range remoteWorker.Notices.Borrow() {
+	for _, notice := range noticeSource.BorrowAndUpdate() {
 		if reportedNoticeID == nil || notice.ID > *reportedNoticeID {
 			id := notice.ID
 			reportedNoticeID = &id
@@ -1253,13 +1265,10 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
-	uiRequestCursor := wiretypes.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
-	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
-	// The source comes first: a snapshot published after it was created counts
-	// as unseen, so none falls between this read and the feed.
-	quotaSource := daemonfeed.NewWatchSource(remoteWorker.Quotas)
-	dashboard.SetQuotaSnapshot(quotaSource.Borrow().Snapshot)
-	runtimeLaunch := remoteWorker.Config.Borrow()
+	uiRequestCursor := wiretypes.UiRequestCursorAfter(uiRequestSource.BorrowAndUpdate())
+	dashboard.SetProfileCapabilities(profileCapabilitySource.BorrowAndUpdate())
+	dashboard.SetQuotaSnapshot(quotaSource.BorrowAndUpdate().Snapshot)
+	runtimeLaunch := configSource.BorrowAndUpdate()
 	dashboard.SetRuntimeConfigWithKeys(runtimeLaunch.Config, runtimeLaunch.Availability, runtimeLaunch.ProfileCapabilityKeys)
 	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
 	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
@@ -1324,16 +1333,16 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
-		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](daemonfeed.NewWatchSource(remoteWorker.Health)),
-		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
-		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
+		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](healthSource),
+		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](reviewSource),
+		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](noticeSource),
 		reportedNoticeID:                reportedNoticeID,
-		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(remoteWorker.DecisionCards)),
-		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
+		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](decisionCardSource),
+		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](uiRequestSource),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,
-		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(remoteWorker.Config)),
-		profileCapabilities:             daemonfeed.NewFeed[core.ProfileCapabilitiesSnapshot](daemonfeed.NewWatchSource(remoteWorker.ProfileCapabilities)),
+		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](configSource),
+		profileCapabilities:             daemonfeed.NewFeed[core.ProfileCapabilitiesSnapshot](profileCapabilitySource),
 		remoteLifecycleOperations:       map[string]remoteLifecycleObservation{},
 		workerCommandsTx:                remoteWorker.Control,
 		workerShutdown:                  remoteWorker.Shutdown,

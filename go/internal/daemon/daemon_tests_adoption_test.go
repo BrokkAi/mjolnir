@@ -47,8 +47,8 @@ func TestHTTPAdoptionDeliversFinalFailureForATrackedSession(t *testing.T) {
 		func(progress client.RecoveryAdoptionProgress) {
 			t.Errorf("tracked session must refuse without progress, got %#v", progress)
 		})
-	if err == nil || !strings.Contains(errorChainText(err), "already tracked") {
-		t.Fatalf("adopting a tracked session ended with %v, want it already tracked", err)
+	if err == nil || !strings.Contains(errorChainText(err), "Mjolnir already has session") {
+		t.Fatalf("adopting a tracked session ended with %v, want a refusal that says so", err)
 	}
 	api.Stop(t)
 }
