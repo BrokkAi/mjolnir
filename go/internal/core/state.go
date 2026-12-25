@@ -5938,13 +5938,11 @@ type RecoveryDestroyOutcome struct {
 }
 
 type RetainedRecoveryEnvironment struct {
-	// Workspace is the bare SSH workspace found by the scan.
-	Workspace string `json:"workspace,omitempty"`
-	// WorkspaceGuessed marks a path inferred from the current target prefix.
-	WorkspaceGuessed bool   `json:"workspace_guessed,omitempty"`
-	WorkerRoot       string `json:"worker_root"`
-	ContainerID      string `json:"container_id,omitempty"`
-	InstanceID       string `json:"instance_id,omitempty"`
+	// Workspace is set only when the bare SSH worker recorded a usable workspace.
+	Workspace   string `json:"workspace,omitempty"`
+	WorkerRoot  string `json:"worker_root"`
+	ContainerID string `json:"container_id,omitempty"`
+	InstanceID  string `json:"instance_id,omitempty"`
 }
 
 type RecoveryScan struct {

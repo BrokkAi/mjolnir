@@ -10627,6 +10627,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Kept: EC2 instance %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: container %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q and workspace %q.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Kept: worker directory %q. The worker recorded no usable workspace path.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11486,6 +11506,11 @@
     "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": {
       "in": [
         "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir disables Mistral Vibe experiments and telemetry": {
@@ -17635,22 +17660,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Stopped the worker for session %s but kept EC2 instance %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
-    "Stopped the worker for session %s but kept container %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
-    "Stopped the worker for session %s but kept its worker directory %s and its workspace %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
-    "Stopped the worker for session %s but kept its worker directory %s on target %s because this Mjolnir instance cannot confirm that only this session uses it. The workspace was also kept, but its location is unconfirmed. Before removing the directory, look for the workspace path in it and check that no other session uses the directory.": {
+    "Stopped the worker for session %q on target %q and removed nothing because this Mjolnir instance has no ownership record for the environment.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -22738,7 +22748,7 @@
         "internal/core/config_loading.go"
       ]
     },
-    "destroyed orphan worker resource %s": {
+    "destroyed orphan worker resource %q": {
       "in": [
         "internal/cli/main.go"
       ]

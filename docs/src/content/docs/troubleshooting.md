@@ -387,13 +387,20 @@ mj recover destroy \
   --confirm <session-id>
 ```
 
-The confirmation value must repeat the full session ID. If Mjolnir reports that
-it stopped only the worker, the environment remains. Check that no other session
-uses it before removing it manually.
+The confirmation value must repeat the full session ID. If this Mjolnir instance
+has no ownership record for the environment, it stops only the worker and lists
+what the scan identified. Before removing anything manually, check which storage
+the environment uses and whether other sessions share it.
 
-For stopped, lost, or
-retryable sessions already present in the dashboard, use the resume and recover
-actions described in [Session lifecycle](/sessions/).
+- Inspect container mounts before removing a container. Docker and Podman can
+  leave volumes or host directories behind. External attachments and bind mount
+  sources belong to you.
+- Check each attached disk's deletion settings before terminating an EC2 instance.
+- On bare SSH targets, the report names the worker directory and includes the
+  workspace path only if the worker recorded a usable one.
+
+For stopped, lost, or retryable sessions already present in the dashboard, use
+the resume and recover actions described in [Session lifecycle](/sessions/).
 
 ## Native history is missing, but the checkout survived
 

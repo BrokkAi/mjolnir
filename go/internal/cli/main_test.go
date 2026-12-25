@@ -376,16 +376,18 @@ func TestLaunchWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
 }
 
 func TestRecoveryDestroyReport(t *testing.T) {
+	const stopped = `Stopped the worker for session "abc" on target "local" and removed nothing because this Mjolnir instance has no ownership record for the environment.` + "\n"
+	const unchecked = "\nMjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools."
 	for _, tc := range []struct {
 		retained *core.RetainedRecoveryEnvironment
 		want     string
 	}{
-		{nil, "destroyed orphan worker resource abc"},
-		{&core.RetainedRecoveryEnvironment{InstanceID: "i-123"}, "Stopped the worker for session abc but kept EC2 instance i-123 on target local, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it."},
-		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc"}, "Stopped the worker for session abc but kept container mj-abc on target local, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it."},
-		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root", Workspace: "/old/abc"}, "Stopped the worker for session abc but kept its worker directory /worker root and its workspace /old/abc on target local, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them."},
-		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root", Workspace: "/srv/abc", WorkspaceGuessed: true}, "Stopped the worker for session abc but kept its worker directory /worker root on target local because this Mjolnir instance cannot confirm that only this session uses it. The workspace was also kept, but its location is unconfirmed. Before removing the directory, look for the workspace path in it and check that no other session uses the directory."},
-		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root"}, "Stopped the worker for session abc but kept its worker directory /worker root on target local because this Mjolnir instance cannot confirm that only this session uses it. The workspace was also kept, but its location is unconfirmed. Before removing the directory, look for the workspace path in it and check that no other session uses the directory."},
+		{nil, `destroyed orphan worker resource "abc"`},
+		{&core.RetainedRecoveryEnvironment{InstanceID: "i-123"}, stopped + `Kept: EC2 instance "i-123".` + unchecked},
+		{&core.RetainedRecoveryEnvironment{ContainerID: "mj-abc"}, stopped + `Kept: container "mj-abc".` + unchecked},
+		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root", Workspace: "/old/abc"}, stopped + `Kept: worker directory "/worker root" and workspace "/old/abc".` + unchecked},
+		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/worker root"}, stopped + `Kept: worker directory "/worker root". The worker recorded no usable workspace path.` + unchecked},
+		{&core.RetainedRecoveryEnvironment{WorkerRoot: "/root\x1b[2J", Workspace: "/old\nabc"}, stopped + `Kept: worker directory "/root\x1b[2J" and workspace "/old\nabc".` + unchecked},
 	} {
 		if got := recoveryDestroyReport("abc", "local", core.RecoveryDestroyOutcome{Retained: tc.retained}); got != tc.want {
 			t.Errorf("retained %+v: got %q, want %q", tc.retained, got, tc.want)

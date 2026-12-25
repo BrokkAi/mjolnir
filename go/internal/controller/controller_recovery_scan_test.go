@@ -1450,7 +1450,7 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	}
 }
 
-func TestDestroyingAnUnownedBareSSHOrphanReportsWhetherItsWorkspaceWasGuessed(t *testing.T) {
+func TestDestroyingAnUnownedBareSSHOrphanReportsOnlyRecordedWorkspaces(t *testing.T) {
 	if !isolatedScan(t) {
 		return
 	}
@@ -1465,10 +1465,9 @@ func TestDestroyingAnUnownedBareSSHOrphanReportsWhetherItsWorkspaceWasGuessed(t 
 	controller := Controller{Config: config, State: state}
 	for _, tc := range []struct {
 		recorded, want string
-		guessed        bool
 	}{
-		{"/old/" + sessionID, "/old/" + sessionID, false},
-		{"", "/srv/" + sessionID, true},
+		{"/old/" + sessionID, "/old/" + sessionID},
+		{"", ""},
 	} {
 		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, "box", identity.String(), tc.recorded)}, nil)
 		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
@@ -1476,8 +1475,8 @@ func TestDestroyingAnUnownedBareSSHOrphanReportsWhetherItsWorkspaceWasGuessed(t 
 			if err != nil {
 				return err
 			}
-			if kept := outcome.Retained; kept == nil || kept.Workspace != tc.want || kept.WorkspaceGuessed != tc.guessed {
-				t.Errorf("recorded %q: retained %+v, want workspace %q (guessed %t)", tc.recorded, kept, tc.want, tc.guessed)
+			if kept := outcome.Retained; kept == nil || kept.Workspace != tc.want {
+				t.Errorf("recorded %q: retained %+v, want workspace %q", tc.recorded, kept, tc.want)
 			}
 			return nil
 		}))

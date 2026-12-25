@@ -1309,9 +1309,8 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 			kept := &core.RetainedRecoveryEnvironment{
 				WorkerRoot: root, ContainerID: backend.ContainerID, InstanceID: backend.InstanceID,
 			}
-			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok {
+			if bare, ok := candidate.Locator.(core.TargetLocatorSshBare); ok && candidate.GuessedWorkspace == "" {
 				kept.Workspace = bare.Workspace
-				kept.WorkspaceGuessed = candidate.GuessedWorkspace != ""
 			}
 			return core.RecoveryDestroyOutcome{Retained: kept}, nil
 		}

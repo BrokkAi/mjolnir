@@ -3198,18 +3198,23 @@ func resolveLoginProfile(config *core.Config, requested *string) (string, error)
 
 func recoveryDestroyReport(session, target string, outcome core.RecoveryDestroyOutcome) string {
 	kept := outcome.Retained
-	switch {
-	case kept == nil:
-		return l10n.F("destroyed orphan worker resource %s", session)
-	case kept.InstanceID != "":
-		return l10n.F("Stopped the worker for session %s but kept EC2 instance %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Terminate the instance yourself after checking that no other session uses it.", session, kept.InstanceID, target)
-	case kept.ContainerID != "":
-		return l10n.F("Stopped the worker for session %s but kept container %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses it. Remove the container yourself after checking that no other session uses it.", session, kept.ContainerID, target)
-	case kept.Workspace != "" && !kept.WorkspaceGuessed:
-		return l10n.F("Stopped the worker for session %s but kept its worker directory %s and its workspace %s on target %s, because this Mjolnir instance cannot confirm that the session alone uses them. Remove them yourself after checking that no other session uses them.", session, kept.WorkerRoot, kept.Workspace, target)
-	default:
-		return l10n.F("Stopped the worker for session %s but kept its worker directory %s on target %s because this Mjolnir instance cannot confirm that only this session uses it. The workspace was also kept, but its location is unconfirmed. Before removing the directory, look for the workspace path in it and check that no other session uses the directory.", session, kept.WorkerRoot, target)
+	if kept == nil {
+		return l10n.F("destroyed orphan worker resource %q", session)
 	}
+	stopped := l10n.F("Stopped the worker for session %q on target %q and removed nothing because this Mjolnir instance has no ownership record for the environment.", session, target)
+	var names string
+	switch {
+	case kept.InstanceID != "":
+		names = l10n.F("Kept: EC2 instance %q.", kept.InstanceID)
+	case kept.ContainerID != "":
+		names = l10n.F("Kept: container %q.", kept.ContainerID)
+	case kept.Workspace != "":
+		names = l10n.F("Kept: worker directory %q and workspace %q.", kept.WorkerRoot, kept.Workspace)
+	default:
+		names = l10n.F("Kept: worker directory %q. The worker recorded no usable workspace path.", kept.WorkerRoot)
+	}
+	unchecked := l10n.T("Mjolnir did not check which volumes, disks or external directories the environment uses or whether other sessions use it. Check both before removing it with the target's own tools.")
+	return stopped + "\n" + names + "\n" + unchecked
 }
 
 // runRecover runs `mj recover` (Rust's recover; recover is a Go builtin).
