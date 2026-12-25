@@ -1115,6 +1115,8 @@ func TestRawNoOriginUsesTheCanonicalMainRepositoryRoot(t *testing.T) {
 		}
 		var stdout string
 		switch {
+		case slices.Contains(command.Args, "--is-bare-repository"):
+			stdout = "false\n"
 		case slices.Contains(command.Args, "--show-toplevel"):
 			stdout = side + "\n"
 		case slices.Contains(command.Args, "--git-common-dir"):

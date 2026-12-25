@@ -439,7 +439,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	for _, id := range []string{"raw-session", child.ID} {
 		layout, err := controller.SessionExportLayout(id, core.ProcessExecutor{})
 		requireNoError(t, err)
-		if layout.LaunchRecordSession != "raw-session" {
+		if layout.BaseWorktree != nil || layout.LaunchRecordSession != "raw-session" {
 			t.Fatalf("%s: launch record of %q", id, layout.LaunchRecordSession)
 		}
 	}

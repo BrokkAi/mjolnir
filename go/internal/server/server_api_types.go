@@ -391,11 +391,12 @@ const (
 	// RelayStateConnected: the daemon is attached to the worker and
 	// following its events.
 	RelayStateConnected RelayState = "connected"
-	// RelayStateDisconnected: not following the worker's events, which is not
-	// known to be the worker's fault: attaching, between tries, or unable to use
-	// the daemon's own store, which the detail then says.
-	RelayStateDisconnected RelayState = "disconnected"
-	// RelayStateUnreachable: the worker could not be reached.
+	// RelayStateConnecting: the daemon has not reached the worker yet and
+	// knows of no failure: before its first attach, or while it cannot use its
+	// own store, which the detail then says.
+	RelayStateConnecting RelayState = "connecting"
+	// RelayStateUnreachable: the worker could not be reached, or the daemon
+	// lost the connection it had.
 	RelayStateUnreachable RelayState = "unreachable"
 	// RelayStateTargetMissing: the session's target is gone.
 	RelayStateTargetMissing RelayState = "target_missing"
@@ -407,27 +408,29 @@ const (
 	RelayStateUnverifiedEvents RelayState = "unverified_events"
 )
 
-// RelayStateOf is the state of a view: a recorded error outranks the
-// connection flag.
-func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
+// RelayStateOf is the state of a view. Whether the worker is connected,
+// still connecting or unreachable is client.RelayConnectivityOf's answer; a
+// recorded error only names which way an unreachable worker failed.
+func RelayStateOf(connected, hasSnapshot bool, viewError *wiretypes.ViewError) RelayState {
+	switch client.RelayConnectivityOf(connected, hasSnapshot, viewError) {
+	case client.RelayConnecting:
+		return RelayStateConnecting
+	case client.RelayConnected:
+		return RelayStateConnected
+	case client.RelayUnreachable:
+	}
 	if viewError != nil {
 		switch viewError.Kind {
-		case wiretypes.ViewErrorKindUnreachable:
-			return RelayStateUnreachable
 		case wiretypes.ViewErrorKindTargetMissing:
 			return RelayStateTargetMissing
 		case wiretypes.ViewErrorKindProjectionIntegrity:
 			return RelayStateProjectionIntegrity
 		case wiretypes.ViewErrorKindUnverifiedEvents:
 			return RelayStateUnverifiedEvents
-		case wiretypes.ViewErrorKindStoreFailed:
-			// Not the worker's state: the detail says what failed.
+		case wiretypes.ViewErrorKindUnreachable, wiretypes.ViewErrorKindStoreFailed:
 		}
 	}
-	if connected {
-		return RelayStateConnected
-	}
-	return RelayStateDisconnected
+	return RelayStateUnreachable
 }
 
 // RelayHealth is the health of the daemon's live view of a session.
@@ -440,7 +443,7 @@ type RelayHealth struct {
 
 // RelayHealthFrom is Rust's `From<&ManagedSessionView>`.
 func RelayHealthFrom(view *client.ManagedSessionView) RelayHealth {
-	state := RelayStateOf(view.Connected, view.Error)
+	state := RelayStateOf(view.Connected, view.Snapshot != nil, view.Error)
 	var detail *string
 	switch {
 	case view.Error != nil:

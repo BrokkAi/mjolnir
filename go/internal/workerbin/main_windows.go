@@ -114,7 +114,7 @@ func prepareRootOwner(owner *worker.WorkerRootOwner, _ bool) error {
 }
 
 // bootstrapLoginEnvironmentReexec is unreachable: bootstrapLoginEnvironment
-// returns before it on Windows, as Rust's Windows bootstrap does.
+// returns before it on Windows, which has no login re-exec.
 func bootstrapLoginEnvironmentReexec(context.Context, workerCommand, bool, *worker.WorkerRootOwner) error {
 	return nil
 }

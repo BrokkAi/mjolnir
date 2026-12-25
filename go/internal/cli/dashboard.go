@@ -563,10 +563,10 @@ type dashboardContext struct {
 	// one of these rather than driving a review of its own.
 	runtimeReviews *daemonfeed.Feed[[]wiretypes.RuntimeReviewView]
 	// runtimeNotices are background events the daemon reported. Only ones
-	// newer than reportedNoticeID reach the notice bar, so a surface that
-	// attaches late does not replay a backlog.
-	runtimeNotices   *daemonfeed.Feed[[]wiretypes.RuntimeNotice]
-	reportedNoticeID *uint64
+	// past reportedNotices reach the notice bar, so a surface that attaches
+	// late does not replay a backlog.
+	runtimeNotices  *daemonfeed.Feed[daemonfeed.NoticePublication]
+	reportedNotices wiretypes.RuntimeNoticeCursor
 	// runtimeDecisionCards are the daemon's open Decision Cards. The cards
 	// already open at attach are recorded without alerting.
 	runtimeDecisionCards *daemonfeed.Feed[[]core.DecisionCard]
@@ -702,13 +702,8 @@ func launchRepositoryTopLevel() *string {
 	if err != nil || placement.Runtime == core.DaemonRuntimeSsh {
 		return nil
 	}
-	directory, err := os.Getwd()
-	if err != nil {
-		return nil
-	}
 	// Standard input is empty and standard error is not the terminal's.
 	command := exec.Command("git", "rev-parse", "--show-toplevel")
-	command.Dir = directory
 	output, err := core.RunWithInput(command, nil)
 	if err != nil || !output.Status.Success() {
 		return nil

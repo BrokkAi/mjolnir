@@ -5,6 +5,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -41,8 +42,22 @@ func targetsKillChild(child *targetChild, preserveChildren bool) {
 // (targetsSetProcessGroup), which holds what it starts.
 type targetTree struct{}
 
-func startTargetProcess(process *exec.Cmd, _ bool) (targetTree, error) {
-	return targetTree{}, SpawnChild(process)
+func startTargetProcess(process *exec.Cmd, _ bool, isCancelled func() bool) (targetTree, error) {
+	if process.Dir == "" {
+		return targetTree{}, SpawnChild(process)
+	}
+	// A helper process enters the working directory, such as an account's
+	// home, so one on a file system that does not answer cannot stop this
+	// process (#2617), and a cancelled start stops waiting for it.
+	ctx, stop := ContextCancelledWhen(context.Background(), isCancelled)
+	defer stop()
+	if err := SpawnChildInDirectory(ctx, process); err != nil {
+		if ctx.Err() != nil {
+			return targetTree{}, ErrOperationCancelled
+		}
+		return targetTree{}, err
+	}
+	return targetTree{}, nil
 }
 
 // outputPipe is the pipe a target child writes its output to.

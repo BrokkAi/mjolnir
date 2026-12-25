@@ -357,14 +357,15 @@ func (s *AcpSupervisorSpec) UnmarshalJSON(data []byte) error {
 func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded := slices.Clone(config.ExcludedEnvironment)
 	excluded = append(excluded, core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment)
-	if config.NoGithubCredentials {
-		inherited := map[string]string{}
-		for _, entry := range os.Environ() {
-			if name, value, ok := strings.Cut(entry, "="); ok {
-				inherited[name] = value
-			}
+	inherited := map[string]string{}
+	for _, entry := range os.Environ() {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			inherited[name] = value
 		}
-		excluded = credentialFreeExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
+	}
+	excluded = gitConfigExclusions(excluded, inherited, config.Environment, config.TargetEnvironment)
+	if config.NoGithubCredentials {
+		excluded = credentialFreeExclusions(excluded)
 	}
 	environment := make(map[string]string, len(config.Environment))
 	applyEnvOverrides(environment, config.Environment)
@@ -413,7 +414,7 @@ func excludeFromHarnessEnvironment(harness core.HarnessKind, excluded []string, 
 		}
 	}
 	if len(present) > 0 {
-		slog.Info("removed API key settings from the harness environment: this profile signs in with ChatGPT and must not fall back to an API key",
+		slog.Info("removed settings the launch excludes from the harness environment",
 			"harness", harness.DisplayName(), "removed", strings.Join(present, ", "))
 	}
 	for _, name := range excluded {

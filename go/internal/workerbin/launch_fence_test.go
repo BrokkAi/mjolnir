@@ -18,8 +18,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
+// TestMain lets the test binary stand in for the worker executable, including
+// as the session launchers that are links of it on Windows.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "worker" {
+	if _, launcher := worker.LauncherName(os.Args[0]); launcher || len(os.Args) > 1 && os.Args[1] == "worker" {
 		os.Exit(Main())
 	}
 	os.Exit(m.Run())
