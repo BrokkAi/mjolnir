@@ -14,17 +14,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// InterruptRefusalHint is the shared hint token for suspend refusals that
-// explicit interrupt consent bypasses: the flag the refusal names. The daemon
-// words a refusal in the language of the client that asked, and a flag stays
-// as it is in every language, which the words around it do not (see
-// TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage).
-const InterruptRefusalHint = "--interrupt"
+// InterruptSuspendRefusalCode is the refusal code of a suspend refusal that
+// explicit interrupt consent clears: busy work a stop would lose. Clients
+// that offer to suspend with interrupt read this code, never the words.
+const InterruptSuspendRefusalCode = "suspend_needs_interrupt"
 
-// IsInterruptSuspendRefusal reports whether a suspend refusal is one that
-// explicit interrupt consent bypasses.
-func IsInterruptSuspendRefusal(err string) bool {
-	return strings.Contains(err, InterruptRefusalHint)
+// InterruptSuspendRefusalf is a suspend refusal that explicit interrupt
+// consent clears; format and args are what l10n.F takes.
+func InterruptSuspendRefusalf(format l10n.Text, args ...any) Refusal {
+	return RefusalPreconditionf(format, args...).WithCode(InterruptSuspendRefusalCode)
 }
 
 type CheckoutKey struct {

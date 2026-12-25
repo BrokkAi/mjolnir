@@ -191,6 +191,17 @@ func requireErrorContains(t *testing.T, err error, want string) {
 	}
 }
 
+// requireUnusableRefusal: a request the caller has to change is an
+// unusable refusal, which the daemon API answers with a 4xx and the
+// refusal's own sentence; any other error is answered as a 500 (#2841).
+func requireUnusableRefusal(t *testing.T, err error, want string) {
+	t.Helper()
+	requireErrorContains(t, err, want)
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable {
+		t.Fatalf("error %q is not an unusable refusal", err.Error())
+	}
+}
+
 func requireNoError(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -601,7 +612,7 @@ func TestRegistrationRejectsABaseItCannotHonour(t *testing.T) {
 	options := launchOptions(nil)
 	options.Base = ctlStr("   ")
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "blank", options)
-	requireErrorContains(t, err, "`base` must not be empty")
+	requireUnusableRefusal(t, err, "`base` must not be empty")
 
 	// Without a worktree there is nowhere to apply the base: the session runs
 	// in the selected directory as it stands.
@@ -610,7 +621,7 @@ func TestRegistrationRejectsABaseItCannotHonour(t *testing.T) {
 	no := false
 	options.CreateManagedWorktree = &no
 	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "no worktree", options)
-	requireErrorContains(t, err, "requires a managed worktree or a bundle session")
+	requireUnusableRefusal(t, err, "cannot be combined with `create_managed_worktree: false`")
 
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
@@ -632,14 +643,14 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "unsupported", launchOptions(nil))
 
-	requireErrorContains(t, err, "one workspace root")
+	requireUnusableRefusal(t, err, "one workspace root")
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
 	}
 }
 
 func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
-	for _, name := range []string{"short_sha", "bad_branch", "raw", "no_isolated_workspace"} {
+	for _, name := range []string{"short_sha", "bad_branch", "invalid_branch", "raw", "no_isolated_workspace"} {
 		controller := registrationController(registrationConfig())
 		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 		options := launchOptions(nil)
@@ -656,22 +667,23 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			expected = "`at` must be a full nonzero commit object ID"
 		case "bad_branch":
 			options.Branch = ctlStr("HEAD")
-			expected = "`branch`"
+			expected = "`branch` cannot be HEAD"
+		case "invalid_branch":
+			options.Branch = ctlStr("town..run")
+			expected = "`branch` \"town..run\" is not a valid Git branch name"
 		case "raw":
 			// Only `at` is under test. A Windows target refuses `branch`
 			// before it reads `at` (#1791), which its own tests cover.
 			options.Branch = nil
 			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
-			expected = "requires a bundle-backed session"
+			expected = "`at` requires `bundle_id`"
 		case "no_isolated_workspace":
 			no := false
 			options.CreateManagedWorktree = &no
-			expected = "`at` requires an isolated workspace"
+			expected = "`at` checks out its commit in an isolated workspace"
 		}
 		_, err := controller.RegisterSessionWithResources("codex", "project", target, "exact", options)
-		if err == nil || !strings.Contains(err.Error(), expected) {
-			t.Fatalf("%s: %v", name, err)
-		}
+		requireUnusableRefusal(t, err, expected)
 		if controller.State.Sessions.Len() != 0 {
 			t.Fatalf("%s: a refused registration left a session", name)
 		}
@@ -841,7 +853,7 @@ func TestRegistrationWithoutLaterHistoryRecordsACutoffAndRefusesWhatItCannotHono
 	refusal := func(options SessionLaunchOptions, expected string) {
 		t.Helper()
 		_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "without later history", options)
-		requireErrorContains(t, err, expected)
+		requireUnusableRefusal(t, err, expected)
 	}
 	options := launchOptions(nil)
 	options.NoLaterHistory = true
@@ -895,7 +907,7 @@ func TestRegistrationWithoutLaterHistoryRecordsACutoffAndRefusesWhatItCannotHono
 	options.At = &at
 	options.NoLaterHistory = true
 	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "without later history", options)
-	requireErrorContains(t, err, "single-repository bundle")
+	requireUnusableRefusal(t, err, "single-repository bundle")
 }
 
 func TestRegistrationSavesTheInitialTaskBeforeProvisioning(t *testing.T) {

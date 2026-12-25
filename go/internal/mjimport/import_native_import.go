@@ -177,11 +177,11 @@ func ImportNativeSession(
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
-	rawDirectory, rawTargetID, raw := RawProjectImport(config, &targets)
 	checkouts, err := repositoryCheckouts(&bundle, &targets)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
+	rawDirectory, rawTargetID, raw := rawProjectImport(config, &checkouts, &targets)
 	recordedRoot := ImportProjectRoot(transcriptForImport, &targets)
 	var remap *importProjectRemap
 	if destination := request.DaemonProjectRoot; destination != nil && importComparePaths(*destination, recordedRoot) != 0 {
@@ -415,21 +415,34 @@ func rawImportTargetID(config *core.Config) (string, bool) {
 }
 
 // RawProjectImport is the project directory and target of a raw project
-// import, ok false when the session is imported as a bundle session.
+// import into bundle, ok false when the session is imported as a bundle
+// session.
+func RawProjectImport(config *core.Config, bundle *core.ProjectBundle, targets *SessionEditTargets) (directory string, targetID string, ok bool, err error) {
+	checkouts, err := repositoryCheckouts(bundle, targets)
+	if err != nil {
+		return "", "", false, err
+	}
+	directory, targetID, ok = rawProjectImport(config, &checkouts, targets)
+	return directory, targetID, ok, nil
+}
+
+// rawProjectImport is RawProjectImport for checkouts already decided.
 //
-// A session that only wrote to its own repository can keep working in that
-// directory, so import it as a raw project session instead of a bundle
-// session. SessionEditTargetsFor always records the cwd root, so a single
-// durable root is that root.
-func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
-	if len(targets.GitRoots) != 1 {
+// A session that only worked in one repository can keep working in its
+// checkout, so import it as a raw project session instead of a bundle
+// session. Several checkouts of that repository are still one repository:
+// the import reads one of them, the one the conversation ran in, and leaves
+// the others out (see repositoryCheckouts).
+func rawProjectImport(config *core.Config, checkouts *importCheckouts, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
+	imported := checkouts.imported(targets)
+	if len(imported) != 1 {
 		return "", "", false
 	}
 	targetID, ok = rawImportTargetID(config)
 	if !ok {
 		return "", "", false
 	}
-	return targets.GitRoots[0], targetID, true
+	return imported[0], targetID, true
 }
 
 // importCheckouts is the checkout each bundle repository is imported from,
@@ -681,9 +694,10 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 
 // importDeltaBase is the upstream revision an imported repository deltas
 // from: the branch's upstream or the remote's HEAD when the source's remotes
-// own them, and otherwise the nearest commit that the remote-tracking refs of
-// the source's remotes have. When only an upstream or remote HEAD that the
-// fetch refspecs do not show to be the source's is left, it is returned
+// own them and capture can delta from them, and otherwise the nearest commit
+// that the remote-tracking refs of the source's remotes have. When only an
+// upstream or remote HEAD that the fetch refspecs do not show to be the
+// source's, or that shares no history with HEAD, is left, it is returned
 // with unverifiable, the reason it may only serve as a hint that the live
 // source checks. A repository without remote-tracking refs cannot tell us
 // which ancestry a newly provisioned clone has, and Hel never bundles full
@@ -730,22 +744,38 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if err != nil {
 		return "", nil, err
 	}
+	_, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return "", nil, err
+	}
 	// Each remote's upstream or HEAD, looked up by name as before #2700, is
-	// the base when the source's remotes own the ref it names. A symbolic
-	// HEAD is checked by the ref it names.
+	// the base when the source's remotes own the ref it names and capture
+	// can delta from it. A symbolic HEAD is checked by the ref it names.
 	var hint, hintRef string
-	// tryRef is ref's commit when the source's remotes own the ref, and
-	// keeps the first other resolvable ref as the hint.
+	// hintUnrelated tells that the hint's remotes own it, but it shares no
+	// history with HEAD; otherwise they do not own it.
+	hintUnrelated := false
+	// tryRef is ref's commit when it is such a base, and keeps the first
+	// other resolvable ref as the hint.
 	tryRef := func(ref string) (string, bool, error) {
 		commit, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		if err != nil || !ok {
 			return "", false, err
 		}
-		if filter.Owns(ref) {
+		owned, unrelated := filter.Owns(ref), false
+		if owned && hasHead {
+			// A branch with no commit deltas from the base itself.
+			merged, err := checkpoint.MergeBase(checkpoint.SystemGit{}, path, commit)
+			if err != nil {
+				return "", false, err
+			}
+			unrelated = merged == nil
+		}
+		if owned && !unrelated {
 			return commit, true, nil
 		}
 		if hint == "" {
-			hint, hintRef = commit, ref
+			hint, hintRef, hintUnrelated = commit, ref, unrelated
 		}
 		return "", false, nil
 	}
@@ -782,6 +812,9 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	}
 	// Imports took such a ref before. The live source still shows whether a
 	// clone has its commit, or finds a base that it has.
+	if hint != "" && hintUnrelated {
+		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which shares no history with HEAD; import it again when the source can be reached, or fetch a branch that shares history with HEAD first", path, hintRef), nil
+	}
 	if hint != "" {
 		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which the fetch refspecs of its remotes do not show to come from that source; import it again when the source can be reached, or fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, hintRef, matching[0]), nil
 	}

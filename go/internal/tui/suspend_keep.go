@@ -141,7 +141,11 @@ func (d *DashboardState) ApplyKeepListing(request *DashboardActionListKeep, page
 		c, ok := dialog.confirmation.(ConfirmationSuspendSession)
 		return ok && c.keep != nil && c.keep.pending == request && c.SessionID == request.SessionID
 	}, func() {
-		d.mode.(ModeConfirm).confirmation.(ConfirmationSuspendSession).keep.apply(page, err)
+		dialog := d.mode.(ModeConfirm)
+		dialog.confirmation.(ConfirmationSuspendSession).keep.apply(page, err)
+		if err != nil {
+			dialog.form.RevealTop()
+		}
 	})
 }
 
@@ -215,7 +219,7 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 	case b.pending != nil:
 		return chat.StyledLine(l10n.T("Loading…"), chat.Muted())
 	case l.failure != "":
-		return chat.StyledLine(truncateToCells(l10n.T("Retry")+" · "+core.SanitizeTerminalLine(l.failure), width, TruncateSummary), dialogsWarningStyle())
+		return chat.StyledLine(l10n.T("Retry"), dialogsWarningStyle())
 	case l.offset < l.total:
 		more := l.total - l.offset
 		return chat.RawLine(l10n.Count(more, "... and %d more", "... and %d more", more))
@@ -259,7 +263,11 @@ func keepWarning() chat.Paragraph {
 // path, the key hint and the list.
 func (b *keepBrowser) height(width int) int {
 	warning := keepWarning()
-	return warning.LineCount(max(width, 1)) + 2 + keepVisibleRows
+	rows := keepVisibleRows
+	if b.current().failure != "" {
+		rows = min(rows, b.rows())
+	}
+	return warning.LineCount(max(width, 1)) + 2 + rows
 }
 
 // fits reports whether area holds the warning, the path, the key hint and one
@@ -280,6 +288,10 @@ func (b *keepBrowser) split(area uv.Rectangle) (confirmation, browser uv.Rectang
 
 // render draws the warning and the list in the browser's part of the dialog.
 func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) {
+	if area.Dy() == 1 {
+		b.renderList(frame, area, form)
+		return
+	}
 	warning := keepWarning()
 	h := warning.LineCount(max(area.Dx(), 1))
 	list := area
@@ -292,7 +304,14 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	}
 	frame.RenderWidget(chat.RawLine(truncateToCells(path, area.Dx(), TruncateSummary)), uv.Rect(area.Min.X, list.Min.Y-2, area.Dx(), 1))
 	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
+	b.renderList(frame, list, form)
+}
+
+func (b *keepBrowser) renderList(frame *chat.Frame, list uv.Rectangle, form *chat.Dialog[DialogControl]) {
+	l := b.current()
 	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
 	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
-	form.SetListKeepsPageKeys(DialogControlKeep)
+	if l.failure == "" {
+		form.SetListKeepsPageKeys(DialogControlKeep)
+	}
 }

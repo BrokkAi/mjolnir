@@ -71,6 +71,7 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	suspended := snapshot.Sessions.Rows.GetMut("session-1")
 	before := *suspended
 	suspended.State, suspended.HasCheckpoint, suspended.Transitioning, suspended.MoveRecovery = "suspended", true, false, nil
+	suspended.ResumeSource = true
 	suspended.Verdict.Restart = wiretypes.SessionOfferHidden
 	refusal := validationRefusal(t, validateAction(restart, &snapshot))
 	if refusal.status != http.StatusBadRequest || !strings.Contains(refusal.message, "`mj resume --session session-1`") {
@@ -82,7 +83,7 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	}
 	// A failed session can be resumed from the environment it kept. A container
 	// upgrade restarts the agent too, so it is refused in the same words.
-	suspended.State, suspended.HasCheckpoint, suspended.RetainedTarget, suspended.Transitioning = "error", false, true, false
+	suspended.State, suspended.HasCheckpoint, suspended.ResumeSource, suspended.Transitioning = "error", false, true, false
 	upgrade := ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
 		Selection:                    core.ContainerUpgradePreview{SessionID: "session-1"},
 		AcknowledgeWritableLayerLoss: true,
@@ -95,7 +96,7 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	}
 	// A session that is starting or resuming is told to wait. While a Move or a
 	// teardown owns it, waiting for it to start would be wrong.
-	suspended.State, suspended.RetainedTarget, suspended.Transitioning = "provisioning", false, true
+	suspended.State, suspended.ResumeSource, suspended.Transitioning = "provisioning", false, true
 	for transition, wait := range map[core.SessionTransitionKind]bool{
 		core.SessionTransitionKindStarting: true, core.SessionTransitionKindResuming: true,
 		core.SessionTransitionKindMoving: false, core.SessionTransitionKindStopping: false,

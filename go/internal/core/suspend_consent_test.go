@@ -5,11 +5,8 @@ package core
 import (
 	"encoding/json"
 	"reflect"
-
 	"strings"
 	"testing"
-
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *testing.T) {
@@ -62,7 +59,7 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 	}
 }
 
-func TestSuspendConsentInterruptPreflightAndRefusalHint(t *testing.T) {
+func TestSuspendConsentInterruptPreflight(t *testing.T) {
 	var preflight SuspendPreflight
 	if preflight.ShownConsent().Interrupt {
 		t.Fatal("the shown consent interrupts")
@@ -70,12 +67,6 @@ func TestSuspendConsentInterruptPreflightAndRefusalHint(t *testing.T) {
 	preflight.Interrupting = true
 	if preflight.ShownConsent().Interrupt {
 		t.Fatal("an interrupting preflight shows consent that interrupts")
-	}
-	if !IsInterruptSuspendRefusal("retry later or pass --interrupt") {
-		t.Fatal("the interrupt hint is not recognized")
-	}
-	if IsInterruptSuspendRefusal("other failure") {
-		t.Fatal("another failure is taken for the interrupt hint")
 	}
 }
 
@@ -104,26 +95,6 @@ func TestSuspendConsentInterruptWireCompatibility(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decoded, enabled) {
 		t.Fatalf("decoded %+v, want %+v", decoded, enabled)
-	}
-}
-
-// The dashboard offers the interrupt confirmation when a suspend refusal names
-// the flag, and the refusal reaches it worded in the dashboard's own language:
-// every language's wording must keep the flag, or the confirmation would be
-// offered in English only.
-func TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage(t *testing.T) {
-	for _, message := range []l10n.Text{
-		"cannot suspend: %s; retry later or pass --interrupt",
-		"cannot suspend: session has queued startup prompts; retry later or pass --interrupt",
-		"cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt",
-		"cannot suspend: session has a review in progress; retry later or pass --interrupt",
-		"cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt",
-	} {
-		for _, language := range l10n.Languages() {
-			if text := l10n.For(language).T(message); !IsInterruptSuspendRefusal(text) {
-				t.Errorf("%s: %q does not name %s", language, text, InterruptRefusalHint)
-			}
-		}
 	}
 }
 

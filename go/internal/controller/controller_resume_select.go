@@ -802,12 +802,6 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	return nil
 }
 
-// borrowedRecoveryRefusal is why a sub-agent that works in another session's
-// environment is never restored from a recovery copy.
-func borrowedRecoveryRefusal() core.Refusal {
-	return core.RefusalPreconditionf("This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.").Final()
-}
-
 // ensureRecoveryCopyOwned refuses to restore sessionID from source when the
 // session works in another session's environment. Its harness starts in the
 // owner's checkout, so a restore of its own would rebuild a workspace and
@@ -821,8 +815,8 @@ func (c *Controller) ensureRecoveryCopyOwned(source restoreSource, sessionID str
 	if !ok {
 		return fmt.Errorf("session %s has no environment owner binding", sessionID)
 	}
-	if owner != sessionID {
-		return borrowedRecoveryRefusal()
+	if !core.RestoresFromRecoveryCopy(sessionID, &owner) {
+		return core.BorrowedRecoveryRefusal()
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -74,6 +75,17 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if err != nil {
 		return "", err
 	}
+	// Capture deltas from the merge base of HEAD and the base, so a local
+	// base that shares no history with HEAD is never kept, even when the
+	// source has it. A branch with no commit deltas from the base itself.
+	keepLocal := !hasHead
+	if hasHead {
+		merged, err := checkpoint.MergeBase(checkpoint.SystemGit{}, path, local)
+		if err != nil {
+			return "", err
+		}
+		keepLocal = merged != nil
+	}
 	// Only fetch if known commits cannot establish containment.
 	var exclusions []byte
 	for fetched := false; ; fetched = true {
@@ -92,7 +104,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 				missing.WriteString(refs[oid] + "\n")
 			}
 		}
-		if len(exclusions) > 0 {
+		if keepLocal && len(exclusions) > 0 {
 			outside, err := gitText(scratch, exclusions, "rev-list", "--max-count=1", "--stdin", local)
 			if err != nil {
 				return "", err
