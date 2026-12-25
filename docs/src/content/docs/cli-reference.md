@@ -894,7 +894,7 @@ Most behavior belongs in [configuration](/configuration/). These environment var
 | `DSH_ACP_DATA_DIR` | DSH profile home used by setup discovery and sessions; native DSH state lives in its `dsh-home/` subdirectory. |
 | `DEEPSEEK_API_KEY` | DSH's API key, passed to DSH sessions when DSH's own credentials hold none. It outranks the profile's `environment`. |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | Muse configuration and external native session storage roots, respectively. |
-| `GH_TOKEN` / `GITHUB_TOKEN` | GitHub token available for syncing into every live target except a bare runtime on this machine. |
+| `GH_TOKEN` / `GITHUB_TOKEN` | GitHub token synced into every live session that has GitHub credentials, when neither `[github] session_token_path` nor `[github.app]` is configured. |
 | `SLOPCOP_TOKEN` / `SLOPCOP_SERVICE` | slopcop login synced into every live target except a bare runtime on this machine. They outrank the login `slopcop login` stored, as they do for slopcop itself. |
 | `GIT_SSH_COMMAND` | SSH command for the Git the daemon runs to reach a remote: the clone cache (on this computer or the SSH machine that holds it), checkpoint base checks, managed worktree and publication checks on this computer, and a Move's read of its source. Unset, those use a non-interactive command that trusts a new host key on first use. Git that runs on a target follows that target's own SSH settings. |
 | `RUST_LOG` | Controller logging filter. |
