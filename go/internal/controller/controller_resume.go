@@ -90,11 +90,29 @@ func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionR
 	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
 }
 
+// A recovery copy that failed to verify, with its cause kept so a caller can
+// tell a recorded fact (errHistoryOnlyMirrorHasNoGit) from a failed read.
+type restoreFailure struct {
+	copy string
+	err  error
+}
+
+type restoreFailures []restoreFailure
+
+// text is every failure as "<copy>: <cause chain>", joined by "; ".
+func (failures restoreFailures) text() string {
+	parts := make([]string, len(failures))
+	for i, f := range failures {
+		parts[i] = f.copy + ": " + alternateErrorText(f.err)
+	}
+	return strings.Join(parts, "; ")
+}
+
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
 	Source              restoreSource
 	MissingRepositories []string
-	Failures            []string
+	Failures            restoreFailures
 	Archive             *verifiedResumeArchive
 	Mirror              *checkpoint.VerifiedPublishedMirror
 	MirrorFields        *core.SyncWorkerFields
@@ -318,7 +336,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		selection = &owned
 	}
 	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) != 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	source := selection.Source
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
