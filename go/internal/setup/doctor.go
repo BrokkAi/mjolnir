@@ -252,13 +252,22 @@ func enabledRuntimes(config configStatus) configStatus {
 	if !ok {
 		return config
 	}
-	// Keep DisabledTargets: WithLocalTargets supplies a standard runtime
-	// again under a switched-off id this copy omits, and EnabledTargets must
-	// still find it switched off.
 	cfg := *raw
 	cfg.Targets = maps.Collect(raw.EnabledTargets())
 	cfg.DefaultTargets = maps.Clone(raw.DefaultTargets)
 	maps.DeleteFunc(cfg.DefaultTargets, func(id string, _ struct{}) bool { _, ok := cfg.Targets[id]; return !ok })
+	// Every configured id the copy omits, switched off or refused at launch
+	// (a legacy EC2 target), stays occupied and off: otherwise a later
+	// WithLocalTargets would supply a standard runtime under that name.
+	cfg.DisabledTargets = maps.Clone(raw.DisabledTargets)
+	if cfg.DisabledTargets == nil {
+		cfg.DisabledTargets = map[string]struct{}{}
+	}
+	for id := range raw.Targets {
+		if _, kept := cfg.Targets[id]; !kept {
+			cfg.DisabledTargets[id] = struct{}{}
+		}
+	}
 	return configStatus{Value: &cfg}
 }
 

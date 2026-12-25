@@ -580,9 +580,17 @@ enabled = false
 kind = "apple-container"
 image = "example.invalid/local"
 enabled = false
+[machines.fleet]
+kind = "aws-ec2"
+region = "us-east-1"
+launch_template = "lt-0123"
+ssh_user = "ubuntu"
+[targets.docker]
+machine = "fleet"
+kind = "bare"
 `, dir), path)
 	executor := &executorFunc{run: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if strings.Contains(strings.Join(cmd.Args, " "), "idle.invalid") || slices.Contains(cmd.Args, targets.AWSHelperArg) || cmd.Program == "container" {
+		if strings.Contains(strings.Join(cmd.Args, " "), "idle.invalid") || slices.Contains(cmd.Args, targets.AWSHelperArg) || cmd.Program == "container" || cmd.Program == "docker" {
 			t.Errorf("unexpected probe %s %s", cmd.Program, cmd.Purpose)
 		}
 		return core.CommandOutput{}, errors.New("offline")
@@ -593,17 +601,22 @@ enabled = false
 		if check.ID == "targets.offdocker.secrets" {
 			continue
 		}
-		if strings.Contains(check.ID, ".off") || check.ID == "github.local-bare.localhost" || check.ID == "machine.idle" || check.ID == "runtime.apple-container" && check.Status != CheckStatusUnsupported {
+		if strings.Contains(check.ID, ".off") || check.ID == "github.local-bare.localhost" || check.ID == "machine.idle" || (check.ID == "runtime.apple-container" || check.ID == "runtime.docker") && check.Status != CheckStatusUnsupported {
 			t.Errorf("unexpected %s: %s", check.ID, check.Detail)
 		}
 	}
 	if !slices.Contains(ids, "targets.offdocker.secrets") || !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "storage.") && strings.Contains(id, "shared") }) {
 		t.Errorf("missing warning or shared host measurement: %v", ids)
 	}
+	// A legacy EC2 target named `docker` keeps its name from the built-in
+	// Docker runtime, even with a working engine.
 	offered := cfg.OfferedTargets(func(string) bool { return false })
-	for id := range cfg.DisabledTargets {
-		if _, ok := offered.Targets[id]; ok {
-			t.Errorf("offered %s", id)
+	doctorOffered := offeredTargets(enabledRuntimes(f2StatusOf(cfg)).Value, []*DoctorCheck{{ID: "runtime.docker", Status: CheckStatusReady}})
+	for _, set := range []core.Config{offered, doctorOffered} {
+		for id := range set.Targets {
+			if _, off := cfg.DisabledTargets[id]; off || id == "docker" {
+				t.Errorf("offered %s", id)
+			}
 		}
 	}
 }
