@@ -488,11 +488,30 @@ func decodeUTF8(bytes []byte, context string) (string, error) {
 }
 
 func CanonicalRepository(path string) (string, error) {
-	output, err := runGit(path, "rev-parse", "--show-toplevel")
+	cmd := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	ctx := context.Background()
+	output, err := Capture(ctx, cmd)
 	if err != nil {
 		return "", fmt.Errorf("start git in %s: %w", path, err)
 	}
 	if !output.Status.Success() {
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			return "", RepositoryUnavailableDirectory{Path: path}
+		case err != nil:
+			return "", fmt.Errorf("inspect %s after Git failed: %w", path, err)
+		case !info.IsDir():
+			return "", RepositoryUnavailableDirectory{Path: path}
+		}
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, path, output.Status.ExitCode(), output.Stderr)
+		if err != nil {
+			return "", fmt.Errorf("inspect Git repository in %s: %w", path, err)
+		}
+		if absence == GitRepositoryNone {
+			return "", RepositoryUnavailableNotRepository{Path: path}
+		}
 		return "", fmt.Errorf("%s is not a Git repository with a readable worktree: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
 	}
 	root, err := decodeUTF8(output.Stdout, "decode Git repository root")

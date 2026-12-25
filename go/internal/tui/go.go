@@ -239,7 +239,8 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 
 // GoLaunchAction is the session a prepared fast-start launch creates. simple
 // is the launch's own marker (DashboardActionGoLaunch.Simple): a simple
-// launch asks for a worktree when the folder can have one.
+// launch turns review off and asks for a worktree when the folder can have
+// one.
 func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe, simple bool) DashboardAction {
 	// Normalize explicit choices from old recipes and let admission resolve
 	// omission.
@@ -262,7 +263,7 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		bundleID = core.RawProjectContextID(projectDirectory)
 	}
 	var review *core.SessionReview
-	if d.simpleMode {
+	if simple {
 		var off core.SessionReview = core.SessionReviewOff{}
 		review = &off
 	}
@@ -291,11 +292,21 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 // recipe and returns what the host should save, or nil when the launch is
 // not one to remember.
 func (d *DashboardState) RememberGoLaunch(action DashboardAction) *RememberedGoLaunch {
-	if d.simpleMode {
-		return nil
-	}
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok {
+		return nil
+	}
+	mode := d.goMode
+	if mode == nil || mode.WorkspaceID == nil || *mode.WorkspaceID != create.WorkspaceID {
+		saved, ok := d.goWorkspaces[create.WorkspaceID]
+		if !ok {
+			return nil
+		}
+		mode = &saved
+	}
+	if mode.Simple {
+		// The launch's workspace decides, not the dashboard: `mj simple`
+		// fixes its recipe, which is not the folder's `mj go` recipe.
 		return nil
 	}
 	if create.ProfileID == "" {
@@ -318,18 +329,11 @@ func (d *DashboardState) RememberGoLaunch(action DashboardAction) *RememberedGoL
 		AdditionalMounts:      slices.Clone(create.AdditionalMounts),
 		ResourceAllocation:    create.ResourceAllocation,
 	}
-	if mode := d.goMode; mode != nil && mode.WorkspaceID != nil && *mode.WorkspaceID == create.WorkspaceID {
-		stored := recipe
-		mode.Recipe = &stored
-		return &RememberedGoLaunch{Directory: mode.Directory, Recipe: recipe, SaveAsDefault: mode.SaveAsDefault}
-	}
-	mode, ok := d.goWorkspaces[create.WorkspaceID]
-	if !ok {
-		return nil
-	}
 	stored := recipe
 	mode.Recipe = &stored
-	d.goWorkspaces[create.WorkspaceID] = mode
+	if mode != d.goMode {
+		d.goWorkspaces[create.WorkspaceID] = *mode
+	}
 	return &RememberedGoLaunch{Directory: mode.Directory, Recipe: recipe, SaveAsDefault: mode.SaveAsDefault}
 }
 
