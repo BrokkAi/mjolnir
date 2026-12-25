@@ -849,6 +849,10 @@ func TestManagementClientTalksToEveryReleasedProtocolVersion(t *testing.T) {
 }
 
 func TestLifecycleRetryWaitsForCancelledOperationThenStarts(t *testing.T) {
+	// Admission reads the session's durable restart intent.
+	if !startupPromptTestStore(t) {
+		return
+	}
 	state := testRuntimeState(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
