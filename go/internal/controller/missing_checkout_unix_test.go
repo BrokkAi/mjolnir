@@ -370,3 +370,164 @@ func TestResumeMissingCheckoutDanglingLink(t *testing.T) {
 		t.Fatal("Resume would advise recreating a directory over an existing link")
 	}
 }
+
+func TestRecoverMoveMissingCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	for _, kind := range []string{"attached", "managed", "archive", "probe", "parked-managed", "parked-attached"} {
+		t.Run(kind, func(t *testing.T) {
+			id := "move-" + kind
+			dir := t.TempDir()
+			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+			path := filepath.Join(dir, "removed")
+			record := ctl.State.Sessions.IndexMut(id)
+			record.ProjectDirectory = &path
+			advice := "Recreate the directory"
+			if strings.HasSuffix(kind, "managed") || kind == "archive" {
+				path = filepath.Join(dir, ".mj", "clones", id)
+				attachLocalManagedClone(record, path, dir)
+				advice = "--history-only"
+				if kind == "archive" {
+					record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar", Sha256: strings.Repeat("a", 64), CreatedAt: record.CreatedAt}
+					advice = "mj resume --session " + id
+				}
+			}
+			requireNoError(t, os.MkdirAll(path, 0700))
+			PersistControllerFixture(&ctl)
+			executor := &noticeRecorder{}
+			attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+			requireNoError(t, err)
+			requireNoError(t, attempt.accept(executor, strings.HasPrefix(kind, "parked"), false))
+			requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, core.SuspendRequest{
+				Operation:     attempt.operation,
+				Worker:        core.WorkerIdentity{Pid: 999_999_999, Start: 1},
+				Checkout:      attempt.checkout,
+				ChildSessions: attempt.childSessions,
+			}))
+			op := SourceRecoveryOperation(record)
+			op.OperationID = id
+			if kind == "parked-attached" {
+				op.Error = ctlStr("capture failed")
+			}
+			requireNoError(t, store.SaveMoveOperation(&op))
+			requireNoError(t, os.Remove(path))
+			if kind == "probe" {
+				requireNoError(t, os.Symlink(path, path))
+			}
+			for pass := 1; pass <= 2; pass++ {
+				executor.notices = nil
+				admission := store.SessionAdmission(id)
+				out, err := ctl.RecoverMoveManagedControlled(ctx, &admission, op, executor, &manager.Control, LifecycleWorker{})
+				requireNoError(t, err)
+				saved, err := store.LoadMoveOperation(id)
+				requireNoError(t, err)
+				op = *saved
+				session, err := store.LoadSessionRecord(id)
+				requireNoError(t, err)
+				restarted := strings.Contains(strings.Join(executor.notices, " "), "Restarting the source")
+				generation, err := store.LoadSuspendGeneration(id)
+				requireNoError(t, err)
+				awaiting := core.MoveAwaitsSourceStopReconciliation(op.InPlace, op.Phase, op.QueueAdmissionStarted, session.State, op.RecoverySession != nil, op.CheckpointRetained(), generation != nil)
+				t.Logf("pass %d outcome=%s phase=%v state=%v notices=%v", pass, out.Outcome, op.Phase, session.State, executor.notices)
+				if kind == "probe" {
+					if !awaiting || !restarted || out.Outcome != "interrupted" || session.State != core.SessionStateClosing || op.Phase != core.MovePhaseCapturing {
+						t.Fatal("probe failure must leave restart pending")
+					}
+					continue
+				}
+				want := core.SessionStateError
+				if kind == "parked-attached" {
+					want = core.SessionStateParked
+				}
+				if awaiting || restarted || op.Phase != core.MovePhaseFailed || session.State != want {
+					t.Error("did not settle missing checkout")
+				}
+				if pass == 1 && !awaiting {
+					if out.Outcome != "failed" {
+						t.Error("expected failed Move")
+					}
+					if want == core.SessionStateError {
+						if msg := session.LastError; msg == nil || !strings.Contains(*msg, path) || !strings.Contains(*msg, advice) {
+							t.Errorf("expected missing path and %q in LastError", advice)
+						}
+					}
+					for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest, core.WorkerLaunchStateFile} {
+						lifecycleCRequireAbsent(t, filepath.Join(root, name), name)
+					}
+				}
+			}
+		})
+	}
+	requireNoError(t, manager.Shutdown.Shutdown(ctx))
+}
+
+// Releasing a Move's source drops what the Move captured, which may be the
+// only copy of a deleted directory.
+func TestRestartMoveSourceMissingCheckoutKeepsCapture(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	for _, held := range []string{"recovery session", "checkpoint", "snapshot", "generation"} {
+		t.Run(held, func(t *testing.T) {
+			id := "sealed-" + strings.ReplaceAll(held, " ", "-")
+			dir := t.TempDir()
+			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+			record := ctl.State.Sessions.IndexMut(id)
+			path := filepath.Join(dir, ".mj", "clones", id)
+			attachLocalManagedClone(record, path, dir)
+			requireNoError(t, os.MkdirAll(path, 0700))
+			PersistControllerFixture(&ctl)
+			executor := &noticeRecorder{}
+			attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+			requireNoError(t, err)
+			requireNoError(t, attempt.accept(executor, false, false))
+			requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendRequest, core.SuspendRequest{
+				Operation:     attempt.operation,
+				Worker:        core.WorkerIdentity{Pid: 999_999_999, Start: 1},
+				Checkout:      attempt.checkout,
+				ChildSessions: attempt.childSessions,
+			}))
+			op := SourceRecoveryOperation(record)
+			op.OperationID = id
+			switch held {
+			case "recovery session":
+				previous := core.DeepClone(*record)
+				op.RecoverySession = &previous
+			case "checkpoint":
+				op.Checkpoint = &core.CheckpointMetadata{ArchivePath: filepath.Join(dir, "move.tar"), Sha256: strings.Repeat("b", 64), CreatedAt: record.CreatedAt}
+			case "snapshot":
+				op.SourceSnapshot = &core.MoveSourceSnapshot{ArchivePath: filepath.Join(dir, "source.tar"), Sha256: strings.Repeat("c", 64)}
+			case "generation":
+				_, err = store.PublishTestGeneration(id, 1, 0, "first", "{}", false)
+				requireNoError(t, err)
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
+			}
+			requireNoError(t, store.SaveMoveOperation(&op))
+			requireNoError(t, os.Remove(path))
+			before := core.DeepClone(op)
+			previous := *ctl.State.Sessions.Index(id)
+			admission := store.SessionAdmission(id)
+			_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
+				return ctl.restartRetainedMoveSource(ctx, &admission, &op, &previous, executor)
+			})
+			if errors.Is(err, errMoveSourceCheckoutMissing) {
+				t.Fatalf("settled a Move that holds a capture: %v", err)
+			}
+			if (op.RecoverySession == nil) != (before.RecoverySession == nil) || (op.Checkpoint == nil) != (before.Checkpoint == nil) || (op.SourceSnapshot == nil) != (before.SourceSnapshot == nil) {
+				t.Fatal("restart dropped the Move's capture")
+			}
+			generation, err := store.LoadSuspendGeneration(id)
+			requireNoError(t, err)
+			if (generation == nil) != (held != "generation") {
+				t.Fatalf("generation changed: %v", generation)
+			}
+		})
+	}
+}

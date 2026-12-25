@@ -275,6 +275,9 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			return core.MoveOutcome{}, err
 		}
 		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
+		if refusal, ok := core.RefusalOf(resultErr); ok && errors.Is(resultErr, errMoveSourceCheckoutMissing) {
+			recoveryWords = refusal.Words()
+		}
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
 		// The public error of a failed Move sends users to this operation
