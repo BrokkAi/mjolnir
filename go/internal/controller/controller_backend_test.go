@@ -1068,7 +1068,7 @@ func TestTargetReturnsDockerPreflightWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0].Detail, "Rootless Docker cannot enforce session memory limits") || warnings[0].Remediation == "" {
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Detail.English(), "Rootless Docker cannot enforce session memory limits") || warnings[0].Remediation.IsZero() {
 		t.Fatalf("missing Docker memory warning in successful test result: %v", warnings)
 	}
 }
