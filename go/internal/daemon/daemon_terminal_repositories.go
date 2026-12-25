@@ -82,6 +82,9 @@ func (r *RuntimeState) PrepareDestroyRecovery(ctx context.Context, request clien
 	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
 		return err
 	}
+	if err := controller.ValidateRecoveryResource(request.Resource); err != nil {
+		return err
+	}
 	if err := ensureNoActiveLifecycle(r); err != nil {
 		return err
 	}
@@ -109,7 +112,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 		if err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
+		return struct{}{}, loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
 	})
 	return err
 }
