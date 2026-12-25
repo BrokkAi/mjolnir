@@ -270,7 +270,8 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 }
 
 // A moved session's container has a name of its own, and the recovery scan used
-// to look for the original name instead (#2556).
+// to look for the original name instead (#2556). A destroy removes a container
+// only when --resource names it (#2659).
 func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 	t.Parallel()
 	const sessionID = core.LatchRelaySession
@@ -298,15 +299,33 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 		t.Fatalf("scan printed %q, %q", stdout, stderr)
 	}
 	adopt := []string{"adopt", "--session", sessionID, "--target", "box-a"}
+	destroy := []string{"destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID}
+	destroyCommand := func(container string) string {
+		return "mj --instance 'upgrade-test' recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "' --resource '" + container + "'"
+	}
+	destroyRefusal := func(containers ...string) string {
+		commands := make([]string, len(containers))
+		for index, container := range containers {
+			commands[index] = destroyCommand(container)
+		}
+		return "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session " +
+			sessionID + " on target box-a, run its command:\n" + strings.Join(commands, "\n") + "\n"
+	}
 	// Neither command may choose a container by itself.
-	for _, command := range [][]string{adopt, {"destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID}} {
-		stdout, stderr, ok := recover(command...)
-		if want := "Session " + sessionID + " has more than one worker on target box-a: " + original + ", " + moved +
-			". Nothing was changed. Run the command again and add --resource with the one you mean.\n"; ok || stdout != "" || !strings.HasSuffix(stderr, want) {
-			t.Fatalf("%s printed %q, %q, want %q", command[0], stdout, stderr, want)
+	for _, test := range []struct {
+		command []string
+		want    string
+	}{
+		{adopt, "Session " + sessionID + " has more than one worker on target box-a: " + original + ", " + moved +
+			". Nothing was changed. Run the command again and add --resource with the one you mean.\n"},
+		{destroy, destroyRefusal(original, moved)},
+	} {
+		stdout, stderr, ok := recover(test.command...)
+		if ok || stdout != "" || !strings.HasSuffix(stderr, test.want) {
+			t.Fatalf("%s printed %q, %q, want %q", test.command[0], stdout, stderr, test.want)
 		}
 		if got := savedContainer(t, root); got != "" {
-			t.Fatalf("%s saved the container %q", command[0], got)
+			t.Fatalf("%s saved the container %q", test.command[0], got)
 		}
 	}
 	if _, stderr, ok := recover(append(adopt, "--resource", " ")...); ok || !strings.Contains(stderr, "--resource is blank") {
@@ -315,15 +334,14 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 	if stdout, stderr, ok := recover(append(adopt, "--resource", moved)...); !ok || savedContainer(t, root) != moved {
 		t.Fatalf("adopt printed %q, %q and saved %q", stdout, stderr, savedContainer(t, root))
 	}
-	// Only the other container is still a leftover, so it needs no --resource.
+	// Only the other container is still a leftover.
 	if stdout, stderr, ok := recover("scan"); !ok || strings.Contains(stdout, moved) || !strings.HasSuffix(stdout, "; destroy only\t"+original+"\n") {
 		t.Fatalf("scan printed %q, %q", stdout, stderr)
 	}
 	// Adopting the session again suggests destroying the other container, and
 	// nothing when the request names the session's own (#2587).
 	refusal := "Error: Mjolnir already has session " + sessionID + ", in state running. Nothing was changed."
-	leftover := " The session left a worker behind on target box-a. If you do not need that worker's files, destroy it with: mj --instance 'upgrade-test' recover destroy --session '" +
-		sessionID + "' --target 'box-a' --confirm '" + sessionID + "' --resource '" + original + "'"
+	leftover := " The session left a worker behind on target box-a. If you do not need that worker's files, destroy it with: " + destroyCommand(original)
 	for _, test := range []struct {
 		command []string
 		want    string
@@ -336,11 +354,16 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 			t.Errorf("%v printed %q, %q, want %q", test.command, stdout, stderr, test.want)
 		}
 	}
+	// A destroy still does not choose the only one, which a scan read before
+	// the adoption would not have singled out.
+	if stdout, stderr, ok := recover(destroy...); ok || stdout != "" || !strings.HasSuffix(stderr, destroyRefusal(original)) {
+		t.Fatalf("destroy printed %q, %q, want %q", stdout, stderr, destroyRefusal(original))
+	}
 	used := filepath.Join(root, "used")
 	if err := os.Remove(used); err != nil {
 		t.Fatal(err)
 	}
-	if stdout, stderr, ok := recover("destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID); !ok {
+	if stdout, stderr, ok := recover(append(destroy, "--resource", original)...); !ok {
 		t.Fatalf("destroy printed %q, %q", stdout, stderr)
 	}
 	stopped, err := os.ReadFile(used)

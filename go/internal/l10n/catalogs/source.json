@@ -18693,6 +18693,11 @@
         "internal/cli/main.go"
       ]
     },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Required unless the worker runs on a bare SSH host, which has neither": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -21412,6 +21417,11 @@
     "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "`mj wait --session %s` returns once the session is suspended": {

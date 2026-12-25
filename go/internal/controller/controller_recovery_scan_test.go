@@ -570,7 +570,8 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 		destroy := func() error {
 			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
 				if orphan {
-					outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
+					container := resourceName(sessionID)
+					outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &container, sessionID, true, executor)
 					if err == nil && outcome.Retained != nil {
 						t.Errorf("unexpected retention: %+v", outcome.Retained)
 					}
@@ -724,7 +725,8 @@ func TestDestroyingAnUnownedOrphanStopsOnlyItsWorkerAndReportsTheContainer(t *te
 	candidate := scan.Candidates[0]
 	listing.teardown = &recoveryContainerTeardown{allowRemove: true}
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, listing.executor(t))
+		container := candidate.Resource()
+		outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &container, sessionID, true, listing.executor(t))
 		if err == nil && (outcome.Retained == nil || outcome.Retained.ContainerID != candidate.Resource()) {
 			t.Errorf("expected retained container %s, got %+v", candidate.Resource(), outcome.Retained)
 		}
@@ -794,7 +796,7 @@ func TestDestroyingAnOrphanCountsOnlyUnreclaimedEnvironmentsAsOwners(t *testing.
 		controller, listing := podmanScanController(session)
 		listing.teardown = &recoveryContainerTeardown{allowRemove: true}
 		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, listing.executor(t))
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "local", &container, sessionID, true, listing.executor(t))
 			if err != nil {
 				return err
 			}
@@ -853,7 +855,9 @@ func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
 
 // A scan and the actions on its rows see every container of a moved session, and
 // act on one only when the caller's words or the scan's rows single it out
-// (#2556).
+// (#2556). A destroy removes a container only when the caller names it: the
+// containers that exist when it runs can differ from the rows the caller read
+// (#2659).
 func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -887,6 +891,10 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		// refusal is what the command says when it acts on none.
 		refusal  []string
 		warnings int
+		// gone is the containers that disappear after the scan, and destroyOn
+		// the target of a destroy that names no container, "a" when empty.
+		gone      []string
+		destroyOn string
 	}{
 		"only the moved container":     {containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
 		"only the moved Docker one":    {docker: true, containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
@@ -909,6 +917,10 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		"another target's of another instance": {containers: []container{{moved, "b", "other"}}, refusal: []string{"--all-instances"}},
 		"left by a tracked session's Move": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, tracked: moved,
 			rows: []string{"a " + original}, chosen: original},
+		// The scan lists an unmarked container under the first target that
+		// reaches it, and the other under the target that created it.
+		"an unmarked one, after the other target's is gone": {containers: []container{{original, "", mine}, {moved, "b", mine}}, gone: []string{moved},
+			rows: []string{"a " + original, "b " + moved}, chosen: original, destroyOn: "b"},
 	} {
 		slices.SortFunc(test.rows, strings.Compare)
 		config := core.DefaultConfig()
@@ -926,11 +938,19 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 			record.Target = core.TargetLocatorLocalPodman{ContainerID: test.tracked, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 			controller.State.Sessions.Insert(sessionID, record)
 		}
+		scanned, stopped := false, false
 		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			line := strings.Join(command.Args, " ")
+			if command.Purpose == "stop Mjolnir worker daemon" {
+				stopped = true
+				return core.CommandOutput{}, nil
+			}
 			if !strings.Contains(line, "ownership.json") {
 				listing := []any{}
 				for _, container := range test.containers {
+					if scanned && slices.Contains(test.gone, container.name) {
+						continue
+					}
 					listed := listedContainer(sessionID, container.name)
 					listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
 					listing = append(listing, listed)
@@ -947,6 +967,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		}}
 
 		scan := controller.ScanOrphanWorkers(engine, false)
+		scanned = true
 
 		var rows []string
 		for _, candidate := range scan.Candidates {
@@ -963,7 +984,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		if test.resource != "" {
 			resource = &test.resource
 		}
-		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false)
+		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false, false)
 		switch test.chosen {
 		case "":
 			if err == nil {
@@ -985,6 +1006,28 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		default:
 			if err != nil || chosen.Resource() != test.chosen {
 				t.Errorf("%s: chose %q, want %q: %v", name, chosen.Resource(), test.chosen, err)
+			}
+		}
+		if test.chosen == "" || test.resource != "" {
+			continue
+		}
+		// A destroy that names no container refuses, and gives the command
+		// that names each one it would choose between.
+		destroyOn, names := cmp.Or(test.destroyOn, "a"), []string{test.chosen}
+		if test.chosen == ambiguous {
+			names = []string{original, moved}
+		}
+		err = store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
+			_, err := controller.DestroyOrphanWorker(ctx, sessionID, destroyOn, nil, sessionID, false, engine)
+			return err
+		})
+		if err == nil || stopped || strings.Count(err.Error(), " --resource '") != len(names) {
+			t.Errorf("%s: a destroy without --resource stopped a worker (%t): %v", name, stopped, err)
+			continue
+		}
+		for _, container := range names {
+			if command := RecoveryDestroyCommand(sessionID, destroyOn, &container, false); !strings.Contains(err.Error(), command) {
+				t.Errorf("%s: the refusal does not give %q: %v", name, command, err)
 			}
 		}
 	}
@@ -1287,7 +1330,7 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		// The suggested command must be one that `recover destroy` acts on.
 		scan, err := controller.ScanOrphanWorkersOnTarget(request.TargetID, engine, true)
 		requireNoError(t, err)
-		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances); err != nil || chosen.Resource() != test.destroys {
+		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances, true); err != nil || chosen.Resource() != test.destroys {
 			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
 		}
 	}
@@ -2136,13 +2179,23 @@ aws_secret_access_key = fixture
 			if !strings.Contains(test.denyDescribe, "fixture") {
 				named, err := controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
 				requireNoError(t, err)
-				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false)
+				chosen, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, false)
 				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) {
 					t.Errorf("without a resource: chose %+v, want the refusal %q: %v", chosen, test.refusal, err)
 				}
 				resource := named.Candidates[0].Resource()
-				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false); err != nil || chosen.Resource() != resource {
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, false); err != nil || chosen.Resource() != resource {
 					t.Errorf("with the resource %q: chose %+v: %v", resource, chosen, err)
+				}
+				// A destroy removes the instance only when the caller names it (#2659).
+				if test.refusal == "" {
+					err := store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
+						_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
+						return err
+					})
+					if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) {
+						t.Errorf("a destroy without --resource did not give %q: %v", command, err)
+					}
 				}
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {

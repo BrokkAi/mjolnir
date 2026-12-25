@@ -437,17 +437,19 @@ find and reclaim them:
 ```console
 mj recover scan --json
 mj recover adopt --session <session-id> --target <target-id>
-mj recover destroy --session <session-id> --target <target-id> --confirm <session-id>
+mj recover destroy --session <session-id> --target <target-id> --resource <container> --confirm <session-id>
 ```
 
 `scan` lists managed containers that exist but aren't in Mjolnir's state. `adopt`
 reconnects one back into Mjolnir as a tracked session; add `--profile` and
 `--bundle` when the orphan predates Mjolnir's ownership markers and can't be
 matched to a profile and bundle automatically. To remove a container without
-adopting it first, use `destroy`. The `--confirm` value must repeat the session ID
+adopting it first, use `destroy`. It needs `--resource` with the container's
+name, which is the last column of `mj recover scan`. Without it, `destroy`
+changes nothing and prints the complete command for each container it could
+remove. The `--confirm` value must repeat the session ID
 exactly. If this Mjolnir instance has no ownership record for the container,
 it stops only the worker and names the container it kept. The container can
 keep running.
 If a session has more than one
-container on the target, `adopt` and `destroy` also need `--resource` with the
-container's name, which is the last column of `mj recover scan`.
+container on the target, `adopt` also needs `--resource`.
