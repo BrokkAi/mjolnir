@@ -549,6 +549,10 @@ func storageUnavailable(format l10n.Text, args ...any) core.Refusal {
 	return core.RefusalPreconditionf(format, args...).WithCode("container-storage-not-preserved")
 }
 
+// ErrRetainedContainerMissing says that the engine answered and the session's
+// container does not exist, so there is nothing to replace.
+var ErrRetainedContainerMissing = errors.New("the existing container is missing; Restart and upgrade cannot reconstruct its filesystem")
+
 // InspectRetainedContainer inspects the session's container and plans its
 // storage-preserving replacement with targetImage, refusing anything the
 // replacement could not reproduce. workspace and workerRoot are target-side
@@ -572,7 +576,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		return RetainedContainer{}, err
 	}
 	if record == nil {
-		return RetainedContainer{}, errors.New("the existing container is missing; Restart and upgrade cannot reconstruct its filesystem")
+		return RetainedContainer{}, ErrRetainedContainerMissing
 	}
 	if err := owned(record, sessionID); err != nil {
 		return RetainedContainer{}, err

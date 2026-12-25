@@ -348,6 +348,11 @@ names and change nothing. Run the command again with the one you want:
 mj recover adopt --session <session-id> --target <target-id> --resource <name>
 ```
 
+If Mjolnir already has the session, for example because an earlier `adopt`
+finished after you lost the connection, `adopt` changes nothing and names the
+session's state. It suggests a `mj recover destroy` command only when it finds a
+worker that the session left behind on that target.
+
 A worker is listed under the target that created it. If that target was renamed
 or removed, or the worker does not say which one it was, `scan` lists the worker
 under the first target that reaches it and names the others. Adopt it with the
