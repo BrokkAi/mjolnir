@@ -70,7 +70,7 @@ func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 	var replies pendingActionReplies
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
 
-	replies.accept(7, newAction(), reply)
+	replies.accept(7, newAction(), reply, nil)
 	if _, pending, err := answer.TryRecv(); !pending || err != nil {
 		t.Fatalf("a new session has no id to report before it is published: pending = %v, err = %v", pending, err)
 	}
@@ -90,7 +90,7 @@ func TestANewActionAnswersOnceItsProvisionalSessionIsPublished(t *testing.T) {
 func TestANewActionThatNeverPublishesStillAnswersItsPhone(t *testing.T) {
 	var replies pendingActionReplies
 	reply, answer := async.NewOneshot[server.ActionOutcome]()
-	replies.accept(7, newAction(), reply)
+	replies.accept(7, newAction(), reply, nil)
 
 	// Registration failed before the session reached the loop, which is
 	// the completion path rather than the publication path.
@@ -285,16 +285,7 @@ func TestPhoneNewCancelAndRunningCommitHaveOneAtomicWinner(t *testing.T) {
 	}
 }
 
-func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmission(t *testing.T) {
-	var replies pendingActionReplies
-	action := promptAction()
-	commandID := "web-prompt-example"
-	action.CommandID = &commandID
-	tx, rx := async.NewOneshot[server.ActionOutcome]()
-	replies.accept(7, action, tx)
-	if _, pending, err := rx.TryRecv(); !pending || err != nil {
-		t.Fatalf("a correlated prompt answered at admission: pending = %v, err = %v", pending, err)
-	}
+func TestPromptReplyWaitsForRelaySubmissionWithOrWithoutACommandID(t *testing.T) {
 	const message = "The session queue is full. Wait for queued prompts to run or remove queued input, then try again."
 	code := &errorContext{
 		message: sessionruntime.SubmitRefusalCode{Code: core.RelayErrorCodeInvalidState}.Error(),
@@ -302,25 +293,29 @@ func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmiss
 		value:   sessionruntime.SubmitRefusalCode{Code: core.RelayErrorCodeInvalidState},
 	}
 	rejected := &errorContext{message: client.Refused{}.Error(), cause: code, value: client.Refused{}}
-	refused := promptSubmissionError(rejected)
-	failure := phoneActionFailureOf(refused)
-	replies.resolve(7, failure.outcome("queue-full-test"))
-	got, pending, err := rx.TryRecv()
-	if pending || err != nil {
-		t.Fatalf("the resolved reply is not ready: pending = %v, err = %v", pending, err)
-	}
-	if want := server.ActionOutcome(server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(message)}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("reply = %#v, want %#v", got, want)
-	}
-
-	tx, rx = async.NewOneshot[server.ActionOutcome]()
-	replies.accept(8, promptAction(), tx)
-	got, pending, err = rx.TryRecv()
-	if pending || err != nil {
-		t.Fatalf("a legacy prompt was not answered at admission: pending = %v, err = %v", pending, err)
-	}
-	if !reflect.DeepEqual(got, server.AcceptedOutcome()) {
-		t.Fatalf("legacy reply = %#v, want %#v", got, server.AcceptedOutcome())
+	failure := phoneActionFailureOf(promptSubmissionError(rejected))
+	commandID := "web-prompt-example"
+	correlated := promptAction()
+	correlated.CommandID = &commandID
+	for name, action := range map[string]server.ControllerAction{
+		"correlated prompt":   correlated,
+		"uncorrelated prompt": promptAction(),
+		"uncorrelated shell":  server.ControllerActionRunShell{SessionID: "session-1", Command: "true"},
+	} {
+		var replies pendingActionReplies
+		tx, rx := async.NewOneshot[server.ActionOutcome]()
+		replies.accept(7, action, tx, nil)
+		if _, pending, err := rx.TryRecv(); !pending || err != nil {
+			t.Fatalf("%s answered at admission: pending = %v, err = %v", name, pending, err)
+		}
+		replies.resolve(7, failure.outcome("queue-full-test"))
+		got, pending, err := rx.TryRecv()
+		if pending || err != nil {
+			t.Fatalf("%s: the resolved reply is not ready: pending = %v, err = %v", name, pending, err)
+		}
+		if want := server.ActionOutcome(server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(message)}); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: reply = %#v, want %#v", name, got, want)
+		}
 	}
 }
 
