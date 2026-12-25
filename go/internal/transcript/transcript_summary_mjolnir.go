@@ -12,40 +12,46 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ResolveMjolnirMCPCall prefers a complete envelope, then a structured name or title.
-// A server alone establishes privacy but cannot override a known tool.
-func ResolveMjolnirMCPCall(call *acp.ToolCall) (core.MjolnirMCPTool, string, bool) {
-	var envelope struct{ Server, Tool string }
+// ResolveMjolnirMCPCall determines the tool identity and protection status from
+// rawInput envelope, structured Name, and Title. Protection is the union of all
+// sources; a malformed envelope tool field still establishes server privacy.
+func ResolveMjolnirMCPCall(call *acp.ToolCall) (core.MjolnirMCPTool, bool) {
+	var envelope struct {
+		Server string `json:"server"`
+		Tool   any    `json:"tool"`
+	}
+	var envTool core.MjolnirMCPTool
+	var envProtected bool
 	if len(call.RawInput) > 0 && json.Unmarshal(call.RawInput, &envelope) == nil && envelope.Server != "" {
-		if t, ok := core.ProtectedMjolnirMCPInput(map[string]any{"server": envelope.Server, "tool": envelope.Tool}); ok {
-			t2, s, p2 := resolveProtectedTitle(stringValue(call.Name), call.Title)
-			if t.Tool != "unknown" {
-				if p2 && t2 == t {
-					return t, s, true
-				}
-				return t, "", true
-			}
-			if p2 && t2.Tool != "unknown" {
-				return t2, s, true
-			}
-			return t, "", true
-		}
-		if core.IsToolNameToken(envelope.Tool) {
-			return core.MjolnirMCPTool{Server: envelope.Server, Tool: envelope.Tool}, "", false
+		envTool, envProtected = core.ProtectedMjolnirMCPInput(map[string]any{"server": envelope.Server, "tool": envelope.Tool})
+	}
+	titleTool, titleProtected := resolveProtectedTitle(stringValue(call.Name), call.Title)
+	if envProtected || titleProtected {
+		switch {
+		case envProtected && envTool.Tool != "unknown":
+			return envTool, true
+		case titleProtected && titleTool.Tool != "unknown" && (!envProtected || titleTool.Server == envTool.Server):
+			return titleTool, true
+		case envProtected:
+			return envTool, true
+		default:
+			return titleTool, true
 		}
 	}
-	return resolveProtectedTitle(stringValue(call.Name), call.Title)
+	if envelope.Server != "" {
+		if toolStr, ok := envelope.Tool.(string); ok && core.IsToolNameToken(toolStr) {
+			return core.MjolnirMCPTool{Server: envelope.Server, Tool: toolStr}, false
+		}
+	}
+	return titleTool, false
 }
 
-func resolveProtectedTitle(name, title string) (core.MjolnirMCPTool, string, bool) {
+func resolveProtectedTitle(name, title string) (core.MjolnirMCPTool, bool) {
 	var unprotected core.MjolnirMCPTool
 	for _, s := range []string{name, title} {
-		if t, suffix, ok := core.ParseMjolnirMCPToolTitle(s); ok {
+		if t, _, ok := core.ParseMjolnirMCPToolTitle(s); ok {
 			if core.IsProtectedMjolnirMCPServer(t.Server) {
-				if s != title || !strings.HasPrefix(strings.TrimSpace(title), "mcp  ") {
-					suffix = ""
-				}
-				return t, suffix, true
+				return t, true
 			}
 			if unprotected.Tool == "" {
 				unprotected = t
@@ -53,10 +59,10 @@ func resolveProtectedTitle(name, title string) (core.MjolnirMCPTool, string, boo
 			continue
 		}
 		if core.IsProtectedMjolnirMCPToolName(s) {
-			return core.MjolnirMCPTool{Server: core.SubagentMCPServer, Tool: "unknown"}, "", true
+			return core.MjolnirMCPTool{Server: core.SubagentMCPServer, Tool: "unknown"}, true
 		}
 	}
-	return unprotected, "", false
+	return unprotected, false
 }
 
 func mjolnirRawArgs(raw json.RawMessage) map[string]any {
@@ -64,43 +70,43 @@ func mjolnirRawArgs(raw json.RawMessage) map[string]any {
 	if json.Unmarshal(raw, &input) != nil {
 		return nil
 	}
+	if srv, ok := input["server"].(string); ok && srv != "" && !core.IsProtectedMjolnirMCPServer(srv) {
+		return nil
+	}
 	args, _ := core.UnwrapMjolnirMCPArguments(input).(map[string]any)
 	return args
 }
 
-func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, suffix string, previous *core.ToolCallPresentation) core.ToolCallPresentation {
+func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *core.ToolCallPresentation) core.ToolCallPresentation {
 	kind := toolCallKind(call)
-	verb := tool.DisplayName()
-	if call.RawInput == nil && suffix == "" && previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput && strings.HasPrefix(previous.Summary, verb+" ") {
+	verb := "mj_unknown"
+	if tool.Tool != "" && safeShortToken(tool.Tool, 64) == tool.Tool {
+		verb = tool.DisplayName()
+	}
+	if call.RawInput == nil && previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput && strings.HasPrefix(previous.Summary, verb+" ") {
 		kept := *previous
 		kept.ToolKind = kind
 		return kept
 	}
 	p := core.ToolCallPresentation{Summary: verb, Source: core.NewPackedText(verb), SourceKind: core.ToolSummarySourceKindTitle, ToolKind: kind, SummaryVersion: ToolSummaryVersion}
-	target, source, raw := mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput), suffix)
+	target, source := mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
+	if target != "" {
+		if utf8.RuneCountInString(target) > commandPreviewLimit {
+			target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
+		}
+		if _, secret := redactCommand(target); secret {
+			target = ""
+		}
+	}
 	if target != "" {
 		p.Summary += " " + target
 		if source == "" {
 			source = target
 		}
 		p.Source = core.NewPackedText(boundSummarySource(verb + " " + OneLine(core.SanitizeTerminalText(source), commandPreviewLimit)))
-		if raw {
-			p.SourceKind = core.ToolSummarySourceKindRawInput
-		}
-	}
-	return p
-}
-
-// TrimProtectedPresentation prepares a protected Mjolnir presentation for
-// retention once call.Title is scrubbed to the canonical tool name. A target
-// extracted from a DSH title suffix cannot be rebuilt from the scrubbed title
-// on a later summary-version bump, so mark its source trimmed.
-func TrimProtectedPresentation(p *core.ToolCallPresentation, tool core.MjolnirMCPTool) {
-	p.Source = core.PackedText{}
-	p.DetailTrimmed = true
-	if p.SourceKind == core.ToolSummarySourceKindTitle && p.Summary != tool.DisplayName() {
 		p.SourceKind = core.ToolSummarySourceKindRawInput
 	}
+	return p
 }
 
 func safeLabel(s string, n int) string {
@@ -148,7 +154,7 @@ func shortDecisionID(s string) string {
 	return safeShortToken(s, 24)
 }
 
-var githubTargetPattern = regexp.MustCompile(`^([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)?#[0-9]+$`)
+var githubTargetPattern = regexp.MustCompile(`^([a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100})?#[0-9]{1,20}$`)
 var githubIssue = regexp.MustCompile(`^/([^/]+/[^/]+)/(issues|pull)/([0-9]+)$`)
 
 func safeGitHubTarget(s string) string {
@@ -158,18 +164,18 @@ func safeGitHubTarget(s string) string {
 			s = m[1] + "#" + m[3]
 		}
 	}
-	if githubTargetPattern.MatchString(s) {
-		return s
+	if !githubTargetPattern.MatchString(s) {
+		return ""
 	}
-	return ""
+	return safeShortToken(s, 160)
 }
 
-func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, dshSuffix string) (target, source string, fromRaw bool) {
+func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any) (target, source string) {
 	get := func(key string) string { s, _ := args[key].(string); return s }
-	path := func(key string) (string, string, bool) {
+	path := func(key string) (string, string) {
 		s := get(key)
 		b, _ := summaryFileName(s)
-		return b, s, true
+		return b, s
 	}
 	ids := func() string {
 		values, _ := args["session_ids"].([]any)
@@ -187,11 +193,7 @@ func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, dshSuffix 
 		if args["encoded"] == true {
 			break
 		}
-		if get("path") != "" {
-			return path("path")
-		}
-		target, _ = summaryFileName(dshSuffix)
-		return target, dshSuffix, false
+		return path("path")
 	case "mj-agents.spawn_worker", "mj-agents.spawn_orchestrator":
 		target = safeLabel(get("task_name"), 64)
 	case "mj-agents.send_message":
@@ -232,10 +234,12 @@ func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, dshSuffix 
 			target = safeShortToken(u.Hostname(), 128)
 		}
 	case "mj-util.monitor":
-		if cmd := get("command"); cmd != "" {
-			if summary, ok := summarizeShell(cmd, 0); ok {
-				if _, secret := redactCommand(summary); !secret {
-					target = summary
+		if cmd := get("command"); cmd != "" && len(cmd) <= toolSummarySourceBytes {
+			if _, secret := redactCommand(cmd); !secret {
+				if summary, ok := summarizeShell(cmd, 0); ok &&
+					utf8.RuneCountInString(summary) <= commandPreviewLimit &&
+					!strings.Contains(summary, "://") {
+					target = safeLabel(summary, commandPreviewLimit)
 				}
 			}
 		}
@@ -250,8 +254,8 @@ func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, dshSuffix 
 	case "mj-memory.read_session":
 		target, _ = shortSessionID(get("session_id"))
 	case "mj-memory.list_sessions":
-		if base, s, _ := path("project"); base != "" {
-			return base, s, true
+		if base, s := path("project"); base != "" {
+			return base, s
 		}
 		target = safeShortToken(get("harness"), 32)
 	case "mj-memory.list_actions", "mj-memory.summarize_actions", "mj-memory.search_history":
@@ -262,13 +266,13 @@ func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, dshSuffix 
 			target = safeShortToken(get("group_by"), 32)
 		}
 		if target == "" {
-			if base, s, _ := path("project"); base != "" {
-				return base, s, true
+			if base, s := path("project"); base != "" {
+				return base, s
 			}
 			if tool.Tool != "summarize_actions" {
 				target = ids()
 			}
 		}
 	}
-	return target, source, true
+	return target, source
 }

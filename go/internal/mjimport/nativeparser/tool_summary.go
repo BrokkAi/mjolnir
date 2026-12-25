@@ -515,18 +515,20 @@ type historyInput struct {
 
 func prepareInput(label string, args []byte) *historyInput {
 	call := acp.ToolCall{Title: label, RawInput: args}
-	name, protected := transcript.HistoryToolName(&call)
+	tool, protected := transcript.ResolveMjolnirMCPCall(&call)
 	p := core.DefaultToolCallPresentation()
-	title := name
+	var name, title string
 	if protected {
-		tool, _, _ := transcript.ResolveMjolnirMCPCall(&call)
+		name = tool.Tool
 		title = tool.CanonicalTitle()
 		p = transcript.ToolCallPresentation(&call)
-		transcript.TrimProtectedPresentation(&p, tool)
+		p.Source = core.PackedText{}
 	} else {
+		name, _ = transcript.HistoryToolName(&call)
+		title = name
 		p.Summary = name
-		p.DetailTrimmed = true
 	}
+	p.DetailTrimmed = true
 	if strings.HasPrefix(name, "spawn_") {
 		p.RetainedParams = core.HistorySpawnParams(args)
 	} else if !protected {

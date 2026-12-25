@@ -303,18 +303,14 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	if call == nil {
 		return false
 	}
-	identity, _, protected := ResolveMjolnirMCPCall(call)
+	identity, protected := ResolveMjolnirMCPCall(call)
 	tool = (*body).(core.TranscriptBodyTool)
 	if tool.Presentation == nil {
 		return false
 	}
 	presentation := *tool.Presentation
-	if protected {
-		TrimProtectedPresentation(&presentation, identity)
-	} else {
-		presentation.Source = core.PackedText{}
-		presentation.DetailTrimmed = true
-	}
+	presentation.Source = core.PackedText{}
+	presentation.DetailTrimmed = true
 	tool.Presentation = &presentation
 	refs := slices.Clone(tool.TerminalRefs)
 	ids := slices.Clone(tool.Call.TerminalIDs())
@@ -335,8 +331,13 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		}
 		if protected {
 			object.Set("title", identity.CanonicalTitle())
-			if !core.IsProtectedMjolnirMCPToolName(call.Title) && !core.IsProtectedMjolnirMCPToolName(stringValue(call.Name)) {
+			nameStr := stringValue(call.Name)
+			if !core.IsProtectedMjolnirMCPToolName(call.Title) && !core.IsProtectedMjolnirMCPToolName(nameStr) {
 				object.Set("name", identity.CanonicalTitle())
+			} else if core.IsProtectedMjolnirMCPToolName(nameStr) {
+				if nameTool, ok := resolveProtectedTitle(nameStr, ""); !ok || nameTool != identity {
+					object.Set("name", identity.CanonicalTitle())
+				}
 			}
 		}
 		// serde_json's Map::remove under preserve_order is swap_remove.
@@ -595,8 +596,8 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 // complete ACP call.
 func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	kind := toolCallKind(call)
-	if tool, suffix, protected := ResolveMjolnirMCPCall(call); protected {
-		return mjToolPresentation(call, tool, suffix, nil)
+	if tool, protected := ResolveMjolnirMCPCall(call); protected {
+		return mjToolPresentation(call, tool, nil)
 	}
 	if kind != acp.ToolKindExecute {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
@@ -669,8 +670,8 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		effectiveInput = retainedInput
 	}
 	effectiveCall := &acp.ToolCall{Name: state.Name, Title: title, Kind: &nextKind, RawInput: effectiveInput}
-	if tool, suffix, protected := ResolveMjolnirMCPCall(effectiveCall); protected {
-		return mjToolPresentation(effectiveCall, tool, suffix, previous)
+	if tool, protected := ResolveMjolnirMCPCall(effectiveCall); protected {
+		return mjToolPresentation(effectiveCall, tool, previous)
 	}
 	if nextKind != acp.ToolKindExecute {
 		return filePresentation(title, nextKind, effectiveInput, state.LocationPaths, diffs, previous)
@@ -1296,7 +1297,7 @@ func (s shellSummary) grouped() string {
 }
 
 func summarizeShell(source string, nesting int) (string, bool) {
-	summary, ok := summarizeShellSummary(source, nesting)
+	summary, ok := summarizeShellSummary(boundSummarySource(source), nesting)
 	return summary.text, ok
 }
 
@@ -2717,7 +2718,7 @@ func rustLines(text string) []string {
 
 // HistoryToolName resolves structured MCP names before considering a title.
 func HistoryToolName(call *acp.ToolCall) (string, bool) {
-	if tool, _, protected := ResolveMjolnirMCPCall(call); tool.Tool != "" {
+	if tool, protected := ResolveMjolnirMCPCall(call); tool.Tool != "" {
 		return tool.Tool, protected
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {

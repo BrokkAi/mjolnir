@@ -237,7 +237,7 @@ func TestImportedMjolnirPresentation(t *testing.T) {
 	if !input.protected || input.title != "mj-agents.spawn_worker" || p.Summary != "mj_spawn_worker map-mcp" || p.Source.Len() != 0 || !p.DetailTrimmed || p.CommandPreview != nil || len(p.RetainedParams) == 0 {
 		t.Fatalf("imported %+v", input)
 	}
-	dsh := ToolSummary{Name: "mcp  mj-agents  read remote /repo/big.go"}
+	dsh := ToolSummary{Name: "mcp  mj-agents  read remote /repo/big.go", Args: summaryJSON(t, `{"path":"/repo/big.go"}`)}
 	body, err := dsh.CompactNativeTool(0)
 	if err != nil {
 		t.Fatal(err)
@@ -249,5 +249,9 @@ func TestImportedMjolnirPresentation(t *testing.T) {
 	body.Presentation.SummaryVersion--
 	if got := transcript.MaterializedToolCallPresentation(body.Presentation, &call); got.Summary != "mj_read_remote big.go" {
 		t.Fatalf("dsh imported after bump: %+v", got)
+	}
+	bad := prepareInput("Remote", []byte(`{"server":"mj_memory","tool":123,"path":"private.txt"}`))
+	if !bad.protected || bad.title != "mj-memory.unknown" || bad.presentation.Summary != "mj_unknown" || bad.presentation.CommandPreview != nil {
+		t.Fatalf("bad imported envelope: %+v", bad)
 	}
 }
