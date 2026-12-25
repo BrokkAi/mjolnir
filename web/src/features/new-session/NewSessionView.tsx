@@ -795,11 +795,19 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // bare target opens a directory instead of a bundle, so the daemon refuses
   // At and the history limit that depends on it there.
   const exactCheckoutUnavailable = requiresProjectDirectory;
-  // Registration reads the bundle this preflight read, and gives only a
-  // single-repository bundle the history limit: the other repositories would
-  // start with their whole history.
-  const multiRepository =
-    preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 1;
+  // How many repositories registration finds in the bundle. It gives only a
+  // single-repository bundle the history limit (the other repositories would
+  // start with their whole history), and refuses Muse Code over ACP more than
+  // one. The preflight read is live, but it lists none while it runs or while
+  // Git tracking needs repairs; the bundle choice answers then, so a person
+  // learns of a restriction before repairing checkouts. A bare target opens
+  // a directory, not a bundle.
+  const repositoryCount = requiresProjectDirectory
+    ? 0
+    : preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 0
+      ? preflight.remote_repositories.length
+      : (selectedBundle?.repositories.length ?? 0);
+  const multiRepository = repositoryCount > 1;
   const historyLimitUnavailable = exactCheckoutUnavailable || multiRepository;
   const sendsAt = !exactCheckoutUnavailable && Boolean(at.trim());
   const sendsHistoryLimit = sendsAt && noLaterHistory && !historyLimitUnavailable;
@@ -1642,7 +1650,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ))}
           </div>
         )}
-        {preflightFresh && !dirtyRepositories.length && pendingRepairs.length === 0 && (
+        {/* Launch's own condition decides readiness, so this never contradicts a disabled Launch. */}
+        {(canLaunch || launching) && !dirtyRepositories.length && (
           <p className="text-sm text-ok">{t('Preflight passed. This project is ready to launch.')}</p>
         )}
         {launchError && (

@@ -562,9 +562,13 @@ describe('new session wizard', () => {
     };
     let bodies: Record<string, unknown>[];
     let selects: Record<string, unknown>[];
-    const serve = () => {
+    let preflights: { bundle_id: string; additional_mounts?: unknown[] }[];
+    // With `repairs`, the multi-repository bundle's checkouts need Git
+    // tracking repairs, and the preflight then lists no repositories.
+    const serve = (repairs = false) => {
       bodies = [];
       selects = [];
+      preflights = [];
       mockFetch({
         '/api/v1/options': () => jsonResponse({
           ...LAUNCH_OPTIONS,
@@ -582,7 +586,21 @@ describe('new session wizard', () => {
         '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
         '/api/v1/preflight/new': (_url, init) => {
           const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
+          preflights.push(request);
           const ids = request.project_directory ? [] : request.bundle_id === 'b2' ? ['app', 'lib'] : ['app'];
+          if (repairs && request.bundle_id === 'b2') {
+            return jsonResponse(preflight({
+              local_changes_excluded: true,
+              remote_repairs: [{
+                path: '/home/me/lib',
+                branch: 'main',
+                missing_remote: 'upstream',
+                replacement_remote: 'origin',
+                fetch_url: 'https://github.com/owner/lib.git',
+                push_urls: ['https://github.com/owner/lib.git'],
+              }],
+            }));
+          }
           return jsonResponse(preflight({
             remote_repositories: ids.map(id => ({
               id,
@@ -605,6 +623,12 @@ describe('new session wizard', () => {
       'Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.',
     );
     const reason = () => screen.queryByText('Choose another account, or change the project or mounts above.');
+    const ready = () => screen.queryByText('Preflight passed. This project is ready to launch.');
+    // Waits until the preflight for the current choices has answered.
+    const preflightAnswered = async (matches: (request: (typeof preflights)[number]) => boolean) => {
+      await waitFor(() => expect(preflights.some(matches)).toBe(true), { timeout: 3000 });
+      await waitFor(() => expect(screen.queryByText('Checking this project…')).not.toBeInTheDocument(), { timeout: 3000 });
+    };
     const addMount = () => {
       fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
       fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/data' } });
@@ -627,12 +651,17 @@ describe('new session wizard', () => {
       render(<NewSessionView workspaceId="w1" />);
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
       expect(multiRepositoryAlert()).not.toBeInTheDocument();
+      expect(ready()).toBeInTheDocument();
 
+      // The bundle's own list answers before the preflight does.
       fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
-      await waitFor(() => expect(multiRepositoryAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).toBeInTheDocument();
       expect(multiRepositoryAlert()).toHaveAttribute('role', 'alert');
       expect(launchButton()).toBeDisabled();
+      await preflightAnswered(request => request.bundle_id === 'b2');
       expect(reason()).toBeInTheDocument();
+      expect(multiRepositoryAlert()).toBeInTheDocument();
+      expect(ready()).not.toBeInTheDocument();
 
       // Muse Code through its own `muse acp` takes several roots.
       fireEvent.click(screen.getByRole('button', { name: 'n1 (muse-native)' }));
@@ -664,7 +693,9 @@ describe('new session wizard', () => {
       expect(mountsAlert()).toBeInTheDocument();
       expect(mountsAlert()).toHaveAttribute('role', 'alert');
       expect(launchButton()).toBeDisabled();
+      await preflightAnswered(request => (request.additional_mounts?.length ?? 0) > 0);
       expect(reason()).toBeInTheDocument();
+      expect(ready()).not.toBeInTheDocument();
 
       // A bare target sends no mounts, so Muse Code opens its one directory.
       fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
@@ -685,6 +716,16 @@ describe('new session wizard', () => {
         profile_id: 'p1',
         additional_mounts: [{ source: '/host/data', destination: '/workspace/data', read_only: true }],
       });
+    });
+
+    it('names the multi-repository restriction before asking for Git tracking repairs', async () => {
+      serve(true);
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('option', { name: /^b2/ }));
+      await waitFor(() => expect(screen.getByText('Repair Git tracking before launching.')).toBeInTheDocument(), { timeout: 3000 });
+      expect(multiRepositoryAlert()).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
     });
 
     it('blocks a provider choice once it resolves to Muse Code over ACP', async () => {
