@@ -628,7 +628,8 @@ func TestSetupNoticeScrollsWhenItOutgrowsTheDialog(t *testing.T) {
 func TestSetupNoticeShowsEveryLineInAShortTerminal(t *testing.T) {
 	var lines []string
 	for i := 1; i <= 15; i++ {
-		lines = append(lines, fmt.Sprintf("/tmp/blocker-%02d", i))
+		// As wide as the notice, so that a mark over the text would hide it.
+		lines = append(lines, fmt.Sprintf("/tmp/%047d", i))
 	}
 	notice := strings.Join(lines, "\n")
 	page := func(code rune) func(*DashboardState) {
@@ -655,8 +656,8 @@ func TestSetupNoticeShowsEveryLineInAShortTerminal(t *testing.T) {
 					}
 					dialog := setupDialog(t, dashboard)
 					below := dialog.noticeScroll < dialog.noticeMaxScroll
-					if below && !strings.Contains(screen, "below") && !strings.Contains(screen, "…") {
-						t.Fatalf("at 60x%d nothing says that lines are below:\n%s", rows, screen)
+					if dialog.noticeMaxScroll > 0 && !strings.Contains(screen, "above") && !strings.Contains(screen, "below") && !strings.Contains(screen, "…│") {
+						t.Fatalf("at 60x%d nothing says that lines are hidden:\n%s", rows, screen)
 					}
 					if direction == 0 && !below || direction == 1 && dialog.noticeScroll == 0 {
 						break
