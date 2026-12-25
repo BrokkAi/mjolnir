@@ -130,7 +130,23 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 	return []error{&checkpointWorkerUpgradeFailure{}, c.source}
 }
 
-func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool, settlement SuspendSettlement) error {
+// CheckpointRetry is the next step the request that stops a session can take
+// when the worker cannot be upgraded for the final checkpoint. The daemon
+// decides it from who asked, not from how the stop settles: a person's
+// Suspend of a sub-agent closes it for good, as its parent's close does, but
+// only the person can pass --without-checkpoint.
+type CheckpointRetry int
+
+const (
+	// CheckpointRetryAfterRepair: the request has no way to skip the
+	// checkpoint, so it can only be tried again once the worker is repaired.
+	CheckpointRetryAfterRepair CheckpointRetry = iota
+	// CheckpointRetryWithoutCheckpoint: a person's Suspend, which accepts
+	// --without-checkpoint.
+	CheckpointRetryWithoutCheckpoint
+)
+
+func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool, retry CheckpointRetry) error {
 	if !checkpointing {
 		return errorArg
 	}
@@ -140,18 +156,17 @@ func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool, sett
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.",
 		).Wrap(cause)
 	}
-	// Only a Suspend request accepts --without-checkpoint.
-	switch settlement {
-	case SuspendSettlementSuspend:
+	switch retry {
+	case CheckpointRetryWithoutCheckpoint:
 		return core.RefusalPreconditionf(
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
 		).Wrap(cause)
-	case SuspendSettlementPermanentClose, SuspendSettlementTemporaryStop:
+	case CheckpointRetryAfterRepair:
 		return core.RefusalPreconditionf(
 			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.",
 		).Wrap(cause)
 	}
-	panic(fmt.Sprintf("unclassified suspend settlement %d", settlement))
+	panic(fmt.Sprintf("unclassified checkpoint retry %d", retry))
 }
 
 // hasLifecycleFailureReason is Rust's
@@ -297,7 +312,7 @@ func deferBusySuspend(err error) error {
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, mirrorSuspend, move bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, retry CheckpointRetry, mirrorSuspend, move bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -485,7 +500,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
-							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move, settlement)
+							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move, retry)
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
@@ -531,7 +546,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
-						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move, settlement)
+						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move, retry)
 					}
 					if checkedStop {
 						if *heldRelay == nil {
@@ -833,7 +848,7 @@ func suspendResumableWork(executor core.CommandExecutor, label string, work func
 	return err
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, retry CheckpointRetry, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
 	move := operation == "move"
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
@@ -849,6 +864,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		owningSuspend,
 		consent.Interrupt,
 		settlement,
+		retry,
 		true,
 		move,
 		idleMove,
@@ -979,7 +995,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			true,
 		)(ctx)
 		if err != nil {
-			err = checkpointWorkerUpgradeError(err, true, move, settlement)
+			err = checkpointWorkerUpgradeError(err, true, move, retry)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -987,7 +1003,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
-			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move, settlement)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move, retry)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -1777,6 +1793,7 @@ func (c *Controller) SuspendSessionControlled(ctx context.Context, admission *co
 		nil,
 		nil,
 		SuspendSettlementSuspend,
+		CheckpointRetryWithoutCheckpoint,
 	)
 	if err != nil {
 		return err
@@ -1872,8 +1889,8 @@ func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.
 	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead", nil
 }
 
-func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
-	return c.SuspendSessionManagedControlledReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, nil)
+func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
+	return c.SuspendSessionManagedControlledReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, retry, nil)
 }
 
 // Close without a checkpoint, under the session's admission. The reservation
@@ -1926,7 +1943,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 	})
 }
 
-func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
+func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry, heldReservation *SuspendRelayReservation) (bool, error) {
 	// An early return drops the reservation, which closes its lease; a lease
 	// handed to the close below is taken out of it first.
 	defer func() {
@@ -1961,6 +1978,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 		takeReservationLease(heldReservation),
 		nil,
 		settlement,
+		retry,
 	)
 }
 
@@ -1989,6 +2007,7 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 			nil,
 			nil,
 			SuspendSettlementTemporaryStop,
+			CheckpointRetryAfterRepair,
 		)
 	})
 }
@@ -1998,7 +2017,7 @@ type moveSourceCapture struct {
 	relay     *MoveSourceRelay
 }
 
-func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
+func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
 	// Move can acquire or replace its source connection after preflight.
 	// Keep one slot so refusal recovery also releases an existing lease.
 	heldRelay := &heldRelayArg
@@ -2184,6 +2203,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				harnessFailure,
 				owningSuspend,
 				settlement,
+				retry,
 				idleMove,
 				&relaySealed,
 			)
@@ -2629,11 +2649,13 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 // A close that then fails stops that worker, and a failed checkpoint
 // leaves the session in `Error` rather than running on a worker that
 // cannot run a turn (#1619).
+// RecoverInterruptedCloseManaged finishes a close no person is waiting on,
+// so a refusal offers no --without-checkpoint.
 func (c *Controller) RecoverInterruptedCloseManaged(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
-	return c.RecoverInterruptedCloseManagedReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, nil)
+	return c.RecoverInterruptedCloseManagedReserved(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, nil)
 }
 
-func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
+func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry, heldReservation *SuspendRelayReservation) (bool, error) {
 	// An early return drops the reservation, which closes its lease; a lease
 	// handed to the close below is taken out of it first.
 	defer func() {
@@ -2648,14 +2670,14 @@ func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context,
 		return c.settleWithoutCheckpointAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
 	}
 	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (bool, error) {
-		return c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, heldReservation)
+		return c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, retry, heldReservation)
 	})
 }
 
 // The recovery itself, under the session's worker permit. Nested in
 // `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
 // block).
-func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, heldReservation *SuspendRelayReservation) (bool, error) {
+func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry, heldReservation *SuspendRelayReservation) (bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return false, fmt.Errorf("unknown session %s", sessionID)
@@ -2831,7 +2853,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			return false, err
 		}
 		if attempt.alreadyQuiescent() || attempt.accepted() {
-			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), nil, settlement)
+			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), nil, settlement, retry)
 		}
 	}
 	started := time.Now()
@@ -2928,7 +2950,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			return c.suspendSessionControlledWithManager(
 				ctx, admission, sessionID, executor, manager, nil,
 				SourceTargetDispositionDestroy, consent, beforeClose, moved,
-				harnessFailure, settlement,
+				harnessFailure, settlement, retry,
 			)
 		}
 		controllerRelayLeaseRelease(relay)

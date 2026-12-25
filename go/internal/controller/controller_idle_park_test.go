@@ -452,7 +452,7 @@ func TestParkedTopLevelManualSuspendWithoutCheckpoint(t *testing.T) {
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(id)
 	consent := lifecycleCWithoutCheckpointConsent(true)
-	_, err := controller.SuspendSessionManagedControlled(context.Background(), &admission, id, core.ProcessExecutor{}, &channels.Control, &consent, nil, SuspendSettlementSuspend)
+	_, err := controller.SuspendSessionManagedControlled(context.Background(), &admission, id, core.ProcessExecutor{}, &channels.Control, &consent, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 	requireNoError(t, err)
 	record, err := store.ReadDurableSessionRecord(id)
 	requireNoError(t, err)
@@ -487,7 +487,7 @@ func TestParkedTopLevelManualSuspendCaptureFailureRollsBack(t *testing.T) {
 	channels := spawnLatchSessionManager(ctx, t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	consent := core.SuspendConsent{HistoryOnly: true}
-	_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &consent, nil, SuspendSettlementSuspend)
+	_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &consent, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
 		t.Fatalf("capture error = %v", err)
 	}

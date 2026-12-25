@@ -367,7 +367,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 			&channels.Control,
 			&core.SuspendConsent{Interrupt: true},
 			nil,
-			SuspendSettlementSuspend,
+			SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint,
 		)
 		err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
 		if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
