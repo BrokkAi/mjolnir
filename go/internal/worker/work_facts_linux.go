@@ -22,43 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// workFactsStat is Rust's linux::Stat (renamed: locals named stat would
-// shadow it, and cpu_usage's ProcStat is procStat): the fields of
-// /proc/<pid>/stat that follow the command name.
-type workFactsStat struct {
-	zombie     bool
-	ppid       uint32
-	pgid       uint32
-	startTicks uint64
-}
-
-func parseStat(text string) (workFactsStat, bool) {
-	cut := strings.LastIndexByte(text, ')')
-	if cut < 0 {
-		return workFactsStat{}, false
-	}
-	fields := strings.Fields(text[cut+1:])
-	// State is field 3 of the file and so index 0 here; ppid is field 4, the
-	// process group field 5 and the start time, in clock ticks since boot,
-	// field 22.
-	if len(fields) < 20 {
-		return workFactsStat{}, false
-	}
-	ppid, err := strconv.ParseUint(fields[1], 10, 32)
-	if err != nil {
-		return workFactsStat{}, false
-	}
-	pgid, err := strconv.ParseUint(fields[2], 10, 32)
-	if err != nil {
-		return workFactsStat{}, false
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil {
-		return workFactsStat{}, false
-	}
-	return workFactsStat{zombie: strings.HasPrefix(fields[0], "Z"), ppid: uint32(ppid), pgid: uint32(pgid), startTicks: start}, true
-}
-
 // workFactsAtClockTick is AT_CLKTCK, the auxiliary vector entry the kernel passes
 // with the clock tick frequency.
 const workFactsAtClockTick = 17
@@ -164,12 +127,12 @@ func readTable(sessionID string) (ProcessTable, error) {
 		if err != nil {
 			continue
 		}
-		stat, ok := parseStat(text)
-		if !ok {
+		stat, found, err := processTableParse(uint32(pid), text)
+		if err != nil || !found {
 			continue
 		}
 		startMs := int64(0)
-		if ticks := core.SaturatingMulUint64(stat.startTicks, 1000) / hz; ticks <= math.MaxInt64 {
+		if ticks := core.SaturatingMulUint64(stat.start, 1000) / hz; ticks <= math.MaxInt64 {
 			startMs = int64(ticks)
 		}
 		rows = append(rows, ProcRow{
@@ -230,10 +193,13 @@ func describe(pid uint32, bootID string) Described {
 	identity := ""
 	gone := false
 	if text, err := workFactsReadText(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		if stat, ok := parseStat(text); ok {
-			identity = fmt.Sprintf("%s:%d", bootID, stat.startTicks)
-			// A zombie has exited; only its parent can reap it.
-			gone = stat.zombie
+		if stat, found, err := processTableParse(pid, text); err == nil {
+			if found {
+				identity = fmt.Sprintf("%s:%d", bootID, stat.start)
+			}
+			// A zombie has exited; only its parent can reap it. A process
+			// with no stat left, or in state X, is gone.
+			gone = !found || stat.zombie
 		}
 	} else if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		// The exit is confirmed: the process vanished after the table
