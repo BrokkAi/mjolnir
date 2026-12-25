@@ -18828,6 +18828,21 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The removal of this session's container was interrupted, so files in it may be gone, and there is no recovery copy to resume from. Mjolnir kept what is left of the container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The removal of this session's container was interrupted, so files in it may be gone. Mjolnir kept what is left of it. Resume the session to continue. Resume removes the rest of the container, keeps a workspace that is stored outside it, and restores what is missing from the latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
       "in": [
         "internal/daemon/daemon_restart.go"

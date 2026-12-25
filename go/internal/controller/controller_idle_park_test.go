@@ -248,13 +248,17 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 	controller := wakingTopLevelController(t, t.TempDir())
 	parked := *controller.State.Sessions.Index(core.LatchRelaySession)
 	admission := store.SessionAdmission(core.LatchRelaySession)
+	checkpoint := &core.CheckpointMetadata{ArchivePath: "/archive", Sha256: strings.Repeat("a", 64), CreatedAt: parked.CreatedAt}
 	for _, test := range []struct {
+		container  string
 		checkpoint *core.CheckpointMetadata
 		state      core.SessionState
 		advice     string
 	}{
-		{nil, core.SessionStateLost, "Start a new session"},
-		{&core.CheckpointMetadata{ArchivePath: "/archive", Sha256: strings.Repeat("a", 64), CreatedAt: parked.CreatedAt}, core.SessionStateError, "Resume the session"},
+		{"missing", nil, core.SessionStateLost, "Start a new session"},
+		{"missing", checkpoint, core.SessionStateError, "Resume the session"},
+		{"removing", nil, core.SessionStateLost, "Start a new session"},
+		{"removing", checkpoint, core.SessionStateError, "Resume the session"},
 	} {
 		record := parked
 		record.Checkpoint = test.checkpoint
@@ -262,10 +266,17 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		controller.State.Sessions.Insert(record.ID, record)
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
-		executor.container.setStatus("missing")
+		executor.container.setStatus(test.container)
+		if test.container == "removing" {
+			// Suspend stops at the same container, with the same advice.
+			err := controller.ensureSuspendTargetRunning(context.Background(), &admission, record.ID, executor)
+			if !errors.Is(err, targets.ErrContainerRemovalInterrupted) || !strings.Contains(err.Error(), test.advice) {
+				t.Fatalf("suspend with a recovery copy %v: %v, want advice %q", test.checkpoint != nil, err, test.advice)
+			}
+		}
 		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
-		if err == nil || !strings.Contains(err.Error(), test.advice) {
-			t.Fatalf("wake: %v, want advice %q", err, test.advice)
+		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
+			t.Fatalf("wake of a %s container: %v, want advice %q", test.container, err, test.advice)
 		}
 		stored, err := store.ReadDurableSessionRecord(record.ID)
 		requireNoError(t, err)
@@ -1011,5 +1022,98 @@ func TestMoveAfterAWakeCapturesTheParkedSourceAgain(t *testing.T) {
 			}
 			shutdownLatchSessionManager(ctx, t, channels)
 		})
+	}
+}
+
+func TestStopIdleWorkerSkipsConfirmedTerminatedEc2HostWithoutSSH(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	channels := spawnLatchSessionManager(ctx, t)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+
+	parent := terminatedEc2ParkSession(t, core.SessionStateRunning)
+
+	// 1. Top-level IdleParkDeadWorker skips probing a confirmed-terminated EC2 host.
+	ctrl := loadedParkController(t)
+	exec := newWakeTarget(t)
+	parentAdmission := store.SessionAdmission(parent.ID)
+	outcome, refused, err := ctrl.ParkIdleSession(ctx, &parentAdmission, parent.ID, IdlePark{
+		Mode:    IdleParkDeadWorker,
+		Recheck: func() (string, error) { return "", nil },
+		TookIn:  func(string, *core.NotificationStack) bool { return true },
+	}, exec, &channels.Control)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeNotRunning || refused != "" {
+		t.Fatalf("top-level idle park = (%v, %q), want (NotRunning, \"\")", outcome, refused)
+	}
+
+	// 2. Error sub-agent (both direct TargetRuntime and legacy borrower with nil TargetRuntime)
+	// settles FailSubagentStartWorker without probing SSH and preserves its original LastError.
+	originalErr := "the suspension did not finish"
+	errChild := store.CheckpointTestSession("11111111111111111111111111111111")
+	errChild.State = core.SessionStateError
+	errChild.LastError = &originalErr
+	errChild.TargetTemplateID = parent.TargetTemplateID
+	borrowedTarget := parent.Target.(core.TargetLocatorSshPodman)
+	borrowedTarget.BorrowedFrom = &parent.ID
+	errChild.Target, errChild.TargetRuntime = borrowedTarget, parent.TargetRuntime
+	errRel := failedSubagentRelation(errChild.ID)
+	errRel.ParentSessionID = parent.ID
+	errRel.RequestKey = "req-err"
+	requireNoError(t, store.SaveSubagentSession(&errChild, &errRel))
+
+	for _, nilRuntime := range []bool{false, true} {
+		ctrl = loadedParkController(t)
+		if nilRuntime {
+			ctrl.State.Sessions.IndexMut(errChild.ID).TargetRuntime = nil
+		}
+		admission := store.SessionAdmission(errChild.ID)
+		outcome, err = ctrl.FailSubagentStartWorker(ctx, &admission, errChild.ID, "later startup rejection", exec, &channels.Control)
+		requireNoError(t, err)
+		if outcome != ParkOutcomeParked {
+			t.Fatalf("error child (nilRuntime=%v) outcome = %v, want Parked", nilRuntime, outcome)
+		}
+		stored, err := store.ReadDurableSessionRecord(errChild.ID)
+		requireNoError(t, err)
+		if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != originalErr {
+			t.Fatalf("error child (nilRuntime=%v) stored = %v / %v, want Error / %q", nilRuntime, stored.State, stored.LastError, originalErr)
+		}
+	}
+
+	// 3. Running sub-agent: housekeeping ParkSubagentWorker skips without SSH, while
+	// FailSubagentStartWorker records Error with cause without SSH.
+	runChild := store.CheckpointTestSession("22222222222222222222222222222222")
+	runChild.State = core.SessionStateRunning
+	runChild.TargetTemplateID = parent.TargetTemplateID
+	runChild.Target, runChild.TargetRuntime = borrowedTarget, parent.TargetRuntime
+	runRel := failedSubagentRelation(runChild.ID)
+	runRel.ParentSessionID = parent.ID
+	runRel.RequestKey = "req-run"
+	requireNoError(t, store.SaveSubagentSession(&runChild, &runRel))
+
+	ctrl = loadedParkController(t)
+	runAdmission := store.SessionAdmission(runChild.ID)
+	outcome, err = ctrl.ParkSubagentWorker(ctx, &runAdmission, runChild.ID, exec, &channels.Control, nil, nil)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeNotRunning {
+		t.Fatalf("running child housekeeping park = %v, want NotRunning", outcome)
+	}
+	ctrl = loadedParkController(t)
+	runCause := "startup config rejected"
+	outcome, err = ctrl.FailSubagentStartWorker(ctx, &runAdmission, runChild.ID, runCause, exec, &channels.Control)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeParked {
+		t.Fatalf("running child FailSubagentStartWorker = %v, want Parked", outcome)
+	}
+	stored, err := store.ReadDurableSessionRecord(runChild.ID)
+	requireNoError(t, err)
+	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != runCause {
+		t.Fatalf("running child after fail = %v / %v, want Error / %q", stored.State, stored.LastError, runCause)
+	}
+	if calls := exec.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected SSH/worker commands on confirmed-terminated EC2 host: %v", calls)
 	}
 }

@@ -6470,6 +6470,16 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	return joined.bytes, joined.err
 }
 
+// renewSessionGithubAppToken gives the session a current GitHub App token
+// when an App supplies its token.
+func (a *ApiBackend) renewSessionGithubAppToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout) error {
+	token, err := sessionruntime.RenewSessionGithubAppToken(ctx, sessionID)
+	if err != nil || token == nil {
+		return err
+	}
+	return installRenewedSessionGithubToken(ctx, &a.sessions, sessionID, layout, *token)
+}
+
 // Rust: `SubagentBackend::push_branch`.
 func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string) (server.PushedBranch, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
@@ -6485,16 +6495,14 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	if err != nil {
 		return server.PushedBranch{}, err
 	}
-	_, localBare := record.Target.(core.TargetLocatorLocalBare)
-	if found && record.Target != nil && !localBare && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
-		token, err := sessionruntime.RenewSessionGithubAppToken(ctx, sessionID)
-		if err != nil {
+	// Git decides whether this push is authorized. The App token does not
+	// matter to a push over SSH or to a directory, and the App may not cover
+	// the repository, so failing to renew it does not stop the push.
+	var renewalErr error
+	if found && workerstaging.ControllerWritesSessionGithubToken(&record, &layout.Backend) {
+		renewalErr = a.renewSessionGithubAppToken(ctx, sessionID, &layout)
+		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
-		}
-		if token != nil {
-			if err := installRenewedSessionGithubToken(ctx, &a.sessions, sessionID, &layout, *token); err != nil {
-				return server.PushedBranch{}, err
-			}
 		}
 	}
 	repository, err := agentWorkingDirectory(&layout)
@@ -6516,7 +6524,15 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 	}
 	stdout, err := workerCommand(ctx, layout, sessionID, arguments, "session branch push")
 	if err != nil {
+		var failed server.ExportErrorFailed
+		if renewalErr != nil && errors.As(err, &failed) {
+			// %v: a refusal inside the renewal error is not this push's.
+			return server.PushedBranch{}, server.ExportErrorFailed{Err: fmt.Errorf("%w (the session's GitHub App token could not be renewed before the push: %v)", failed.Err, renewalErr)}
+		}
 		return server.PushedBranch{}, err
+	}
+	if renewalErr != nil {
+		slog.Info("pushed a session branch without renewing its GitHub App token", "session_id", sessionID, "error", renewalErr)
 	}
 	var pushed checkpoint.PushedBranch
 	if err := json.Unmarshal(stdout, &pushed); err != nil {
