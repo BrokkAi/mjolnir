@@ -22,8 +22,13 @@ import (
 
 const heldCallsVariable = "MJ_TEST_HELD_CALLS"
 
-// heldCalls answers the calls that HoldCalls holds, in a process of its own.
-var heldCalls *heldCallsThread
+// heldCalls answers the calls that HoldCalls holds, in a process of its own,
+// unless it could not start: heldCallsFailure says why. Only HoldCalls needs
+// it, so only HoldCalls reports that.
+var (
+	heldCalls        *heldCallsThread
+	heldCallsFailure error
+)
 
 // InAProcessOfItsOwn runs the calling test again in a process of its own, and
 // answers whether this is that process. The filter of HoldCalls stays for as
@@ -34,8 +39,8 @@ func InAProcessOfItsOwn(t *testing.T) bool {
 	if os.Getenv(heldCallsVariable) != "" {
 		// The thread copies the descriptors open now, before the test opens
 		// any or starts a process.
-		if heldCalls == nil {
-			heldCalls = startHeldCallsThread(t)
+		if heldCalls == nil && heldCallsFailure == nil {
+			heldCalls, heldCallsFailure = startHeldCallsThread()
 		}
 		return true
 	}
@@ -68,6 +73,9 @@ type HeldCall struct {
 // and holds calls once per process.
 func HoldCalls(t *testing.T, calls ...uint32) (next <-chan HeldCall, letGo func(HeldCall)) {
 	thread := heldCalls
+	if heldCallsFailure != nil {
+		t.Fatalf("start the thread that answers held calls: %v", heldCallsFailure)
+	}
 	if thread == nil || thread.holding {
 		t.Fatal("HoldCalls holds calls once, in a process of its own")
 	}
@@ -137,10 +145,10 @@ type heldCallAnswer struct {
 	err chan error
 }
 
-func startHeldCallsThread(t *testing.T) *heldCallsThread {
+func startHeldCallsThread() (*heldCallsThread, error) {
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	thread := &heldCallsThread{
 		filter:    make(chan []unix.SockFilter),
@@ -156,9 +164,10 @@ func startHeldCallsThread(t *testing.T) *heldCallsThread {
 	started := make(chan error)
 	go thread.run(started)
 	if err := <-started; err != nil {
-		t.Fatalf("start the thread that answers held calls: %v", err)
+		_ = thread.wake.Close() // only this table has it, as the thread failed to copy the table
+		return nil, err
 	}
-	return thread
+	return thread, nil
 }
 
 func (thread *heldCallsThread) run(started chan<- error) {
@@ -243,17 +252,32 @@ func (thread *heldCallsThread) answer(listener int) error {
 			return errno
 		}
 		call := HeldCall{id: notification[0], Call: uint32(notification[2])}
-		path := make([]byte, 2)
-		local := []unix.Iovec{{Base: &path[0]}}
-		local[0].SetLen(len(path))
-		remote := []unix.RemoteIovec{{Base: uintptr(notification[4]), Len: len(path)}}
-		if n, err := unix.ProcessVMReadv(int(uint32(notification[1])), local, remote, 0); err == nil && n == len(path) && string(path) == "/\x00" {
+		if pathIsTheRoot(uint32(notification[1]), notification[4]) {
 			if err := letHeldCallHappen(listener, call.id); err != nil {
 				return err
 			}
 			continue
 		}
 		_ = thread.held.Send(call) // nothing closes it
+	}
+}
+
+// pathIsTheRoot answers whether the path at address in the memory of the
+// process is the root. It reads it with system calls of its own, not an
+// os.File, so that the descriptor stays in the thread's table and out of the
+// runtime's poller. Docker's default seccomp profile refuses process_vm_readv.
+func pathIsTheRoot(process uint32, address uint64) bool {
+	memory, err := unix.Open(fmt.Sprintf("/proc/%d/mem", process), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(memory) }()
+	path := make([]byte, 2)
+	for {
+		n, err := unix.Pread(memory, path, int64(address))
+		if !errors.Is(err, unix.EINTR) {
+			return err == nil && n == len(path) && string(path) == "/\x00"
+		}
 	}
 }
 
