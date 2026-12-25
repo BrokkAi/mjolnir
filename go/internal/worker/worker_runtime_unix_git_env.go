@@ -218,7 +218,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 		globalKey = "GIT_CONFIG_GLOBAL"
 	}
 	applyEnvOverrides(environment, map[string]string{globalKey: paths.gitConfig})
-	// Startup already migrated these entries into the generated configuration.
+	// Startup already migrated these entries into the setup's files.
 	// Reapplying them would outrank its absolute credential helper.
 	for name := range environment {
 		normalized := name
@@ -233,6 +233,8 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	}
 	if noGithubCredentials {
 		credentialFreeEnvironment(setup, environment)
+	} else {
+		applyEnvOverrides(environment, map[string]string{"GIT_CONFIG_PARAMETERS": sessionGitConfigParameters(setup)})
 	}
 	return nil
 }
@@ -614,10 +616,11 @@ func credentialFreeExclusions(excluded []string) []string {
 
 // gitConfigExclusions names the inherited Git configuration variables the
 // harness must not get back from its account environment. Every launch's Git
-// setup moves them into the session's Git configuration file, before the
-// session's credential helpers; left in the environment, Git would apply them
-// after that file, so they would outrank the session's own GitHub
-// authentication.
+// setup moves them into its own files, before the session's credential
+// helpers; left in the environment, Git would apply them after those files,
+// so they would outrank the session's own GitHub authentication.
+// sessionGitConfigExclusions then lets a launch's own GIT_CONFIG_PARAMETERS
+// through.
 func gitConfigExclusions(excluded []string, environments ...map[string]string) []string {
 	excluded = addExclusions(excluded, "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
 	for _, environment := range environments {
@@ -628,6 +631,19 @@ func gitConfigExclusions(excluded []string, environments ...map[string]string) [
 		}
 	}
 	return excluded
+}
+
+// sessionGitConfigExclusions removes GIT_CONFIG_PARAMETERS from excluded when
+// environment, a launch's own environment with GitHub credentials, sets it:
+// its Git setup put the include of the session's inherited entries and
+// credential helpers there (sessionGitConfigParameters), and it overrides
+// the account's copy. A launch whose environment does not set it, such as one
+// that never ran Git setup, keeps the account's copy out.
+func sessionGitConfigExclusions(excluded []string, environment map[string]string, noGithubCredentials bool) []string {
+	if _, ok := core.LookupEnvironment(environment, "GIT_CONFIG_PARAMETERS"); noGithubCredentials || !ok {
+		return excluded
+	}
+	return slices.DeleteFunc(slices.Clone(excluded), func(name string) bool { return envKeyMatches(name, "GIT_CONFIG_PARAMETERS") })
 }
 
 func addExclusions(excluded []string, names ...string) []string {
@@ -691,7 +707,8 @@ const originalGitConfigGlobal = "MJ_ORIGINAL_GIT_CONFIG_GLOBAL"
 
 // configureGitConfigFile gives the harness process tree its Git settings
 // through a worker-owned global configuration file named by
-// GIT_CONFIG_GLOBAL.
+// GIT_CONFIG_GLOBAL, and inherited Git settings through a file that
+// GIT_CONFIG_PARAMETERS includes.
 //
 // The environment form those settings used to take cannot survive a harness
 // that drops credential-shaped variable names. A harness that spawns every
@@ -771,13 +788,25 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 			entries = append(entries, gitConfigEntry{key: "include.path", value: include})
 		}
 	}
-	// Inherited entries get their own included file. Folding them into this
-	// one would lose them the next time it is written, because by then they
-	// are gone from the environment. A missing include is ignored, so the
-	// include is unconditional.
+	// Inherited entries get their own file. Folding them into a file written
+	// again later would lose them, because by then they are gone from the
+	// environment. A missing include is ignored, so the include is
+	// unconditional.
 	inheritedPath := filepath.Join(root, "gitconfig-inherited")
-	if gitEnvIsSymlink(inheritedPath) {
-		return fmt.Errorf("Git configuration %s is a symbolic link", inheritedPath)
+	commandPath := filepath.Join(root, gitConfigCommandFile)
+	for _, file := range []string{inheritedPath, commandPath} {
+		if gitEnvIsSymlink(file) {
+			return fmt.Errorf("Git configuration %s is a symbolic link", file)
+		}
+	}
+	// A second call sees the value the first one set; it names this setup's
+	// own file and is not inherited.
+	command := sessionGitConfigParameters(root)
+	parametersKey, parameters, parametersPresent := core.LookupEnvironmentKey(environment, "GIT_CONFIG_PARAMETERS")
+	if !parametersPresent {
+		parametersKey = "GIT_CONFIG_PARAMETERS"
+	} else if parameters == command {
+		removeEnvKey(environment, parametersKey)
 	}
 	inherited := takeEnvironmentGitConfig(environment)
 	if len(inherited) > 0 {
@@ -792,37 +821,64 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 			return err
 		}
 	}
-	entries = append(entries, gitConfigEntry{key: "include.path", value: inheritedPath})
 
-	// The empty value clears image and user helpers before the absolute Hel
-	// helper is added. Settings later in the file win, so these outrank every
-	// included file.
+	// The empty value clears image, user and inherited helpers before the
+	// absolute Hel helper is added. Settings later in a file win, so these
+	// outrank every file it includes.
 	// Git runs the helper through its own shell, which takes a Windows path
 	// with forward slashes.
 	helper := "!" + core.PosixQuote(filepath.ToSlash(paths.wrapper)) + " auth git-credential"
+	var helpers []gitConfigEntry
 	for _, host := range []string{"github.com", "gist.github.com"} {
 		key := "credential.https://" + host + ".helper"
-		entries = append(entries, gitConfigEntry{key: key}, gitConfigEntry{key: key, value: helper})
+		helpers = append(helpers, gitConfigEntry{key: key}, gitConfigEntry{key: key, value: helper})
 	}
 
-	rendered, err := renderGitConfig(entries)
-	if err != nil {
-		return err
+	// Git applies GIT_CONFIG_PARAMETERS after every configuration file, so
+	// inherited entries keep the command scope they had, above the
+	// repository's own settings, and the helpers after them still win. The
+	// global file keeps the helpers too, for a process that loses
+	// GIT_CONFIG_PARAMETERS: a whole variable, which a harness can drop but
+	// not deliver in part.
+	commandEntries := append([]gitConfigEntry{{key: "include.path", value: inheritedPath}}, helpers...)
+	for _, file := range []struct {
+		path    string
+		entries []gitConfigEntry
+	}{
+		{commandPath, commandEntries},
+		{path, append(entries, helpers...)},
+	} {
+		rendered, err := renderGitConfig(file.entries)
+		if err != nil {
+			return err
+		}
+		if err := core.AtomicWriteExisting(file.path, []byte(rendered)); err != nil {
+			return err
+		}
+		if err := os.Chmod(file.path, 0o600); err != nil {
+			return err
+		}
 	}
-	if err := core.AtomicWriteExisting(path, []byte(rendered)); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	applyEnvOverrides(environment, map[string]string{globalKey: pathText})
+	applyEnvOverrides(environment, map[string]string{globalKey: pathText, parametersKey: command})
 	return nil
+}
+
+// gitConfigCommandFile is the setup's file that GIT_CONFIG_PARAMETERS
+// includes: the inherited entries, then the session's credential helpers.
+const gitConfigCommandFile = "gitconfig-command"
+
+// sessionGitConfigParameters is the GIT_CONFIG_PARAMETERS of a session with
+// GitHub credentials whose Git setup is at setup. It uses the `'key=value'`
+// form, which every Git that reads the variable accepts, and a missing file
+// is ignored, so a setup written before this file existed works as before.
+func sessionGitConfigParameters(setup string) string {
+	return core.PosixQuote("include.path=" + filepath.ToSlash(filepath.Join(setup, gitConfigCommandFile)))
 }
 
 // takeEnvironmentGitConfig moves inherited GIT_CONFIG_COUNT and
 // GIT_CONFIG_PARAMETERS entries out of the environment and into
 // configuration entries, in the order Git applies them. They must not stay
-// behind: Git applies them after the session's configuration file, so they
+// behind: Git applies them after the session's configuration files, so they
 // would outrank its credential helpers, and a harness that drops only some of
 // the GIT_CONFIG_COUNT variables would leave Git a count it cannot satisfy,
 // which fails every git command rather than only losing a setting.
