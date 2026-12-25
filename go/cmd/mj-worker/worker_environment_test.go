@@ -491,10 +491,19 @@ func TestBranchExportReportsMissingOrInvalidSessionSetup(t *testing.T) {
 }
 
 // A branch export of a folder in no Git repository is refused like the
-// session's other exports, and a .git file naming a repository that is gone
-// still fails.
+// session's other exports, a .git file naming a repository that is gone
+// still fails, and a bare repository, which has no work tree, still pushes.
 func TestBranchExportOfAFolderOutsideGitIsRefusedButABrokenCheckoutFails(t *testing.T) {
 	fixture := newPushFixture(t)
+	bare := filepath.Join(fixture.directory, "bare.git")
+	fixture.runGit(t, fixture.directory, "clone", "-q", "--bare", fixture.repository, bare)
+	fixture.runGit(t, bare, "remote", "set-url", "origin", fixture.remote)
+	fixture.repository = bare
+	if output := fixture.push(t, "review/bare"); output.Status != 0 {
+		t.Fatalf("bare repository: status %d: %s%s", output.Status, output.Stdout, output.Stderr)
+	}
+	fixture.runGit(t, fixture.remote, "rev-parse", "--verify", "refs/heads/review/bare")
+
 	fixture.repository = t.TempDir()
 	output := fixture.push(t, "review/plain")
 	if output.Status != checkpoint.ExportRefusedExitCode || !strings.Contains(string(output.Stdout), "not in a Git repository") {

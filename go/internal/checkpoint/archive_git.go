@@ -663,30 +663,37 @@ type checkoutLocation struct {
 	subdirectory *string
 }
 
-// notInGitRepositoryError is locateCheckout's failure for a directory that
+// notInGitRepositoryError is repositoryGit's failure for a directory that
 // Git says is in no repository.
 type notInGitRepositoryError struct{ error }
 
 func (e notInGitRepositoryError) Unwrap() error { return e.error }
 
-func locateCheckout(runner GitCommandRunner, directory string) (checkoutLocation, error) {
+// repositoryGit runs a Git command that needs a repository in directory. It
+// fails with notInGitRepositoryError when Git says directory is in none.
+func repositoryGit(runner GitCommandRunner, directory string, arguments []string, action string) ([]byte, error) {
 	// Git translates the message that tells a directory in no repository
 	// apart from one whose repository it cannot read.
-	result, err := runner.Run(directory, &GitCommand{
-		Arguments: []string{"rev-parse", "--show-toplevel", "--show-prefix"},
-		Env:       [][2]string{{"LC_ALL", "C"}},
-	})
+	result, err := runner.Run(directory, &GitCommand{Arguments: arguments, Env: [][2]string{{"LC_ALL", "C"}}})
+	if err != nil {
+		return nil, err
+	}
+	if result.Status != 0 {
+		failure := gitFailure(action, &result)
+		if core.ReadGitRepositoryAbsence(result.Status, result.Stderr) == core.GitRepositoryNone {
+			return nil, notInGitRepositoryError{failure}
+		}
+		return nil, failure
+	}
+	return result.Stdout, nil
+}
+
+func locateCheckout(runner GitCommandRunner, directory string) (checkoutLocation, error) {
+	output, err := repositoryGit(runner, directory, []string{"rev-parse", "--show-toplevel", "--show-prefix"},
+		"locate the Git checkout's top level")
 	if err != nil {
 		return checkoutLocation{}, err
 	}
-	if result.Status != 0 {
-		failure := gitFailure("locate the Git checkout's top level", &result)
-		if core.ReadGitRepositoryAbsence(result.Status, result.Stderr) == core.GitRepositoryNone {
-			return checkoutLocation{}, notInGitRepositoryError{failure}
-		}
-		return checkoutLocation{}, failure
-	}
-	output := result.Stdout
 	// One line each; the prefix line is empty at the top level.
 	output = bytes.TrimSuffix(output, []byte("\n"))
 	split := bytes.IndexByte(output, '\n')
@@ -5448,12 +5455,14 @@ func PushBranch(runner GitCommandRunner, repository string, branch string) (Push
 	if strings.HasPrefix(branch, "-") {
 		return PushedBranch{}, PushBranchErrorInvalidBranch(branch)
 	}
-	// Before the name check, which fails in a checkout Git cannot read.
-	if _, located := locateSessionCheckout(runner, repository); located != nil {
-		if _, refused := located.(SessionExportErrorRefused); refused {
+	// Before the name check, which fails in a repository Git cannot read.
+	// --git-dir also finds a bare repository, which has no work tree.
+	if _, err := repositoryGit(runner, repository, []string{"rev-parse", "--git-dir"}, "locate the Git repository"); err != nil {
+		var absent notInGitRepositoryError
+		if errors.As(err, &absent) {
 			return PushedBranch{}, PushBranchErrorNotInRepository{}
 		}
-		return PushedBranch{}, PushBranchErrorFailed{Err: located}
+		return PushedBranch{}, PushBranchErrorFailed{Err: err}
 	}
 	checked, err := runGit(runner, repository, []string{"check-ref-format", "--branch", branch}, nil)
 	if err != nil {
