@@ -451,6 +451,36 @@ func TestResolveBundleSynthesizesAWorktreeSessionAsItsMainRepository(t *testing.
 	}
 }
 
+// A bare repository has no main working tree to stand for, even when it is
+// stored in `.git`, so the worktree is the bundle's repository.
+func TestResolveBundleSynthesizesAWorktreeOfABareDotGitRepositoryAsItself(t *testing.T) {
+	directory := t.TempDir()
+	source := filepath.Join(directory, "source")
+	importTestInitializeLocalRepository(t, source, "app")
+	layout := filepath.Join(directory, "app")
+	importTestMkdir(t, layout)
+	importTestGit(t, layout, "clone", "-q", "--bare", source, ".git")
+	worktree := importTestAddWorktree(t, filepath.Join(layout, ".git"), filepath.Join(layout, "side"), "side")
+	targets := SessionEditTargets{CwdRoot: worktree, GitRoots: []string{worktree}, NonGitDirs: []string{}, ScratchGitRoots: []string{}}
+
+	config := core.DefaultConfig()
+	resolution, err := ResolveBundle(&config, &targets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synthesized, ok := resolution.(BundleResolutionSynthesized)
+	if !ok {
+		t.Fatalf("expected synthesized bundle: %#v", resolution)
+	}
+	importTestEqual(t, synthesized.ID, "side")
+	if len(synthesized.Bundle.Repositories) != 1 {
+		t.Fatal(synthesized.Bundle.Repositories)
+	}
+	if local := synthesized.Bundle.Repositories[0].Local; local == nil || *local != worktree {
+		t.Fatalf("%v", local)
+	}
+}
+
 func TestSynthesizedBundlesKeepOneRepositoryPerSharedOrigin(t *testing.T) {
 	directory := t.TempDir()
 	app := filepath.Join(directory, "app")

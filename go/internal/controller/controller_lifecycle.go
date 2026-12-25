@@ -2239,25 +2239,7 @@ func (c *Controller) parkQuiescentSession(ctx context.Context, sessionID string,
 }
 
 func (c *Controller) settleQuiescentSession(ctx context.Context, sessionID string, executor core.CommandExecutor, cleanup core.CommandExecutor, errorArg error, state core.SessionState) error {
-	backend, root, err := c.workerPlacement(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	owner, err := store.Require(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if err := executor.BeginResumableWork(); err != nil {
-		return err
-	}
-	stopped := workerstaging.StopWorker(owner, cleanup, &backend, root)
-	if err := executor.EndResumableWork("settle stopped worker"); err != nil {
-		return err
-	}
-	if stopped != nil {
-		return stopped
-	}
-	if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
+	if err := c.stopQuiescentWorker(ctx, sessionID, executor, cleanup); err != nil {
 		return err
 	}
 	previous := *c.State.Sessions.Index(sessionID)
@@ -2280,6 +2262,30 @@ func (c *Controller) settleQuiescentSession(ctx context.Context, sessionID strin
 		"settle stopped worker",
 		store.SaveCheckpointRollback,
 	)
+}
+
+// Stop the quiescent worker and retire its restart intent, leaving the
+// session's state to the caller.
+func (c *Controller) stopQuiescentWorker(ctx context.Context, sessionID string, executor core.CommandExecutor, cleanup core.CommandExecutor) error {
+	backend, root, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	stopped := workerstaging.StopWorker(owner, cleanup, &backend, root)
+	if err := executor.EndResumableWork("settle stopped worker"); err != nil {
+		return err
+	}
+	if stopped != nil {
+		return stopped
+	}
+	return retireWorkerRestartIntent(ctx, sessionID)
 }
 
 // Remove the stop's records from the target. The session's state is
@@ -2317,6 +2323,28 @@ func (c *Controller) missingManagedCheckoutRefusal(sessionID, path string) core.
 	}
 	return core.RefusalPreconditionf("The working directory %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.", path).Final()
 }
+
+func (c *Controller) missingCheckoutRefusal(sessionID, path string, attached bool) core.Refusal {
+	if !attached {
+		return c.missingManagedCheckoutRefusal(sessionID, path)
+	}
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path)
+}
+
+// missingMoveSource is the failure of a Move whose retained source cannot
+// restart because its working directory is gone. The worker is stopped and
+// the Move has let go of the source; finishMoveResult records the source's
+// Error and the failed Move in one write, then clears the stop's records.
+// Until that write, the session stays closing and the next recovery reaches
+// the same decision.
+type missingMoveSource struct {
+	refusal core.Refusal
+	attempt *originDeltaSuspend
+}
+
+func (m *missingMoveSource) Error() string { return m.refusal.Error() }
+
+func (m *missingMoveSource) Unwrap() error { return m.refusal }
 
 func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, attempt *originDeltaSuspend, previous *core.SessionRecord, errorArg error) error {
 	if executor.ShutdownInterrupted() {
@@ -2369,10 +2397,8 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 			switch {
 			case reason.IsFinal() || code == savedGitRefusal:
 				refusal = errorArg
-			case !attempt.attached:
-				refusal = c.missingManagedCheckoutRefusal(sessionID, missing).Wrap(errorArg)
 			default:
-				refusal = core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", missing).Wrap(errorArg)
+				refusal = c.missingCheckoutRefusal(sessionID, missing, attempt.attached).Wrap(errorArg)
 			}
 			return nil
 		})
@@ -2453,6 +2479,8 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		return false, err
 	}
 	handedOff := errors.New("retained Move source restart was handed off")
+	cleanup := core.NewShutdownOnly(executor)
+	var missing string
 	var attempt *originDeltaSuspend
 	probed := func() error {
 		if executor.ShutdownInterrupted() {
@@ -2473,6 +2501,27 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 			return handedOff
 		}
 		attempt = &loaded
+		// Releasing the source drops what the Move captured. A Move that
+		// holds a copy keeps it, as the deleted directory may exist
+		// nowhere else.
+		if operation.RecoverySession != nil || operation.Checkpoint != nil || operation.SourceSnapshot != nil {
+			return nil
+		}
+		generation, err := store.LoadSuspendGeneration(sessionID)
+		if err != nil {
+			return err
+		}
+		if generation == nil && (!attempt.alreadyQuiescent() || !attempt.attached) {
+			if path := c.missingCheckout(sessionID, cleanup); path != "" {
+				mode, present, err := attempt.liveWorkerMode(cleanup)
+				if err != nil {
+					return err
+				}
+				if !present || mode != core.WorkerRunModeHarness {
+					missing = path
+				}
+			}
+		}
 		return nil
 	}()
 	readmitted := executor.EndResumableWork("restart retained Move source")
@@ -2491,13 +2540,19 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 	if attempt == nil {
 		return false, nil
 	}
+	if missing != "" {
+		if err := c.stopQuiescentWorker(ctx, sessionID, executor, cleanup); err != nil {
+			return false, err
+		}
+		core.MoveMachineStep(operation, released)
+		return false, &missingMoveSource{refusal: c.missingCheckoutRefusal(sessionID, missing, attempt.attached), attempt: attempt}
+	}
 	if attempt.alreadyQuiescent() {
 		// The source was Parked before the Move: return it to Parked
 		// through the one parked-restore path, which stops any
 		// checkpoint-only worker the capture launched before publishing.
 		// Like the restart below, it changes only the lifecycle state of
 		// the current record, whose placement the rollback already restored.
-		cleanup := core.NewShutdownOnly(executor)
 		if err := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errors.New("Move failed; source returned to Parked")); err != nil {
 			return false, err
 		}

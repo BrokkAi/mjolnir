@@ -202,7 +202,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// restart, the worker may be fine: only one that cannot be reached needs a
 	// Resume.
 	if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
-		return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
+		return Prepared{}, StartRefusal(fmt.Sprintf("Mjolnir cannot use its database: %s; request the review again once the database works", outage))
 	}
 	switch view.Connectivity() {
 	case client.RelayConnected:

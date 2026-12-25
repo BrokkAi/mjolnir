@@ -2090,14 +2090,10 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Container image replacement": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
-    },
     "Container replacement pending.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Container settings": {
@@ -3436,7 +3432,7 @@
     },
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "I understand the active turn is interrupted and the session is checkpointed before it moves.": {
@@ -5705,12 +5701,7 @@
     },
     "Retained mounts": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
-      ]
-    },
-    "Retained mounts: %s": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Retry": {
@@ -6732,7 +6723,7 @@
     },
     "Target image %s": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Target the session runs on": {
@@ -6948,7 +6939,7 @@
     },
     "The server reports that this replacement is not currently available.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "The server returned an invalid session detail row": {
@@ -6993,7 +6984,7 @@
     },
     "The target image is not cached yet.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerUpgradeReview.tsx"
       ]
     },
     "Theme": {
@@ -7619,7 +7610,8 @@
     },
     "Upgrade container": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Uploading": {
@@ -7948,11 +7940,6 @@
     "deleted": {
       "in": [
         "desktop/src/app/DiffView.tsx"
-      ]
-    },
-    "destination default": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
       ]
     },
     "detached": {

@@ -183,9 +183,8 @@ func GitRootForPath(path string) (string, bool, error) {
 		}
 		probe = parent
 	}
-	command := exec.Command("git", "rev-parse", "--show-toplevel")
+	command := exec.Command("git", "-C", probe, "rev-parse", "--show-toplevel")
 	command.Env = append(os.Environ(), "LC_ALL=C")
-	command.Dir = probe
 	output, err := core.RunWithInput(command, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("start git in %s: %w", probe, err)
