@@ -169,13 +169,28 @@ func stopTreeSnapshot(table []processEntry, leader uint32) stopTree {
 	})
 }
 
+// stopTreeOfThisProcess is what a stop of this process would end besides it:
+// its group when it leads one, its children, and every descendant of either.
+func stopTreeOfThisProcess(table []processEntry) stopTree {
+	own := uint32(os.Getpid())
+	leadsGroup := slices.ContainsFunc(table, func(entry processEntry) bool {
+		return entry.pid == own && entry.pgid == own
+	})
+	return stopTreeCollect(table, own, leadsGroup, func(entry *processEntry) bool {
+		return entry.ppid == own || (leadsGroup && entry.pgid == own)
+	})
+}
+
+// holds is whether entry is a member of this tree that still runs.
+func (t *stopTree) holds(entry *processEntry) bool {
+	return slices.ContainsFunc(t.members, func(member processEntry) bool { return entry.isLiveInstanceOf(&member) })
+}
+
 // refreshed is the members of this tree that are still the same processes,
 // with everything that descends from them now.
 func (t *stopTree) refreshed(table []processEntry) stopTree {
 	return stopTreeCollect(table, t.leader, t.leaderLeadsGroup, func(entry *processEntry) bool {
-		return slices.ContainsFunc(t.members, func(member processEntry) bool {
-			return entry.isLiveInstanceOf(&member)
-		}) || (t.leaderLeadsGroup && entry.pgid == t.leader)
+		return t.holds(entry) || (t.leaderLeadsGroup && entry.pgid == t.leader)
 	})
 }
 

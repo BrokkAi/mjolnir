@@ -27,8 +27,10 @@ func finishSuspend(context.Context, string, string, core.SuspendRequest, *string
 	panic("unreachable: an unsupported suspend signal is always pending")
 }
 
-func endAbandonedPark(string, string) error {
-	return errors.New("ending the processes of a parked session requires Linux, macOS or Windows")
+func planParkEnd(string, string) func() error {
+	return func() error {
+		return errors.New("ending the processes of a parked session requires Linux, macOS or Windows")
+	}
 }
 
 // quiesceCheckpointCheckout refuses: only Linux and macOS can prove a

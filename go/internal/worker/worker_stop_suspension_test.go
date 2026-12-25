@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -520,5 +521,93 @@ func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
 	}
 	if alive() {
 		t.Fatal("checkpoint did not drain the borrower")
+	}
+}
+
+// A process that lost its parent in the worker's shutdown and shows no session
+// marker is still ended when it was recorded before, and a process that has
+// taken the ID of a recorded one is not. Both are children of this test here,
+// so the worker of the fixture cannot find either by itself on any system.
+func TestAParkEndsRecordedProcessesThatOnlyTheRecordStillNames(t *testing.T) {
+	const marker = "MJ_TEST_PARK_RECORDED_PIDS"
+	if pids := strings.Fields(os.Getenv(marker)); len(pids) == 2 {
+		relayTestsOwnOrphans(t)
+		detached := exec.Command("sleep", "600")
+		detached.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := detached.Start(); err != nil {
+			t.Fatal(err)
+		}
+		table, err := processTableList()
+		if err != nil {
+			t.Fatal(err)
+		}
+		known := stopTreeOfThisProcess(table)
+		if !slices.ContainsFunc(known.members, func(member processEntry) bool { return member.pid == uint32(detached.Process.Pid) }) {
+			t.Fatal("the record lacks a child that leads a session of its own")
+		}
+		if err := detached.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = detached.Wait()
+		for index, text := range pids {
+			pid, err := strconv.ParseUint(text, 10, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry, found, err := processTableLookup(uint32(pid))
+			if err != nil || !found {
+				t.Fatalf("look up process %d: %v", pid, err)
+			}
+			if index == 1 {
+				entry.start-- // The record's process ended and its ID was used again.
+			}
+			known.members = append(known.members, entry)
+		}
+		root := t.TempDir()
+		if err := drainSessionProcesses(root, "00000000000000000000000000000000", &core.SuspendCapture{}, drainLiveParent, known); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Fatalf("the drain left %v in the root: %v", entries, err)
+		}
+		return
+	}
+	var pids []string
+	var processes []*exec.Cmd
+	for range 2 {
+		process := exec.Command("sleep", "600")
+		if err := process.Start(); err != nil {
+			t.Fatal(err)
+		}
+		processes = append(processes, process)
+		pids = append(pids, strconv.Itoa(process.Process.Pid))
+	}
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		_ = processes[0].Wait() // It is killed, so it reports a failure.
+	}()
+	t.Cleanup(func() {
+		_ = processes[0].Process.Kill()
+		<-recorded
+		_ = processes[1].Process.Kill()
+		_ = processes[1].Wait()
+	})
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := exec.Command(executable, "-test.run=^"+t.Name()+"$")
+	fixture.Env = append(os.Environ(), marker+"="+strings.Join(pids, " "))
+	if output, err := fixture.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	select {
+	case <-recorded:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the recorded process survived")
+	}
+	if entry, found, err := processTableLookup(uint32(processes[1].Process.Pid)); err != nil || !found || entry.zombie {
+		t.Fatalf("a process that reused a recorded ID was ended: found %v, %v", found, err)
 	}
 }

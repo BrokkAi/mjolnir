@@ -2213,7 +2213,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// ended, while the worker still owns its root.
 	defer func() {
 		if relay.parkAbandoned.isCancelled() {
-			if err := endAbandonedPark(root, suspendSessionID); err != nil {
+			if err := relay.parkAbandoned.endProcesses(); err != nil {
 				ended = errors.Join(ended, fmt.Errorf("end the parked session's processes: %w", err))
 			}
 		}
@@ -5768,7 +5768,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		return relayOptionalStringEqual(guard.quiescedOperation(), parkAsked)
 	}) {
 		slog.Info("ending the worker: the connection that parked the session ended before it was stopped", "session_id", sessionID)
-		relay.parkAbandoned.cancel()
+		relay.parkAbandoned.abandon(relay.connectionIdentity())
 	}
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error

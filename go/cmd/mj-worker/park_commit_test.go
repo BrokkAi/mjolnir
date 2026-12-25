@@ -56,13 +56,15 @@ func (p *parkingDaemon) ask(t *testing.T, id string, request core.RelayRequest) 
 // and its stop. The worker takes no work any more, so it must not stay. While
 // the daemon's connection is open it does stay, because the daemon's stop also
 // ends processes that only a running worker can still name. When it ends itself
-// it ends those too: its harness left one in a session of its own here.
+// it ends those too: its harness left one here in a session of its own, without
+// the marker of the Mjolnir session, which macOS can hide from the worker.
 func TestAWorkerThatAgreedToAParkEndsOnlyWhenNobodyIsLeftToStopIt(t *testing.T) {
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	script, detachedPid := filepath.Join(temp, "bridge.py"), filepath.Join(temp, "detached.pid")
 	if err := os.WriteFile(script, []byte(`import json, os, subprocess, sys
-detached = subprocess.Popen(["sleep", "600"], start_new_session=True,
+environment = {name: value for name, value in os.environ.items() if name != "MJ_SESSION_ID"}
+detached = subprocess.Popen(["sleep", "600"], start_new_session=True, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(sys.argv[1] + ".new", "w") as file:
     file.write(str(detached.pid))

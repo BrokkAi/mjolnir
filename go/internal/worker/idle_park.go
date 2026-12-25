@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -367,4 +368,24 @@ func (r *DurableRelay) parkScanBlocker(learned *parkScan) string {
 		return "the session did something while its processes were listed"
 	}
 	return ""
+}
+
+// parkAbandonment is the end of a worker that agreed to a park and has nobody
+// left to stop it. It is cancelled when the worker must end.
+type parkAbandonment struct {
+	*cancellationToken
+	once sync.Once
+	// endProcesses ends what the session still runs once the worker has shut
+	// everything down. It is set before the cancellation.
+	endProcesses func() error
+}
+
+// abandon has the worker end. It first records the session's processes, as a
+// stop does before it signals any: the shutdown that follows can end the parent
+// that shows whose a process is.
+func (p *parkAbandonment) abandon(root, sessionID string) {
+	p.once.Do(func() {
+		p.endProcesses = planParkEnd(root, sessionID)
+		p.cancel()
+	})
 }

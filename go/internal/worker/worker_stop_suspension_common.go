@@ -298,14 +298,3 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 	}
 	return written
 }
-
-// endAbandonedPark ends every process of the session before a worker that
-// agreed to a park and was not stopped exits. The stop finds processes that
-// left the worker's process group through the running worker only, so after
-// this worker nobody could name them. A child session has a worker of its own,
-// which ends its processes. No suspend is under way: nothing is recorded for
-// one.
-func endAbandonedPark(root, sessionID string) error {
-	sealSuspendSpawns()
-	return terminateSessionProcesses(root, sessionID, &core.SuspendCapture{}, drainLiveParent)
-}

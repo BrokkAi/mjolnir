@@ -179,6 +179,16 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 	return checkWindowsCheckoutHolders(capture.Checkout)
 }
 
+// planParkEnd answers what ends the session's processes before a worker that
+// agreed to a park and was not stopped exits. The worker's job names them,
+// whatever became of their parents, so nothing is recorded now.
+func planParkEnd(root, sessionID string) func() error {
+	return func() error {
+		sealSuspendSpawns()
+		return terminateSessionProcesses(root, sessionID, &core.SuspendCapture{}, drainLiveParent)
+	}
+}
+
 func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, mode suspendDrain) error {
 	var waitingFor []uint32
 	for {

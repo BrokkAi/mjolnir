@@ -109,9 +109,12 @@ func testWindowsAbandonedPark(t *testing.T, exe, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- child.Wait() }()
-	if err := endAbandonedPark(root, "test-session"); err != nil {
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = child.Wait() // It is killed, so it reports a failure.
+	}()
+	if err := planParkEnd(root, "test-session")(); err != nil {
 		t.Fatal(err)
 	}
 	select {
