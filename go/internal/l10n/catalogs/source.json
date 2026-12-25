@@ -7404,6 +7404,11 @@
         "internal/cli/daemon_choice.go"
       ]
     },
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Coverage": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -10171,7 +10176,7 @@
     },
     "Imported %s session %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -15400,6 +15405,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16748,6 +16758,11 @@
       ]
     },
     "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

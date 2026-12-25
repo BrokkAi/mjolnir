@@ -38,6 +38,8 @@ type NativeImportRequest struct {
 	Title             *string
 	DaemonProjectRoot *string
 	ArchiveDirectory  string
+	// NetworkGit runs Git directly when nil. Tests substitute the transport.
+	NetworkGit core.CommandExecutor
 }
 
 // ImportNativeSession builds, verifies, and installs a local archive for one
@@ -189,7 +191,7 @@ func ImportNativeSession(
 		}
 		remap = &created
 	}
-	repositories, err := collectLocalRepositories(&bundle, checkouts.byRepository, !raw, control)
+	repositories, unverifiedSources, err := collectLocalRepositories(&bundle, checkouts.byRepository, !raw, control, request.NetworkGit)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
@@ -334,13 +336,14 @@ func ImportNativeSession(
 		Checkpoint:                &checkpointMetadata,
 	})
 	return ImportedClaudeSession{
-		SessionID:       sessionID,
-		NativeSessionID: nativeSessionID,
-		SourceJSONL:     sourcePath,
-		SourceCwd:       transcriptForImport.Cwd,
-		BundleID:        recordedBundleID,
-		ArchivePath:     archivePath,
-		RemappedBundle:  remappedBundle,
+		UnverifiedSources: unverifiedSources,
+		SessionID:         sessionID,
+		NativeSessionID:   nativeSessionID,
+		SourceJSONL:       sourcePath,
+		SourceCwd:         transcriptForImport.Cwd,
+		BundleID:          recordedBundleID,
+		ArchivePath:       archivePath,
+		RemappedBundle:    remappedBundle,
 	}, nil
 }
 
@@ -502,7 +505,14 @@ func collectLocalRepositories(
 	checkouts map[string]string,
 	isolated bool,
 	control *ImportControl,
-) ([]checkpoint.RepositorySnapshot, error) {
+	network core.CommandExecutor,
+) ([]checkpoint.RepositorySnapshot, []UnverifiedImportSource, error) {
+	if network == nil {
+		network = core.ProcessExecutor{}
+		if control != nil {
+			network = core.NewCancellableProcessExecutor(control.Cancelled)
+		}
+	}
 	git := checkpoint.SystemGit{}
 	repositoryCount := len(bundle.Repositories)
 	untrackedFiles := checkpoint.UntrackedFilesInclude
@@ -512,6 +522,7 @@ func collectLocalRepositories(
 	// Rust's indexed parallel iteration keeps repository and manifest order
 	// identical to the configured bundle; so does collecting by index here.
 	snapshots := make([]checkpoint.RepositorySnapshot, repositoryCount)
+	unverifiedSources := make([]UnverifiedImportSource, repositoryCount)
 	failures := make([]error, repositoryCount)
 	var group sync.WaitGroup
 	for index := range bundle.Repositories {
@@ -519,17 +530,17 @@ func collectLocalRepositories(
 		go func(index int) {
 			defer group.Done()
 			repository := &bundle.Repositories[index]
-			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control)
+			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control, network, &unverifiedSources[index])
 			snapshots[index], failures[index] = snapshot, err
 		}(index)
 	}
 	group.Wait()
 	for _, err := range failures {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return snapshots, nil
+	return snapshots, slices.DeleteFunc(unverifiedSources, func(source UnverifiedImportSource) bool { return source.RepositoryID == "" }), nil
 }
 
 // collectLocalRepository snapshots one bundle repository from its detected
@@ -543,6 +554,8 @@ func collectLocalRepository(
 	isolated bool,
 	untrackedFiles checkpoint.UntrackedFiles,
 	control *ImportControl,
+	network core.CommandExecutor,
+	unverifiedSource *UnverifiedImportSource,
 ) (checkpoint.RepositorySnapshot, error) {
 	if control != nil {
 		if err := control.Report(ImportArchiveProgressRepository{Current: index + 1, Total: total, ID: repository.ID}); err != nil {
@@ -568,8 +581,15 @@ func collectLocalRepository(
 	var history checkpoint.GitHistoryMode = checkpoint.GitHistoryModeNoBundle{}
 	var originOverride string
 	if source != nil {
-		base, err := importDeltaBase(path, source.FetchURL)
+		local, err := importDeltaBase(path, source.FetchURL)
 		if err != nil {
+			return checkpoint.RepositorySnapshot{}, err
+		}
+		base, err := liveImportBase(path, source.FetchURL, local, network)
+		if errors.Is(err, errImportSourceUnavailable) {
+			base = local
+			*unverifiedSource = UnverifiedImportSource{RepositoryID: repository.ID, Source: core.DisplayURL(source.FetchURL)}
+		} else if err != nil {
 			return checkpoint.RepositorySnapshot{}, err
 		}
 		history = checkpoint.GitHistoryModeDeltaFrom(base)
@@ -730,8 +750,8 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 
 // nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
 // remote HEAD, the commit on HEAD's history that the remote-tracking refs
-// filter finds usable have and that leaves the fewest commits to bundle. A
-// clone of the source has it. A branch with no commit has no history to
+// filter finds usable have and that leaves the fewest commits to bundle.
+// A branch with no commit has no history to
 // share, so it takes the newest ref. False when there is no such ref.
 func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
 	// The type and name of the ref's object, those of the object a tag
@@ -782,7 +802,15 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 	if err != nil || !hasHead {
 		return newest, true, err
 	}
-	walk, err := gitText(path, exclusions, "rev-list", "--boundary", "--stdin", "HEAD")
+	base, ok, err := nearestBoundary(path, head, exclusions)
+	if err == nil && !ok {
+		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+	}
+	return base, ok, err
+}
+
+func nearestBoundary(path, head string, exclusions []byte) (string, bool, error) {
+	walk, err := gitText(path, exclusions, "rev-list", "--boundary", "--stdin", head)
 	if err != nil {
 		return "", false, err
 	}
@@ -799,7 +827,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 	case !delta:
 		return head, true, nil
 	case len(boundaries) == 0:
-		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+		return "", false, nil
 	case len(boundaries) == 1:
 		return boundaries[0], true, nil
 	}
@@ -808,7 +836,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 	// is found by walking only those commits.
 	best, fewest := "", -1
 	for _, boundary := range boundaries {
-		count, err := gitText(path, nil, "rev-list", "--count", "HEAD", "^"+boundary)
+		count, err := gitText(path, nil, "rev-list", "--count", head, "^"+boundary)
 		if err != nil {
 			return "", false, err
 		}
@@ -826,6 +854,11 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 // runGit runs `git <arguments>` in cwd with input on its standard input.
 func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, error) {
 	command := exec.Command("git", append([]string{"-C", cwd}, arguments...)...)
+	// Import ancestry checks must only use objects already available, even
+	// when the scratch repository has a promisor pack.
+	if len(arguments) > 0 && (arguments[0] == "cat-file" || arguments[0] == "rev-list") {
+		command.Env = append(command.Environ(), "GIT_NO_LAZY_FETCH=1")
+	}
 	output, err := core.RunWithInput(command, input)
 	if err != nil {
 		return output, fmt.Errorf("start git in %s: %w", cwd, err)

@@ -1853,11 +1853,12 @@ func spawnImportedSessionApply(
 				}
 				delete(imported.controller.Config.Bundles, published.Record.BundleID)
 				return importedDashboardSessionApply{
-					harness:         imported.harness,
-					nativeSessionID: pending.nativeSessionID,
-					session:         published.Record,
-					verdict:         published.Verdict,
-					bundle:          bundle,
+					harness:           imported.harness,
+					unverifiedSources: imported.unverifiedSources,
+					nativeSessionID:   pending.nativeSessionID,
+					session:           published.Record,
+					verdict:           published.Verdict,
+					bundle:            bundle,
 				}, nil
 			})
 		},
