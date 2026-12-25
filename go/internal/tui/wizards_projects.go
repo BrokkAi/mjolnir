@@ -424,7 +424,6 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	layout := chat.DialogShellLayout(inner, 1)
 	ready := !wizard.creatingProject()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Choose a project"), chat.Title(true), ready)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	var descriptionText string
 	switch picker.tab {
 	case ProjectTabRecent:
@@ -457,7 +456,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	case picker.loading:
 		messageLines = []chat.Line{chat.RawLine(l10n.T("Loading projects…"))}
 	case errorText != nil:
-		messageLines = []chat.Line{chat.RawLine(*errorText)}
+		messageLines = dialogsMessageLines(*errorText, chat.Style{})
 	case len(picker.entries) == 0 && picker.tab != ProjectTabUrl && picker.tab != ProjectTabNew:
 		empty := l10n.T("No projects found.")
 		switch picker.tab {
@@ -547,7 +546,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	if focusedRow != nil {
 		focusedBlock = &chat.RowRange{Start: *focusedRow, End: *focusedRow + 1}
 	}
-	viewport := form.Viewport(layout.Body, height, focusedBlock)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), layout.Body, height, focusedBlock)
 	row := func(start int) uv.Rectangle { return viewport.Row(start, 1) }
 	tabs := []struct {
 		id    WizardControl

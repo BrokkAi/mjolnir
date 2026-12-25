@@ -698,7 +698,7 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	// The dead worker's journal ends where the stored projection does.
 	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64), IdleSinceMs: &ended,
 		NotificationStack: core.NotificationStack{Revision: 8, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}}}).OperationalState()
-	summary, err := json.Marshal(map[string]any{"operational": journal, "worker_time_ms": workerNow.UnixMilli()})
+	summary, err := json.Marshal(map[string]any{"operational": journal, "worker_time_ms": workerNow.UnixMilli(), "unfinished_tool_requests": 0})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -231,11 +231,19 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 	return result.HandledCommands, nil
 }
 
-// InspectStoppedWorker is the state that a stopped worker's journal holds, nil
+// StoppedWorker is what a stopped worker left in its root.
+type StoppedWorker struct {
+	core.RelayOperationalState
+	// UnfinishedToolRequests counts the tool requests with an effect that the
+	// daemon has not finished. The journal does not show them.
+	UnfinishedToolRequests int
+}
+
+// InspectStoppedWorker is the state that a stopped worker's root holds, nil
 // for a root without one, with its times on this host's clock
 // (core.RelayOperationalState.OnThisClock). The caller holds lifecycle
 // ownership for the root.
-func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
+func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*StoppedWorker, error) {
 	sentMs := core.EpochMillis()
 	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
 	if err != nil {
@@ -245,7 +253,8 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	var result struct {
 		Operational *core.RelayOperationalState `json:"operational"`
 		// Only this daemon's own build answers, so it always sends its time.
-		WorkerTimeMs int64 `json:"worker_time_ms"`
+		WorkerTimeMs           int64 `json:"worker_time_ms"`
+		UnfinishedToolRequests int   `json:"unfinished_tool_requests"`
 	}
 	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
 		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
@@ -256,7 +265,7 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
 	// No harness of it can be waited for.
 	operational.CheckpointOnly = true
-	return &operational, nil
+	return &StoppedWorker{RelayOperationalState: operational, UnfinishedToolRequests: result.UnfinishedToolRequests}, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
@@ -582,7 +591,8 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 		if session == nil {
 			return errors.New("session disappeared before installing its GitHub token")
 		}
-		if ControllerWritesSessionGithubToken(session, locator) {
+		// A credential-free session never holds a token.
+		if !session.NoGithubCredentials {
 			if err := InstallConfiguredSessionGithubToken(github, executor, locator, workerRoot); err != nil {
 				return err
 			}

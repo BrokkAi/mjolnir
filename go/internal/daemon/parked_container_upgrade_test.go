@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,9 +30,12 @@ import (
 // fails leaves no upgrade that would withdraw Restart and a second upgrade. A
 // confirmation that no longer matches the container wakes nothing. Until the
 // upgrade is accepted, a daemon handoff ends the request whatever it waits for:
-// a stalled engine, a fence of the host, or the wake's launch.
+// a stalled engine, a fence of the host, or the wake's launch. The
+// parked-settings modes confirm new container settings instead of a new image.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-settings", "parked-moving"} {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving",
+		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
+		"parked-settings-missing", "parked-settings-removed"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -41,6 +45,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		return
 	}
 	const id = core.LatchRelaySession
+	changesSettings, moving := strings.HasPrefix(mode, "parked-settings"), strings.HasSuffix(mode, "-moving")
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
 	dir := fakeUpgradeEngine(t, id, mode)
@@ -72,6 +77,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		config.Targets["podman"] = template
 		session.TargetTemplateID = "podman"
 		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: []core.AdditionalMount{}}
 		session.TargetRuntime = &runtime
 	})
 	controller.WaitUntilTheActorServesAgain(ctx, handle)
@@ -103,9 +109,73 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 	}
 
+	attached := t.TempDir()
+	settings := core.ContainerSettingsChange{
+		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		Mounts:             []core.AdditionalMount{{Source: attached, Destination: "/mnt/attached", Access: core.MountAccessRo}},
+	}
+	saveState := func(value core.SessionState) {
+		t.Helper()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		record.State = value
+		must(store.SaveSession(record))
+	}
 	// Nothing can run in a stopped container, so its preview cannot check tar.
-	selection, err := state.PreviewContainerUpgrade(ctx, id)
+	preview := func() (core.ContainerUpgradePreview, error) { return state.PreviewContainerUpgrade(ctx, id) }
+	if changesSettings {
+		preview = func() (core.ContainerUpgradePreview, error) {
+			selection, replaces, err := state.SetContainerSettings(ctx, id, settings)
+			if err == nil && !replaces {
+				err = errors.New("the settings were saved for the next container")
+			}
+			return selection, err
+		}
+	}
+	host := core.DeploymentCapacityTarget{ID: "local", Host: "local", TargetIDs: []string{"podman"}, Kind: core.DeploymentCapacityKindHost, Local: true}
+	probes, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{host}})
+	readings, states := async.NewWatch(capacityReadings{"local": capacityReadingOf(host, 64)})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+	if mode == "parked-settings-late" {
+		saveState(core.SessionStateRunning) // The session parks while the person decides.
+	}
+	if mode == "parked-settings-missing" {
+		// There is no container to replace, so the settings wait for the next one.
+		write("removed", "")
+		if _, replaces, err := state.SetContainerSettings(ctx, id, settings); err != nil || replaces {
+			t.Fatalf("settings without a container: replaces %v, %v", replaces, err)
+		}
+		if _, err := state.PreviewContainerUpgrade(ctx, id); !errors.Is(err, targets.ErrRetainedContainerMissing) {
+			t.Errorf("an image upgrade without a container: %v", err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if !reflect.DeepEqual(record.ResourceAllocation, settings.ResourceAllocation) || !slices.Equal(record.AdditionalMounts, settings.Mounts) {
+			t.Errorf("saved %+v, %+v, want %+v", record.ResourceAllocation, record.AdditionalMounts, settings)
+		}
+		if applied := core.AppliedContainerSettingsOf(record); record.State != core.SessionStateParked || applied.ResourceAllocation != nil || exists("started") {
+			t.Errorf("saving left the session %s with %+v applied, container started %v", record.State, applied, exists("started"))
+		}
+		noUpgrade()
+		return
+	}
+	selection, err := preview()
 	must(err)
+	switch mode {
+	case "parked-settings-removed":
+		write("removed", "")
+	case "parked-settings-late":
+		saveState(core.SessionStateParked)
+	case "parked-settings-replaced":
+		write("other", "")
+	case "parked-settings-gone":
+		must(os.Remove(attached))
+	case "parked-settings-oversized":
+		readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 2)})
+	}
 	if mode == "parked-stale" {
 		template := ctl.Config.Targets["podman"].(core.TargetTemplateLocalPodman)
 		template.ContainerTemplate.Image = "newer"
@@ -155,14 +225,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	queued := func() int {
 		return withOwner(state, func(owner *runtimeStateOwner) int { return len(owner.lifecycleIntents[id]) })
 	}
-	if mode == "parked-moving" {
+	if moving {
 		withOwner(state, func(owner *runtimeStateOwner) struct{} {
 			owner.lifecycleIntents[id] = append(owner.lifecycleIntents[id], ahead.ticket)
 			return struct{}{}
 		})
-	}
-	if mode == "parked-settings" {
-		selection.Settings = &core.ContainerSettingsChange{}
 	}
 	if mode == "parked-fenced" {
 		_, release, ok := state.reserveFenceGroup([]string{id})
@@ -177,7 +244,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
-	if mode == "parked-moving" {
+	if moving {
 		startupTestWaitUntil(t, daemonTestWait, "the queued wake", func() bool { return queued() == 2 })
 		record, err := store.ReadDurableSessionRecord(id)
 		must(err)
@@ -206,8 +273,13 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		"parked-stalled":   handoff,
 		"parked-fenced":    handoff,
 		"parked-launching": handoff,
-		"parked-settings":  "review settings again",
 		"parked-moving":    "a Move still owns this environment",
+
+		"parked-settings-replaced":  "container or settings changed since confirmation",
+		"parked-settings-removed":   "review settings again",
+		"parked-settings-gone":      "does not exist or is not a directory",
+		"parked-settings-oversized": "exceeds this host's reported CPU or memory limit",
+		"parked-settings-moving":    "a Move still owns this environment",
 	}[mode]; refusal != "" {
 		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
@@ -226,10 +298,13 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
 			t.Fatalf("the refused upgrade left the session %s, container started %v", record.State, exists("started"))
 		}
+		if record.ResourceAllocation != nil || len(record.AdditionalMounts) != 0 {
+			t.Errorf("the refused upgrade saved its settings: %+v, %+v", record.ResourceAllocation, record.AdditionalMounts)
+		}
 		if after, _ := os.ReadFile(path("log")); mode == "parked-fenced" && string(after) != string(commands) {
 			t.Errorf("the fenced upgrade went on after the handoff: %s", after[len(commands):])
 		}
-		if mode == "parked-moving" {
+		if moving {
 			checkMoveHeld(t, id)
 		}
 		if mode == "parked-launching" {
@@ -259,7 +334,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if !state.sessionInputRouting(id) {
 		t.Error("the woken session may park before its upgrade is accepted")
 	}
-	if (mode == "parked-stopped") != exists("started") {
+	if (mode == "parked-stopped" || mode == "parked-settings") != exists("started") {
 		t.Errorf("container started: %v", exists("started"))
 	}
 	write("continue", "")
@@ -273,6 +348,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	must(err)
 	if starts, _ := os.ReadFile(path("start")); record.State != core.SessionStateRunning || !exists("replaced") || string(starts) != "x\nx\n" {
 		t.Fatalf("session %s, replaced %v, worker starts %q", record.State, exists("replaced"), starts)
+	}
+	if changesSettings {
+		applied := core.AppliedContainerSettingsOf(record)
+		if !reflect.DeepEqual(applied.ResourceAllocation, settings.ResourceAllocation) || !slices.Equal(applied.AdditionalMounts, settings.Mounts) {
+			t.Errorf("the new container is recorded with %+v, want %+v", applied, settings)
+		}
 	}
 }
 
@@ -406,7 +487,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
 	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), podman, 0700))
-	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching"}, mode) {
+	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}
 	return dir

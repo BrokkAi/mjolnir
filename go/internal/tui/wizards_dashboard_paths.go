@@ -444,6 +444,7 @@ func (d *DashboardState) ApplyProjectDirectoryValidation(directory string, err e
 		wizard.projectDirectoryError = nil
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
+			wizard.form.RevealTop()
 		} else {
 			wizard.step = WizardStepReview
 		}

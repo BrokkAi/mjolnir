@@ -229,8 +229,7 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 			return err
 		}
 		if _, err := targets.ExecuteChecked(executor,
-			core.SSHEngineCommand(core.SshTrafficClassBulk, ssh, engine,
-				[]string{"cp", staging, fmt.Sprintf("%s:%s", locator.ContainerID, remote)}).
+			core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerUpload(engine, staging, locator.ContainerID, remote), ssh).
 				WithPurpose("install remote container checkpoint specification")); err != nil {
 			return err
 		}
@@ -248,7 +247,7 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 // engine's `cp`.
 func uploadWithEngine(executor core.CommandExecutor, engine string, containerID string, local string, remote string) error {
 	_, err := targets.ExecuteChecked(executor,
-		core.NewCommandSpec(engine, []string{"cp", local, fmt.Sprintf("%s:%s", containerID, remote)}).
+		core.ContainerUpload(engine, local, containerID, remote).
 			WithPurpose("upload checkpoint specification"))
 	return err
 }

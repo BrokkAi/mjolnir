@@ -6,9 +6,12 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +30,28 @@ const workerStopKillWait = 3 * time.Second
 // before KILL; zero kills at once. A root with no worker returns at once.
 func WorkerStopStop(root string, termGrace time.Duration) error {
 	return stopWithin(root, termGrace, workerStopKillWait, workerStopRecordWait)
+}
+
+// stopThisWorker runs `worker stop` on the root this worker owns, so the worker
+// that nobody else will stop ends as every other does, with the processes its
+// session detached. The stop has a session of its own: it signals the worker's
+// group and must not be in it. Returning means that this worker still runs.
+func stopThisWorker(root string) error {
+	log, err := os.OpenFile(filepath.Join(root, "worker.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the log of the stop: %w", err)
+	}
+	defer log.Close() //nolint:errcheck // the stop writes its own copy; this process writes nothing here
+	stop := exec.Command(core.RunningProgram(), "worker", "stop", "--root", root)
+	stop.Stdout, stop.Stderr = log, log
+	stop.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := core.SpawnChild(stop); err != nil {
+		return fmt.Errorf("start the stop: %w", err)
+	}
+	if err := stop.Wait(); err != nil {
+		return fmt.Errorf("the stop left the worker running: %w", err)
+	}
+	return errors.New("the stop left the worker running and reported no failure")
 }
 
 // stopSignalTree sends signal to every member of tree and to every group a

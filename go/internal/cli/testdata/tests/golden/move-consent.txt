@@ -115,8 +115,14 @@ Keep directory contents to discard (at least 12.0 MB):
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 submitted: discard true, abort true
 
-=== raw checkout ===
+=== raw checkout, with two working sub-agents ===
+2 working sub-agents will be stopped; the session is told which when it resumes.
 In-progress Git operation (rebase) stays in the raw checkout and does not travel with the session.
+untracked items staying in the raw checkout:
+  - scratch.txt
+  - evil name.txt
+  - vendor/tool (nested repository)
+  - stash 01234567 (WIP)
 submitted: discard false, abort false
 
 === a managed checkout moves into a container ===
@@ -133,7 +139,13 @@ Clone https://github.com/example/repo.git (default branch main) into /workspace/
 Ignored files such as build output, .env, and node_modules will not be copied.
 submitted: discard true, abort false
 
-=== a raw checkout moves into a container ===
+=== a raw checkout moves into a container; the sub-agents' verdict cannot be read ===
+This Move stops the session's sub-agents, but how many of them are working could not be read: connection refused
+untracked items staying in the raw checkout:
+  - scratch.txt
+  - evil name.txt
+  - vendor/tool (nested repository)
+  - stash 01234567 (WIP)
 Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.
 Staged (1) and unstaged (2) changes will be copied into the container.
 1 untracked item will not be copied into the container. It stays in the original checkout.

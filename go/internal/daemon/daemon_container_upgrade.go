@@ -164,15 +164,30 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 	})
 }
 
-// planConfirmedImageUpgrade plans the upgrade that selection confirmed, and
-// refuses when the container or its image has changed since.
-func planConfirmedImageUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
-	plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+// planConfirmedUpgrade plans the upgrade that selection confirmed, to a new
+// image or to new settings, and refuses when the container, its image or its
+// settings have changed since. It starts nothing.
+func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
+	settings := selection.Settings
+	if settings == nil {
+		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+		if err != nil {
+			return targets.RetainedContainer{}, err
+		}
+		if preview := plan.Preview(selection.SessionID); !containerUpgradePreviewsEqual(&preview, selection) {
+			return targets.RetainedContainer{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
+		}
+		return plan, nil
+	}
+	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor)
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
-	if preview := plan.Preview(selection.SessionID); !containerUpgradePreviewsEqual(&preview, selection) {
-		return targets.RetainedContainer{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
+	if !replaces {
+		return targets.RetainedContainer{}, errors.New("container settings or preservation preflight changed; review settings again")
+	}
+	if preview := plan.SettingsPreview(selection.SessionID, *settings); !containerUpgradePreviewsEqual(&preview, selection) {
+		return targets.RetainedContainer{}, errors.New("container or settings changed since confirmation; review settings again")
 	}
 	return plan, nil
 }
@@ -230,8 +245,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return nil
 		}
 		existing = &loaded.intent
-	} else if settings == nil {
-		if !request.Selection.Available {
+	} else {
+		if settings == nil && !request.Selection.Available {
 			return errors.New("this container already uses the selected image")
 		}
 		// The upgrade reserves a live worker, and a parked session has none. Wake
@@ -248,11 +263,16 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				return struct{}{}, err
 			}
 			// A stale confirmation is refused before it starts anything.
+			if settings != nil {
+				if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
+					return struct{}{}, err
+				}
+			}
 			current, err := controller.ControllerLoad()
 			if err != nil {
 				return struct{}{}, err
 			}
-			if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor); err != nil {
 				return struct{}{}, err
 			}
 			// An ordinary wake would release a failed Move's hold on this
@@ -310,18 +330,11 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}
-				executor := control.executor()
+				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor())
+				if err != nil {
+					return store.SessionRestartIntent{}, err
+				}
 				if settings != nil {
-					plan, replaces, err := current.PlanContainerSettingsReplacement(sessionID, operationID, settings, executor)
-					if err != nil {
-						return store.SessionRestartIntent{}, err
-					}
-					if !replaces {
-						return store.SessionRestartIntent{}, errors.New("container settings or preservation preflight changed; review settings again")
-					}
-					if preview := plan.SettingsPreview(sessionID, *settings); !containerUpgradePreviewsEqual(&preview, &request.Selection) {
-						return store.SessionRestartIntent{}, errors.New("container or settings changed since confirmation; review settings again")
-					}
 					if template, ok := current.Config.Targets[current.State.Sessions.Index(sessionID).TargetTemplateID]; ok {
 						if host, hosted := core.MountHistoryHost(template); hosted {
 							if settings.MountHistory != nil {
@@ -334,13 +347,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 							}
 						}
 					}
-					return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, settings)
 				}
-				plan, err := planConfirmedImageUpgrade(&current, operationID, &request.Selection, executor)
-				if err != nil {
-					return store.SessionRestartIntent{}, err
-				}
-				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, nil)
+				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, settings)
 			})
 			if err != nil {
 				return nil, err
