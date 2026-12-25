@@ -335,7 +335,7 @@ func TestACleanStandaloneTerminalItemBetweenCompletedToolsKeepsOneRun(t *testing
 
 	if !slices.Equal(text, []string{
 		"✓ Tool · done",
-		"│ read, read",
+		"│ read file-1.rs, read file-3.rs",
 		"",
 		"❯ You",
 		"│ now ship it",
@@ -476,7 +476,7 @@ func TestStaleStoredToolPresentationIsReparsedForRichSurfaces(t *testing.T) {
 	}}
 
 	browser := TranscriptSnapshotFromMaterialized(&session).BrowserTranscript(nil)
-	assertStrings(t, browser.Entries[0].Lines, "python3 ; grep | head")
+	assertStrings(t, browser.Entries[0].Lines, "python3 ; grep file | head")
 }
 
 func TestBrowserUsesRichGroupOrderAndChangesItsTopologyKey(t *testing.T) {

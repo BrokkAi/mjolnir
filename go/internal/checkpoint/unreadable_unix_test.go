@@ -5,6 +5,7 @@ package checkpoint
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,28 +20,57 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// otherUserGitEnvironment is environment for Git run as another user: none
+// of the variables through which Git reads configuration, which can name
+// files only this user can read (#2884), and no global or system file.
+func otherUserGitEnvironment(environment []string) []string {
+	environment = slices.DeleteFunc(slices.Clone(environment), func(variable string) bool {
+		return strings.HasPrefix(variable, "GIT_CONFIG=") || strings.HasPrefix(variable, "GIT_CONFIG_")
+	})
+	return append(environment, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+}
+
+func TestTheOtherUserGetsNoGitConfigurationFromTheEnvironment(t *testing.T) {
+	kept := []string{"XDG_CONFIG_HOME=/x", "HOME=/home/me", "PATH=/bin", "GIT_CONFIGURATOR=1"}
+	environment := append([]string{"GIT_CONFIG=/f", "GIT_CONFIG_GLOBAL=/f", "GIT_CONFIG_SYSTEM=/f", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='include.path=/f'", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/f"}, kept...)
+	want := append(slices.Clone(kept), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if got := otherUserGitEnvironment(environment); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// rerunUnprivileged runs the test again as an unprivileged user when root
+// runs it, since root can search any folder. It reports whether it did.
+func rerunUnprivileged(t *testing.T) bool {
+	t.Helper()
+	if os.Geteuid() != 0 || os.Getenv("MJ_TEST_UNPRIVILEGED") != "" {
+		return false
+	}
+	dir := snapMust(os.MkdirTemp("", "checkpoint-"))
+	t.Cleanup(func() { snapMustDo(os.RemoveAll(dir)) })
+	snapMustDo(os.Chmod(dir, 0755))
+	binary := filepath.Join(dir, "test")
+	snapMustDo(os.WriteFile(binary, snapMust(os.ReadFile(snapMust(os.Executable()))), 0755))
+	snapMustDo(os.Chmod(binary, 0755))
+	home, tmp := filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
+	for _, path := range []string{home, tmp} {
+		snapMustDo(os.Mkdir(path, 0700))
+		snapMustDo(os.Chmod(path, os.ModeSticky|0777))
+	}
+	cmd := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	cmd.Env = append(otherUserGitEnvironment(os.Environ()), "MJ_TEST_UNPRIVILEGED=1", "HOME="+home, "TMPDIR="+tmp, "XDG_CONFIG_HOME=/dev/null/none")
+	output := snapMust(core.RunWithInput(cmd, nil))
+	t.Logf("%s%s", output.Stdout, output.Stderr)
+	if !output.Status.Success() {
+		t.Fatal(output.Status)
+	}
+	return true
+}
+
 func TestCheckpointUnreadableFolders(t *testing.T) {
-	if os.Geteuid() == 0 && os.Getenv("MJ_TEST_UNPRIVILEGED") == "" {
-		dir := snapMust(os.MkdirTemp("", "checkpoint-"))
-		t.Cleanup(func() { snapMustDo(os.RemoveAll(dir)) })
-		snapMustDo(os.Chmod(dir, 0755))
-		binary := filepath.Join(dir, "test")
-		snapMustDo(os.WriteFile(binary, snapMust(os.ReadFile(snapMust(os.Executable()))), 0755))
-		snapMustDo(os.Chmod(binary, 0755))
-		home, tmp := filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
-		for _, path := range []string{home, tmp} {
-			snapMustDo(os.Mkdir(path, 0700))
-			snapMustDo(os.Chmod(path, os.ModeSticky|0777))
-		}
-		cmd := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.v")
-		cmd.Dir = dir
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-		cmd.Env = append(os.Environ(), "MJ_TEST_UNPRIVILEGED=1", "HOME="+home, "TMPDIR="+tmp, "GIT_CONFIG_GLOBAL=/dev/null", "XDG_CONFIG_HOME=/dev/null/none")
-		output := snapMust(core.RunWithInput(cmd, nil))
-		t.Logf("%s%s", output.Stdout, output.Stderr)
-		if !output.Status.Success() {
-			t.Fatal(output.Status)
-		}
+	if rerunUnprivileged(t) {
 		return
 	}
 	for _, tc := range []struct {
@@ -468,5 +498,167 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				t.Fatal("lost edit")
 			}
 		})
+	}
+}
+
+// unsearchableDuringGit runs fileGit with folder unsearchable while each
+// command that match accepts runs, as if its mode changed while Git ran and
+// changed back before the next command.
+type unsearchableDuringGit struct {
+	folder string
+	match  func(repository string, arguments string) bool
+}
+
+func (g unsearchableDuringGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+	if !g.match(repository, " "+strings.Join(command.Arguments, " ")+" ") {
+		return fileGit{}.Run(repository, command)
+	}
+	snapMustDo(os.Chmod(g.folder, 0))
+	defer func() { snapMustDo(os.Chmod(g.folder, 0o755)) }()
+	return fileGit{}.Run(repository, command)
+}
+
+// A folder can become searchable after a scan skipped it and before the scan
+// checks why Git warned (#2881).
+func TestScanAfterAFolderBecomesSearchable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	setup := func(t *testing.T) (*snapRepo, string) {
+		r := newSnapRepo(t)
+		dir := filepath.Join(r.checkout, "d")
+		snapMustDo(os.Mkdir(dir, 0o755))
+		snapMustDo(os.WriteFile(filepath.Join(dir, "f"), []byte("base\n"), 0o644))
+		snapGit(r.checkout, "add", "d")
+		snapGit(r.checkout, "commit", "-m", "tracked folder")
+		snapGit(r.checkout, "push", "origin", "main")
+		t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0o755)) })
+		return r, dir
+	}
+	during := func(folder string, command string) unsearchableDuringGit {
+		return unsearchableDuringGit{folder: folder, match: func(_ string, arguments string) bool {
+			return strings.Contains(arguments, command)
+		}}
+	}
+	scan := " diff.autoRefreshIndex=true "
+	capture := func(runner GitCommandRunner, r *snapRepo) (WorkspaceSnapshot, error) {
+		return CaptureWorkspaceSnapshot(runner, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "pack"), anyConsent(), nil)
+	}
+	restore := func(snapshot WorkspaceSnapshot, r *snapRepo) string {
+		restored := r.provision("restored")
+		snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+		return restored
+	}
+	t.Run("changed tracked file", func(t *testing.T) {
+		r, dir := setup(t)
+		snapMustDo(os.WriteFile(filepath.Join(dir, "f"), []byte("changed\n"), 0o644))
+		restored := restore(snapMust(capture(during(dir, scan), r)), r)
+		if got := string(snapMust(os.ReadFile(filepath.Join(restored, "d", "f")))); got != "changed\n" {
+			t.Fatalf("restored d/f = %q", got)
+		}
+	})
+	t.Run("tracked folder replaced by a link", func(t *testing.T) {
+		r, dir := setup(t)
+		// The file behind the link holds the same bytes, so only the link
+		// makes it gone.
+		real := filepath.Join(r.checkout, "real")
+		snapMustDo(os.Rename(dir, real))
+		snapMustDo(os.Symlink("real", dir))
+		restored := restore(snapMust(capture(during(real, scan), r)), r)
+		if _, err := os.Lstat(filepath.Join(restored, "d", "f")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("restored a tracked file Git counts as gone: %v", err)
+		}
+	})
+	t.Run("submodule replaced by a file", func(t *testing.T) {
+		r, _ := setup(t)
+		snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "vendor/sub")
+		snapGit(r.checkout, "commit", "-m", "submodule")
+		sub := filepath.Join(r.checkout, "vendor", "sub")
+		snapMustDo(os.RemoveAll(sub))
+		// Retained module metadata has its own unconditional blocker.
+		snapMustDo(os.RemoveAll(filepath.Join(r.checkout, ".git", "modules", "vendor")))
+		snapMustDo(os.WriteFile(sub, []byte("file\n"), 0o644))
+		vendor := filepath.Join(r.checkout, "vendor")
+		t.Cleanup(func() { snapMustDo(os.Chmod(vendor, 0o755)) })
+		restored := restore(snapMust(capture(during(vendor, scan), r)), r)
+		if got, err := os.ReadFile(filepath.Join(restored, "vendor", "sub")); err != nil || string(got) != "file\n" {
+			t.Fatalf("restored vendor/sub = %q, %v", got, err)
+		}
+	})
+	t.Run("repository in place of a tracked file", func(t *testing.T) {
+		r, dir := setup(t)
+		file := filepath.Join(dir, "f")
+		snapMustDo(os.Remove(file))
+		snapMustDo(os.Mkdir(file, 0o755))
+		snapGit(file, "init", "--quiet")
+		inventory := snapMust(WorkspaceInventoryOf(during(dir, " --diff-filter=DTU "), r.checkout, CheckoutOwnershipManaged()))
+		if !slices.ContainsFunc(inventory.Untracked, func(item UntrackedPath) bool { return item.Path == "d/f/" }) {
+			t.Fatalf("untracked %v, want d/f/", inventory.Untracked)
+		}
+	})
+	t.Run("raw checkout kept in place", func(t *testing.T) {
+		r, dir := setup(t)
+		snapGit(r.checkout, "remote", "remove", "origin")
+		snapMustDo(os.WriteFile(filepath.Join(dir, "f"), []byte("changed\n"), 0o644))
+		inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+		snapshot := snapMust(CaptureSessionSnapshot(during(dir, " status --porcelain --untracked-files=no "), inputs, SessionCaptureConsent{}))
+		if !snapshot.Repositories["root"].Metadata.HasUncommittedState {
+			t.Fatal("a checkout with a changed tracked file was called clean")
+		}
+	})
+	t.Run("changed submodule in a raw checkout", func(t *testing.T) {
+		r, _ := setup(t)
+		module := newSnapRepo(t)
+		snapGit(r.checkout, "submodule", "add", module.origin, "vendor/sub")
+		snapGit(r.checkout, "commit", "-m", "submodule")
+		snapGit(r.checkout, "remote", "remove", "origin")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "vendor", "sub", "file"), []byte("changed\n"), 0o644))
+		vendor := filepath.Join(r.checkout, "vendor")
+		t.Cleanup(func() { snapMustDo(os.Chmod(vendor, 0o755)) })
+		runner := unsearchableDuringGit{folder: vendor, match: func(repository string, arguments string) bool {
+			return repository == r.checkout && strings.Contains(arguments, " status --porcelain ")
+		}}
+		inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+		snapshot := snapMust(CaptureSessionSnapshot(runner, inputs, SessionCaptureConsent{}))
+		if !snapshot.Repositories["root"].Metadata.HasUncommittedState {
+			t.Fatal("a checkout whose submodule has a change was called clean")
+		}
+	})
+	t.Run("new file in a submodule", func(t *testing.T) {
+		module, folder := setup(t)
+		r := newSnapRepo(t)
+		sub := addSubmodule(r, module)
+		folder = filepath.Join(sub, filepath.Base(folder))
+		snapMustDo(os.WriteFile(filepath.Join(folder, "new"), []byte("untracked\n"), 0o644))
+		t.Cleanup(func() { snapMustDo(os.Chmod(folder, 0o755)) })
+		runner := unsearchableDuringGit{folder: folder, match: func(repository string, arguments string) bool {
+			return repository == sub && strings.Contains(arguments, " status --porcelain ")
+		}}
+		if inspection := snapMust(InspectSubmodules(runner, r.checkout)); !slices.Equal(inspection.Dirty, []string{"sub"}) {
+			t.Fatalf("dirty submodules %v", inspection.Dirty)
+		}
+	})
+	t.Run("removed file left on disk", func(t *testing.T) {
+		r, dir := setup(t)
+		snapGit(r.checkout, "rm", "--cached", "-q", "--", "d/f")
+		_, err := capture(during(dir, " --literal-pathspecs ls-files --others -z "), r)
+		if _, ok := errors.AsType[*unreadableCheckoutError](err); !ok {
+			t.Fatalf("capture error = %v, want an unreadable checkout", err)
+		}
+	})
+}
+
+// Status skips a submodule marked skip-worktree, so the check of each
+// submodule after a warning skips it too (#2881).
+func TestStatusAfterAWarningSkipsAHiddenSubmodule(t *testing.T) {
+	r := newSnapRepo(t)
+	sub := addSubmodule(r, newSnapRepo(t))
+	snapGit(r.checkout, "update-index", "--skip-worktree", "sub")
+	snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("changed\n"), 0o644))
+	// Git warns about this setting on every command.
+	snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+	arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
+	if dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state"); dirty || err != nil {
+		t.Fatalf("dirty = %t, error = %v", dirty, err)
 	}
 }

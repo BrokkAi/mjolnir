@@ -178,40 +178,54 @@ const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [
 // owns its timeout, cancellation, and subprocess supervision; this function
 // only makes the command noninteractive and parses its bounded result.
 func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
-	if err := ValidateNetworkURL(source.FetchURL); err != nil {
-		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
+	return probeDefaultBranch("", source.FetchURL, source.FetchURL, executor)
+}
+
+// probeDefaultBranch asks repository, a URL, or the name of a remote of
+// checkout when checkout is not empty, for the branch its HEAD names.
+// fetchURL is the URL Git fetches it from: it decides credentials and names
+// it in errors. A remote named in its checkout is reached with the checkout's
+// configuration, such as an `http.extraHeader` holding its credentials, and
+// its URL rewritten once, as a fetch there does.
+func probeDefaultBranch(checkout string, repository string, fetchURL string, executor CommandExecutor) (string, error) {
+	if err := ValidateNetworkURL(fetchURL); err != nil {
+		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(fetchURL), err)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 
-	command := UnattendedRemoteGit(source.FetchURL, []string{"ls-remote", "--symref", "--", source.FetchURL, "HEAD"}).
-		WithPurpose("resolve remote default branch")
+	args := []string{"ls-remote", "--symref", "--", repository, "HEAD"}
+	if checkout != "" {
+		args = append([]string{"-C", checkout}, args...)
+	}
+	command := UnattendedRemoteGit(fetchURL, args).WithPurpose("resolve remote default branch")
 
 	output, err := executor.Execute(&command)
 	if err != nil {
-		detail := sanitizeDiagnostic(err.Error(), source.FetchURL)
-		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(source.FetchURL), detail)
+		detail := sanitizeDiagnostic(err.Error(), fetchURL)
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
-		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), source.FetchURL)
+		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
 		if detail == "" {
-			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(source.FetchURL), output.Status)
+			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(fetchURL), output.Status)
 		}
-		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(source.FetchURL), detail)
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	branch, err := parseDefaultBranch(&output)
 	if err != nil {
-		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(source.FetchURL), err)
+		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(fetchURL), err)
 	}
 	return branch, nil
 }
 
 // UnattendedRemoteGit scopes GitHub token/CLI authentication to one
-// command. Pass the actual URL to Git and use DisplayURL for diagnostics.
+// command. url is the URL Git reaches, even when args name a remote; use
+// DisplayURL for diagnostics.
 func UnattendedRemoteGit(url string, args []string) CommandSpec {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {

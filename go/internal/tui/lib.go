@@ -288,8 +288,15 @@ type DashboardActionSaveGitIdentity struct {
 	Email string
 }
 
+// DashboardActionGoLaunch starts a session from a fast-start recipe. The
+// workspace, folder and simple marker are those of the mode the launch began
+// in, fixed then: the dashboard can switch workspaces before the launch is
+// prepared, or while the Git identity check holds it.
 type DashboardActionGoLaunch struct {
-	Recipe core.GoRecipe
+	WorkspaceID string
+	Directory   string
+	Simple      bool
+	Recipe      core.GoRecipe
 }
 
 type DashboardActionGoPrepareProject struct {
@@ -410,6 +417,9 @@ type DashboardActionCreateSession struct {
 	// Carried holds choices the wizard does not offer, copied from another
 	// session.
 	Carried CarriedLaunchSettings
+	// ManagedWorktreeWhenAvailable asks for a managed worktree when the
+	// folder can have one (simple mode); CreateManagedWorktree is then nil.
+	ManagedWorktreeWhenAvailable bool
 }
 
 // DashboardActionPreflightCreateSession resolves all network sources for an
