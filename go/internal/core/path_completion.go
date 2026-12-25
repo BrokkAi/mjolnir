@@ -225,9 +225,9 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	}
 	// `-p` marks directories with a trailing separator, which is how a
 	// candidate says it has children.
-	remoteCommand := fmt.Sprintf("ls -dp -- %s* 2>/dev/null", PosixQuote(prefix))
+	remoteCommand := fmt.Sprintf(ListNames+" -dp -- %s* 2>/dev/null", PosixQuote(prefix))
 	if kind == CompletionKindDirectories {
-		remoteCommand = fmt.Sprintf("ls -d -- %s*/ 2>/dev/null", PosixQuote(prefix))
+		remoteCommand = fmt.Sprintf(ListNames+" -d -- %s*/ 2>/dev/null", PosixQuote(prefix))
 	}
 	args := slices.Clone(ssh.SSHArgs)
 	args = append(args,

@@ -115,12 +115,12 @@ func newSnapRepoWithFormat(t *testing.T, format string) *snapRepo {
 	return newSnapRepoIn(t.TempDir(), format)
 }
 
-// newSnapRepoIn is newSnapRepo in temp.
-func newSnapRepoIn(temp string, format string) *snapRepo {
+// newSnapRepoIn is newSnapRepo in temp, cloned with options.
+func newSnapRepoIn(temp string, format string, options ...string) *snapRepo {
 	origin := filepath.Join(temp, "origin.git")
 	checkout := filepath.Join(temp, "source")
 	snapGit(temp, "init", "--bare", "--initial-branch=main", "--object-format="+format, origin)
-	snapGit(temp, "clone", origin, checkout)
+	snapGit(temp, append(append([]string{"clone"}, options...), origin, checkout)...)
 	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
 	snapGit(checkout, "add", "file")
 	snapGit(checkout, "commit", "-m", "base")
@@ -252,8 +252,8 @@ func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
 	head := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/HEAD")))
 	refs := snapMust(readAllRefs(fileGit{}, r.checkout))
 	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
-	if !snap.Metadata.WorkingStateSkipped {
-		t.Fatal("the working state of a rebase in progress was captured")
+	if snap.Metadata.WorkingStateSkipped || snap.Metadata.WorkingState == nil {
+		t.Fatal("the working state of a rebase in progress was not captured")
 	}
 	if _, err := os.Stat(filepath.Join(r.checkout, ".git/rebase-merge")); err != nil {
 		t.Fatalf("the rebase was aborted: %v", err)
@@ -589,6 +589,287 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A capture during a Git operation (#2505) keeps the uncommitted changes to
+// tracked files, and the edits Git set aside, but not the operation.
+func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
+	t.Parallel()
+	write := func(checkout, name, content string) {
+		snapMustDo(os.WriteFile(filepath.Join(checkout, name), []byte(content), 0o644))
+	}
+	stop := func(arguments ...string) func(string) {
+		return func(checkout string) {
+			if snapMust(runGit(fileGit{}, checkout, arguments, nil)).Status == 0 {
+				panic(fmt.Sprintf("git %q did not stop", arguments))
+			}
+		}
+	}
+	patch := func(checkout string) string {
+		return snapGit(checkout, "format-patch", "-1", "-o", filepath.Join(filepath.Dir(checkout), "patches"), "side")
+	}
+	// Git has the reftable format since 2.45. An older Git runs the same steps
+	// on the files format.
+	var inReftable []string
+	version, known := core.ParseGitVersion(snapGit(t.TempDir(), "version"))
+	if known && slices.Compare(version[:], []uint32{2, 45, 0}) >= 0 {
+		inReftable = []string{"--ref-format=reftable"}
+	}
+	orphan := func(checkout string) {
+		snapGit(checkout, "checkout", "--orphan", "unborn")
+		snapGit(checkout, "rm", "-rf", ".")
+	}
+	for name, test := range map[string]struct {
+		kind  GitOperationKind
+		start func(checkout string)
+		// conflict is the restored status of the conflicted "file".
+		conflict string
+		// before is an edit that Git sets aside when the operation starts.
+		before bool
+		// format is how the repository keeps its refs.
+		format []string
+	}{
+		"merge":           {kind: core.GitOperationKindMerge, start: stop("merge", "side"), conflict: " M file"},
+		"merge autostash": {kind: core.GitOperationKindMerge, start: stop("merge", "--autostash", "side"), conflict: " M file", before: true},
+		"merge with a directory at the conflict": {kind: core.GitOperationKindMerge, conflict: " D file", start: func(checkout string) {
+			stop("merge", "side")(checkout)
+			replaceWithDirectory(checkout, "file")
+		}},
+		"rebase merge": {kind: core.GitOperationKindRebase, start: stop("rebase", "--merge", "side"), conflict: " M file"},
+		"rebase apply": {kind: core.GitOperationKindRebase, start: stop("rebase", "--apply", "side"), conflict: " M file"},
+		"rebase merge autostash": {kind: core.GitOperationKindRebase, start: stop("rebase", "--merge", "--autostash", "side"),
+			conflict: " M file", before: true},
+		"rebase apply autostash": {kind: core.GitOperationKindRebase, start: stop("rebase", "--apply", "--autostash", "side"),
+			conflict: " M file", before: true},
+		"cherry-pick":        {kind: core.GitOperationKindCherryPick, start: stop("cherry-pick", "side", "side~1"), conflict: " M file"},
+		"cherry-pick unborn": {kind: core.GitOperationKindCherryPick, conflict: "A  file", start: func(checkout string) { orphan(checkout); stop("cherry-pick", "side")(checkout) }},
+		"revert":             {kind: core.GitOperationKindRevert, start: stop("revert", "HEAD~1"), conflict: " M file"},
+		"merge autostash in a reftable": {kind: core.GitOperationKindMerge, start: stop("merge", "--autostash", "side"),
+			conflict: " M file", before: true, format: inReftable},
+		"cherry-pick in a reftable": {kind: core.GitOperationKindCherryPick, start: stop("cherry-pick", "side"), conflict: " M file", format: inReftable},
+		"revert in a reftable":      {kind: core.GitOperationKindRevert, start: stop("revert", "HEAD~1"), conflict: " M file", format: inReftable},
+		"am":                        {kind: core.GitOperationKindAm, start: func(checkout string) { stop("am", patch(checkout))(checkout) }},
+		"am three-way":              {kind: core.GitOperationKindAm, conflict: " M file", start: func(checkout string) { stop("am", "--3way", patch(checkout))(checkout) }},
+		"am unborn":                 {kind: core.GitOperationKindAm, start: func(checkout string) { path := patch(checkout); orphan(checkout); stop("am", path)(checkout) }},
+		"bisect": {kind: core.GitOperationKindBisect, start: func(checkout string) {
+			snapGit(checkout, "bisect", "start", "HEAD", "HEAD~3")
+		}},
+	} {
+		for _, mode := range []string{"live", "live linked worktree", "live raw", "stopped raw"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				// Short, for the linked worktree's Git directory on Windows.
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1", test.format...)
+				for _, file := range []string{"other", "both", "gone", "dropped"} {
+					write(r.checkout, file, "base\n")
+				}
+				snapGit(r.checkout, "add", ".")
+				snapGit(r.checkout, "commit", "-m", "files")
+				snapGit(r.checkout, "push", "origin", "main")
+				snapGit(r.checkout, "checkout", "-b", "side")
+				write(r.checkout, "clean", "clean\n")
+				snapGit(r.checkout, "add", "clean")
+				snapGit(r.checkout, "commit", "-m", "clean")
+				r.commit("side\n")
+				snapGit(r.checkout, "checkout", "main")
+				for _, text := range []string{"one\n", "two\n", "three\n"} {
+					r.commit(text)
+				}
+				tree := ""
+				if mode == "live linked worktree" {
+					tree = "lane"
+					snapGit(r.checkout, "worktree", "add", "-b", "lane", filepath.Join(r.checkout, tree))
+				}
+				checkout := filepath.Join(r.checkout, tree)
+				// A branch or tag with the name of an operation's own ref says
+				// nothing about an operation, even when it could be a stash.
+				unrelated := snapGit(checkout, "commit-tree", "-p", "main", "-p", "side", "-m", "unrelated", "main^{tree}")
+				for _, own := range []string{"MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+					snapGit(checkout, "update-ref", "refs/heads/"+own, unrelated)
+					snapGit(checkout, "update-ref", "refs/tags/"+own, unrelated)
+				}
+				if kind, found, err := operation(fileGit{}, checkout); err != nil || found {
+					t.Fatalf("operation %v %v before one started", kind, err)
+				}
+				if test.before {
+					write(checkout, "other", "set aside\n")
+				}
+				test.start(checkout)
+				head := snapMust(readHead(fileGit{}, checkout))
+				if head.Commit == "" {
+					write(checkout, "other", "base\n")
+					write(checkout, "gone", "base\n")
+					snapGit(checkout, "add", "other", "gone")
+				} else {
+					snapGit(checkout, "rm", "--cached", "dropped")
+					write(checkout, "dropped", "edited after it was dropped\n")
+				}
+				write(checkout, "other", "unstaged\r\nmixed\n")
+				write(checkout, "new", "staged\n")
+				write(checkout, "both", "staged\n")
+				snapGit(checkout, "add", "new", "both")
+				write(checkout, "both", "staged and edited\n")
+				snapMustDo(os.Remove(filepath.Join(checkout, "gone")))
+
+				status := func(checkout string) string {
+					var lines []string
+					for line := range strings.SplitSeq(snapGit(checkout, "status", "--porcelain", "--untracked-files=no"), "\n") {
+						if !strings.HasSuffix(line, " file") {
+							lines = append(lines, line)
+						}
+					}
+					return strings.Join(lines, "\n")
+				}
+				files := func(checkout string) map[string]string {
+					contents := map[string]string{}
+					for _, file := range []string{"file", "other", "both", "gone", "dropped", "new", "clean"} {
+						contents[file] = string(readOptional(filepath.Join(checkout, file)))
+					}
+					return contents
+				}
+				wantStatus, wantFiles := status(checkout), files(checkout)
+				before := rawState(r.checkout, []string{tree})
+
+				var snapshot WorkspaceSnapshot
+				if mode == "stopped raw" {
+					snapshot = r.capture(CheckoutOwnershipRaw(nil))
+				} else {
+					snapshot = snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+						nil, nil, nil, false, mode != "live raw"))
+				}
+
+				if !reflect.DeepEqual(rawState(r.checkout, []string{tree}), before) {
+					t.Fatal("capture changed the checkout")
+				}
+				if kind, found, err := operation(fileGit{}, checkout); err != nil || !found || kind != test.kind {
+					t.Fatalf("operation %v %v %v, want %v", kind, found, err, test.kind)
+				}
+				uncommitted, skipped := snapshot.Metadata.HasUncommittedState, snapshot.Metadata.WorkingStateSkipped
+				if tree != "" {
+					uncommitted, skipped = snapshot.Metadata.Worktrees[0].HasUncommittedState, snapshot.Metadata.Worktrees[0].WorkingStateSkipped
+				}
+				if !uncommitted || skipped {
+					t.Fatalf("uncommitted %v, skipped %v", uncommitted, skipped)
+				}
+				named := "(" + CheckoutKey{CheckoutPath: tree}.DisplayLabel(test.kind.String()) + ")"
+				if !slices.ContainsFunc(snapshot.Metadata.Notices, func(text string) bool { return strings.Contains(text, named) }) {
+					t.Fatalf("no notice names %q: %q", named, snapshot.Metadata.Notices)
+				}
+				if len(snapshot.Metadata.Stash) != 0 != test.before {
+					t.Fatalf("stash %+v", snapshot.Metadata.Stash)
+				}
+				restored := r.provision("restored")
+				if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
+					t.Fatalf("%q", notices)
+				}
+				restored = filepath.Join(restored, tree)
+				if got := snapMust(readHead(fileGit{}, restored)); got != head {
+					t.Fatalf("restored HEAD %+v, want %+v", got, head)
+				}
+				if got := files(restored); !maps.Equal(got, wantFiles) {
+					t.Fatalf("restored files %q, want %q", got, wantFiles)
+				}
+				if got := status(restored); got != wantStatus {
+					t.Fatalf("restored status:\n%s\nwant:\n%s", got, wantStatus)
+				}
+				if got := snapGit(restored, "status", "--porcelain", "--untracked-files=no", "file"); got != test.conflict {
+					t.Fatalf("restored conflict %q, want %q", got, test.conflict)
+				}
+				if kind, found, err := operation(fileGit{}, restored); err != nil || found {
+					t.Fatalf("restored operation %v %v", kind, err)
+				}
+				stash := ""
+				if test.before {
+					stash = snapGit(restored, "show", "stash@{0}:other")
+				}
+				if test.before != (stash == "set aside") {
+					t.Fatalf("restored stash %q", stash)
+				}
+			})
+		}
+	}
+}
+
+// MERGE_AUTOSTASH names the edits Git set aside for a merge in progress. It can
+// also hold nothing usable, which must fail neither the capture nor the restore.
+func TestCaptureKeepsOnlyUsableEditsThatGitSetAside(t *testing.T) {
+	t.Parallel()
+	const notice = "Edits that Git set aside when the operation started were saved in the stash, as \"autostash\"."
+	stopMerge := func(checkout string) {
+		if snapMust(runGit(fileGit{}, checkout, []string{"merge", "--autostash", "side"}, nil)).Status == 0 {
+			panic("the merge did not stop")
+		}
+	}
+	for name, test := range map[string]struct {
+		// content is what MERGE_AUTOSTASH holds; nil leaves Git's own.
+		content func(r *snapRepo, commit string) string
+		// prepare changes the checkout once Git set the edits aside.
+		prepare func(r *snapRepo, commit string)
+		runner  GitCommandRunner
+		message string
+		noticed bool
+		skipped bool
+	}{
+		"set aside":                  {message: "autostash", noticed: true},
+		"set aside while HEAD moves": {message: "autostash", noticed: true, skipped: true, runner: &liveCaptureWriter{}},
+		"set aside in two checkouts": {message: "autostash", noticed: true, prepare: func(r *snapRepo, commit string) {
+			lane := filepath.Join(r.checkout, "lane")
+			snapGit(r.checkout, "worktree", "add", "-b", "lane", lane)
+			stopMerge(lane)
+			snapMustDo(os.WriteFile(snapGit(lane, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_AUTOSTASH"), []byte(commit+"\n"), 0o644))
+		}},
+		"stashed already": {message: "kept", prepare: func(r *snapRepo, commit string) {
+			snapGit(r.checkout, "stash", "store", "-m", "kept", commit)
+		}},
+		"empty":          {content: func(*snapRepo, string) string { return "" }},
+		"cut short":      {content: func(_ *snapRepo, commit string) string { return commit[:20] }},
+		"a branch name":  {content: func(*snapRepo, string) string { return "main\n" }},
+		"not a commit":   {content: func(r *snapRepo, _ string) string { return snapGit(r.checkout, "rev-parse", "main:other") + "\n" }},
+		"not a stash":    {content: func(r *snapRepo, _ string) string { return snapGit(r.checkout, "rev-parse", "main") + "\n" }},
+		"removed commit": {content: func(*snapRepo, string) string { return strings.Repeat("a", 40) + "\n" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+			other := filepath.Join(r.checkout, "other")
+			snapMustDo(os.WriteFile(other, []byte("base\n"), 0o644))
+			snapGit(r.checkout, "add", "other")
+			snapGit(r.checkout, "commit", "-m", "other")
+			snapGit(r.checkout, "push", "origin", "main")
+			r.conflict()
+			snapMustDo(os.WriteFile(other, []byte("set aside\n"), 0o644))
+			stopMerge(r.checkout)
+			path := filepath.Join(r.checkout, ".git", "MERGE_AUTOSTASH")
+			commit := strings.TrimSpace(string(snapMust(os.ReadFile(path))))
+			if test.prepare != nil {
+				test.prepare(r, commit)
+			}
+			if test.content != nil {
+				snapMustDo(os.WriteFile(path, []byte(test.content(r, commit)), 0o644))
+			}
+			runner := test.runner
+			if runner == nil {
+				runner = fileGit{}
+			}
+			snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(runner, r.checkout, filepath.Join(r.temp, "live"),
+				nil, nil, nil, false, true))
+			want := []SnapshotStashEntry{}
+			if test.message != "" {
+				want = append(want, SnapshotStashEntry{Commit: commit, Message: test.message})
+			}
+			if !slices.Equal(snapshot.Metadata.Stash, want) {
+				t.Fatalf("stash %+v, want %+v", snapshot.Metadata.Stash, want)
+			}
+			if got := slices.Contains(snapshot.Metadata.Notices, notice); got != test.noticed || snapshot.Metadata.WorkingStateSkipped != test.skipped {
+				t.Fatalf("skipped %v, notices %q", snapshot.Metadata.WorkingStateSkipped, snapshot.Metadata.Notices)
+			}
+			restored := r.provision("restored")
+			snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+			if test.message != "" && snapGit(restored, "show", "stash@{0}:other") != "set aside" {
+				t.Fatal("the restored stash lost the edits")
+			}
+		})
 	}
 }
 
@@ -1114,7 +1395,7 @@ func generatedCommands(root string, paths []string, seed uint64) {
 // assertProjectedState compares a restored checkout with its source.
 // Allowed differences are deliberately closed: untracked/ignored files and
 // stash third parents never travel; raw launch-baseline refs/stashes do not
-// travel; active raw operations omit tracked edits; symbolic ref aliases are
+// travel; operations in progress do not travel; symbolic ref aliases are
 // materialized at their resolved OID. Initialized modules retain checkout
 // gitlinks; native update selects the parent's pin. Module local refs,
 // branch attachment, configuration other than origin/upstreams, extra
@@ -1206,7 +1487,7 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
 	}
 
-	state, _, err := workingState(fileGit{}, checkout, false)
+	state, _, err := workingState(fileGit{}, checkout)
 	snapMustDo(err)
 	if state == nil {
 		t.Fatal("working state is absent")
@@ -2025,9 +2306,10 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 		if snapshot.Metadata.Head != head {
 			t.Fatalf("%s: head %+v != %+v", kind, snapshot.Metadata.Head, head)
 		}
-		if !snapshot.Metadata.WorkingStateSkipped || snapshot.Metadata.WorkingState != nil {
+		if snapshot.Metadata.WorkingStateSkipped || snapshot.Metadata.WorkingState == nil {
 			t.Fatalf("%s: working state %v skipped %v", kind, snapshot.Metadata.WorkingState, snapshot.Metadata.WorkingStateSkipped)
 		}
+		conflicted := snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))
 		count := 0
 		for _, notice := range snapshot.Metadata.Notices {
 			if notice == rawNotice {
@@ -2047,8 +2329,8 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 				t.Fatalf("%s: ref %s %s != %s", kind, name, refs[name], oid)
 			}
 		}
-		if snapGit(restored, "status", "--porcelain") != "" {
-			t.Fatalf("%s: restored checkout is dirty", kind)
+		if got := snapMust(os.ReadFile(filepath.Join(restored, "file"))); !bytes.Equal(got, conflicted) {
+			t.Fatalf("%s: restored file %q, want %q", kind, got, conflicted)
 		}
 	}
 	r := newSnapRepo(t)
@@ -2062,6 +2344,44 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 	snapMustDo(os.RemoveAll(r.checkout))
 	restored, baseline := r.restoreWithBaseline(snapshot)
 	assertProjectedState(t, expected, snapshotState(restored, []string{""}), nil, baseline)
+}
+
+// Git's diff leaves out an edit that an index flag hides, and a capture cannot
+// keep `git add -N`. A Move whose checkout has one must stop and name the file
+// while a Git operation is in progress too, because the capture's notice says
+// that the edits were saved.
+func TestARawCheckoutsHiddenEditsBlockDuringAGitOperation(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	linked := filepath.Join(r.temp, "linked")
+	snapGit(r.checkout, "worktree", "add", "-q", "--detach", linked, "HEAD")
+	for _, checkout := range []string{r.checkout, linked} {
+		snapGit(checkout, "bisect", "start")
+		snapGit(checkout, "update-index", "--assume-unchanged", "--", "file")
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("hidden edit\n"), 0o644))
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "intended"), []byte("intended\n"), 0o644))
+		snapGit(checkout, "add", "-N", "intended")
+		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, checkout, CheckoutOwnershipRaw(nil)))
+		if inventory.Operation == nil {
+			t.Fatalf("%s: no operation in progress", checkout)
+		}
+		var named []string
+		for _, blocker := range snapMust(inventoryBlockers(&inventory)) {
+			for _, path := range blocker.Paths {
+				named = append(named, path.Value)
+			}
+		}
+		if !slices.Equal(named, []string{"intended", "file"}) {
+			t.Fatalf("%s: blockers name %q", checkout, named)
+		}
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{RawSnapshotInput("project", checkout, nil, nil, "")}))
+		if len(fixed.ClearedHiddenPaths) != 1 {
+			t.Fatalf("%s: %+v", checkout, fixed)
+		}
+		if status := snapGit(checkout, "status", "--porcelain", "--", "file"); status != " M file" {
+			t.Fatalf("%s: the edit is still hidden: %q", checkout, status)
+		}
+	}
 }
 
 func TestBoundaryPrerequisitesRecoverBySHAAndNameRewrittenHistory(t *testing.T) {

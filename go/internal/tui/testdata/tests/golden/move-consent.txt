@@ -18,10 +18,10 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
-│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
-│       │ resolution.                                                                      │       │
-│       │ ☐ I understand that Git operations in progress across this session will be       │       │
-│       │   aborted.                                                                       │       │
+│       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
+│       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
+│       │ ☐ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
 │       │                                                                                  │       │
 │       │ 11 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
@@ -64,10 +64,10 @@ action: None
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
-│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
-│       │ resolution.                                                                      │       │
-│       │ ☐ I understand that Git operations in progress across this session will be       │       │
-│       │   aborted.                                                                       │       │
+│       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
+│       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
+│       │ ☐ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
 │       │                                                                                  │       │
 │       │ 11 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
@@ -110,10 +110,10 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
-│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
-│       │ resolution.                                                                      │       │
-│       │ ☒ I understand that Git operations in progress across this session will be       │       │
-│       │   aborted.                                                                       │       │
+│       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
+│       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
+│       │ ☒ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
 │       │                                                                                  │       │
 │       │ 11 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
@@ -152,10 +152,10 @@ action: None
 │  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
 │  │ N  │                                                                                  │       │
 │  │    │                                                                                  │       │
-│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
-│       │ resolution.                                                                      │       │
-│       │ ☒ I understand that Git operations in progress across this session will be       │       │
-│       │   aborted.                                                                       │       │
+│       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
+│       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
+│       │ ☒ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
 │       │                                                                                  │       │
 │       │ 11 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
@@ -198,10 +198,10 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
 │  │ N  │                                                                                  │       │
 │  │    │                                                                                  │       │
-│       │ In-progress Git operation (merge) will be aborted, discarding conflict           │       │
-│       │ resolution.                                                                      │       │
-│       │ ☒ I understand that Git operations in progress across this session will be       │       │
-│       │   aborted.                                                                       │       │
+│       │ In-progress Git operation (merge) will not be kept. Uncommitted changes to       │       │
+│       │ tracked files are saved, with conflicts as ordinary edits.                       │       │
+│       │ ☒ I understand that Git operations in progress across this session will not be   │       │
+│       │   kept.                                                                          │       │
 │       │                                                                                  │       │
 │       │ 11 untracked items will not be kept                                              │       │
 │       │   notes-0.txt                                                                    │       │
@@ -344,8 +344,8 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
-│       │ In-progress Git operation (merge) stays in the raw checkout. Uncommitted changes │       │
-│       │ to tracked files there do not travel with the session.                           │       │
+│       │ In-progress Git operation (merge) stays in the raw checkout and does not travel  │       │
+│       │ with the session.                                                                │       │
 │       │                                                                                  │       │
 │       │ Attached directories: 0                                                          │       │
 │       │                                                                                  │       │

@@ -881,7 +881,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         })}
                         className="mt-0.5"
                       />
-                      {t('I understand that Git operations in progress across this session will be aborted.')}
+                      {t('I understand that Git operations in progress across this session will not be kept.')}
                     </label>
                   )}
                   {asksDiscard && (

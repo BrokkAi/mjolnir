@@ -116,6 +116,9 @@ To see it working, use an isolated test instance named `snapshot-test`:
   The abort needs its own explicit consent: `--abort-operation`, or a dialog that showed that operation, checked against what capture finds. The operation is detected and aborted before HEAD and refs are read, so the snapshot describes the post-abort state.
   Rationale: this case is rare, and starting from a clean state is simpler than preserving operation state; the existing `mj-checkpoint/src/archive/git/operation.rs` is about 850 lines. A raw checkout belongs to the user, so Mjolnir must not change its state.
   Date/Author: 2026-11-18, user.
+- Decision (#2505, replaces the one above and every later passage of this plan that says Suspend aborts an operation): the final capture saves the uncommitted changes to tracked files of a checkout with an operation in progress, managed or raw, with its conflicts as ordinary edits. It does not keep the operation, and does not change the checkout. `--abort-operation` keeps its name and is the consent to continue without the operation.
+  Rationale: Suspend and Move use the live capture, which never aborted anything; it left those changes out, and Resume lost them without a word.
+  Date/Author: 2026-12-25, coordinator.
 
 - Decision: working state is captured with Git's own stash commands.
   - `git stash create` captures staged and unstaged tracked changes as a commit, without touching the working tree or the stash list.

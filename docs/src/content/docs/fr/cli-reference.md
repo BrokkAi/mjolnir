@@ -1,7 +1,7 @@
 ---
 title: Référence de la CLI
 description: Commandes mj publiques pour le tableau de bord, la configuration, le diagnostic, la connexion, l'import, les points de contrôle, le contrôle du démon et la récupération.
-sourceHash: "1405ffc80b68"
+sourceHash: "e8736811f42c"
 ---
 
 Exécuter `mj` sans sous-commande démarre si nécessaire le démon propre à l'utilisateur et ouvre le tableau de bord du terminal. S'il n'existe aucun espace de travail, `mj` en crée un qui porte le nom du répertoire courant et le laisse prêt pour une nouvelle session explicite. Sinon, il ouvre l'espace de travail demandé ou le dernier espace de travail ouvert. L'interface du terminal a besoin d'au moins 60 colonnes, et de 80 pour que la barre latérale Sessions se place à côté de la conversation.
@@ -298,8 +298,11 @@ copiés. Ces options contrôlent les déplacements entre cibles :
   de `$MJ_KEEP_DIR`, sans rien déplacer.
 - `--discard-untracked` consent à l'abandon des fichiers non suivis lors du
   déplacement d'une copie de travail gérée.
-- `--abort-operation` consent à l'abandon d'une opération Git en cours
-  (merge, rebase, cherry-pick, revert, `am` ou bisect) avant la capture.
+- `--abort-operation` permet de poursuivre le déplacement si une opération
+  Git est en cours (merge, rebase, cherry-pick, revert, `am` ou bisect).
+  L'opération n'est pas conservée. Les modifications non commitées des
+  fichiers suivis sont enregistrées et les conflits sont traités comme des
+  modifications ordinaires.
 - `--skip <path>` exclut du transfert un chemin situé dans `$MJ_KEEP_DIR`.
   Répétez-la pour chaque chemin. Les chemins exclus sont supprimés lorsqu'une
   source gérée est retirée, et restent sur le disque dans une copie de travail

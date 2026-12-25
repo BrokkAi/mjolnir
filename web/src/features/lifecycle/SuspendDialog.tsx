@@ -390,10 +390,10 @@ export function SuspendDialog({
             )}
 
             {operations.length > 0 && (
-              <Section title={t('In-progress Git operations will be aborted')} tone="danger">
+              <Section title={t('In-progress Git operations will not be kept')} tone="danger">
                 <p className="text-xs text-fg">
                   {tf(
-                    '%s: conflict resolution is discarded.',
+                    '%s: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
                     operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
                   )}
                 </p>
@@ -405,7 +405,7 @@ export function SuspendDialog({
                     onChange={event => setAcknowledgeOperations(event.target.checked)}
                     className="mt-0.5 size-4 shrink-0"
                   />
-                  <span>{t('I understand these Git operations will be aborted.')}</span>
+                  <span>{t('I understand these Git operations will not be kept.')}</span>
                 </label>
               </Section>
             )}
