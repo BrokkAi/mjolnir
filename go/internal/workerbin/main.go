@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1452,20 +1451,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		// The session temporary directory is part of the caller's `--temp`
-		// permission. An older worker never wrote this file; `--temp` then
-		// keeps today's rule: this process's temporary directory and `/tmp`.
-		roots := command.roots
-		if command.temp {
-			if sessionTemp, ok := recordedSessionTempDir(); ok {
-				roots = append(slices.Clone(roots), sessionTemp)
-			}
-		}
 		spool, err := checkpoint.CreateFetchSpool()
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(path, roots, command.temp, command.mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(path, command.roots, sharedTempDirs(command.temp), command.mode, spool)
 		if err != nil {
 			return exportError(err)
 		}
@@ -1483,19 +1473,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		// The session temporary directory is part of the caller's `--temp`
-		// permission, as fetch's is.
-		roots := command.roots
-		if command.temp {
-			if sessionTemp, ok := recordedSessionTempDir(); ok {
-				roots = append(slices.Clone(roots), sessionTemp)
-			}
-		}
 		var byteOffset uint64
 		if command.byteOffset != nil {
 			byteOffset = *command.byteOffset
 		}
-		result, err := checkpoint.ReadSessionLines(path, roots, command.temp, command.startLine, command.endLine, byteOffset)
+		result, err := checkpoint.ReadSessionLines(path, command.roots, sharedTempDirs(command.temp), command.startLine, command.endLine, byteOffset)
 		if err != nil {
 			return exportError(err)
 		}
@@ -1622,6 +1604,23 @@ func recordedSessionTempDir() (string, bool) {
 		return "", false
 	}
 	return string(text), true
+}
+
+// sharedTempDirs is what `--temp` allows: the session's temporary directory,
+// this process's, and `/tmp`. An older worker recorded none for the session.
+func sharedTempDirs(allowed bool) []string {
+	if !allowed {
+		return nil
+	}
+	var directories []string
+	if sessionTemp, ok := recordedSessionTempDir(); ok {
+		directories = append(directories, sessionTemp)
+	}
+	directories = append(directories, os.TempDir())
+	if runtime.GOOS != "windows" {
+		directories = append(directories, "/tmp")
+	}
+	return directories
 }
 
 // pathParent is Rust's `Path::parent`: the path without its last component,

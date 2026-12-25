@@ -5245,6 +5245,9 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 // reported-running container accepts exec, and Stop reconciles a proven-dead
 // container back to a startable stopped state before Start runs.
 //
+// Exists ends with status 0 when the container is there, 1 when it is not, 125
+// when the engine cannot say, and ContainerExistsRemovalInterrupted.
+//
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
 // decision point per container.
@@ -5257,6 +5260,11 @@ type TargetRecoveryPlan struct {
 	SessionID    string
 	ContainerKey string
 }
+
+// ContainerExistsRemovalInterrupted is the exit status of an existence check
+// that finds a Podman container whose removal was interrupted. Podman lists it
+// and keeps its name, but its files may be gone.
+const ContainerExistsRemovalInterrupted = 3
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int

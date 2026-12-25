@@ -431,18 +431,19 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 }
 
 // FetchSessionPath reads a file, zips a directory, or lists either, when it
-// lies inside one of roots or, when temp is set, inside this machine's
-// temporary directory.
+// lies inside one of roots or of the temporary directories temp.
 //
 // Containment is checked after symlinks are resolved, so neither a `..` nor
 // a link can reach the rest of the filesystem. The path is then opened below
 // its root through directory handles, so a link that a session process plants
-// there after the check is not followed either. A root that does not exist is
-// skipped: nothing can lie inside it. Inside a directory, symlinks are stored
-// or listed as links and never followed. A refusal is a SessionExportError
-// refusal; any other failure is a SessionExportError failure. It takes
-// ownership of payload, closing it on failure.
-func FetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+// there after the check is not followed either. The first of roots is the
+// session's workspace; see sharedDirectories for links in the names of roots
+// and temp. One that does not exist is skipped: nothing can lie inside it.
+// Inside a directory, symlinks are stored or listed as links and never
+// followed. A refusal is a SessionExportError refusal; any other failure is a
+// SessionExportError failure. It takes ownership of payload, closing it on
+// failure.
+func FetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
 	fetched, err := fetchSessionPath(path, roots, temp, mode, payload)
 	if err != nil {
 		// The payload file was handed over; a failed fetch releases it, as
@@ -476,11 +477,11 @@ var errFetchLink = errors.New("the path goes through a symbolic link")
 
 // openBelow opens path, which lies in root. Both have their links resolved.
 //
-// A shared root is whatever directory its name leads to when it is opened
-// here: a process that can replace the root itself can redirect a read
-// (#2652). Nothing below the root is read through a link. Each name is opened
-// from the directory before it, and one that is a link by now was planted
-// after path was resolved.
+// The root is whatever directory its name leads to when it is opened here, so
+// a process that can replace it can redirect the read. A report root is opened
+// from the directory that holds it for that reason. Nothing below the root is
+// read through a link. Each name is opened from the directory before it, and
+// one that is a link by now was planted after path was resolved.
 func openBelow(root, path string) (_ *fetchTarget, err error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
@@ -548,38 +549,56 @@ func openRegularFile(dir *os.Root, name string, info fs.FileInfo) (*os.File, fs.
 	return file, opened, nil
 }
 
-// openFetchPath resolves path after symlinks and opens it only inside one of
-// roots or, when temp is set, inside this machine's temporary directory. With
-// keep, path must also be in a keep directory without going through a link.
-func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, error) {
-	allowed := slices.Clone(roots)
-	if temp {
-		allowed = append(allowed, os.TempDir())
-		if runtime.GOOS != "windows" {
-			allowed = append(allowed, "/tmp")
+// sharedDirectory is a directory that a session shares, with its links
+// resolved. A read opens base by its name, and from there on, through path,
+// it follows no link.
+type sharedDirectory struct{ base, path string }
+
+// sharedDirectories resolves the directories that roots and temp name. It
+// leaves out those that do not exist.
+//
+// The first of roots is the session's workspace, and its name may be a link, as
+// the name of a temporary directory may. Another of roots that is a report root
+// is opened from the directory that holds it. Mjolnir makes the names below
+// that, and never as links, so a link there was planted by a process in the
+// session and is not followed.
+func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
+	var shared []sharedDirectory
+	for index, root := range slices.Concat(roots, temp) {
+		anchor, names := root, []string(nil)
+		if 0 < index && index < len(roots) {
+			anchor, names = core.SubagentReportRootAnchor(root)
 		}
-	}
-	// The temporary directory is usually `/tmp` itself; a refusal names each
-	// directory once.
-	seen := map[string]struct{}{}
-	allowed = slices.DeleteFunc(allowed, func(root string) bool {
-		key := archivePathKey(root)
-		if _, duplicate := seen[key]; duplicate {
-			return true
-		}
-		seen[key] = struct{}{}
-		return false
-	})
-	var resolvedRoots []string
-	for _, root := range allowed {
-		resolved, err := core.Canonicalize(root)
+		base, err := core.Canonicalize(anchor)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
+			return nil, fmt.Errorf("resolve %s: %w", anchor, err)
 		}
-		resolvedRoots = append(resolvedRoots, resolved)
+		shared = append(shared, sharedDirectory{base, filepath.Join(append([]string{base}, names...)...)})
+	}
+	return shared, nil
+}
+
+// openFetchPath resolves path after symlinks and opens it only inside one of
+// roots or temp. With keep, path must also be in a keep directory without going
+// through a link.
+func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, error) {
+	// The temporary directory is usually `/tmp` itself; a refusal names each
+	// directory once.
+	seen := map[string]struct{}{}
+	repeated := func(root string) bool {
+		key := archivePathKey(root)
+		_, duplicate := seen[key]
+		seen[key] = struct{}{}
+		return duplicate
+	}
+	roots = slices.DeleteFunc(slices.Clone(roots), repeated)
+	temp = slices.DeleteFunc(slices.Clone(temp), repeated)
+	shared, err := sharedDirectories(roots, temp)
+	if err != nil {
+		return nil, SessionExportErrorFailed{err}
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -588,10 +607,10 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	within := slices.IndexFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) })
+	within := slices.IndexFunc(shared, func(directory sharedDirectory) bool { return archivePathStartsWith(resolved, directory.path) })
 	if within < 0 {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
-			path, strings.Join(allowed, ", ")))
+			path, strings.Join(slices.Concat(roots, temp), ", ")))
 	}
 	opened := resolved
 	linked := SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
@@ -600,14 +619,14 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
-		if !archivePathStartsWith(opened, resolvedRoots[within]) {
+		if !archivePathStartsWith(opened, shared[within].path) {
 			return nil, linked
 		}
 	}
 	if err := core.ReachTestHook("fetch_path_resolved"); err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
-	target, err := openBelow(resolvedRoots[within], opened)
+	target, err := openBelow(shared[within].base, opened)
 	if keep && errors.Is(err, errFetchLink) {
 		return nil, linked
 	}
@@ -656,7 +675,7 @@ func keepPath(path string) (string, error) {
 	return filepath.Join(canonical, within), nil
 }
 
-func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+func fetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
 	target, err := openFetchPath(path, roots, temp, mode.Keep)
 	if err != nil {
 		return nil, err
@@ -731,7 +750,7 @@ type ReadLinesResult struct {
 // byte-truncated read. Memory stays bounded by the caps while every line
 // is counted for TotalLines. A refusal is a SessionExportErrorRefused; any
 // other failure is a SessionExportErrorFailed.
-func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
+func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
 	start := uint64(1)
 	if startLine != nil {
 		start = *startLine
