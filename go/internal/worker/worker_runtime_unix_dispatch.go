@@ -613,7 +613,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	// still runs and advances checkpointWatermark.
 	var wakePending bool
 	// acceptedStop is the suspend request a quiescence left durable; the
-	// coordinator ends with it.
+	// coordinator ends with it. It also ends when the worker agreed to a park,
+	// which leaves no request.
 	var acceptedStop *core.SuspendRequest
 	if err := dispatchPendingAsync(&checkpointWatermark, events.receiver(), relay, commands, inFlight, configuration.isReady(), userShells); err != nil {
 		return nil, err
@@ -1158,11 +1159,10 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					return false, nil
 				case !outcome.attempt.drainMore:
 					request.reply.send(quiesceAnswer{body: outcome.attempt.answer, guard: outcome.guard})
-					if outcome.attempt.accepted != nil {
-						acceptedStop = outcome.attempt.accepted
-						return true, nil
-					}
-					return false, nil
+					// Either way the relay is sealed, and nothing is journaled
+					// behind the seal.
+					acceptedStop = outcome.attempt.accepted
+					return acceptedStop != nil || outcome.attempt.parked, nil
 				}
 				releaseQuiesceReply(outcome.guard)
 				// Wait for the next thing that can change the decision, in

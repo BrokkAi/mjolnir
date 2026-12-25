@@ -444,8 +444,10 @@ func TestStreamedStdinReadErrorKillsLocalDescendantBeforeEOF(t *testing.T) {
 	leaderPID := filepath.Join(dir, "leader.pid")
 	published := filepath.Join(dir, "published")
 	// The descendant publishes the leader's PID atomically, then reads the
-	// shared stdin; the leader exits once the PID is published.
-	script := `exec 3<&0; (printf %s "$$" > "$1.tmp" && mv "$1.tmp" "$1"; cat <&3 >/dev/null; printf done > "$2") & while [ ! -f "$1" ]; do :; done`
+	// shared stdin; the leader exits once the PID is published. Only a cat that
+	// read the end of its input succeeds: one that was killed can end before the
+	// shell around it does.
+	script := `exec 3<&0; (printf %s "$$" > "$1.tmp" && mv "$1.tmp" "$1"; cat <&3 >/dev/null && printf done > "$2") & while [ ! -f "$1" ]; do :; done`
 	command := NewCommandSpec("sh", []string{"-c", script, "test", leaderPID, published})
 	executor := NewCancellableProcessExecutor(new(atomic.Bool))
 	input := &stdinFailingAfterLeaderReaped{failAfterReader: failAfterReader{remaining: 128 * 1024}, leaderPID: leaderPID}
