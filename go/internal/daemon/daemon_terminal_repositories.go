@@ -92,29 +92,28 @@ func (r *RuntimeState) PrepareDestroyRecovery(ctx context.Context, request clien
 }
 
 // Rust: `RepositoriesOperations::destroy_recovery`.
-func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
+func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
 	if err := ensureNoActiveLifecycle(r); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	admission, err := r.sessionGateField.EnterForeground(ctx, request.SessionID, "destroy recovered environment", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
 	if err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	owner, err := store.WorkerPermitAcquire(ctx, request.SessionID, admission)
 	if err != nil {
 		admission.Release()
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
-	_, err = terminalBlocking(ctx, func() (struct{}, error) {
+	return terminalBlocking(ctx, func() (core.RecoveryDestroyOutcome, error) {
 		defer admission.Release()
 		defer owner.Release()
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return struct{}{}, err
+			return core.RecoveryDestroyOutcome{}, err
 		}
-		return struct{}{}, loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
+		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
 	})
-	return err
 }
 
 // Rust: `RepositoriesOperations::resume_repository_preflight`.

@@ -1140,9 +1140,11 @@ func (r *RetainedContainer) imagePin() string {
 	return fmt.Sprintf("localhost/mj-container-upgrade/%s:%s", r.Name, r.OperationID)
 }
 
-// ReleaseImagePin drops the private tag that keeps the prepared image from
-// being pruned.
-func (r *RetainedContainer) ReleaseImagePin(executor core.CommandExecutor) error {
+// Release ends the operation even when Finish never ran. A renamed source
+// may still be the only copy, so require this operation's replacement first.
+func (r *RetainedContainer) Release(sessionID string, executor core.CommandExecutor) error {
+	// The daemon records the reservation before Prepare, and nothing reaches
+	// the host before Prepare, so an unreserved plan left nothing there.
 	if !r.ImagePinReserved {
 		return nil
 	}
@@ -1153,6 +1155,18 @@ func (r *RetainedContainer) ReleaseImagePin(executor core.CommandExecutor) error
 	if host.Kind == core.ImageHostSshNitro {
 		return r.nitroRelease(&host, executor)
 	}
+	replacement, err := inspect(&host, r.Name, executor)
+	if err == nil && replacement != nil && replacement.ID != r.SourceID {
+		if op, ok := replacement.Config.Labels["dev.mj.container-upgrade"]; ok && op == r.OperationID {
+			if err = owned(replacement, sessionID); err == nil {
+				err = r.retireBackup(&host, sessionID, "backup", executor)
+			}
+		}
+	}
+	return errors.Join(err, r.releaseImagePin(host, executor))
+}
+
+func (r *RetainedContainer) releaseImagePin(host core.ImageHost, executor core.CommandExecutor) error {
 	pin := r.imagePin()
 	inspectPin := host.Command([]string{host.Engine(), "image", "inspect", "--format", "{{.Id}}", pin}, "inspect private upgrade image pin")
 	inspected, err := executor.Execute(&inspectPin)
@@ -1578,10 +1592,14 @@ func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor co
 		// The previous root disk is part of the VM, which Destroy removes.
 		return nil
 	}
-	if err := finishContainerRemoval(&host, r.SourceID, sessionID, executor); err != nil {
+	return r.retireBackup(&host, sessionID, "backup", executor)
+}
+
+func (r *RetainedContainer) retireBackup(host *core.ImageHost, sessionID, role string, executor core.CommandExecutor) error {
+	if err := finishContainerRemoval(host, r.SourceID, sessionID, executor); err != nil {
 		return err
 	}
-	backup, err := inspect(&host, r.BackupName, executor)
+	backup, err := inspect(host, r.BackupName, executor)
 	if err != nil || backup == nil {
 		return err
 	}
@@ -1589,9 +1607,9 @@ func (r *RetainedContainer) RetireBackupForDestroy(sessionID string, executor co
 		return err
 	}
 	if backup.ID != r.SourceID || backup.State.mayRunProcesses() {
-		return errors.New("refusing to retire a changed or running backup")
+		return fmt.Errorf("refusing to retire a changed or running %s", role)
 	}
-	return checkedContainerStateChange(&host, "rm", r.SourceID, containerStateGoalAbsent, executor)
+	return checkedContainerStateChange(host, "rm", r.SourceID, containerStateGoalAbsent, executor)
 }
 
 // Finish retires the source and the control-state transfer once the
@@ -1618,26 +1636,8 @@ func (r *RetainedContainer) Finish(sessionID string, executor core.CommandExecut
 		if err := r.nitroRelease(&host, executor); err != nil {
 			return err
 		}
-	} else {
-		// An earlier attempt to retire the source may have been interrupted.
-		if err := finishContainerRemoval(&host, r.SourceID, sessionID, executor); err != nil {
-			return err
-		}
-		backup, err := inspect(&host, r.BackupName, executor)
-		if err != nil {
-			return err
-		}
-		if backup != nil {
-			if err := owned(backup, sessionID); err != nil {
-				return err
-			}
-			if backup.ID != r.SourceID || backup.State.mayRunProcesses() {
-				return errors.New("refusing to retire a changed or running source")
-			}
-			if err := checkedContainerStateChange(&host, "rm", r.SourceID, containerStateGoalAbsent, executor); err != nil {
-				return err
-			}
-		}
+	} else if err := r.retireBackup(&host, sessionID, "source", executor); err != nil {
+		return err
 	}
 	if state := r.controlState; state != nil {
 		cleanup := core.LocatorCommand(core.SshTrafficClassControl, &r.Locator, []string{

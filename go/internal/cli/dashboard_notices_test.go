@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,7 @@ func noticeOperations() *dashboardContext {
 		dashboard:           actionsPopulatedDashboard(),
 		dashboardIoTx:       updates,
 		dashboardIo:         daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(updates)),
+		quota:               daemonfeed.NewFeed(daemonfeed.NewWatchSource(async.NewWatchCell(daemonfeed.QuotaPublication{}))),
 		lifecycleUpdatesTx:  async.NewUnbounded[dashboardLifecycleUpdate](),
 		lifecycleOperations: map[string]*activeLifecycleOperation{},
 		criticalOperations:  tracker,
@@ -771,6 +773,199 @@ func TestARefusedQuotaRefreshIsNotSentAgain(t *testing.T) {
 		t.Fatalf("a refused refresh waits for %+v", *c.manualQuotaRefresh)
 	}
 	requireNotice(t, c.dashboard, failure)
+}
+
+// accepted is answer as the daemon gives it when it accepts the probe.
+func (answer dashboardIoUpdateQuotaProbeRequested) accepted() dashboardIoUpdateQuotaProbeRequested {
+	answer.err = nil
+	return answer
+}
+
+// refused is answer as a daemon gives it when it refuses the probe.
+func (answer dashboardIoUpdateQuotaProbeRequested) refused() dashboardIoUpdateQuotaProbeRequested {
+	answer.err = &client.HttpApiError{Status: http.StatusInternalServerError, Message: "quota service is not running"}
+	return answer
+}
+
+// requireQuotaProbes waits for the answers to one probe request for each of
+// profiles, in whichever order they come, and fails on a request for another
+// profile or a second one for the same profile. No daemon runs under
+// rerunWithoutDaemon, so each fails at once. None is applied.
+func requireQuotaProbes(t *testing.T, c *dashboardContext, profiles ...string) map[string]dashboardIoUpdateQuotaProbeRequested {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	answers := map[string]dashboardIoUpdateQuotaProbeRequested{}
+	for len(answers) < len(profiles) {
+		update, ok := c.dashboardIo.Wait(ctx)
+		if !ok {
+			t.Fatalf("the daemon was not asked to probe each of %v; asked for %d", profiles, len(answers))
+		}
+		answer, probe := update.(dashboardIoUpdateQuotaProbeRequested)
+		if !probe {
+			continue
+		}
+		if _, twice := answers[answer.profileID]; twice || !slices.Contains(profiles, answer.profileID) {
+			t.Fatalf("the daemon was asked to probe %s again or unexpectedly; want one request each for %v", answer.profileID, profiles)
+		}
+		if answer.err == nil {
+			t.Fatal("a quota probe request succeeded without a daemon")
+		}
+		answers[answer.profileID] = answer
+	}
+	return answers
+}
+
+// pressQuotaProbe presses Refresh on profileID's quota row and returns the
+// answer to the request, not applied.
+func pressQuotaProbe(t *testing.T, c *dashboardContext, profileID string) dashboardIoUpdateQuotaProbeRequested {
+	t.Helper()
+	check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionProbeQuotaProfile{ProfileID: profileID}))
+	return requireQuotaProbes(t, c, profileID)[profileID]
+}
+
+// A probe of one profile that no daemon answered was asked while the daemon
+// was going away. A replacement would not probe the profile by itself: not
+// while its stored report is fresh, and never when the profile is disabled.
+// So the failure shows, the request stays, and each daemon that takes over is
+// asked once, without a notice, until one answers. The daemon that was asked
+// is not asked again, however many cycles it publishes.
+func TestAQuotaProbeNoDaemonAnsweredIsSentToEachReplacementOnce(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_UNANSWERED_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	disabled := core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/codex-1")
+	disabled.Enabled = false
+	c.controller.Config.Profiles = map[string]core.HarnessProfile{"codex-1": disabled}
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	lost := pressQuotaProbe(t, c, "codex-1")
+	c.applyDashboardIoUpdate(lost)
+	requireNotice(t, c.dashboard, "Could not refresh codex-1's quota: "+lost.err.Error())
+	waiting := waitingQuotaProbe(t, c, "codex-1")
+	publish("first", 2)
+	if waitingQuotaProbe(t, c, "codex-1") != waiting {
+		t.Fatal("the daemon that did not answer was asked again")
+	}
+
+	c.dashboard.SetNotice("Copied.")
+	publish("second", 0)
+	lostAgain := requireQuotaProbes(t, c, "codex-1")["codex-1"]
+	requireNotice(t, c.dashboard, "Copied.")
+	c.applyDashboardIoUpdate(lostAgain)
+	waiting = waitingQuotaProbe(t, c, "codex-1")
+	publish("second", 1)
+	if waitingQuotaProbe(t, c, "codex-1") != waiting {
+		t.Fatal("the replacement that did not answer was asked again")
+	}
+
+	publish("third", 0)
+	c.applyDashboardIoUpdate(requireQuotaProbes(t, c, "codex-1")["codex-1"].accepted())
+	requireNoQuotaProbeWaiting(t, c, "codex-1")
+}
+
+// Probes of two profiles go unanswered while the daemon is replaced. Each is
+// asked of the replacement once. One answer comes only after the replacement
+// has published: that request is asked of it then, not when it published,
+// so a probe never has two requests in flight.
+func TestQuotaProbesOfTwoProfilesNoDaemonAnsweredAreBothSentToTheReplacement(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_TWO_PROFILES_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	lostA := pressQuotaProbe(t, c, "claude-1")
+	lostB := pressQuotaProbe(t, c, "codex-1")
+	c.applyDashboardIoUpdate(lostA)
+	inFlight := waitingQuotaProbe(t, c, "codex-1")
+	publish("second", 0)
+	if waitingQuotaProbe(t, c, "codex-1") != inFlight {
+		t.Fatal("a probe was asked again before its answer")
+	}
+	c.applyDashboardIoUpdate(lostB)
+	resent := requireQuotaProbes(t, c, "claude-1", "codex-1")
+	c.applyDashboardIoUpdate(resent["claude-1"].accepted())
+	c.applyDashboardIoUpdate(resent["codex-1"].accepted())
+	requireNoQuotaProbeWaiting(t, c, "claude-1")
+	requireNoQuotaProbeWaiting(t, c, "codex-1")
+}
+
+// A daemon that accepted or refused a probe has decided: no later daemon is
+// asked. A probe no daemon answered, asked at the same time, is.
+func TestOnlyAQuotaProbeNoDaemonAnsweredIsSentAgain(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_ANSWERED_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	refused := pressQuotaProbe(t, c, "claude-1").refused()
+	accepted := pressQuotaProbe(t, c, "codex-1").accepted()
+	lost := pressQuotaProbe(t, c, "codex-2")
+	c.applyDashboardIoUpdate(lost)
+	c.applyDashboardIoUpdate(accepted)
+	c.applyDashboardIoUpdate(refused)
+	failure := "Could not refresh claude-1's quota: " + refused.err.Error()
+	requireNotice(t, c.dashboard, failure)
+	requireNoQuotaProbeWaiting(t, c, "claude-1")
+	requireNoQuotaProbeWaiting(t, c, "codex-1")
+
+	publish("second", 0)
+	c.applyDashboardIoUpdate(requireQuotaProbes(t, c, "codex-2")["codex-2"].accepted())
+	requireNoQuotaProbeWaiting(t, c, "claude-1")
+	requireNoQuotaProbeWaiting(t, c, "codex-1")
+	requireNoQuotaProbeWaiting(t, c, "codex-2")
+	requireNotice(t, c.dashboard, failure)
+}
+
+// Pressing Refresh again on a profile replaces its earlier request. Only the
+// answer to the latest request decides; an earlier one changes nothing, even
+// when it comes last. So the replacement is asked once.
+func TestAQuotaProbeFollowsTheAnswerToItsLatestRequest(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_LATEST_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	publish("first", 1)
+	replaced := pressQuotaProbe(t, c, "codex-1")
+	current := pressQuotaProbe(t, c, "codex-1")
+	c.applyDashboardIoUpdate(current)
+	c.dashboard.SetNotice("Copied.")
+	c.applyDashboardIoUpdate(replaced)
+	requireNotice(t, c.dashboard, "Copied.")
+
+	publish("second", 0)
+	resent := requireQuotaProbes(t, c, "codex-1")["codex-1"]
+	c.applyDashboardIoUpdate(replaced.accepted())
+	waitingQuotaProbe(t, c, "codex-1")
+	c.applyDashboardIoUpdate(resent.accepted())
+	requireNoQuotaProbeWaiting(t, c, "codex-1")
+}
+
+// waitingQuotaProbe is profileID's probe request that no daemon has accepted
+// or refused yet. Asking again replaces it, so its address shows whether a
+// daemon was asked again.
+func waitingQuotaProbe(t *testing.T, c *dashboardContext, profileID string) *quotaProbeRequest {
+	t.Helper()
+	request := c.quotaProbes[profileID]
+	if request == nil {
+		t.Fatalf("the probe of %s no longer waits for a daemon", profileID)
+	}
+	return request
+}
+
+func requireNoQuotaProbeWaiting(t *testing.T, c *dashboardContext, profileID string) {
+	t.Helper()
+	if request, waiting := c.quotaProbes[profileID]; waiting {
+		t.Fatalf("the probe of %s still waits: %+v", profileID, *request)
+	}
 }
 
 // requireRefreshAnswers waits for the answers to both requests of a Refresh,

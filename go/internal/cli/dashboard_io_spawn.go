@@ -1528,23 +1528,17 @@ func logRefreshFailure(err error) {
 }
 
 // spawnQuotaProbeRequest asks the daemon to probe one profile's quota now,
-// even a disabled profile's. The answer arrives through the runtime feed
-// like any other.
-func spawnQuotaProbeRequest(progress progressNotice, profileID string, updates *async.Unbounded[dashboardIoUpdate]) {
-	completion := profileID
-	spawnBackgroundAsync(
-		fmt.Sprintf("asking the daemon to refresh %s's quota", profileID),
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true))
-			})
+// even a disabled profile's. The request returns once the daemon has
+// accepted it; the report arrives through the runtime feed like any other.
+// The answer names request.
+func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *quotaProbeRequest, updates *async.Unbounded[dashboardIoUpdate]) {
+	spawnRefreshRequest(fmt.Sprintf("asking the daemon to refresh %s's quota", profileID), updates,
+		func(daemonClient *client.DaemonClient, ctx context.Context) error {
+			return daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true)
 		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: completion, err: err}
-		},
-	)
+		func(err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, err: err}
+		})
 }
 
 // containerSettingsRequest is what the container editor asks the
