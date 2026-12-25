@@ -95,14 +95,18 @@ func (r *RuntimeState) MachineCheckpointArchiveSizes(ctx context.Context, reques
 }
 
 // Rust: `MachinesOperations::machine_test_target`.
-func (r *RuntimeState) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) error {
+func (r *RuntimeState) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error) {
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	deadline := 15 * time.Second
-	_, err := processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (struct{}, error) {
+	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (client.TargetTestResult, error) {
 		configOnly := controller.ConfigOnlyController(config)
-		return struct{}{}, configOnly.TestTarget(request.TargetID, executor)
+		warnings, err := configOnly.TestTarget(request.TargetID, executor)
+		var result client.TargetTestResult
+		for _, warning := range warnings {
+			result.Warnings = append(result.Warnings, warning.Notice())
+		}
+		return result, err
 	})
-	return err
 }
 
 // Rust: `MachinesOperations::machine_profile_login_statuses`.

@@ -475,7 +475,7 @@ func TestAMoveAcceptedByAnEarlierReleaseStillSaysWhichSettingsItDropped(t *testi
 	notices, err = store.LoadSessionNotices(session.ID)
 	requireNoError(t, err)
 	if len(notices) != 1 || notices[0].CommandID != operation.OperationID+"-settings-notice" ||
-		notices[0].Text != "This session's container size doesn't apply on a bare target and was dropped." {
+		notices[0].Text != "This session's saved size doesn't apply on a bare target and was dropped." {
 		t.Fatalf("notices = %+v", notices)
 	}
 }

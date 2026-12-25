@@ -769,6 +769,9 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		case result.failure != nil:
 			text = result.targetID + ": " + *result.failure
 			color = chat.ThemePalette().Warning
+		case len(result.warnings) > 0:
+			text += "\n" + strings.Join(result.warnings, "\n")
+			color = chat.ThemePalette().Warning
 		}
 		statusLines = dialogsMessageLines(text, chat.Style{}.Foreground(color))
 	}
