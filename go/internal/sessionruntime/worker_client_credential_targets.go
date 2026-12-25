@@ -129,7 +129,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 			slog.Warn("could not build credential sync target", "error", err, "session_id", session.ID)
 			continue
 		}
-		awsCredentials, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
+		awsCredentials, launchSite, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
 		if err != nil {
 			slog.Warn("could not select AWS credential sync source", "error", err, "session_id", session.ID)
 			continue
@@ -146,16 +146,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		} else {
 			site := core.ProfileOnlySite(hostOS)
 			if profile.Kind == core.HarnessKindClaude {
-				settings, err := session.TargetRuntimeSettings(config)
-				if err != nil {
-					slog.Warn("could not resolve credential sync target settings", "error", err, "session_id", session.ID)
-					continue
-				}
-				site, err = settings.LaunchSite()
-				if err != nil {
-					slog.Warn("could not resolve credential sync launch site", "error", err, "session_id", session.ID)
-					continue
-				}
+				site = launchSite
 			}
 			skipsLogin = !profile.AuthSchemeAt(resolver, site).SyncsLogin()
 		}
