@@ -35,6 +35,12 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if err != nil {
 		return err
 	}
+	// The sign-in is interactive and the key it creates is lost with the
+	// temporary home, so a path the write would refuse stops the login
+	// before it.
+	if err := core.PrepareVibeSignInKeyPath(profileHome); err != nil {
+		return l10n.NewError("Mjolnir cannot store a Mistral key for profile %[1]s, so Mistral sign-in did not start (%[2]s).", id, err)
+	}
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	stop := context.AfterFunc(core.PreparationCancellation(ctx), cancel)
