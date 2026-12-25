@@ -31,6 +31,8 @@ func TestMjolnirProtectedTargets(t *testing.T) {
 		{"mj-util.monitor", `{"command":"cat dir/file"}`, "mj_monitor cat file"},
 		{"mj-util.monitor_stop", `{"task_id":"task1"}`, "mj_monitor_stop task1"},
 		{"mj-util.gh_subscribe", `{"target":"https://github.com/o/r/pull/123?private"}`, "mj_gh_subscribe o/r#123"},
+		{"mj-util.gh_subscribe", `{"target":"https://api.github.com/repos/o/r/issues/42?private"}`, "mj_gh_subscribe o/r#42"},
+		{"mj-util.gh_subscribe", `{"target":"42"}`, "mj_gh_subscribe #42"},
 		{"mj-util.gh_subscribe", `{"target":"https://private@github.com/o/r/issues/123"}`, "mj_gh_subscribe"},
 		{"mj-util.gh_subscribe", `{"target":"owner/ghp_123456789012345678901234567890123456#1"}`, "mj_gh_subscribe"},
 		{"mj-util.gh_subscribe", `{"target":"owner/` + strings.Repeat("a", 120) + `#1"}`, "mj_gh_subscribe"},

@@ -2,8 +2,10 @@ package transcript
 
 import (
 	"encoding/json"
+	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -154,20 +156,19 @@ func shortDecisionID(s string) string {
 	return safeShortToken(s, 24)
 }
 
-var githubTargetPattern = regexp.MustCompile(`^([a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100})?#[0-9]{1,20}$`)
-var githubIssue = regexp.MustCompile(`^/([^/]+/[^/]+)/(issues|pull)/([0-9]+)$`)
-
 func safeGitHubTarget(s string) string {
-	s = strings.TrimSpace(s)
-	if u, err := url.Parse(s); err == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil {
-		if m := githubIssue.FindStringSubmatch(strings.TrimSuffix(u.Path, "/")); m != nil {
-			s = m[1] + "#" + m[3]
-		}
-	}
-	if !githubTargetPattern.MatchString(s) {
+	ref, ok := core.ParseGithubSubscribeTarget(s)
+	if !ok || ref.Number > math.MaxInt64 {
 		return ""
 	}
-	return safeShortToken(s, 160)
+	formatted := "#" + strconv.FormatUint(ref.Number, 10)
+	if ref.Owner != nil && ref.Repo != nil {
+		if len(*ref.Owner) > 39 || len(*ref.Repo) > 100 {
+			return ""
+		}
+		formatted = *ref.Owner + "/" + *ref.Repo + formatted
+	}
+	return safeShortToken(formatted, 160)
 }
 
 func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any) (target, source string) {

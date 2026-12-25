@@ -129,23 +129,10 @@ func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, ta
 	if err != nil {
 		return GithubSubscribeResult{}, err
 	}
-	target = strings.TrimSpace(target)
-	normalized := target
-	if target != "" && !strings.ContainsFunc(target, func(r rune) bool { return r < '0' || r > '9' }) {
-		normalized = "#" + target
-	}
-	references := core.GithubReferences(normalized)
-	validReference := len(references) == 1 && references[0].Start == 0 && references[0].Number > 0 && func() bool {
-		suffix := normalized[len(references[0].Text):]
-		return suffix == "" ||
-			(strings.HasPrefix(asciiLowercase(references[0].Text), "https://") &&
-				(suffix[0] == '/' || suffix[0] == '?' || suffix[0] == '#') &&
-				!strings.ContainsFunc(suffix, unicode.IsSpace))
-	}()
-	if !validReference {
+	reference, ok := core.ParseGithubSubscribeTarget(target)
+	if !ok {
 		return GithubSubscribeResult{}, errors.New("expected one GitHub issue or pull request reference")
 	}
-	reference := references[0]
 	if reference.Number > math.MaxInt64 {
 		return GithubSubscribeResult{}, errors.New("GitHub item number is too large")
 	}
