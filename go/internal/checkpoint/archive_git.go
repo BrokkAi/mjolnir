@@ -1921,9 +1921,10 @@ type treePair struct {
 // `update-index --remove` fails below a link (#2476). `git stash create` has
 // the same failure, and it keeps a file that a directory has replaced (#2477).
 func workingTrees(runner GitCommandRunner, checkout string, privateIndex string, head string, removed []byte, env [][2]string) (treePair, error) {
+	indexEnv := append([][2]string{{"GIT_INDEX_FILE", privateIndex}}, env...)
 	private := func(arguments []string, stdin []byte, action string) ([]byte, error) {
 		return gitSuccess(runner, checkout, &GitCommand{
-			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", privateIndex}}, env...),
+			Arguments: arguments, Stdin: stdin, Env: indexEnv,
 		}, action)
 	}
 	output, err := private([]string{"write-tree"}, nil, "write the index tree")
@@ -1938,8 +1939,8 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	// Without the setting, Git also lists a file whose time alone changed. Only
 	// the commit of a submodule is recorded. With `none`, Git also runs `status`
 	// in each submodule, and fails if one has lost its Git directory.
-	list := []string{"-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
-	onDisk, err := private(list, nil, "list the changed tracked files")
+	list := []string{"-c", "diff.autoRefreshIndex=true", "-c", "core.safecrlf=false", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
+	onDisk, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
 	if err != nil {
 		return treePair{}, err
 	}
@@ -1947,7 +1948,7 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	if err != nil {
 		return treePair{}, err
 	}
-	unstagedRecords, err := diffRecords(onDisk)
+	unstagedRecords, err := diffRecords(onDisk.Stdout)
 	if err != nil {
 		return treePair{}, err
 	}
@@ -2014,12 +2015,14 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	var empty B
 	var untracked []byte
 	if untrackedFiles != UntrackedFilesExclude {
-		listed, err := gitBytes(runner, repository,
-			[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+		listed, err := scanUntracked(runner, repository, nil)
 		if err != nil {
 			return empty, err
 		}
-		untracked = listed
+		if listed.skipped != "" {
+			return empty, &unreadableCheckoutError{Checkout: repository, Folders: []string{"./"}, Problems: listed.skipped}
+		}
+		untracked = listed.files
 	}
 	removed, err := removedFiles(runner, repository, untracked)
 	if err != nil {
@@ -2078,23 +2081,32 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	// Git takes the paths only as arguments. When they may not fit on a
-	// command line it lists every untracked file instead; the result is the
-	// same. Quoting can double an argument, so they may take half the limit.
+	// Git 2.43 ls-files has no --pathspec-from-file. Keep each scan scoped
+	// to removed paths so unrelated unreadable folders cannot block it.
+	// Allow for quoting to double the command line length.
 	arguments := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
 	paths := slices.Sorted(maps.Keys(candidates))
-	if len(strings.Join(slices.Concat(arguments, paths), "   ")) < windowsCommandLineLimit/2 {
-		arguments = append(arguments, paths...)
-	}
-	output, err = gitBytes(runner, repository, arguments, nil, "find the removed files left on disk")
-	if err != nil {
-		return nil, err
-	}
 	var removed []byte
-	for _, raw := range snapshotNonEmptyFields(output, 0) {
-		if candidates[string(raw)] {
-			removed = append(append(removed, raw...), 0)
+	for len(paths) > 0 {
+		budget := windowsCommandLineLimit/2 - len(strings.Join(arguments, "   "))
+		n := 0
+		for _, path := range paths {
+			budget -= len(path) + 3
+			if budget <= 0 && n > 0 {
+				break
+			}
+			n++
 		}
+		output, err := gitScanTracked(runner, repository, &GitCommand{Arguments: slices.Concat(arguments, paths[:n])}, "find the removed files left on disk", paths[:n]...)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range snapshotNonEmptyFields(output.Stdout, 0) {
+			if candidates[string(raw)] {
+				removed = append(append(removed, raw...), 0)
+			}
+		}
+		paths = paths[n:]
 	}
 	return removed, nil
 }
@@ -3606,6 +3618,104 @@ func runGit(runner GitCommandRunner, repository string, arguments []string, stdi
 	return runner.Run(repository, &GitCommand{Arguments: arguments, Stdin: stdin})
 }
 
+type unreadableCheckoutError struct {
+	Folders  []string
+	Checkout string
+	Problems string
+}
+
+func (e *unreadableCheckoutError) Error() string {
+	return fmt.Sprintf("Git could not read %q in %s: %s", e.Folders, e.Checkout, e.Problems)
+}
+
+// Git can skip files on success and only warn. Filters and configuration
+// write to stderr too, so callers check what a warning means.
+func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) (GitOutput, error) {
+	scan := *command
+	scan.Arguments = append([]string{"-c", "core.fsmonitor=false"}, command.Arguments...)
+	output, err := runner.Run(checkout, &scan)
+	if err == nil && output.Status != 0 {
+		err = gitFailure(action, &output)
+	}
+	return output, err
+}
+
+func scanWarning(stderr []byte) string {
+	// Bound only the displayed diagnostic. Every nonblank line counts.
+	const displayLines = 5
+	var problems []string
+	omitted := 0
+	for line := range bytes.SplitSeq(stderr, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if len(problems) < displayLines {
+			problems = append(problems, string(line))
+		} else {
+			omitted++
+		}
+	}
+	if omitted > 0 {
+		problems = append(problems, fmt.Sprintf("(+%d more lines)", omitted))
+	}
+	return strings.Join(problems, "\n")
+}
+
+func trackedScanPaths(runner GitCommandRunner, checkout string, env [][2]string) ([]string, error) {
+	tracked, err := gitSuccess(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-z"}, Env: env}, "list tracked files")
+	if err != nil {
+		return nil, err
+	}
+	return scanPaths(tracked)
+}
+
+func scanPaths(listed []byte) ([]string, error) {
+	var paths []string
+	for _, raw := range snapshotNonEmptyFields(listed, 0) {
+		path, err := core.FromGitBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// Removed files have already left the index, so check their literal
+// candidates instead of the index when confirming a warning.
+func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string, candidates ...string) (GitOutput, error) {
+	output, err := gitScanWorktree(runner, checkout, command, action)
+	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
+		return output, err
+	}
+	if candidates == nil {
+		candidates, err = trackedScanPaths(runner, checkout, command.Env)
+		if err != nil {
+			return GitOutput{}, err
+		}
+	}
+	folders := map[string]bool{}
+	for _, path := range candidates {
+		// Git finds nothing below a file or a link, wherever the link leads.
+		if _, err := worktreeEntry(checkout, path); !errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		// Walk up until the folder itself is visible.
+		for dir, ok := checkpointParent(path); ok && dir != ""; dir, ok = checkpointParent(dir) {
+			if _, err := os.Lstat(gitJoin(checkout, dir)); !errors.Is(err, fs.ErrPermission) {
+				folders[dir] = true
+				break
+			}
+		}
+	}
+	warning := scanWarning(output.Stderr)
+	if len(folders) > 0 {
+		return GitOutput{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(folders)), Problems: warning}
+	}
+	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
+	return output, nil
+}
+
 func gitSuccess(runner GitCommandRunner, repository string, command *GitCommand, action string) ([]byte, error) {
 	output, err := runner.Run(repository, command)
 	if err != nil {
@@ -3627,20 +3737,64 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 	return gitBytes(runner, repository, arguments, nil, action)
 }
 
-// untrackedPaths lists the untracked files Git reports, in its order, and then
-// the repositories that stand where the index holds a file.
+type untrackedListing struct {
+	files []byte
+	// skipped holds Git's warning when it could not open a folder.
+	skipped string
+}
+
+// paths names the listed files and, when Git skipped a folder, "./" for the
+// whole checkout.
+func (l untrackedListing) paths() ([]string, error) {
+	files, err := scanPaths(l.files)
+	if l.skipped != "" {
+		files = append(files, "./")
+	}
+	return files, err
+}
+
+// untrackedIn names item, listed in the checkout at prefix, from the
+// enclosing checkout. The item "./" stands for the whole checkout.
+func untrackedIn(prefix string, item string) string {
+	if item == "./" {
+		return prefix + "/"
+	}
+	return gitJoin(prefix, item)
+}
+
+// scanUntracked lists the untracked files. Git warns about every folder it
+// cannot open, but configuration and the environment write to stderr too.
+// Only a walk of the working tree opens folders, so the listing skipped one
+// exactly when its stderr differs from that of a run that reads no folder.
+func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string) (untrackedListing, error) {
+	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}, Env: env}, "list untracked files")
+	result := untrackedListing{files: output.Stdout}
+	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
+		return result, err
+	}
+	// The same options without --others read the index alone, and ".git"
+	// matches no index entry, so nothing is printed.
+	control, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--exclude-standard", "-z", "--", ".git"}, Env: env}, "list untracked files")
+	if err != nil {
+		return result, err
+	}
+	if bytes.Equal(output.Stderr, control.Stderr) {
+		slog.Debug("Git listed untracked files with a warning that does not come from the walk", "checkout", checkout, "warning", scanWarning(output.Stderr))
+		return result, nil
+	}
+	result.skipped = scanWarning(output.Stderr)
+	return result, nil
+}
+
+// untrackedPaths lists the untracked files and repositories replacing tracked files.
 func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
+	listed, err := scanUntracked(runner, checkout, nil)
 	if err != nil {
 		return nil, err
 	}
-	var paths []string
-	for _, raw := range snapshotNonEmptyFields(listed, 0) {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, path)
+	paths, err := listed.paths()
+	if err != nil {
+		return nil, err
 	}
 	nested, err := repositoriesInPlaceOfFiles(runner, checkout)
 	return append(paths, nested...), err
@@ -3653,13 +3807,12 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
-	output, err := gitBytes(runner, checkout,
-		[]string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil,
+	output, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
 		"list the tracked files that are gone")
 	if err != nil {
 		return nil, err
 	}
-	records, err := diffRecords(output)
+	records, err := diffRecords(output.Stdout)
 	if err != nil || len(records) == 0 {
 		return nil, err
 	}
@@ -4658,6 +4811,38 @@ func SessionDiffDetails(runner GitCommandRunner, repository string, base *string
 	return sessionDiffWithMode(runner, repository, base, branch, paths)
 }
 
+// SessionLaunchBase is what the changes of a session in the user's own checkout
+// are compared with: the base its launch record names. Without one, only a
+// checkout with no commit has an answer. A base in the checkout's Git
+// configuration is another session's, so it is not a substitute.
+func SessionLaunchBase(runner GitCommandRunner, repository string, sessionID string) (string, SessionExportError) {
+	record, err := ReadLaunchRecord(runner, repository, sessionID)
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
+	}
+	if record != nil && record.Base != "" {
+		return record.Base, nil
+	}
+	return unrecordedSessionBase(runner, repository)
+}
+
+// unrecordedSessionBase is the empty tree when the checkout has no commit, so
+// that everything in it is new, and a refusal when it has one.
+func unrecordedSessionBase(runner GitCommandRunner, repository string) (string, SessionExportError) {
+	head, err := headOID(runner, repository)
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
+	}
+	if head != "" {
+		return "", SessionExportErrorRefused("no session base recorded; choose one with `mj diff --base <commit>`")
+	}
+	empty, err := EmptyTreeID(runner, repository)
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
+	}
+	return empty, nil
+}
+
 // SessionDiffPatch exports a unified patch of all tracked changes in the
 // checkout.
 func SessionDiffPatch(runner GitCommandRunner, repository string, base *string, branch *string) (string, SessionExportError) {
@@ -4703,11 +4888,14 @@ func locateSessionBase(runner GitCommandRunner, repository string, base *string,
 // sessionDiffStart is what a session diff compares the working tree with.
 type sessionDiffStart struct {
 	topLevel string
-	// commit is the session base. It is empty when no base is recorded and
-	// the branch has no commit: everything in the checkout is then new.
+	// commit is the session base. It is empty when the session started on a
+	// branch with no commit, and when no base is recorded and the branch has
+	// no commit: everything in the checkout is then new.
 	commit string
 	// tree names what to compare with: commit, or the empty tree without one.
 	tree string
+	// recorded is false when the start was chosen because HEAD names no commit.
+	recorded bool
 }
 
 // resolveSessionDiffStart locates the checkout and resolves the commit a
@@ -4719,20 +4907,19 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 	}
 	if recorded != nil {
 		_, commit, exportErr := resolveCommit(runner, topLevel, *recorded)
-		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit}, exportErr
+		if _, refused := exportErr.(SessionExportErrorRefused); refused {
+			empty, err := EmptyTreeID(runner, topLevel)
+			if err != nil {
+				return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
+			}
+			if *recorded == empty {
+				return sessionDiffStart{topLevel: topLevel, tree: empty, recorded: true}, nil
+			}
+		}
+		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}
-	head, err := headOID(runner, topLevel)
-	if err != nil {
-		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
-	}
-	if head != "" {
-		return sessionDiffStart{}, SessionExportErrorRefused("no session base recorded")
-	}
-	empty, err := EmptyTreeID(runner, topLevel)
-	if err != nil {
-		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
-	}
-	return sessionDiffStart{topLevel: topLevel, tree: empty}, nil
+	empty, exportErr := unrecordedSessionBase(runner, topLevel)
+	return sessionDiffStart{topLevel: topLevel, tree: empty}, exportErr
 }
 
 func resolveCommit(runner GitCommandRunner, topLevel string, base string) (string, string, SessionExportError) {
@@ -4901,18 +5088,20 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	}
 	repository = start.topLevel
 	result := SessionDiff{Base: start.commit}
-	// Without a base, the start was chosen because HEAD names no commit.
-	// Reading HEAD again could find one the session has made since.
-	if start.commit != "" {
-		head, err := headOID(runner, repository)
-		if err != nil {
+	// Without a recorded base, the start was chosen because HEAD names no
+	// commit. Reading HEAD again could find one the session has made since.
+	if start.recorded {
+		var err error
+		if result.Head, err = headOID(runner, repository); err != nil {
 			return failed(fmt.Errorf("resolve the session diff head: %w", err))
 		}
-		descends, err := descendsFrom(runner, repository, head, start.commit)
+	}
+	if start.commit != "" {
+		descends, err := descendsFrom(runner, repository, result.Head, start.commit)
 		if err != nil {
 			return failed(err)
 		}
-		result.Head, result.HeadDescendsFromBase = head, &descends
+		result.HeadDescendsFromBase = &descends
 	}
 	switch {
 	case paths == nil:

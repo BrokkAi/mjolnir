@@ -20,7 +20,7 @@ type inventoryOverlapGit struct {
 }
 
 func (g *inventoryOverlapGit) Run(path string, command *GitCommand) (GitOutput, error) {
-	if slices.Equal(command.Arguments, []string{"ls-files", "--others", "--exclude-standard", "-z"}) {
+	if slices.Equal(gitSubcommand(command), []string{"ls-files", "--others", "--exclude-standard", "-z"}) {
 		switch path {
 		case g.first:
 			select {

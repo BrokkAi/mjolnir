@@ -336,8 +336,19 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 			lines = append(lines, chat.StyledLine(root, dialogsWarningStyle()))
 		}
 	}
+	if len(confirmation.leftOutCheckouts) > 0 {
+		if len(lines) > 0 {
+			lines = append(lines, chat.RawLine(""))
+		}
+		lines = append(lines, chat.RawLine(
+			l10n.T("Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:"),
+		))
+		for _, checkout := range confirmation.leftOutCheckouts {
+			lines = append(lines, chat.StyledLine(checkout, dialogsWarningStyle()))
+		}
+	}
 	lines = append(lines, chat.RawLine(""))
-	if len(confirmation.dirtyGitRoots) == 0 {
+	if len(confirmation.dirtyGitRoots) == 0 && len(confirmation.leftOutCheckouts) == 0 {
 		lines = append(lines, chat.RawLine(l10n.T("Git checkouts are clean.")))
 	}
 	if confirmation.managedWorktree.Available {
@@ -797,7 +808,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: true},
+		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetSettings, Label: l10n.T("Settings"), Enabled: dialog.testing == nil},
 	})

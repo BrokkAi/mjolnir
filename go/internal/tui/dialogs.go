@@ -713,6 +713,7 @@ type ImportBundleConfirmation struct {
 	dirtyGitRoots         []string
 	omittedNonGitDirs     []string
 	scratchGitRoots       []string
+	leftOutCheckouts      []string
 	form                  chat.Dialog[DialogControl]
 }
 
@@ -776,9 +777,12 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 		Len:      len(dialog.targetIDs),
 		Selected: dialog.targetIndex,
 	})
-	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
+	// Rename, Test and Settings wait for a running test: the dialog on screen
+	// is the only place its result can land, and the only place it can be
+	// cancelled.
+	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.testing == nil)
 	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.testing == nil)
-	form.Declare(DialogControlTargetSettings, chat.ControlKindButton{})
+	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.testing == nil)
 	form.EndFrame(DialogControlTargetList)
 }
 
@@ -1151,7 +1155,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 		case interaction.ID == DialogControlTargetSettings && dialog.testing == nil:
 			d.beginSettingsSection("targets", &targetID)
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetRename:
+		case interaction.ID == DialogControlTargetRename && dialog.testing == nil:
 			parent := dialog
 			d.mode = ModeConfigId{&ConfigIdEditor{
 				kind:     ConfigEntryKindTarget,
@@ -1471,7 +1475,7 @@ func (d *DashboardState) UpdateImportProgress(step int, total *int, message stri
 // ShowImportBundleConfirmation asks what an import needs to know, in place of
 // the import's progress. It reports false, asking nothing, when the person has
 // left the import: another screen must not be replaced by its question.
-func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
+func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, leftOutCheckouts []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
 	form := dialogForm(
 		[]DialogControl{DialogControlField, DialogControlImportCancel, DialogControlImportContinue},
 		DialogControlImportContinue,
@@ -1487,6 +1491,7 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 			dirtyGitRoots:         dirtyGitRoots,
 			omittedNonGitDirs:     omittedNonGitDirs,
 			scratchGitRoots:       scratchGitRoots,
+			leftOutCheckouts:      leftOutCheckouts,
 			form:                  form,
 		}}
 	})

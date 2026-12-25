@@ -1068,7 +1068,6 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 	_, storedHistory := history.(workerstaging.LaunchHistoryStored)
 	if subagent == nil &&
 		attached &&
-		!(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) &&
 		storedHistory &&
 		session.Checkpoint == nil &&
 		session.NativeSessionID == nil {

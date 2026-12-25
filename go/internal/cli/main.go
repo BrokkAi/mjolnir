@@ -1945,9 +1945,9 @@ func queuedCommandsNeedChoice(pending int) string {
 // launchWarnings reads daemon-produced launch notices without changing the
 // daemon protocol.
 type launchWarnings struct {
-	daemon     *client.DaemonClient
-	cursor     *wiretypes.RuntimeCursor
-	lastNotice uint64
+	daemon  *client.DaemonClient
+	cursor  *wiretypes.RuntimeCursor
+	notices wiretypes.RuntimeNoticeCursor
 	// mu serializes reads: the notice poll and the final report share the
 	// one connection.
 	mu sync.Mutex
@@ -1980,12 +1980,9 @@ func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
 		daemon.Close()
 		return nil, errors.New("the daemon did not return a runtime snapshot") //l10n:ignore the daemon broke the protocol; no person is meant to read this
 	}
-	var last uint64
-	for _, notice := range frame.Projection.Metadata.Notices {
-		last = max(last, notice.ID)
-	}
 	cursor := frame.Cursor
-	return &launchWarnings{daemon: daemon, cursor: &cursor, lastNotice: last}, nil
+	notices := wiretypes.RuntimeNoticeCursorAfter(cursor.Incarnation, frame.Projection.Metadata.Notices)
+	return &launchWarnings{daemon: daemon, cursor: &cursor, notices: notices}, nil
 }
 
 // close releases the notice connection.
@@ -2014,6 +2011,15 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
+	for _, notice := range w.take(frame, sessionID) {
+		fmt.Fprintln(os.Stderr, core.SanitizeTerminalText(notice.Text))
+	}
+	return nil
+}
+
+// take is the session's notices in frame that were not reported yet,
+// advancing past every notice in it.
+func (w *launchWarnings) take(frame wiretypes.RuntimeFrame, sessionID string) []wiretypes.RuntimeNotice {
 	var metadata *wiretypes.RuntimeMetadata
 	switch frame.Kind {
 	case wiretypes.RuntimeFrameSnapshot:
@@ -2030,17 +2036,17 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 		}
 	case wiretypes.RuntimeFrameResetRequired:
 		w.cursor = nil
+	}
+	if metadata == nil {
 		return nil
 	}
-	if metadata != nil {
-		for _, notice := range metadata.Notices {
-			if notice.ID > w.lastNotice && notice.SessionID == sessionID {
-				fmt.Fprintln(os.Stderr, core.SanitizeTerminalText(notice.Text))
-			}
-			w.lastNotice = max(w.lastNotice, notice.ID)
+	var session []wiretypes.RuntimeNotice
+	for _, notice := range w.notices.TakeNew(frame.Cursor.Incarnation, metadata.Notices) {
+		if notice.SessionID == sessionID {
+			session = append(session, notice)
 		}
 	}
-	return nil
+	return session
 }
 
 // readPromptLine reads one line of standard input off the caller's

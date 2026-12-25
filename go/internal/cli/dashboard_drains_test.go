@@ -164,7 +164,7 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			state := core.NewStateState()
 			config := core.DefaultConfig()
 			dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
-			watch := async.NewWatchCell([]wiretypes.RuntimeNotice{})
+			watch := async.NewWatchCell(daemonfeed.NoticePublication{})
 			feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
 			c := dashboardContext{
 				dashboard:      dashboard,
@@ -172,7 +172,7 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				runtimeNotices: feed,
 			}
 			explanation := "Profile unavailable; selected another profile"
-			watch.SendReplace([]wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}})
+			watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}}})
 			c.drainRuntimeNotices()
 			if got := drainsTestNotice(dashboard); got == nil || !strings.Contains(*got, explanation) {
 				t.Fatalf("drained notice %v does not contain explanation", drainsTestDescribe(got))
@@ -201,6 +201,48 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				t.Fatalf("ready notice %q should lead with explanation", *got)
 			}
 		})
+	}
+}
+
+// Every daemon numbers its notices from one. A dashboard that outlives a
+// daemon replacement reports the replacement's notices whatever their ids,
+// and takes none of them for a notice it already showed.
+func TestDashboardReportsNoticesFromAReplacementDaemon(t *testing.T) {
+	old := []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "created", Text: "first daemon notice 1"},
+		{ID: 2, SessionID: "created", Text: "first daemon notice 2"},
+		{ID: 3, SessionID: "created", Text: "first daemon notice 3"},
+	}
+	worker := idleRemoteDashboardWorker()
+	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: "first", Notices: old})
+	worker.Notices = notices
+	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
+	if _, shown := c.reportedSessionNotice("created"); !shown {
+		t.Fatal("the notices present at attach do not count as reported")
+	}
+
+	replacement := []wiretypes.RuntimeNotice{{ID: 1, SessionID: "created", Text: "second daemon notice 1"}}
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: replacement})
+	if text, shown := c.reportedSessionNotice("created"); shown {
+		t.Fatalf("the replacement's undrained notice counts as reported: %q", text)
+	}
+	c.drainRuntimeNotices()
+	if got := drainsTestNotice(c.dashboard); got == nil || !strings.Contains(*got, "second daemon notice 1") {
+		t.Fatalf("notice %v, want the replacement daemon's first notice", drainsTestDescribe(got))
+	}
+	if text, shown := c.reportedSessionNotice("created"); !shown || !strings.Contains(text, "second daemon notice 1") {
+		t.Fatalf("reported session notice %q (%t), want the replacement daemon's", text, shown)
+	}
+
+	c.dashboard.SetNotice("unrelated")
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: replacement})
+	c.drainRuntimeNotices()
+	drainsTestEqualNotice(t, drainsTestNotice(c.dashboard), new("unrelated"))
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: append(replacement,
+		wiretypes.RuntimeNotice{ID: 2, SessionID: "created", Text: "second daemon notice 2"})})
+	c.drainRuntimeNotices()
+	if got := drainsTestNotice(c.dashboard); got == nil || !strings.Contains(*got, "second daemon notice 2") {
+		t.Fatalf("notice %v, want the replacement daemon's second notice", drainsTestDescribe(got))
 	}
 }
 
@@ -499,7 +541,7 @@ func idleDrainContext(dashboard *tui.DashboardState) *dashboardContext {
 		runtimeAlerts:        idleFeed[daemonfeed.AlertBatch](),
 		runtimeHealth:        idleFeed[daemonfeed.RuntimeFeedHealth](),
 		runtimeReviews:       idleFeed[[]wiretypes.RuntimeReviewView](),
-		runtimeNotices:       idleFeed[[]wiretypes.RuntimeNotice](),
+		runtimeNotices:       idleFeed[daemonfeed.NoticePublication](),
 		runtimeDecisionCards: idleFeed[[]core.DecisionCard](),
 		runtimeUIRequests:    idleFeed[[]wiretypes.UiRequest](),
 		runtimeConfig:        idleFeed[daemonfeed.RuntimeLaunchConfig](),

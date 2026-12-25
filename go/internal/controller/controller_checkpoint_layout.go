@@ -317,5 +317,11 @@ func (c *Controller) sessionLayout(sessionID string) (SessionExportLayout, error
 		worktree := *managed.Worktree
 		layout.ManagedWorktree = &worktree
 	}
+	if _, attached := checkout.Effective().(core.CheckoutAttached); attached {
+		layout.LaunchRecordSession = sessionID
+		if owner := checkout.Owner(); owner != nil {
+			layout.LaunchRecordSession = owner.ID
+		}
+	}
 	return layout, nil
 }
