@@ -273,6 +273,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 			"GIT_NO_LAZY_FETCH":   "1",
 			"GIT_SSH_COMMAND":     "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15",
 			"GIT_TERMINAL_PROMPT": "0",
+			"LC_ALL":              "C",
 		}})
 		if err != nil {
 			t.Fatal(err)
