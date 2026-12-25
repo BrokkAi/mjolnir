@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FolderSearch, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react';
 import {
   ApiError,
@@ -236,6 +236,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [at, setAt] = useState('');
   const [branch, setBranch] = useState('');
   const [base, setBase] = useState('');
+  const startPointHintId = useId();
   const [noLaterHistory, setNoLaterHistory] = useState(false);
   const [title, setTitle] = useState('');
 
@@ -777,6 +778,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const dirtyAcknowledged = dirtyRepositories.every(repository => acknowledgement[repository] === true);
   const preflightFresh = preflight !== null && appliedKey === requestKey && !preflightLoading;
   const worktreeAvailable = requiresProjectDirectory && preflight?.managed_worktree.available === true;
+  // A bare target without a managed checkout runs in the directory as it
+  // stands, so the daemon refuses Branch and Diff base there. A container
+  // checks them out in its own workspace either way.
+  const startPointUnavailable = requiresProjectDirectory && !(worktreeAvailable && createManagedWorktree);
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const canLaunch =
@@ -818,8 +823,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       action.create_managed_worktree = worktreeAvailable ? createManagedWorktree : false;
     }
     if (at.trim()) action.at = at.trim();
-    if (branch.trim()) action.branch = branch.trim();
-    if (base.trim()) action.base = base.trim();
+    if (!startPointUnavailable) {
+      if (branch.trim()) action.branch = branch.trim();
+      if (base.trim()) action.base = base.trim();
+    }
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
@@ -857,6 +864,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     rememberSize,
     worktreeAvailable,
     createManagedWorktree,
+    startPointUnavailable,
     at,
     branch,
     base,
@@ -1320,19 +1328,28 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <input
                   value={branch}
                   onChange={event => setBranch(event.target.value)}
+                  disabled={startPointUnavailable}
+                  aria-describedby={startPointUnavailable ? startPointHintId : undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
               <Field label={t('Diff base')}>
                 <input
                   value={base}
                   onChange={event => setBase(event.target.value)}
+                  disabled={startPointUnavailable}
+                  aria-describedby={startPointUnavailable ? startPointHintId : undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
             </div>
+            {startPointUnavailable && (
+              <p id={startPointHintId} className="text-xs text-muted">
+                {t('Branch and Diff base apply only with an isolated managed checkout.')}
+              </p>
+            )}
             <label className="flex items-center gap-2 text-sm text-fg">
               <input
                 type="checkbox"

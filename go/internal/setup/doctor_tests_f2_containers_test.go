@@ -98,7 +98,7 @@ func TestDockerChecksCoverTheBuiltInDockerTargetTheDashboardLists(t *testing.T) 
 	checks := dockerChecks(f2StatusOf(core.DefaultConfig()), executor, false)
 	want := []f2CheckStatus{
 		{"runtime.docker", CheckStatusWarning},
-		{"runtime.docker.image.docker", CheckStatusReady},
+		{"runtime.docker.image:docker", CheckStatusReady},
 	}
 	if got := f2CheckStatuses(checks); !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
@@ -235,7 +235,7 @@ func TestASwitchedOffRuntimeDoesNotMakeItsEngineAFaultToFix(t *testing.T) {
 		respond(output("image metadata\n")),
 	)
 	checks := dockerChecks(f2StatusOf(switchedOff), running, false)
-	if got, want := f2CheckIDs(checks), []string{"runtime.docker", "runtime.docker.image.docker"}; !slices.Equal(got, want) || !AllReady(checks) {
+	if got, want := f2CheckIDs(checks), []string{"runtime.docker", "runtime.docker.image:docker"}; !slices.Equal(got, want) || !AllReady(checks) {
 		t.Fatalf("%q, want %q: %+v", got, want, checks)
 	}
 
@@ -324,7 +324,7 @@ func TestDockerDesktopSmokeVerifiesTheReadOnlyAttachment(t *testing.T) {
 // Hard-won: 3921dfb5: a failed requested Docker smoke test on the built-in target incorrectly left doctor exit status successful.
 func TestFailedSmokeTestOfABuiltinTargetStaysFixable(t *testing.T) {
 	failedCheck := DoctorCheckFixable(
-		"runtime.docker.image.docker",
+		"runtime.docker.image:docker",
 		"Docker image for target docker",
 		"Disposable run/exec/remove smoke test failed",
 		"Fix the configured image or Docker runtime",
@@ -385,9 +385,9 @@ func TestImageChecksAreSkippedWhenTheHostPodmanPreflightFails(t *testing.T) {
 	}
 	want := []string{
 		"runtime.podman",
-		"runtime.podman.image.alpha",
-		"runtime.podman.image.beta",
-		"runtime.podman.image.podman",
+		"runtime.podman.image:alpha",
+		"runtime.podman.image:beta",
+		"runtime.podman.image:podman",
 	}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("%q, want %q", ids, want)
@@ -598,14 +598,14 @@ kind = "bare"
 	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformMacos, Architecture: "aarch64", MajorVersion: 26}, DoctorOptions{})
 	ids := f2CheckIDs(checks)
 	for _, check := range checks {
-		if check.ID == "targets.offdocker.secrets" {
+		if check.ID == "targets.secrets:offdocker" {
 			continue
 		}
-		if strings.Contains(check.ID, ".off") || check.ID == "github.local-bare.localhost" || check.ID == "machine.idle" || (check.ID == "runtime.apple-container" || check.ID == "runtime.docker") && check.Status != CheckStatusUnsupported {
+		if strings.Contains(check.ID, ":off") || check.ID == "github.local-bare:localhost" || check.ID == "machine:idle" || (check.ID == "runtime.apple-container" || check.ID == "runtime.docker") && check.Status != CheckStatusUnsupported {
 			t.Errorf("unexpected %s: %s", check.ID, check.Detail)
 		}
 	}
-	if !slices.Contains(ids, "targets.offdocker.secrets") || !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "storage.") && strings.Contains(id, "shared") }) {
+	if !slices.Contains(ids, "targets.secrets:offdocker") || !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "storage:") && strings.Contains(id, "shared") }) {
 		t.Errorf("missing warning or shared host measurement: %v", ids)
 	}
 	// A legacy EC2 target named `docker` keeps its name from the built-in
@@ -653,8 +653,8 @@ func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		f2ConfigAt(t, c.blocks, path)
 		checks := RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
-		if got := slices.Contains(f2CheckIDs(checks), "storage."+core.LocalCapacityHostID); got != c.want {
-			t.Errorf("storage.local checked = %v, want %v: %v", got, c.want, f2CheckIDs(checks))
+		if got := slices.Contains(f2CheckIDs(checks), "storage:"+core.LocalCapacityHostID); got != c.want {
+			t.Errorf("storage:local checked = %v, want %v: %v", got, c.want, f2CheckIDs(checks))
 		}
 	}
 }
