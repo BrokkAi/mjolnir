@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -450,6 +451,12 @@ func (s *daemonStorage) close() {
 		stopped = false
 		s.t.Errorf("Could not stop fixture daemon: clean up fixture %s: %v; retained %s", s.root, err, s.root)
 	}
+	if stopped {
+		if err := s.stopLocalWorkers(); err != nil {
+			stopped = false
+			s.t.Errorf("Could not stop a fixture worker: clean up fixture %s: %v; retained %s", s.root, err, s.root)
+		}
+	}
 	if stopped && s.afterStop != nil {
 		if err := s.afterStop(); err != nil {
 			s.t.Errorf("fixture cleanup after the daemon stopped: %v", err)
@@ -482,6 +489,43 @@ func (s *daemonStorage) close() {
 	if stopped && s.retain == "" {
 		_ = os.RemoveAll(s.root)
 	}
+}
+
+// stopLocalWorkers stops the workers of this store's local sessions. A
+// worker outlives its daemon by design, so stopping the daemon leaves them
+// running, and removing a worker's root only makes it fail on its next write.
+// The daemon has stopped, so no new worker can start.
+func (s *daemonStorage) stopLocalWorkers() error {
+	workers := core.DataLayoutAt(s.data).WorkersDir()
+	entries, err := os.ReadDir(workers)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		root := filepath.Join(workers, entry.Name())
+		// Only a root where a worker took its lock can have a worker.
+		if _, err := os.Stat(filepath.Join(root, "worker.lock")); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		output, err := core.RunWithInput(newCommand(workerExecutable(s.t), "worker", "stop", "--root", root), nil)
+		if err == nil && !output.Status.Success() {
+			err = fmt.Errorf("%s: %s", output.Status, strings.TrimSpace(string(output.Stderr)))
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("stop the worker in %s: %w", root, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // fileTail is the last limit bytes of the file at path.
