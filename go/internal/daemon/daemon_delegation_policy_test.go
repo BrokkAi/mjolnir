@@ -407,7 +407,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	}
 
 	published := profilesRx.Borrow()
-	if published.Refresh {
+	if published.RefreshSequence != 0 {
 		t.Fatal("source reconciliation is not Force")
 	}
 	requestOf := func(requests []accounts.QuotaRefreshRequest, id string) accounts.QuotaRefreshRequest {
@@ -450,6 +450,76 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	if !reflect.DeepEqual(ids, []string{"added", "claude", "codex"}) {
 		t.Fatalf("published profiles = %v", ids)
 	}
+}
+
+// A person's refresh reaches the poller even when another change to the batch
+// is published before the poller reads it, and it is answered only once.
+func TestARequestedQuotaRefreshSurvivesALaterBatchPublication(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	state := testRuntimeState(t)
+	stop, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	p := newPolicy(state, &state.sessionManager, stop, func(controller.Controller) []accounts.QuotaRefreshRequest {
+		return nil
+	})
+	// The poller of this test starts only after both publications, so it
+	// always sees just the later one.
+	p.profilesTx.Close()
+	<-p.Services.quotaRefresherStopped
+	profilesTx, profilesRx := async.NewWatch(QuotaRefreshBatch{})
+	p.profilesTx = profilesTx
+
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		config := owner.controller().Config
+		config.Profiles = maps.Clone(config.Profiles)
+		for _, id := range []string{"first", "second"} {
+			disabled := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			disabled.Enabled = false
+			config.Profiles[id] = disabled
+		}
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	// A live session on a disabled Claude profile changes the batch's grants.
+	liveSessionsOn := func(profileIDs ...string) {
+		var live []core.CredentialSyncTarget
+		for _, id := range profileIDs {
+			live = append(live, core.CredentialSyncTarget{ProfileID: id, Harness: core.HarnessKindClaude})
+		}
+		state.credentialTargets.SendReplace(live)
+		p.syncGrantOnlyProfiles()
+		if got := len(profilesTx.Borrow().Grants); got != len(profileIDs) {
+			t.Fatalf("published grants = %d, want %d", got, len(profileIDs))
+		}
+	}
+
+	p.applySourceScan(quotaRefreshIntentForce{}, []accounts.QuotaRefreshRequest{probelessRequest("a")})
+	liveSessionsOn("first")
+
+	stored := storedReport("a", 60)
+	updatesTx, updates := async.NewMpsc[QuotaUpdate](32)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		runQuotaRefresher(func(*accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+			return stored, true
+		}, profilesRx, updatesTx)
+	}()
+	t.Cleanup(func() {
+		profilesTx.Close()
+		updates.Close()
+		<-stopped
+	})
+	// The stored report is fresh, so only the request makes this a cycle.
+	requireReport(t, nextQuotaUpdate(t, updates))
+	requireRefreshing(t, nextQuotaUpdate(t, updates), "a")
+	requireReport(t, nextQuotaUpdate(t, updates))
+	requireFinished(t, nextQuotaUpdate(t, updates), 1)
+
+	liveSessionsOn("first", "second")
+	assertQuotaQuiet(t, updates)
 }
 
 // Hard-won: #1487: an old quota result repopulated an edited profile's slot.
