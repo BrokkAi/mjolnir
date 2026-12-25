@@ -995,6 +995,36 @@ func TestGoldenSessionsFilter(t *testing.T) {
 	surfaceControlsAppendState(&output, "Esc after slash removes filter", slash, 140, 40)
 	fmt.Fprintf(&output, "filter active: %t\n", *slash.sessionsFilter.Get() != nil)
 
+	// A stacked dashboard exactly as tall as it needs keeps fitting while
+	// the session index syncs: the sync line takes a list row rather than
+	// raising the height the dashboard needs, so typing still reaches the
+	// filter and Esc still clears it.
+	stacked := dashboardWithSession(runningSession())
+	stacked.FocusSessions()
+	lines = surfaceControlsAppendState(&output, "stacked dashboard at its minimum height", stacked, 60, 23)
+	if surfaceControlsAnyLineContains(lines, "Terminal too small") {
+		t.Fatal("the stacked fixture fits 60x23")
+	}
+	stacked.HandleKey(key('/'))
+	stacked.HandleKey(key('q'))
+	if _, _, ok := stacked.NextSessionsTextSearch(); !ok {
+		t.Fatal("a text search")
+	}
+	lines = surfaceControlsAppendState(&output, "stacked sync line takes a list row", stacked, 60, 23)
+	if surfaceControlsAnyLineContains(lines, "Terminal too small") || !surfaceControlsAnyLineContains(lines, "Syncing session index…") {
+		t.Fatal("the stacked dashboard keeps fitting and shows the sync line")
+	}
+	stacked.HandleKey(key('x'))
+	if query, _ := surfaceControlsFilterState(t, stacked); query != "qx" {
+		t.Fatalf("query = %q, want qx", query)
+	}
+	surfaceControlsDraw(stacked, 60, 23)
+	stacked.HandleKey(key(tea.KeyEscape))
+	if *stacked.sessionsFilter.Get() != nil {
+		t.Fatal("Esc clears the filter while the index syncs")
+	}
+	surfaceControlsAppendState(&output, "stacked Esc clears the filter while the index syncs", stacked, 60, 23)
+
 	ascii := dashboardWithSession(runningSession())
 	asciiConfig := *ascii.config.Get()
 	asciiSymbols := core.SymbolSetAscii
