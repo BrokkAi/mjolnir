@@ -26,17 +26,8 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 }
 
 func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
-	if inIsolatedStore(t) {
-		runSSHOnThisComputer(t)
-		checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
-	}
-}
-
-func TestRecreatingAWorktreeOnAnSSHHostKeepsItsSubmoduleRepositories(t *testing.T) {
-	if inIsolatedStore(t) {
-		runSSHOnThisComputer(t)
-		checkKeepingSubmodulesOfADeletedWorktree(t, SSHWorktreeTarget())
-	}
+	runSSHOnThisComputer(t)
+	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
 }
 
 // `git submodule add` creates the repository before it refuses such a name.

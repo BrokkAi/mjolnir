@@ -3898,7 +3898,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	return head, true, nil
 }
 
-func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) (bool, error) {
+func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return false, err
@@ -3938,7 +3938,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, wor
 	default:
 		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	if err := unregisterMissingWorktree(executor, sessionID, worktree); err != nil {
+	if err := unregisterMissingWorktree(executor, worktree); err != nil {
 		return false, err
 	}
 	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
@@ -4263,39 +4263,43 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 
 // unregisterMissingWorktree makes the branch of a worktree whose directory is
 // gone available again. Git keeps such a worktree registered and refuses to
-// check its branch out anywhere else. The caller has found nothing at the
-// worktree's path.
+// check its branch out anywhere else.
 //
-// The registration can hold the only copy of staged changes and of a submodule's
-// commits and stashes, so it is moved and never deleted.
-func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) error {
+// The repositories of the worktree's submodules are inside its registration and
+// can hold the only copy of a commit or stash, so the user decides about them.
+func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
+	exists, err := managedWorktreeCheckoutExists(executor, worktree)
+	if err != nil {
+		return err
+	}
+	if exists {
+		// The checkout is back. Git refuses to replace it and says so.
+		return nil
+	}
 	removal, err := removeMissingLinkedWorktreeAdmin(executor, worktree, true)
 	if err != nil {
 		return err
 	}
+	quote := core.PosixQuote
 	ssh := targets.ManagedTargetSSH(worktree.Target)
-	if removal.locked {
-		if ssh != nil {
-			return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, run `git -C %s worktree unlock %s`, then resume again.",
-				worktree.WorktreeRoot, ssh.Destination, core.PosixQuote(worktree.SourceRepository), core.PosixQuote(worktree.WorktreeRoot))
-		}
-		quote := core.PosixQuote
-		if runtime.GOOS == "windows" {
-			// cmd does not read single quotes, and no path holds a double quote.
-			quote = func(path string) string { return `"` + path + `"` }
-		}
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, quote(worktree.SourceRepository), quote(worktree.WorktreeRoot))
+	if ssh == nil && runtime.GOOS == "windows" {
+		// cmd does not read single quotes, and no path holds a double quote.
+		quote = func(path string) string { return `"` + path + `"` }
 	}
-	if removal.kept != "" {
-		kept := removal.kept
-		if ssh != nil {
-			kept = ssh.Destination + ":" + kept
-		}
-		slog.Info("kept the Git data of a missing worktree", "session_id", sessionID, "path", kept)
-		if _, err := store.EnqueueSessionNoticeOf(sessionID, l10n.Msg("Mjolnir kept the Git data of the deleted worktree in %s. It includes any staged changes and the repositories of any submodules. To open one of those repositories, run Git with `--git-dir=<repository> --work-tree=.`.", kept)); err != nil {
-			return fmt.Errorf("report the Git data kept in %s: %w", kept, err)
-		}
+	repository, root := quote(worktree.SourceRepository), quote(worktree.WorktreeRoot)
+	switch {
+	case removal.locked && ssh != nil:
+		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, run `git -C %s worktree unlock %s`, then resume again.",
+			worktree.WorktreeRoot, ssh.Destination, repository, root).Final()
+	case removal.locked:
+		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Run `git -C %s worktree unlock %s`, then resume again.",
+			worktree.WorktreeRoot, repository, root).Final()
+	case removal.submodules != "" && ssh != nil:
+		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git -C %s worktree remove %s` there, then resume again.",
+			worktree.WorktreeRoot, removal.submodules, ssh.Destination, repository, root).Final()
+	case removal.submodules != "":
+		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git -C %s worktree remove %s`, then resume again.",
+			worktree.WorktreeRoot, removal.submodules, repository, root).Final()
 	}
 	return nil
 }
@@ -4330,20 +4334,21 @@ func canonicalizeMissingPath(path string) string {
 	return resolved
 }
 
-// missingWorktreeRemoval is what became of a missing worktree's registration.
+// missingWorktreeRemoval says why a missing worktree's registration is still
+// there. It is empty when nothing is registered anymore.
 type missingWorktreeRemoval struct {
-	// locked: the registration is locked in Git and still there.
+	// locked: the registration is locked in Git.
 	locked bool
-	// kept is where the registration is now, when it was moved.
-	kept string
+	// submodules is the directory with the repositories of its submodules.
+	submodules string
 }
 
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
 // `gitdir` points at `worktree.worktree_root/.git`, without running
 // repository-wide `git worktree prune`. Keeps a locked registration untouched
-// and reports it. With keep, moves the registration to a new directory in
-// `<common_dir>/mj-kept` instead of deleting it.
-func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, keep bool) (missingWorktreeRemoval, error) {
+// and reports it, and with keepSubmodules also one that holds submodule
+// repositories.
+func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, keepSubmodules bool) (missingWorktreeRemoval, error) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
 		commonRaw, err := managedGitStdout(
 			executor,
@@ -4397,9 +4402,13 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
 				return missingWorktreeRemoval{locked: true}, nil
 			}
-			if keep {
-				kept, err := keepMissingWorktreeAdmin(commonDir, adminDir)
-				return missingWorktreeRemoval{kept: kept}, err
+			if keepSubmodules {
+				submodules := filepath.Join(adminDir, "modules")
+				if _, err := os.Lstat(submodules); err == nil {
+					return missingWorktreeRemoval{submodules: submodules}, nil
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return missingWorktreeRemoval{}, err
+				}
 			}
 			if err := core.RemoveDirAllChecked(adminDir); err != nil {
 				return missingWorktreeRemoval{}, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
@@ -4409,7 +4418,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 		return missingWorktreeRemoval{}, nil
 	}
 	keepArgument := ""
-	if keep {
+	if keepSubmodules {
 		keepArgument = "keep"
 	}
 	command := targets.ManagedTargetCommand(
@@ -4427,36 +4436,17 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			"worktree_root", worktree.WorktreeRoot)
 		return missingWorktreeRemoval{locked: true}, nil
 	}
-	if kept, ok := strings.CutPrefix(lossyText(output.Stdout), "KEPT\n"); ok {
-		return missingWorktreeRemoval{kept: strings.TrimSuffix(kept, "\n")}, nil
+	if submodules, ok := strings.CutPrefix(lossyText(output.Stdout), "SUBMODULES\n"); ok {
+		return missingWorktreeRemoval{submodules: strings.TrimSuffix(submodules, "\n")}, nil
 	}
 	return missingWorktreeRemoval{}, nil
-}
-
-// keepMissingWorktreeAdmin moves the registration adminDir out of Git's sight
-// and returns its new path. The new directory's name is unique, so the move
-// replaces nothing.
-func keepMissingWorktreeAdmin(commonDir, adminDir string) (string, error) {
-	root := core.Join(commonDir, "mj-kept")
-	if err := os.MkdirAll(root, 0o777); err != nil {
-		return "", fmt.Errorf("keep the worktree registration: %w", err)
-	}
-	holder, err := os.MkdirTemp(root, "worktree-")
-	if err != nil {
-		return "", fmt.Errorf("keep the worktree registration: %w", err)
-	}
-	kept := filepath.Join(holder, filepath.Base(adminDir))
-	if err := os.Rename(adminDir, kept); err != nil {
-		return "", errors.Join(fmt.Errorf("keep the worktree registration: %w", err), os.Remove(holder))
-	}
-	return kept, nil
 }
 
 // Nested in `remove_missing_linked_worktree_admin` in Rust.
 const removeMissingLinkedWorktreeAdminScript = `set -eu
 src="$1"
 target="$2"
-keep="$3"
+keep_submodules="$3"
 common=$(git -C "$src" rev-parse --git-common-dir)
 case "$common" in
   /*) ;;
@@ -4495,11 +4485,8 @@ for admin in "$wt_dir"/*; do
       printf 'LOCKED\n'
       exit 0
     fi
-    if [ -n "$keep" ]; then
-      mkdir -p "$common/mj-kept"
-      holder=$(mktemp -d "$common/mj-kept/worktree-XXXXXX")
-      mv -- "$admin" "$holder/" || { rmdir "$holder"; exit 1; }
-      printf 'KEPT\n%s\n' "$holder/$(basename "$admin")"
+    if [ -n "$keep_submodules" ] && { [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; }; then
+      printf 'SUBMODULES\n%s\n' "$admin/modules"
       exit 0
     fi
     rm -rf -- "$admin"

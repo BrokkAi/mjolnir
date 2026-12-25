@@ -135,10 +135,22 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 	}
 	l.succeed("daemon", "stop")
 	stopWorker()
+	git(l.project, "worktree", "lock", checkout)
 	if err := os.RemoveAll(checkout); err != nil {
 		t.Fatal(err)
 	}
 	waitForState("error")
+
+	// A refusal says how to go on, and the next Resume works.
+	l.succeed("resume", "--session", l.session, "--json")
+	guidance := "Run `git -C '" + l.project + "' worktree unlock '" + checkout + "'`, then resume again. Reference "
+	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+		var told bool
+		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM session_notices WHERE session_id=?1 AND instr(text,?2)>0)", l.session, guidance).Scan(&told)
+		return err == nil && told
+	}, "no notice says %s", guidance)
+	waitForState("error")
+	git(l.project, "worktree", "unlock", checkout)
 
 	l.succeed("resume", "--session", l.session, "--json")
 	waitForState("running")
@@ -158,16 +170,6 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 		!strings.Contains(registered, "branch refs/heads/other") {
 		t.Fatalf("worktree registrations after the rebuild:\n%s", registered)
 	}
-	kept, err := filepath.Glob(filepath.Join(l.project, ".git", "mj-kept", "*", "*"))
-	if err != nil || len(kept) != 1 {
-		t.Fatalf("kept registrations = %q, %v, want one", kept, err)
-	}
-	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
-		var told bool
-		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-			WHERE session_id=?1 AND instr(body_json,?2)>0)`, l.session, kept[0]).Scan(&told)
-		return err == nil && told
-	}, "the conversation does not say where the Git data is")
 	l.succeed("suspend", "--session", l.session)
 	l.wait("suspended", "after cleanup")
 }

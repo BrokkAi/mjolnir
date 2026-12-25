@@ -1718,11 +1718,11 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, err
 				}
 				executor.NotifyNotice(fmt.Sprintf("The retained branch tip is kept at %s while the missing checkout is recovered.", recoveryRef))
-				if err := unregisterMissingWorktree(executor, sessionID, &original); err != nil {
+				if err := unregisterMissingWorktree(executor, &original); err != nil {
 					return core.MaterializedSession{}, err
 				}
 			}
-			if _, err := restoreManagedWorktree(executor, sessionID, staged); err != nil {
+			if _, err := restoreManagedWorktree(executor, staged); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		} else {

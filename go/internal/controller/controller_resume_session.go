@@ -1242,7 +1242,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recreatedManagedWorktree = true
 					}
 				} else {
-					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree)
+					recreatedManagedWorktree, err = restoreManagedWorktree(executor, worktree)
 					if err != nil {
 						return none, err
 					}
@@ -1341,7 +1341,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err != nil {
 						return none, err
 					}
-					if _, err := restoreManagedWorktree(executor, sessionID, &workspaceToRaw.worktree); err != nil {
+					if _, err := restoreManagedWorktree(executor, &workspaceToRaw.worktree); err != nil {
 						return none, err
 					}
 					resumeNotices = append(resumeNotices, l10n.Msg(
