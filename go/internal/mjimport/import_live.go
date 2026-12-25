@@ -75,7 +75,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 		return "", err
 	}
 	// Only fetch if known commits cannot establish containment.
-	var exclusions, checkoutTips []byte
+	var exclusions []byte
 	for fetched := false; ; fetched = true {
 		types, err := gitOutput(scratch, tips.Bytes(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
 		if err != nil {
@@ -101,9 +101,6 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 				return local, nil
 			}
 		}
-		if !fetched {
-			checkoutTips = exclusions
-		}
 		if missing.Len() == 0 {
 			break
 		}
@@ -112,7 +109,6 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 			slog.Warn("advertised commits still missing after fetch, keeping local import base", "repository", path, "source", core.DisplayURL(url))
 			return "", errImportSourceUnavailable
 		}
-
 		fetch := core.UnattendedRemoteGit(url, []string{"-C", scratch, "fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", url})
 		result, err := network.ExecuteWithStdin(&fetch, &missing)
 		if network.CancellationRequested() {
@@ -123,15 +119,15 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 			return "", errImportSourceUnavailable
 		}
 	}
-	// With no HEAD, delta capture needs a base it can resolve in the checkout.
+	// A branch with no commit walks from the local base instead: every
+	// boundary is then an ancestor of it, which delta capture can resolve in
+	// the checkout, and is on a live ref, which a clone has.
+	anchor := head
 	if !hasHead {
-		if len(checkoutTips) == 0 {
-			return "", fmt.Errorf("repository %s has no live base in the checkout; fetch the selected source first", path)
-		}
-		return gitText(scratch, bytes.ReplaceAll(checkoutTips, []byte("^"), nil), "rev-list", "--no-walk=sorted", "--max-count=1", "--stdin")
+		anchor = local
 	}
 	if len(exclusions) > 0 {
-		base, ok, err := nearestBoundary(scratch, head, exclusions)
+		base, ok, err := nearestBoundary(scratch, anchor, exclusions)
 		if err != nil || ok {
 			return base, err
 		}

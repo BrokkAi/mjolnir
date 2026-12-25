@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -981,7 +982,7 @@ func (remotePreflightOutcomeReady) isRemotePreflightOutcome()  {}
 func (remotePreflightOutcomeRepair) isRemotePreflightOutcome() {}
 
 type importedDashboardSessionApply struct {
-	unverifiedSources []string
+	unverifiedSources []mjimport.UnverifiedImportSource
 	verdict           wiretypes.SessionVerdict
 	harness           string
 	nativeSessionID   string
@@ -1905,11 +1906,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// wizard opens on.
 		c.dashboard.RememberStoppedRecord(client.SessionRecordWithVerdict{Record: applied.session, Verdict: applied.verdict})
 		c.resolveProjectSources()
-		message := l10n.F("Imported %s session %s.", applied.harness, applied.nativeSessionID)
-		if len(applied.unverifiedSources) > 0 {
-			message += " " + importWarning(applied.unverifiedSources)
-		}
-		c.dashboard.SetNotice(message)
+		c.dashboard.SetNotice(importedNotice(applied.harness, applied.nativeSessionID, applied.unverifiedSources))
 		// Import completion can arrive after a tab switch. Keep the imported
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.

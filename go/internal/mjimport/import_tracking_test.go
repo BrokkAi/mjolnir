@@ -83,6 +83,9 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		{name: "live annotated tag", live: "tag", base: "origin/topic"},
 		{name: "live unborn", live: "unborn", base: "origin/main"},
 		{name: "live unborn advanced", live: "unborn-advance", base: "origin/a-topic"},
+		// The local base was deleted on the server and main moved on since the
+		// last fetch; the old main is still in the checkout and in a clone.
+		{name: "live unborn deleted and advanced", live: "unborn-main-advance", base: "origin/main"},
 		{name: "live unrelated", live: "unrelated", refusal: "shares no history with the branches and tags"},
 		{name: "live offline", live: "offline", base: "origin/topic"},
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
@@ -239,12 +242,16 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 
 			transport := importTransport{server: origin, failFetch: test.live == "fail-fetch"}
 			switch test.live {
-			case "advance", "filtered", "unborn-advance", "fail-fetch", "rewrite", "unrelated":
+			case "advance", "filtered", "unborn-advance", "unborn-main-advance", "fail-fetch", "rewrite", "unrelated":
 				other := filepath.Join(directory, "other")
 				importTestGit(t, directory, "clone", "-q", origin, other)
 				branch := "topic"
 				if test.live == "unborn-advance" {
 					branch = "a-topic"
+				}
+				if test.live == "unborn-main-advance" {
+					branch = "main"
+					importTestGit(t, origin, "update-ref", "-d", "refs/heads/a-topic")
 				}
 				start := "origin/" + branch
 				if test.live == "rewrite" {
@@ -319,7 +326,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				if len(imported.UnverifiedSources) != 1 {
 					t.Fatalf("got unverified sources %v", imported.UnverifiedSources)
 				}
-				importTestEqual(t, imported.UnverifiedSources[0], "app (https://github.com/example/app.git)")
+				importTestEqual(t, imported.UnverifiedSources[0], UnverifiedImportSource{RepositoryID: "app", Source: "https://github.com/example/app.git"})
 			} else if len(imported.UnverifiedSources) != 0 {
 				t.Fatalf("unexpected unverified sources: %v", imported.UnverifiedSources)
 			}

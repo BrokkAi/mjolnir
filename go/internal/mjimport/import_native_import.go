@@ -506,7 +506,7 @@ func collectLocalRepositories(
 	isolated bool,
 	control *ImportControl,
 	network core.CommandExecutor,
-) ([]checkpoint.RepositorySnapshot, []string, error) {
+) ([]checkpoint.RepositorySnapshot, []UnverifiedImportSource, error) {
 	if network == nil {
 		network = core.ProcessExecutor{}
 		if control != nil {
@@ -522,7 +522,7 @@ func collectLocalRepositories(
 	// Rust's indexed parallel iteration keeps repository and manifest order
 	// identical to the configured bundle; so does collecting by index here.
 	snapshots := make([]checkpoint.RepositorySnapshot, repositoryCount)
-	unverifiedSources := make([]string, repositoryCount)
+	unverifiedSources := make([]UnverifiedImportSource, repositoryCount)
 	failures := make([]error, repositoryCount)
 	var group sync.WaitGroup
 	for index := range bundle.Repositories {
@@ -540,7 +540,7 @@ func collectLocalRepositories(
 			return nil, nil, err
 		}
 	}
-	return snapshots, slices.DeleteFunc(unverifiedSources, func(source string) bool { return source == "" }), nil
+	return snapshots, slices.DeleteFunc(unverifiedSources, func(source UnverifiedImportSource) bool { return source.RepositoryID == "" }), nil
 }
 
 // collectLocalRepository snapshots one bundle repository from its detected
@@ -555,7 +555,7 @@ func collectLocalRepository(
 	untrackedFiles checkpoint.UntrackedFiles,
 	control *ImportControl,
 	network core.CommandExecutor,
-	unverifiedSource *string,
+	unverifiedSource *UnverifiedImportSource,
 ) (checkpoint.RepositorySnapshot, error) {
 	if control != nil {
 		if err := control.Report(ImportArchiveProgressRepository{Current: index + 1, Total: total, ID: repository.ID}); err != nil {
@@ -588,7 +588,7 @@ func collectLocalRepository(
 		base, err := liveImportBase(path, source.FetchURL, local, network)
 		if errors.Is(err, errImportSourceUnavailable) {
 			base = local
-			*unverifiedSource = repository.ID + " (" + core.DisplayURL(source.FetchURL) + ")"
+			*unverifiedSource = UnverifiedImportSource{RepositoryID: repository.ID, Source: core.DisplayURL(source.FetchURL)}
 		} else if err != nil {
 			return checkpoint.RepositorySnapshot{}, err
 		}

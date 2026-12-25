@@ -87,8 +87,17 @@ func importLines(text string) []string {
 	return lines
 }
 
+// UnverifiedImportSource is a repository and the display form of its
+// source URL.
+type UnverifiedImportSource struct {
+	RepositoryID string
+	Source       string
+}
+
 type ImportedClaudeSession struct {
-	UnverifiedSources []string
+	// UnverifiedSources are the repositories whose source the import could
+	// not check, so their delta base comes from local refs alone.
+	UnverifiedSources []UnverifiedImportSource
 	// RemappedBundle is nil unless the import relocated the project.
 	RemappedBundle  *core.ProjectBundle
 	SessionID       string
