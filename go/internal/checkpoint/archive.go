@@ -11,6 +11,7 @@ package checkpoint
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/json"
@@ -210,7 +211,11 @@ type CheckpointRepositoryBundle struct {
 func CheckpointBundlePrerequisites(repository *CheckpointRepositoryBundle) ([]string, error) {
 	bundle := repository.CommittedBundle
 	if len(bundle) == 0 {
-		return []string{repository.Metadata.HeadCommit}, nil
+		// A branch with no commit needs only its session's base, if it has one.
+		if needed := cmp.Or(repository.Metadata.HeadCommit, repository.Metadata.BaseCommit); needed != "" {
+			return []string{needed}, nil
+		}
+		return nil, nil
 	}
 
 	headerEnd := bytes.Index(bundle, []byte("\n\n"))
@@ -260,7 +265,15 @@ func CheckpointBundlePrerequisites(repository *CheckpointRepositoryBundle) ([]st
 		}
 	}
 	if advertisedHead == nil {
-		return nil, errors.New("checkpoint Git bundle does not advertise HEAD")
+		if repository.Metadata.HeadCommit != "" {
+			return nil, errors.New("checkpoint Git bundle does not advertise HEAD")
+		}
+		// A branch with no commit gives the bundle no HEAD to build on the
+		// session's base, which the session still needs.
+		if base := repository.Metadata.BaseCommit; base != "" && !slices.Contains(prerequisites, base) {
+			prerequisites = append(prerequisites, base)
+		}
+		return prerequisites, nil
 	}
 	if !archiveEqualFoldASCII(*advertisedHead, repository.Metadata.HeadCommit) {
 		return nil, errors.New("checkpoint Git bundle HEAD does not match checkpoint metadata")

@@ -430,6 +430,34 @@ func TestCheckpointBundleHeaderRejectsMetadataMismatchAndMalformedPayloads(t *te
 	malformed := fmt.Sprintf("# v2 git bundle\n%s HEAD\n\nnot-a-pack", head)
 	_, err = CheckpointBundlePrerequisites(checkpointBundle(head, []byte(malformed)))
 	archiveAssertErrorContains(t, err, "no pack payload")
+	_, err = CheckpointBundlePrerequisites(checkpointBundle("", []byte(mismatch)))
+	archiveAssertErrorContains(t, err, "HEAD does not match")
+}
+
+func TestCheckpointBundleOfABranchWithNoCommitNeedsItsOwnPrerequisitesAndTheBase(t *testing.T) {
+	t.Parallel()
+	base := strings.Repeat("a", 40)
+	other := strings.Repeat("b", 40)
+	ref := strings.Repeat("c", 40) + " refs/mj/reviewed/test\n\nPACKnot-read"
+	for _, test := range []struct {
+		bundle string
+		want   []string
+	}{
+		{"", []string{base}},
+		{"# v2 git bundle\n" + ref, []string{base}},
+		{"# v2 git bundle\n-" + base + " base\n" + ref, []string{base}},
+		{"# v2 git bundle\n-" + other + " other\n" + ref, []string{other, base}},
+	} {
+		repository := checkpointBundle("", []byte(test.bundle))
+		repository.Metadata.BaseCommit = base
+		got, err := CheckpointBundlePrerequisites(repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Fatalf("prerequisites of %q = %q, want %q", test.bundle, got, test.want)
+		}
+	}
 }
 
 func TestCheckpointWithoutABundleUsesItsHeadAsTheSourceBoundary(t *testing.T) {
@@ -4884,5 +4912,28 @@ func TestArchiveOriginRejectsAndRedactsSshPasswords(t *testing.T) {
 	}
 	if OriginContainsCredentials("ssh://git@example.com/project") {
 		t.Fatal("an SSH user name alone was taken for a credential")
+	}
+}
+
+// A checkpoint made from a session mirror records neither a commit nor a
+// branch, so it must not be mistaken for a branch with no commit.
+func TestRestoringASnapshotWithNoCommitAndNoBranchIsRefusedBeforeItChangesTheCheckout(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	checkout := filepath.Join(temp, "checkout")
+	gitLine(temp, "init", "-q", "-b", "mj/session", checkout)
+	gitLine(checkout, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "start")
+	before := gitLine(checkout, "rev-parse", "HEAD")
+	archiveInput := input()
+	archiveInput.Repositories = []RepositorySnapshot{{Metadata: core.RepositoryMetadata{ID: "hel", RelativeDestination: "checkout"}}}
+	path := filepath.Join(temp, "session.hel.zip")
+	archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
+
+	_, ontoBranch := RestoreSingleRepositoryOntoBranch(path, checkout, "mj/session", SystemGit{})
+	for _, err := range []error{ontoBranch, RestoreRepositories(path, temp, SystemGit{})} {
+		archiveAssertErrorContains(t, err, "neither a commit nor a branch")
+	}
+	if after := gitLine(checkout, "rev-parse", "HEAD"); after != before {
+		t.Fatalf("HEAD = %s, want %s", after, before)
 	}
 }

@@ -182,12 +182,50 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	for path, reason := range map[string]string{".mj/keep/s1/link/": linked, ".mj/keep/s1/": "", ".mj/": "not in a .mj/keep directory"} {
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		requireNoError(t, err)
-		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, false, checkpoint.FetchMode{List: true, Keep: true}, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, nil, checkpoint.FetchMode{List: true, Keep: true}, payload)
 		if err == nil {
 			requireNoError(t, fetched.Close())
 		}
 		if (err == nil) != (reason == "") || err != nil && !strings.Contains(err.Error(), reason) {
 			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
+// A project's report root is inside the project, where a process in the session
+// can replace it. No surface reads through the link it plants there.
+func TestReadsDoNotFollowAReportRootThatBecameALink(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const outside = "outside the directories a session shares"
+	api, session, checkout := fileNameSession(t)
+	reports := filepath.Join(checkout, filepath.FromSlash(core.ProjectReportRootDir))
+	requireNoError(t, os.MkdirAll(reports, 0700))
+	requireNoError(t, os.WriteFile(filepath.Join(reports, "passwd"), []byte("report"), 0600))
+	layout, err := exportLayout(t.Context(), session)
+	requireNoError(t, err)
+	reads := func(path string) map[string]error {
+		fetched, fetchErr := read(t.Context(), session, path, checkpoint.FetchMode{})
+		if fetchErr == nil {
+			requireNoError(t, fetched.Close())
+		}
+		arguments, err := readLinesArguments(&layout, path, &core.SubagentToolActionReadRemote{})
+		requireNoError(t, err)
+		_, linesErr := readLinesRemote(t.Context(), layout, session, arguments)
+		_, listErr := api.HTTP.ListSessionFiles(t.Context(), session, filepath.Dir(path), "newest", false, 0, 30)
+		return map[string]error{"fetch": fetchErr, "read-lines": linesErr, "list": listErr}
+	}
+	for name, err := range reads(filepath.Join(reports, "passwd")) {
+		if err != nil {
+			t.Errorf("%s of a report: %v", name, err)
+		}
+	}
+	requireNoError(t, os.RemoveAll(reports))
+	requireNoError(t, os.Symlink("/etc", reports))
+	for name, err := range reads(filepath.Join(reports, "passwd")) {
+		if err == nil || !strings.Contains(err.Error(), outside) {
+			t.Errorf("%s through a planted link: %v", name, err)
 		}
 	}
 }
