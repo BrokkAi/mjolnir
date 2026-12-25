@@ -466,21 +466,32 @@ func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replace
 	}
 	var result Ec2HostFenceGroupOutcome
 	for _, session := range current {
-		decision, err := retireEc2FenceMember(tx, session, env, input)
-		if err != nil {
-			return skip, err
-		}
-		if replacement != nil && decision == core.Ec2FenceRetireToErrorAutoResume {
-			found := false
-			for _, candidate := range replacement.SessionsToResume {
-				if candidate.SessionID == session.ID {
-					found = true
-					break
+		// Manual target loss already recorded the failure and settled mail.
+		if session.State != core.SessionStateLost {
+			decision, err := retireEc2FenceMember(tx, session, env, input)
+			if err != nil {
+				return skip, err
+			}
+			if replacement != nil && decision == core.Ec2FenceRetireToErrorAutoResume {
+				found := false
+				for _, candidate := range replacement.SessionsToResume {
+					if candidate.SessionID == session.ID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
 				}
 			}
-			if !found {
-				replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
+		} else {
+			session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			if _, err := tx.Exec("UPDATE sessions SET updated_at=? WHERE session_id=?", session.UpdatedAt, session.ID); err != nil {
+				return skip, err
 			}
+		}
+		if err := detachEc2FenceTarget(tx, session); err != nil {
+			return skip, err
 		}
 		result.Sessions = append(result.Sessions, *session)
 	}
@@ -606,36 +617,37 @@ func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, env *Env
 			return 0, err
 		}
 	}
+	return decision, nil
+}
+
+func detachEc2FenceTarget(tx *Transaction, session *core.SessionRecord) error {
 	var restartTarget sql.NullString
-	err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
+	err := tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return err
 	}
 	if restartTarget.Valid {
 		target, err := core.UnmarshalTargetLocator([]byte(restartTarget.String))
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if targetLocatorsEqual(target, session.Target) {
 			if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?", session.ID); err != nil {
-				return 0, err
+				return err
 			}
 		}
 	}
 	session.Target = nil
-	if err := replaceTargets(tx, session); err != nil {
-		return 0, err
-	}
-	return decision, nil
+	return replaceTargets(tx, session)
 }
 
 // Ec2FenceRuntime also recognizes legacy borrowers that recorded the runtime
 // only on their environment. A different placement cannot identify this target.
 func Ec2FenceRuntime(session *core.SessionRecord, env *EnvironmentRecord) *core.TargetRuntimeSettings {
-	if session.TargetRuntime == nil && env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
-		return env.Placement.Runtime
+	if env == nil {
+		return session.TargetRuntime
 	}
-	return session.TargetRuntime
+	return session.RuntimeWithPlacement(env.OwnerSessionID, env.Placement.Target, env.Placement.Runtime)
 }
 
 // Keep a parked child wakeable from its mirror unless a permanent close won.
