@@ -2849,9 +2849,14 @@ func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktree
 	if err != nil || len(missing) != 0 {
 		return "", problems, err
 	}
-	_, walked, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--others", "--exclude-standard"}, purpose)
+	others, walked, err := managedGitWithProblems(executor, target, checkout, []string{"--git-dir=.git", "ls-files", "--others", "--exclude-standard"}, purpose)
 	if err != nil {
 		return "", "", err
+	}
+	// A folder status could not open may be readable by now. Whatever the walk
+	// finds is unsaved, even a name that is not UTF-8.
+	if untracked := strings.TrimRight(lossyText(others), "\r\n"); untracked != "" {
+		return untracked, "", nil
 	}
 	// The same options without --others read the index alone, and ".git"
 	// matches no index entry, so nothing is printed.

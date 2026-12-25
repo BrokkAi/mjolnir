@@ -885,6 +885,26 @@ func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTar
 	}
 }
 
+// A folder status could not open can become readable before the follow-up
+// walk, which then lists its files without a warning (#2740).
+func TestUntrackedFilesFoundAfterAStatusWarningAreUnsaved(t *testing.T) {
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(command.Args, " ")
+		switch {
+		case strings.Contains(args, " status "):
+			return core.CommandOutput{Stderr: []byte("warning: could not open directory 'new/': Permission denied\n")}, nil
+		case strings.Contains(args, " --others "):
+			return core.CommandOutput{Stdout: []byte("new/\xffile\n")}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
+	dirty, err := checkoutHasUnsavedWork(executor, core.ManagedWorktreeTargetLocal{}, "/srv/checkout")
+	requireNoError(t, err)
+	if !dirty {
+		t.Fatal("untracked files the walk found were called clean")
+	}
+}
+
 // A backslash is part of a name on a POSIX host, whatever machine asks (#2410).
 func TestNestedSubmoduleNamesOnAnSSHHostKeepTheirBackslashes(t *testing.T) {
 	oid := strings.Repeat("a", 40)
