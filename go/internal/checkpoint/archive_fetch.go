@@ -390,14 +390,19 @@ func FetchComponent(name string) string {
 // FetchComponents applies FetchComponent to each part of path between
 // separators.
 func FetchComponents(path, separators string) string {
+	return mapComponents(path, separators, FetchComponent)
+}
+
+// mapComponents applies change to each part of path between separators.
+func mapComponents(path, separators string, change func(string) string) string {
 	var mapped strings.Builder
 	for {
 		end := strings.IndexAny(path, separators)
 		if end < 0 {
-			mapped.WriteString(FetchComponent(path))
+			mapped.WriteString(change(path))
 			return mapped.String()
 		}
-		mapped.WriteString(FetchComponent(path[:end]))
+		mapped.WriteString(change(path[:end]))
 		mapped.WriteByte(path[end])
 		path = path[end+1:]
 	}
@@ -1123,43 +1128,42 @@ func zipDirectory(dir *os.Root, path string, output io.Writer) error {
 	return nil
 }
 
+// fetchedZipNames is path with a digest for each name an entry cannot have.
+// Unzip tools disagree on, and some refuse, a name that is not UTF-8. A name
+// of a digest's form gets one too, so it cannot be another name's digest.
+//
+// Entry names and link targets both go through it, whatever a target leads to.
+// Each step of an unpacked link then finds the entry it found before, and
+// nothing has to decide whether a target stays in the archive, which depends
+// on other links and on where the archive is unpacked.
+func fetchedZipNames(path, separators string) string {
+	return mapComponents(path, separators, func(name string) string {
+		if utf8.ValidString(name) && !isFetchDigest(name) {
+			return name
+		}
+		return FetchComponentDigest(name)
+	})
+}
+
+// isFetchDigest reports whether name has the form FetchComponentDigest gives,
+// in any letter case.
+func isFetchDigest(name string) bool {
+	if len(name) != len(FetchDigestPrefix)+2*sha256.Size || !strings.EqualFold(name[:len(FetchDigestPrefix)], FetchDigestPrefix) {
+		return false
+	}
+	_, err := hex.DecodeString(name[len(FetchDigestPrefix):])
+	return err == nil
+}
+
 // fetchedZipHeader is the header of the entry for source, a path from the
-// fetched directory's own name down. Unzip tools disagree on, and some refuse,
-// an entry name that is not UTF-8, so the entry gets the names FetchComponent
-// gives a fetched copy, and no two entries share one. The comment of an entry
-// that is renamed is core.EncodePath of source.
+// fetched directory's own name down. The comment of an entry that is renamed
+// is core.EncodePath of source.
 func fetchedZipHeader(source string, method uint16, mode fs.FileMode) *zip.FileHeader {
-	header := archiveFileHeader(FetchComponents(source, "/"), method, mode)
+	header := archiveFileHeader(fetchedZipNames(source, "/"), method, mode)
 	if header.Name != source {
 		header.Comment = core.EncodePath(source)
 	}
 	return header
-}
-
-// fetchedZipLinkTarget is the target stored for the symlink whose exact path
-// in the archive is link. A relative target that stays in the archive gets the
-// names of the entries it leads through, so the unpacked link still opens what
-// it opened. Any other target leads out of the archive and is kept as it is.
-func fetchedZipLinkTarget(link, target string) string {
-	if target == "" || os.IsPathSeparator(target[0]) || filepath.VolumeName(target) != "" {
-		return target
-	}
-	// The directories between the archive's top one and the link.
-	depth := strings.Count(link, "/") - 1
-	for part := range strings.FieldsFuncSeq(target, func(r rune) bool {
-		return r == '/' || r == filepath.Separator
-	}) {
-		switch part {
-		case ".":
-		case "..":
-			if depth--; depth < 0 {
-				return target
-			}
-		default:
-			depth++
-		}
-	}
-	return FetchComponents(target, "/"+string(filepath.Separator))
 }
 
 // zipEntries archives dir as zipName and then everything below it, in name
@@ -1194,7 +1198,7 @@ func zipEntry(writer *zip.Writer, dir *os.Root, name, path, zipName string) erro
 			return fmt.Errorf("read link %s: %w", path, err)
 		}
 		header := fetchedZipHeader(zipName, zip.Store, fs.ModeSymlink|0o777)
-		stored := fetchedZipLinkTarget(zipName, target)
+		stored := fetchedZipNames(target, "/"+string(filepath.Separator))
 		if stored != target {
 			// EncodePath escapes spaces, so the arrow is not part of a name.
 			header.Comment = core.EncodePath(zipName) + " -> " + core.EncodePath(target)
