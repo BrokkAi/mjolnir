@@ -4162,7 +4162,6 @@
     "The reply was withdrawn": "A resposta foi retirada",
     "The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.": "O repositório tem vários remotos Git. Nomeie um deles como origin ou defina branch.<name>.remote como um remoto existente.",
     "The restart of %s needs your confirmation. Choose Restart agent again.": "O reinício de %s precisa da sua confirmação. Escolha Reiniciar o agente de novo.",
-    "The retained suspend target is missing. Resume the session to recover its runtime.": "O destino conservado da suspensão está ausente. Retome a sessão para recuperar o ambiente de execução dela.",
     "The reviewer for this question is no longer available": "O revisor desta pergunta não está mais disponível",
     "The reviewer's question is no longer active": "A pergunta do revisor não está mais ativa",
     "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": "A solicitação do revisor já havia terminado (respondida em outro lugar, retirada ou expirada), então esta resposta não foi entregue.",
