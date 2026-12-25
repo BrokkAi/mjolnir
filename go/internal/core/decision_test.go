@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestDecisionEvidenceAndDelivery(t *testing.T) {
@@ -179,13 +181,13 @@ func TestDecisionResponseTranscriptRoundTrip(t *testing.T) {
 			}
 			summary, ok := ParseDecisionResponseMailboxEvent(&event)
 			if !ok {
-				t.Fatalf("did not parse: %s", FormatDecisionResponseTranscriptText(&event))
+				t.Fatalf("did not parse: %s", FormatDecisionResponseTranscriptText(&event, l10n.Localizer{}))
 			}
 			if summary.DecisionID != "dec_ship" || summary.Headline != "Ship it?" || summary.Kind != tc.wantKind ||
 				summary.OptionID != tc.optionID || summary.OptionLabel != tc.wantLabel || summary.Consequence != tc.wantCons || summary.Note != tc.note {
 				t.Fatalf("summary %#v", summary)
 			}
-			if got := FormatDecisionResponseTranscriptText(&event); got != tc.wantText {
+			if got := FormatDecisionResponseTranscriptText(&event, l10n.Localizer{}); got != tc.wantText {
 				t.Fatalf("text %q, want %q", got, tc.wantText)
 			}
 		})
@@ -210,7 +212,7 @@ func TestDecisionResponseTranscriptEscapesAndDelimiterInNote(t *testing.T) {
 		t.Fatalf("summary %#v", summary)
 	}
 	want := "Decision: " + headline + "\nSelected: " + label + " (go)\n\n" + note
-	if got := FormatDecisionResponseTranscriptText(&event); got != want {
+	if got := FormatDecisionResponseTranscriptText(&event, l10n.Localizer{}); got != want {
 		t.Fatalf("text %q, want %q", got, want)
 	}
 }
@@ -224,7 +226,7 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	if !ok || summary.OptionLabel != "" || summary.OptionID != "ship" {
 		t.Fatalf("summary %#v, %v", summary, ok)
 	}
-	if got := FormatDecisionResponseTranscriptText(&event); got != "Decision: Bare?\nSelected: ship" {
+	if got := FormatDecisionResponseTranscriptText(&event, l10n.Localizer{}); got != "Decision: Bare?\nSelected: ship" {
 		t.Fatalf("text %q", got)
 	}
 	// Options sharing a label stay distinct via their option IDs, and an option
@@ -241,13 +243,13 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	stagingEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "staging", "", 1)
 	prodEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "prod", "", 1)
 	holdEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "hold", "", 1)
-	if got := FormatDecisionResponseTranscriptText(&stagingEv); got != "Decision: Deploy target?\nSelected: Deploy (staging)" {
+	if got := FormatDecisionResponseTranscriptText(&stagingEv, l10n.Localizer{}); got != "Decision: Deploy target?\nSelected: Deploy (staging)" {
 		t.Fatalf("staging text %q", got)
 	}
-	if got := FormatDecisionResponseTranscriptText(&prodEv); got != "Decision: Deploy target?\nSelected: Deploy (prod)" {
+	if got := FormatDecisionResponseTranscriptText(&prodEv, l10n.Localizer{}); got != "Decision: Deploy target?\nSelected: Deploy (prod)" {
 		t.Fatalf("prod text %q", got)
 	}
-	if got := FormatDecisionResponseTranscriptText(&holdEv); got != "Decision: Deploy target?\nSelected: hold" {
+	if got := FormatDecisionResponseTranscriptText(&holdEv, l10n.Localizer{}); got != "Decision: Deploy target?\nSelected: hold" {
 		t.Fatalf("hold text %q", got)
 	}
 
@@ -261,7 +263,7 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 		if _, ok := ParseDecisionResponseMailboxEvent(&bad); ok {
 			t.Fatalf("parsed malformed %q", raw)
 		}
-		if got := FormatDecisionResponseTranscriptText(&bad); got != raw {
+		if got := FormatDecisionResponseTranscriptText(&bad, l10n.Localizer{}); got != raw {
 			t.Fatalf("fallback %q, want raw %q", got, raw)
 		}
 	}
@@ -270,7 +272,7 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	if peer.IsDecisionResponse() {
 		t.Fatal("a peer message classified as a decision response")
 	}
-	if got := FormatDecisionResponseTranscriptText(&peer); got != "peer text" {
+	if got := FormatDecisionResponseTranscriptText(&peer, l10n.Localizer{}); got != "peer text" {
 		t.Fatalf("peer text %q", got)
 	}
 	var nilEvent *MailboxEvent
@@ -280,7 +282,7 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	if _, ok := ParseDecisionResponseMailboxEvent(nilEvent); ok {
 		t.Fatal("a nil event parsed")
 	}
-	if got := FormatDecisionResponseTranscriptText(nilEvent); got != "" {
+	if got := FormatDecisionResponseTranscriptText(nilEvent, l10n.Localizer{}); got != "" {
 		t.Fatalf("nil text %q", got)
 	}
 	parent := MailboxEvent{Body: MailboxEventBodyParentMessage{Text: "parent text"}}

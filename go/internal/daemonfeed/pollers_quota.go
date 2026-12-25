@@ -187,19 +187,3 @@ func RunRefreshCommand(command *core.CommandSpec, image string, executor core.Co
 	}
 	return nil
 }
-
-// Whether a refresh the person asked for is over. `pending_cycles` is the
-// daemon's finished-cycle count at the moment of the request, and
-// `finished_cycles` is its count now. A cycle that began before the request
-// can end first and complete the notice early; the report itself is what the
-// row shows, so that is harmless.
-//
-// pendingCycles is Rust's `&mut Option<u64>`: nil is None, and a completed
-// refresh sets it to None.
-func CompleteManualQuotaRefresh(pendingCycles **uint64, finishedCycles uint64) bool {
-	if *pendingCycles == nil || finishedCycles <= **pendingCycles {
-		return false
-	}
-	*pendingCycles = nil
-	return true
-}

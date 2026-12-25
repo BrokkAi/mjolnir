@@ -1,6 +1,34 @@
 // Small, pure formatters shared by the conversation surfaces.
 
-import { activeLocale, tf } from '../../l10n';
+import { activeLocale, t, tf } from '../../l10n';
+
+/** Who a row is from, by the role the daemon names it with (`core.TranscriptRole`, and the live feed's `plan-proposal`). */
+const ROLE_LABEL: Record<string, () => string> = {
+  User: () => t('You'),
+  user: () => t('You'),
+  Agent: () => t('Assistant'),
+  agent: () => t('Assistant'),
+  Message: () => t('Message'),
+  message: () => t('Message'),
+  Thought: () => t('Thinking'),
+  thought: () => t('Thinking'),
+  Tool: () => t('Tool'),
+  tool: () => t('Tool'),
+  Terminal: () => t('Terminal'),
+  terminal: () => t('Terminal'),
+  Plan: () => t('Plan'),
+  plan: () => t('Plan'),
+  PlanProposal: () => t('Plan proposal'),
+  plan_proposal: () => t('Plan proposal'),
+  'plan-proposal': () => t('Plan proposal'),
+  System: () => t('System'),
+  system: () => t('System'),
+};
+
+/** A row's own label, or its role in the reader's language. */
+export function roleLabel(row: { role: string; label?: string | null }): string {
+  return row.label || ROLE_LABEL[row.role]?.() || row.role;
+}
 
 /** A number in the active language with `digits` decimals at most, or exactly when `exact`. */
 export function formatNumber(value: number, digits: number, exact = false): string {

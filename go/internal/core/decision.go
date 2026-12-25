@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type DecisionCardStatus string
@@ -586,29 +588,40 @@ func scanDecisionResponseQuoted(s string) (string, string, bool) {
 	return "", "", false
 }
 
-// FormatDecisionResponseTranscriptText is the readable transcript receipt
-// for a decision response: the card's headline, what the user chose, and
-// their note, without the agent-facing quoted card context. An event that
-// does not parse (a malformed or legacy text) keeps its raw message text,
-// so a receipt is never dropped.
-func FormatDecisionResponseTranscriptText(e *MailboxEvent) string {
-	if summary, ok := ParseDecisionResponseMailboxEvent(e); ok {
-		switch summary.Kind {
-		case DecisionResponseKindOption:
-			choice := summary.OptionID
-			if summary.OptionLabel != "" && summary.OptionLabel != summary.OptionID {
-				choice = summary.OptionLabel + " (" + summary.OptionID + ")"
-			}
-			text := "Decision: " + summary.Headline + "\nSelected: " + choice
-			if summary.Note != "" {
-				text += "\n\n" + summary.Note
-			}
-			return text
-		case DecisionResponseKindNote:
-			return "Decision: " + summary.Headline + "\n" + summary.Note
-		case DecisionResponseKindDismiss:
-			return "Decision: " + summary.Headline + "\nDismissed"
+// DecisionResponseWords is the readable transcript receipt for a decision
+// response, for each surface to word for its reader: the card's headline, what
+// the user chose, and their note, without the agent-facing quoted card
+// context. Nil for an event that does not parse (a malformed or legacy text).
+func DecisionResponseWords(e *MailboxEvent) *l10n.Message {
+	summary, ok := ParseDecisionResponseMailboxEvent(e)
+	if !ok {
+		return nil
+	}
+	var words l10n.Message
+	switch summary.Kind {
+	case DecisionResponseKindOption:
+		choice := summary.OptionID
+		if summary.OptionLabel != "" && summary.OptionLabel != summary.OptionID {
+			choice = summary.OptionLabel + " (" + summary.OptionID + ")"
 		}
+		words = l10n.Msg("Decision: %s\nSelected: %s", summary.Headline, choice)
+		if summary.Note != "" {
+			words = l10n.Msg("%s\n\n%s", words, summary.Note)
+		}
+	case DecisionResponseKindNote:
+		words = l10n.Msg("Decision: %s\n%s", summary.Headline, summary.Note)
+	case DecisionResponseKindDismiss:
+		words = l10n.Msg("Decision: %s\nDismissed", summary.Headline)
+	}
+	return &words
+}
+
+// FormatDecisionResponseTranscriptText is DecisionResponseWords in l's
+// language. An event that does not parse keeps its raw message text, so a
+// receipt is never dropped.
+func FormatDecisionResponseTranscriptText(e *MailboxEvent, l l10n.Localizer) string {
+	if words := DecisionResponseWords(e); words != nil {
+		return words.In(l)
 	}
 	if e == nil {
 		return ""

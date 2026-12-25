@@ -145,7 +145,7 @@ func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
 	schedule := syncScheduleImmediately()
 	schedule.after(60 * time.Second)
 	deadline := schedule.deadline
-	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	apply := func() bool {
 		return applyWorkerRecoveryUpdate(receiver, &target, &storageWait, &lastRecoveryProbe, &schedule, viewTx, updates)

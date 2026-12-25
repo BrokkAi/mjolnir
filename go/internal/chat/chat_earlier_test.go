@@ -58,8 +58,9 @@ func (s *storedHistorySession) TranscriptHistory(context.Context, *core.Transcri
 
 // The reader of earlier messages drew each row's stored role, which is an
 // English identifier. Every kind of row is headed as in the live conversation,
-// in the interface's language, and what a person or an agent wrote is not
-// changed.
+// in the interface's language, and so is what Mjolnir wrote under it: the answer
+// to a Decision Card and the state of a plan's step. What a person or an agent
+// wrote is not changed.
 func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 	t.Cleanup(func() { l10n.Configure("") })
 	text := func(kind, value string) json.RawMessage {
@@ -139,13 +140,25 @@ func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 			t.Errorf("%s: the headings are %q, want %q", code, headings, want)
 		}
 		bodies[language] = strings.Join(body, "\n")
-		if bodies[language] != bodies[0] {
-			t.Errorf("%s: the text under the headings is %q, want what was written: %q", code, bodies[language], bodies[0])
+		// The words of Mjolnir's own in English and in this language.
+		receipt := [4]string{
+			"Decision: Ship it?\nSelected: Ship now (ship)", "Décision : Ship it?\nOption choisie : Ship now (ship)",
+			"Decisión: Ship it?\nOpción elegida: Ship now (ship)", "Decisão: Ship it?\nOpção escolhida: Ship now (ship)",
 		}
-		// The live conversation gives the answer the same label.
+		step := [4]string{"[pending]", "[en attente]", "[pendiente]", "[pendente]"}
+		if !strings.Contains(bodies[0], receipt[0]+"\n\ndecision body\n") || !strings.Contains(bodies[0], step[0]+" plan body\n") {
+			t.Fatalf("the English text is %q", bodies[0])
+		}
+		if want := strings.NewReplacer(receipt[0], receipt[language], step[0], step[language]).Replace(bodies[0]); bodies[language] != want {
+			t.Errorf("%s: the text under the headings is %q, want %q", code, bodies[language], want)
+		}
+		// The live conversation gives the answer the same label and text.
 		answer := core.ChatEntryDecisionResponse(2, &decision)
 		if label := entryVisual(&answer).label; label != rows[3].want[language] {
 			t.Errorf("%s: the live label is %q, want %q", code, label, rows[3].want[language])
+		}
+		if want := receipt[language] + "\n\ndecision body"; answer.Text != want {
+			t.Errorf("%s: the live answer is %q, want %q", code, answer.Text, want)
 		}
 		chat.earlierKey(tea.KeyEscape)
 		chat.dispatchEarlierHistory()

@@ -59,7 +59,7 @@ func TestWireBudgetQueueRefusalKeepsTheWorkerConnection(t *testing.T) {
 	}
 	updates, _ := CoalescedUpdateChannel()
 	updates.SessionGate = gate
-	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	reply, answered := async.NewOneshot[SubmitReply]()
 	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
 		QueuedAt:  time.Now(),

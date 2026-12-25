@@ -81,7 +81,7 @@ type liveSyncRealWorkerActor struct {
 	commands   async.MpscSender[ActorCommand]
 	returns    *async.Unbounded[ReturnedConnection]
 	retirement *async.WatchSender[bool]
-	views      *async.WatchReceiver[client.ManagedSessionView]
+	views      *async.WatchCellReader[client.ManagedSessionView]
 	slot       *core.ProjectMemorySyncSlot
 	errors     *lastSyncError
 	done       chan struct{}
@@ -104,7 +104,8 @@ func liveSyncRealWorkerStartActor(t *testing.T, target sessiontypes.RelaySession
 	actor.commands = commandsTx
 	retirementTx, retirementRx := async.NewWatch(false)
 	actor.retirement = retirementTx
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	actor.views = viewRx
 	_, recovery := async.NewWatch[*sessiontypes.WorkerRecoveryPlan](nil)
 	ctx, cancel := context.WithCancel(context.Background())

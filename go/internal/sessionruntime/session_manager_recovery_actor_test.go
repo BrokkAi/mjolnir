@@ -64,7 +64,8 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 	_ = commandsTx
 	releases := async.NewUnbounded[ReturnedConnection]()
 	_, retirementRx := async.NewWatch(false)
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	var cancelled atomic.Bool

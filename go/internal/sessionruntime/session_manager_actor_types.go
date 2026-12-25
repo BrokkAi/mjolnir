@@ -473,7 +473,7 @@ type ActorRegistration struct {
 	Commands       async.MpscSender[ActorCommand]
 	Releases       *async.Unbounded[ReturnedConnection]
 	Retirement     *async.WatchSender[bool]
-	View           *async.WatchReceiver[client.ManagedSessionView]
+	View           *async.WatchCell[client.ManagedSessionView]
 	Abort          async.AbortHandle
 }
 
@@ -482,8 +482,7 @@ type ActorRegistration struct {
 type RemoteActorRegistration struct {
 	Commands async.MpscSender[ActorCommand]
 	Releases *async.Unbounded[ReturnedConnection]
-	View     *async.WatchReceiver[client.ManagedSessionView]
-	ViewTx   *async.WatchSender[client.ManagedSessionView]
+	View     *async.WatchCell[client.ManagedSessionView]
 	Abort    async.AbortHandle
 }
 

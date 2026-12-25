@@ -428,6 +428,11 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 			t.Fatalf("%s: the replica is not synced to its cards", what)
 		}
 		replica.Unlock()
+		// Counts that every daemon starts again are read with the daemon they
+		// came from, also when a replacement's snapshot follows a dropped cursor.
+		if published.Incarnation == "" || published.Incarnation != frame.Cursor.Incarnation {
+			t.Fatalf("%s: published for daemon %q, want %q", what, published.Incarnation, frame.Cursor.Incarnation)
+		}
 	}
 	check("bootstrap")
 
@@ -1187,7 +1192,6 @@ func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionLosesItsActor(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer handle.View.Close()
 		if v := handle.View.Borrow(); v.Connectivity() != client.RelayConnecting {
 			t.Fatalf("expected a connecting handle before the transcript arrives, got %+v", v)
 		}
