@@ -264,6 +264,24 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main")
 			commit(t, app, "local")
 		}},
+		// A clone does not fetch pull requests, whether origin keeps them in a
+		// namespace of their own or among its branches.
+		{name: "upstream on a pull request fetched into its own namespace", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/reviews/*")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/reviews/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/pull/1/head")
+			commit(t, app, "local")
+		}},
+		{name: "upstream on a pull request fetched among origin's branches", live: "offline", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*")
+			commit(t, app, "reviewed")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/pr/1", "HEAD")
+			importTestGit(t, app, "config", "branch.topic.remote", "origin")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/pull/1/head")
+			commit(t, app, "local")
+		}},
 		// The upstream and the remote's HEAD are taken over a closer ref.
 		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")

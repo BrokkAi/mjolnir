@@ -2873,11 +2873,13 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 }
 
 // Owns tells whether destination, a ref under `refs/remotes/`, is a selected
-// remote's: a fetch refspec of a selected remote maps it from any source and
-// none of another remote does. Git, too, takes a tracking ref as a remote's
-// by its refspecs, and refuses to track one that several remotes map. A
-// remote without a fetch refspec owns the refs under `refs/remotes/<name>/`
-// by name, unless another such remote's name also covers them.
+// remote's: a fetch refspec of a selected remote maps it from a branch, a tag,
+// the remote's HEAD or a shorthand name, none maps it from another ref such as
+// a pull request's, which a clone does not fetch, and no refspec of another
+// remote maps it. Git, too, takes a tracking ref as a remote's by its
+// refspecs, and refuses to track one that several remotes map. A remote
+// without a fetch refspec owns the refs under `refs/remotes/<name>/` by name,
+// unless another such remote's name also covers them.
 func (f TrackingRefFilter) Owns(destination string) bool {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
 		return false
@@ -2886,7 +2888,19 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	if slices.ContainsFunc(f.others, maps) {
 		return false
 	}
-	if slices.ContainsFunc(f.selected, maps) {
+	eligible := func(source string) bool {
+		return source == "HEAD" || !strings.HasPrefix(source, "refs/") ||
+			strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
+	}
+	mapped := false
+	for _, specs := range f.selected {
+		sources := mappedFetchSources(specs, destination)
+		if slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) }) {
+			return false
+		}
+		mapped = mapped || len(sources) > 0
+	}
+	if mapped {
 		return true
 	}
 	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
