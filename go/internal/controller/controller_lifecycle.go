@@ -1836,7 +1836,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return err
 	}
 	if recovered && outcome == core.TargetRecoveryOutcomeMissing {
-		return ContainerMissingRefusal(record.HasRecoveryCopy())
+		return containerMissingRefusal(record.HasRecoveryCopy())
 	}
 	return nil
 }

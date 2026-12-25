@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"errors"
 	"io"
 	"reflect"
 	"strings"
@@ -295,6 +296,8 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 		{"missing with copy", 1, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "Resume the session"},
 		{"missing without copy", 1, nil, "Start a new session"},
 		{"unreachable", 125, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "cannot reach"},
+		{"removal interrupted with copy", core.ContainerExistsRemovalInterrupted, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", core.ContainerExistsRemovalInterrupted, nil, "Start a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			projection := state.controllerProjection()
@@ -316,6 +319,10 @@ func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryC
 			}
 			if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
 				t.Fatalf("wrong advice without a recovery copy: %v", err)
+			}
+			interrupted := tc.status == core.ContainerExistsRemovalInterrupted
+			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") == interrupted {
+				t.Fatalf("interrupted removal %v reported as %v", interrupted, err)
 			}
 			refusal, ok := core.RefusalOf(err)
 			if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() {

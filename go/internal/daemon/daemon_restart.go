@@ -786,7 +786,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 	if containerTarget {
 		// Restart never replaces a container.
 		if availability == targets.TargetAvailabilityMissing {
-			return controller.ContainerMissingRefusal(record.HasRecoveryCopy())
+			return controllerArg.MissingContainerRefusal(record, executor)
 		}
 		return errors.New("Restart cannot reach the session's container; the container was kept")
 	}
