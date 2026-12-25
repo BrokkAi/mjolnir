@@ -1057,6 +1057,8 @@ prepareDestination:
 			ResourceAllocation:    containerAdmission.allocation,
 			ProjectDirectory:      projectDirectory,
 			SessionTitleOverride:  request.SessionTitleOverride,
+
+			ManagedWorktreeWhenAvailable: request.ManagedWorktreeWhenAvailable,
 		})
 		if err != nil {
 			return createRegistration{}, err

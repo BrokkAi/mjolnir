@@ -12,7 +12,9 @@ import (
 
 // A folder without a commit cannot give a session the worktree, branch, or
 // base it asks for; registration refuses before a session exists instead of
-// accepting it and failing at launch (#2738).
+// accepting it and failing at launch (#2738). A request for a worktree when
+// available gets one only from a committed folder, and the session records a
+// plain project exactly when it has none (#2838).
 func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_PLAIN_CHECKOUT_REQUEST_CHILD") {
 		return
@@ -28,12 +30,14 @@ func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T
 	config := registrationConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	for _, tc := range []struct {
-		name      string
-		directory string
-		create    *bool
-		branch    *string
-		base      *string
-		refused   bool
+		name          string
+		target        string
+		directory     string
+		create        *bool
+		whenAvailable bool
+		branch        *string
+		base          *string
+		refused       bool
 	}{
 		{name: "plain worktree", directory: plain, create: &yes, refused: true},
 		{name: "unborn worktree", directory: unborn, create: &yes, refused: true},
@@ -43,18 +47,42 @@ func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T
 		{name: "plain direct", directory: plain, create: &no},
 		{name: "unborn automatic", directory: unborn},
 		{name: "committed worktree", directory: committed, create: &yes},
+		{name: "plain when available", directory: plain, whenAvailable: true},
+		{name: "unborn when available", directory: unborn, whenAvailable: true},
+		{name: "committed when available", directory: committed, whenAvailable: true},
+		{name: "plain when available branch", directory: plain, whenAvailable: true, branch: ctlStr("feature"), refused: true},
+		{name: "unborn when available base", directory: unborn, whenAvailable: true, base: ctlStr("HEAD"), refused: true},
+		{name: "when available and worktree", directory: committed, whenAvailable: true, create: &yes, refused: true},
+		{name: "when available and direct", directory: plain, whenAvailable: true, create: &no, refused: true},
+		{name: "when available on a container", target: "podman", whenAvailable: true, refused: true},
 	} {
 		controller := registrationController(config)
 		options := launchOptions(nil)
-		directory := tc.directory
-		options.ProjectDirectory = &directory
+		target := "local"
+		if tc.target != "" {
+			target = tc.target
+		} else {
+			directory := tc.directory
+			options.ProjectDirectory = &directory
+		}
 		options.CreateManagedWorktree = tc.create
+		options.ManagedWorktreeWhenAvailable = tc.whenAvailable
 		options.Branch = tc.branch
 		options.Base = tc.base
-		_, err := controller.RegisterSessionReportingReview("codex", "project", "local", tc.name, options)
+		registration, err := controller.RegisterSessionReportingReview("codex", "project", target, tc.name, options)
 		if !tc.refused {
 			if err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if tc.whenAvailable {
+				session, _ := controller.State.Sessions.Get(registration.ID)
+				worktree := session.CreateManagedWorktree != nil && *session.CreateManagedWorktree
+				if session.CreateManagedWorktree == nil || worktree != (tc.directory == committed) {
+					t.Fatalf("%s: recorded worktree choice %v, want %v", tc.name, session.CreateManagedWorktree, tc.directory == committed)
+				}
+				if session.Project.PrimaryIsPlainDirectory() == worktree {
+					t.Fatalf("%s: plain project %v with worktree %v", tc.name, session.Project.PrimaryIsPlainDirectory(), worktree)
+				}
 			}
 			continue
 		}

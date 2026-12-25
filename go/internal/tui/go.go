@@ -247,16 +247,12 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		bundleID = core.RawProjectContextID(projectDirectory)
 	}
 	var review *core.SessionReview
-	carried := CarriedLaunchSettings{}
+	whenAvailable := false
 	if d.simpleMode {
 		var off core.SessionReview = core.SessionReviewOff{}
 		review = &off
-		// Simple mode turns its worktree off only for a folder without a
-		// commit (simpleCheckout in the CLI).
-		if recipe.CreateManagedWorktree != nil && !*recipe.CreateManagedWorktree {
-			note := l10n.T("Mjolnir found no Git commit in this folder, so the conversation works in the folder directly instead of in its own checkout. Make a first commit to give later conversations their own checkout.")
-			carried.Note = &note
-		}
+		// A worktree when the folder can have one; registration decides.
+		whenAvailable = true
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
@@ -272,8 +268,20 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		Review:                review,
 		AdditionalMounts:      recipe.AdditionalMounts,
 		ResourceAllocation:    recipe.ResourceAllocation,
-		Carried:               carried,
+		Carried:               CarriedLaunchSettings{},
+
+		ManagedWorktreeWhenAvailable: whenAvailable,
 	}
+}
+
+// AnnotateSimpleLaunch is notice followed by why a simple-mode session works
+// in its folder, when registration gave it no worktree: simple mode asks for
+// one whenever the folder can have it.
+func (d *DashboardState) AnnotateSimpleLaunch(session *core.SessionRecord, notice string) string {
+	if !d.simpleMode || session.CreateManagedWorktree == nil || *session.CreateManagedWorktree {
+		return notice
+	}
+	return notice + " " + l10n.T("Mjolnir found no Git commit in this folder, so the conversation works in the folder directly instead of in its own checkout. Make a first commit to give later conversations their own checkout.")
 }
 
 // RememberGoLaunch records a launch's settings as its workspace's fast-start

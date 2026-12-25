@@ -2306,6 +2306,7 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			action = create
 		}
 		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
+		launching = c.dashboard.AnnotateSimpleLaunch(&registered.session, launching)
 		// The daemon publishes what creation changed (a profile fallback, a
 		// delegation downgrade) before it answers. Lead with that change so a
 		// narrow single-line footer does not clip it behind the launch status.

@@ -843,6 +843,9 @@ type SessionLaunchOptions struct {
 	// Save the selected container size for this physical host.
 	RememberContainerSize bool
 	CreateManagedWorktree *bool
+	// Ask for a managed worktree when the project folder can have one;
+	// registration records its decision as CreateManagedWorktree.
+	ManagedWorktreeWhenAvailable bool
 	// Full commit ID to start the bundle's primary repository at.
 	At *string
 	// With `at`, the new branch created there; otherwise an existing branch.
@@ -1290,6 +1293,14 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && !core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
 	}
+	if options.ManagedWorktreeWhenAvailable {
+		if options.CreateManagedWorktree != nil {
+			return SessionRegistration{}, core.RefusalUnusablef("`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.")
+		}
+		if !core.IsBareProjectTarget(template) {
+			return SessionRegistration{}, core.RefusalUnusablef("managed worktree creation requires a bare Git project")
+		}
+	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
@@ -1403,6 +1414,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			return SessionRegistration{}, err
 		}
 		plainDirectory = resolved.PlainDirectory
+		if options.ManagedWorktreeWhenAvailable {
+			// Decided from the reading that also records the project, so
+			// the session is plain exactly when it has no worktree.
+			managed := !plainDirectory && core.ManagedCloneSupported(template)
+			options.CreateManagedWorktree = &managed
+		}
 		// Refuse before the session exists, rather than fail at launch.
 		if plainDirectory {
 			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase); err != nil {

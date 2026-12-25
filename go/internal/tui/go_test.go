@@ -43,8 +43,7 @@ func goTestSimpleMode() GoMode {
 	recipe.BundleID = nil
 	directory := mode.Directory
 	recipe.ProjectDirectory = &directory
-	createManagedWorktree := true
-	recipe.CreateManagedWorktree = &createManagedWorktree
+	recipe.CreateManagedWorktree = nil
 	mode.Recipe = &recipe
 	return mode
 }
@@ -194,8 +193,8 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 	if create.ProjectDirectory == nil || *create.ProjectDirectory != simpleDirectory {
 		t.Fatalf("project directory = %v, want %q", create.ProjectDirectory, simpleDirectory)
 	}
-	if create.CreateManagedWorktree == nil || !*create.CreateManagedWorktree {
-		t.Fatal("simple mode creates a managed worktree")
+	if create.CreateManagedWorktree != nil || !create.ManagedWorktreeWhenAvailable {
+		t.Fatal("simple mode asks for a managed worktree when the folder can have one")
 	}
 	if !reflect.DeepEqual(create.Subagents, expected.Subagents) {
 		t.Fatalf("sub-agents = %#v, want %#v", create.Subagents, expected.Subagents)
@@ -239,26 +238,20 @@ func TestSimpleModeDoesNotReuseALocalSessionThatMayBeReviewed(t *testing.T) {
 func TestSimpleModeWorksInAFolderWithoutACommitAndReopensThatConversation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	simple := goTestSimpleMode()
-	direct := *simple.Recipe
-	createManagedWorktree := false
-	direct.CreateManagedWorktree = &createManagedWorktree
 	dashboard.BeginGo(simple, false, nil)
-	launch := dashboard.GoLaunchAction("workspace", direct)
-	create, ok := launch.(DashboardActionCreateSession)
-	if !ok || create.CreateManagedWorktree == nil || *create.CreateManagedWorktree {
-		t.Fatalf("launch = %#v, want a session without a managed worktree", launch)
-	}
-	if notice := DashboardActionAnnotateLaunchNotice(launch, "Launching…"); !strings.Contains(notice, "no Git commit") {
-		t.Fatalf("notice = %q, want it to say the folder has no commit", notice)
-	}
-	if notice := DashboardActionAnnotateLaunchNotice(dashboard.GoLaunchAction("workspace", *simple.Recipe), "Launching…"); notice != "Launching…" {
-		t.Fatalf("notice = %q, want no note for a worktree launch", notice)
-	}
-
 	session := goTestStartup(dashboard)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = simpleTargetID
-	session.CreateManagedWorktree = &createManagedWorktree
+	worktree, direct := true, false
+	session.CreateManagedWorktree = &worktree
+	if notice := dashboard.AnnotateSimpleLaunch(session, "Launching…"); notice != "Launching…" {
+		t.Fatalf("notice = %q, want no note for a session with a worktree", notice)
+	}
+	session.CreateManagedWorktree = &direct
+	if notice := dashboard.AnnotateSimpleLaunch(session, "Launching…"); !strings.Contains(notice, "no Git commit") {
+		t.Fatalf("notice = %q, want it to say the folder has no commit", notice)
+	}
+
 	var off core.SessionReview = core.SessionReviewOff{}
 	session.Review = &off
 	session.Project = &core.ProjectBundleSnapshot{

@@ -4680,6 +4680,7 @@
     "`loginctl` exited with status %d: %s": "`loginctl` s'est terminé avec le statut %d : %s",
     "`loginctl` returned an unrecognized Linger value %s": "`loginctl` a renvoyé une valeur Linger non reconnue %s",
     "`loginctl` was not found; this host may not use systemd": "`loginctl` est introuvable ; cet hôte n'utilise peut-être pas systemd",
+    "`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.": "`managed_worktree_when_available` décide lui-même de l'arbre de travail géré, il ne peut donc pas être combiné avec `create_managed_worktree`. Omettez `create_managed_worktree`.",
     "`memory` %s must be positive": "`memory` %s doit être positif",
     "`memory` %s: %s": "`memory` %s : %s",
     "`mj cancel-turn` was replaced by `mj interrupt-turn`": "`mj cancel-turn` a été remplacée par `mj interrupt-turn`",

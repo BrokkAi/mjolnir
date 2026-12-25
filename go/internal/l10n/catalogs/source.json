@@ -21583,6 +21583,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "`managed_worktree_when_available` decides the managed worktree itself, so it cannot be combined with `create_managed_worktree`. Omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "`memory` %s must be positive": {
       "in": [
         "internal/core/config_targets.go"

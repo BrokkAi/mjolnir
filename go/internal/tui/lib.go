@@ -410,6 +410,9 @@ type DashboardActionCreateSession struct {
 	// Carried holds choices the wizard does not offer, copied from another
 	// session.
 	Carried CarriedLaunchSettings
+	// ManagedWorktreeWhenAvailable asks for a managed worktree when the
+	// folder can have one (simple mode); CreateManagedWorktree is then nil.
+	ManagedWorktreeWhenAvailable bool
 }
 
 // DashboardActionPreflightCreateSession resolves all network sources for an
