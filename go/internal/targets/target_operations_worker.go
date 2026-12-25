@@ -39,7 +39,8 @@ func (o Operations) WorkerStdinCommand(sessionID, binary, subcommand string, gzi
 	if purpose == "" {
 		return core.CommandSpec{}, errors.New("unsupported worker stdin command")
 	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, o.locator, sessionID, []string{root + "/" + binary, "worker", subcommand, "--spec", "-"}, purpose)
+	// The worker passes the locale to the Git that restores a workspace.
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, o.locator, sessionID, core.InEnglishAt(o.locator, []string{root + "/" + binary, "worker", subcommand, "--spec", "-"}), purpose)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}

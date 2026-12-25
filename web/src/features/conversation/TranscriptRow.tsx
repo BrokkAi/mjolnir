@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, TranscriptDisclosure } from '../../api/types';
+import { roleLabel } from './format';
 import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
 import { TranscriptTimestamp } from './TranscriptTimestamp';
@@ -30,23 +31,8 @@ export interface TranscriptRowProps {
   streamingRef?: Ref<HTMLDivElement>;
 }
 
-const ROLE_LABEL: Record<string, () => string> = {
-  user: () => t('You'),
-  agent: () => t('Assistant'),
-  message: () => t('Message'),
-  thought: () => t('Thinking'),
-  plan: () => t('Plan'),
-  'plan-proposal': () => t('Plan proposal'),
-  system: () => t('System'),
-  tool: () => t('Tool'),
-};
-
 function entryText(entry: BrowserTranscriptEntry): string {
   return entry.lines.join('\n');
-}
-
-function roleLabel(entry: BrowserTranscriptEntry): string {
-  return entry.label || ROLE_LABEL[entry.role]?.() || entry.role;
 }
 
 function isErrorTone(tone: string): boolean {

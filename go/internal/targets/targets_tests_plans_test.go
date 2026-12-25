@@ -876,7 +876,7 @@ func TestPodmanPlanUsesOwnedNameLabelAndArgvClones(t *testing.T) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
 	clone := findPurpose(t, plan.Commands, "clone app")
-	if !slices.Equal(clone.Args[:4], []string{"exec", "-i", name, "git"}) {
+	if !slices.Equal(clone.Args[:6], []string{"exec", "-i", name, "env", "LC_ALL=C", "git"}) {
 		t.Fatalf("%q", clone.Args)
 	}
 	if !slices.Contains(clone.Args, "--") {
@@ -1561,7 +1561,7 @@ func TestDockerAdditionalMountsUseManagedOverlayAndReadOnlyBindVolumes(t *testin
 	if clone.Program != "docker" {
 		t.Fatal(clone.Program)
 	}
-	if !slices.Equal(clone.Args[:4], []string{"exec", "-i", name, "git"}) {
+	if !slices.Equal(clone.Args[:6], []string{"exec", "-i", name, "env", "LC_ALL=C", "git"}) {
 		t.Fatalf("%q", clone.Args)
 	}
 }
@@ -2331,7 +2331,7 @@ func TestAWSCloneReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	}
 	for _, command := range clones {
 		remote := lastArg(&command)
-		if !strings.HasPrefix(UnwrappedRemoteLine(remote), "'sh' '-c' 'IFS= read -r GH_TOKEN") {
+		if !strings.HasPrefix(UnwrappedRemoteLine(remote), "'env' 'LC_ALL=C' 'sh' '-c' 'IFS= read -r GH_TOKEN") {
 			t.Fatal(remote)
 		}
 		if !strings.Contains(remote, "'credential.https://github.com.helper=' '-c' 'credential.https://github.com.helper=!f()") {
@@ -2351,7 +2351,7 @@ func TestAWSCloneReceivesGithubTokenOnStdinOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range plan.Commands {
-		if strings.HasPrefix(command.Purpose, "clone ") && !strings.HasPrefix(UnwrappedRemoteLine(lastArg(&command)), "'git' 'clone'") {
+		if strings.HasPrefix(command.Purpose, "clone ") && !strings.HasPrefix(UnwrappedRemoteLine(lastArg(&command)), "'env' 'LC_ALL=C' 'git' 'clone'") {
 			t.Fatal(lastArg(&command))
 		}
 	}

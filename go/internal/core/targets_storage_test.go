@@ -27,6 +27,9 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"cp: error writing '/home/u/.cache/mjolnir/uploads/x': Disk quota exceeded",
 		"write failed (os error 28)",
 		"write: EDQUOT",
+		// GNU tar 1.35 on a full tmpfs (#2623).
+		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
+		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
 	} {
 		if !ReportsNoSpace(text) {
 			t.Fatal(text)
@@ -39,6 +42,12 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"error 280 while writing",
 		"cat: /work/enospc-repro/log: Permission denied",
 		"open /srv/edquot_tests: No such file or directory",
+		// GNU tar 1.35 into a pipe whose reader went away (#2623).
+		"tar: -: Wrote only 2048 of 10240 bytes\ntar: Child returned status 141",
+		"tar: /dev/stdout: Wrote only 2048 of 10240 bytes",
+		"tar: /proc/self/fd/1: Wrote only 2048 of 10240 bytes",
+		"tar: ./agent.sock: socket ignored tar: -: Wrote only 2048 of 10240 bytes",
+		"Wrote only 3 of 10 bytes of the tar: retry",
 	} {
 		if ReportsNoSpace(text) {
 			t.Fatal(text)
@@ -61,6 +70,9 @@ func TestANoSpaceFailureNamesThePathItCouldNotWrite(t *testing.T) {
 		{"head: error writing 'standard output': No space left on device", "", false},
 		{"head: error writing \"standard output\": No space left on device", "", false},
 		{"Error response from daemon: ENOSPC: no space left on device, write", "", false},
+		{"tar: /stage/a dir/state.tar.1: Wrote only 6144 of 10240 bytes", "/stage/a dir/state.tar.1", true},
+		// Relative to tar's -C directory, not to the home directory.
+		{"/usr/bin/tar: ./sub /big.bin: Wrote only 512 of 10240 bytes", "", false},
 	}
 	for _, c := range cases {
 		path, ok := NoSpacePath(c.text)

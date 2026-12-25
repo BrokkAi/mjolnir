@@ -28,13 +28,35 @@ func ManagedTargetSSH(target core.ManagedWorktreeTarget) *core.SshTarget {
 	return &core.SshTarget{Destination: ssh.Destination, SSHArgs: append([]string(nil), ssh.SSHArgs...), Os: ssh.Os}
 }
 
+// ManagedTargetCommand runs program on the machine that holds a managed
+// worktree. On another machine it answers in English, so that a full disk is
+// recognised; the only programs run this way are Git and file commands.
 func ManagedTargetCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, program string, args []string) core.CommandSpec {
 	args = append([]string(nil), args...)
 	ssh := ManagedTargetSSH(target)
 	if ssh == nil {
 		return core.NewCommandSpec(program, args)
 	}
-	return core.SSHCommand(class, ssh, append([]string{program}, args...))
+	return sshCommandInEnglish(class, ssh, append([]string{program}, args...))
+}
+
+// sshCommandInEnglish runs args on ssh in English (core.InEnglish). A Windows
+// host has no `env`, so it gets args as they are.
+func sshCommandInEnglish(class core.SshTrafficClass, ssh *core.SshTarget, args []string) core.CommandSpec {
+	if !ssh.Os.IsWindows() {
+		args = core.InEnglish(args)
+	}
+	return core.SSHCommand(class, ssh, args)
+}
+
+// WritesPathOnManagedTarget is command, which writes only path on target, with
+// that stated for an SSH host (core.CommandSpec.WithWritesPath). A path of this
+// machine can be a Windows one, which the storage owner does not read.
+func WritesPathOnManagedTarget(command core.CommandSpec, target core.ManagedWorktreeTarget, path string) core.CommandSpec {
+	if ManagedTargetSSH(target) == nil {
+		return command
+	}
+	return command.WithWritesPath(path)
 }
 
 // ManagedGithubCommand authenticates one HTTPS operation in the source
@@ -44,7 +66,7 @@ func ManagedGithubCommand(class core.SshTrafficClass, target core.ManagedWorktre
 	gitArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	if ssh := ManagedTargetSSH(target); ssh != nil {
 		wrapped, input := cloneWithGithubToken(append([]string{"git"}, gitArgs...), token)
-		return core.SSHCommand(class, ssh, wrapped).WithSensitiveStdin(input)
+		return sshCommandInEnglish(class, ssh, wrapped).WithSensitiveStdin(input)
 	}
 	command := core.NewCommandSpec("git", append(core.GithubTokenCredentialConfig(), gitArgs...))
 	core.UnattendedGitEnvironment(&command)
@@ -262,7 +284,7 @@ func CopyFileOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 		}
 		return nil
 	case core.ManagedWorktreeTargetSsh:
-		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "env", []string{"LC_ALL=C", "cp", "--", from, to}).
+		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "cp", []string{"--", from, to}).
 			WithPurpose(purpose).WithWritesPath(to)
 		_, err := ExecuteChecked(executor, command)
 		return err

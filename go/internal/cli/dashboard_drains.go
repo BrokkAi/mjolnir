@@ -434,7 +434,7 @@ func (c *dashboardContext) applyRuntimeReviewToChat(sessionID string) {
 }
 
 func (c *dashboardContext) drainQuotaUpdates() {
-	var latest wiretypes.QuotaSnapshot
+	var latest daemonfeed.QuotaPublication
 	arrived := false
 	for {
 		snapshot, ok := c.quota.NextReady()
@@ -446,12 +446,8 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	if !arrived {
 		return
 	}
-	cycles := latest.Cycles
-	c.quotaCycles = cycles
-	c.dashboard.SetQuotaSnapshot(latest)
-	if daemonfeed.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
-		c.dashboard.ReplaceNotice(c.quotaRefresh, l10n.T(quotaRefreshedNotice))
-	}
+	c.dashboard.SetQuotaSnapshot(latest.Snapshot)
+	c.advanceQuotaRefresh()
 }
 
 func (c *dashboardContext) drainWorkerUpdates() {

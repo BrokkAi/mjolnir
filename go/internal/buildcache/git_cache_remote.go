@@ -186,10 +186,10 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 	}
 	remote := []string{l.worker, "worker", "git-cache"}
 	var command core.CommandSpec
-	if _, prepares := operation.(gitCachePrepare); prepares {
+	if prepare, prepares := operation.(gitCachePrepare); prepares {
 		// Git on the host reaches SSH remotes with this computer's agent, and
 		// the helper cancels a preparation when its input closes.
-		command = l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen()
+		command = l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen().WithWritesPath(prepare.CacheRoot)
 	} else {
 		command = l.host.Command(remote, purpose)
 	}
