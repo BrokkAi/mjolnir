@@ -132,7 +132,7 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		// The user's configuration, or an ignore setting in .gitmodules, must
 		// not hide a file the snapshot leaves behind. Git runs another status in
 		// a nested repository, which gets only the -c settings.
-		status, err := gitScanWorktree(runner, submodule, &GitCommand{Arguments: []string{
+		status, err := gitScanTracked(runner, submodule, &GitCommand{Arguments: []string{
 			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
 			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
 		}}, "inspect submodules")
@@ -352,6 +352,7 @@ func ensureInspected(output *GitOutput) error {
 // checkout.
 
 type snapshotSubmoduleInspection struct {
+	unreadable            *unreadableCheckoutError
 	dirty                 []string
 	unregistered          []string
 	initialized           []SnapshotSubmodule
@@ -364,10 +365,23 @@ type snapshotSubmoduleInspection struct {
 	untrackedRegistration []string
 }
 
+// Keep walking initialized modules so the structure audit recognizes their
+// Git directories even when a worktree scan has already blocked capture.
+func (i *snapshotSubmoduleInspection) recordUnreadable(err error) bool {
+	problem, ok := errors.AsType[*unreadableCheckoutError](err)
+	if ok && i.unreadable == nil {
+		i.unreadable = problem
+	}
+	return ok
+}
+
 func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
 	var inspection snapshotSubmoduleInspection
 	if err := inspectSnapshotCheckout(runner, repository, "", originOverride, managed, &inspection); err != nil {
 		return snapshotSubmoduleInspection{}, err
+	}
+	if inspection.unreadable != nil {
+		return inspection, inspection.unreadable
 	}
 	return inspection, nil
 }
@@ -447,7 +461,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			uninitialized = append(uninitialized, path)
 		}
 	}
-	if err := inventoryUninitializedFiles(runner, checkout, prefix, uninitialized, &inspection.untracked); err != nil {
+	if err := inventoryUninitializedFiles(runner, checkout, prefix, uninitialized, &inspection.untracked); err != nil && !inspection.recordUnreadable(err) {
 		return err
 	}
 	for _, path := range paths {
@@ -512,7 +526,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
 		files, err := untrackedPaths(runner, directory)
-		if err != nil {
+		if err != nil && !inspection.recordUnreadable(err) {
 			return err
 		}
 		for _, file := range files {
@@ -533,10 +547,10 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
 			}
-			status, err := gitScanWorktree(runner, directory, &GitCommand{Arguments: []string{
+			status, err := gitScanTracked(runner, directory, &GitCommand{Arguments: []string{
 				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
 			}}, "inspect submodules")
-			if err != nil {
+			if err != nil && !inspection.recordUnreadable(err) {
 				return err
 			}
 			tips, err := snapshotGitlinkCommits(runner, checkout, path)

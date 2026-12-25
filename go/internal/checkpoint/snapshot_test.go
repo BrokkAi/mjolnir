@@ -30,6 +30,8 @@ import (
 // fixed test identity.
 type fileGit struct{}
 
+func (fileGit) runsGitHere() bool { return true }
+
 func prepareFileGit(command *GitCommand) *GitCommand {
 	prepared := GitCommand{
 		Arguments: append([]string{"-c", "protocol.file.allow=always"}, command.Arguments...),
@@ -185,9 +187,9 @@ func (r *snapRepo) startConflict(kind string) {
 
 func TestUnreadableCheckoutRefusalRoundTrip(t *testing.T) {
 	t.Parallel()
-	want := SnapshotRefusedUnreadableCheckout(scoped(repositoryKey("workspace"), "Git warning\nsecond warning"))
+	want := SnapshotRefusedUnreadableCheckout{Checkout: repositoryKey("workspace"), Folders: []string{"d"}, Problems: "Git warning\nsecond warning"}
 	got := snapMust(DecodeSnapshotRefused(snapMust(want.MarshalJSON())))
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded refusal %#v, want %#v", got, want)
 	}
 }

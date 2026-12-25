@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -44,7 +45,10 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		tracked, edit bool
 		extra         string
 	}{
+		{name: "noisy filter", extra: "filter"},
+		{name: "noisy filter edited", extra: "filter", edit: true},
 		{name: "tracked", folder: "d", tracked: true},
+		{name: "submodule", folder: "d", tracked: true, extra: "sub"},
 		{name: "untracked", folder: "u"},
 		{name: "nested", folder: "u/sub"},
 		{name: "autocrlf", edit: true},
@@ -56,6 +60,11 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
 			switch tc.extra {
+			case "filter":
+				snapGit(r.checkout, "config", "filter.noisy.clean", "echo filter-diagnostic >&2; cat")
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".gitattributes"), []byte("file filter=noisy\n"), 0644))
+				snapGit(r.checkout, "add", ".gitattributes")
+				snapGit(r.checkout, "commit", "-m", "enable clean filter")
 			case "d":
 				dir := filepath.Join(r.checkout, "d")
 				snapMustDo(os.Mkdir(dir, 0755))
@@ -79,14 +88,24 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				snapGit(r.checkout, "rm", "--cached", "--", "removed-*")
 			}
 			if tc.folder != "" {
-				dir := filepath.Join(r.checkout, tc.folder)
+				repo := r
+				if tc.extra == "sub" {
+					repo = newSnapRepo(t)
+				}
+				checkout := repo.checkout
+				dir := filepath.Join(checkout, tc.folder)
 				snapMustDo(os.MkdirAll(dir, 0755))
 				file := filepath.Join(dir, "new")
 				mode := os.FileMode(0)
 				if tc.tracked {
 					snapMustDo(os.WriteFile(file, []byte("base\n"), 0644))
-					snapGit(r.checkout, "add", tc.folder)
-					snapGit(r.checkout, "commit", "-m", "tracked")
+					snapGit(checkout, "add", tc.folder)
+					snapGit(checkout, "commit", "-m", "tracked")
+					if tc.extra == "sub" {
+						snapGit(checkout, "push", "origin", "main")
+						dir = filepath.Join(addSubmodule(r, repo), tc.folder)
+						file = filepath.Join(dir, "new")
+					}
 					mode = 0600
 				}
 				snapMustDo(os.WriteFile(file, []byte("changed\n"), 0644))
@@ -94,8 +113,15 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				snapMustDo(os.Chmod(dir, mode))
 			}
 			if tc.edit {
-				snapGit(r.checkout, "config", "core.autocrlf", "true")
+				if tc.extra != "filter" {
+					snapGit(r.checkout, "config", "core.autocrlf", "true")
+				}
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("different\n"), 0644))
+			}
+			if tc.extra == "filter" {
+				// Force Git to compare the contents even for the unchanged file.
+				stamp := time.Unix(1, 0)
+				snapMustDo(os.Chtimes(filepath.Join(r.checkout, "file"), stamp, stamp))
 			}
 			inv := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
 			capture := func(consent CaptureConsent) (WorkspaceSnapshot, error) {
@@ -105,6 +131,16 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				if len(inv.Blockers) != 1 || inv.Blockers[0].Kind.refusedKind() != "unreadable_checkout" {
 					t.Fatalf("blockers %v", inv.Blockers)
 				}
+				if tc.tracked {
+					key := core.DefaultCheckoutKey()
+					if tc.extra == "sub" {
+						key.CheckoutPath = "sub"
+					}
+					blocker := inv.Blockers[0]
+					if len(blocker.Paths) != 1 || blocker.Paths[0] != scoped(key, "d") {
+						t.Fatalf("paths %#v, want d in %#v", blocker.Paths, key)
+					}
+				}
 				if _, err := capture(anyConsent()); err == nil {
 					t.Fatal("capture succeeded")
 				} else if _, ok := refusedAs[SnapshotRefusedUnreadableCheckout](err); !ok {
@@ -113,7 +149,8 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				if !tc.tracked {
 					return
 				}
-				_, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
+				// Only managed live captures inspect initialized submodules.
+				_, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, tc.extra == "sub")
 				if _, ok := errors.AsType[*unreadableCheckoutError](err); !ok {
 					t.Fatalf("live capture error = %v, want unreadable checkout", err)
 				}
@@ -122,12 +159,21 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 			if len(inv.Blockers) != 0 {
 				t.Fatalf("blockers %v", inv.Blockers)
 			}
-			if tc.edit && tc.folder != "" {
-				live := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
-				restored := r.provision("live-restored")
-				snapMust(RestoreWorkspaceSnapshot(fileGit{}, live, restored))
-				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); !live.Metadata.HasUncommittedState || got != "different\n" {
-					t.Fatalf("live dirty=%t restored file=%q", live.Metadata.HasUncommittedState, got)
+			checkRestore := func(snapshot WorkspaceSnapshot, name string) {
+				t.Helper()
+				restored := r.provision(name)
+				snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+				want := string(snapMust(os.ReadFile(filepath.Join(r.checkout, "file"))))
+				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); snapshot.Metadata.HasUncommittedState != tc.edit || got != want {
+					t.Fatalf("%s dirty=%t restored file=%q", name, snapshot.Metadata.HasUncommittedState, got)
+				}
+			}
+			if tc.edit && tc.folder != "" || tc.extra == "filter" {
+				live, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
+				if err != nil {
+					t.Errorf("live capture: %v", err)
+				} else {
+					checkRestore(live, "live-restored")
 				}
 			}
 			if tc.folder != "" {
@@ -146,6 +192,9 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 			snapshot, err := capture(CaptureConsent{Untracked: tc.folder != ""})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.extra == "filter" {
+				checkRestore(snapshot, "workspace-restored")
 			}
 			if tc.edit && !snapshot.Metadata.HasUncommittedState {
 				t.Fatal("lost edit")

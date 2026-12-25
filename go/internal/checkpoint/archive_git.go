@@ -1940,7 +1940,7 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	// the commit of a submodule is recorded. With `none`, Git also runs `status`
 	// in each submodule, and fails if one has lost its Git directory.
 	list := []string{"-c", "diff.autoRefreshIndex=true", "-c", "core.safecrlf=false", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
-	onDisk, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
+	onDisk, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
 	if err != nil {
 		return treePair{}, err
 	}
@@ -3615,7 +3615,16 @@ func runGit(runner GitCommandRunner, repository string, arguments []string, stdi
 	return runner.Run(repository, &GitCommand{Arguments: arguments, Stdin: stdin})
 }
 
+// Only runners that use this filesystem may confirm Git warnings with Lstat.
+func runsGitHere(runner GitCommandRunner) bool {
+	local, ok := runner.(interface{ runsGitHere() bool })
+	return ok && local.runsGitHere()
+}
+
+func (SystemGit) runsGitHere() bool { return true }
+
 type unreadableCheckoutError struct {
+	Folders  []string
 	Checkout string
 	Problems string
 }
@@ -3624,10 +3633,54 @@ func (e *unreadableCheckoutError) Error() string {
 	return fmt.Sprintf("Git could not read part of %s: %s", e.Checkout, e.Problems)
 }
 
+// Clean filters can write to stderr even for unchanged files. On a local
+// checkout, check both the tracked paths and what Git can list without filters.
+func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) ([]byte, error) {
+	stdout, err := gitScanWorktree(runner, checkout, command, action)
+	problem, ok := errors.AsType[*unreadableCheckoutError](err)
+	if !ok || !runsGitHere(runner) {
+		return stdout, err
+	}
+	tracked, err := gitSuccess(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-z"}, Env: command.Env}, "list tracked files")
+	if err != nil {
+		return nil, err
+	}
+	folders := map[string]bool{}
+	for _, raw := range snapshotNonEmptyFields(tracked, 0) {
+		path, err := core.FromGitBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		// A denied lookup implicates its parent. Walk up until the folder
+		// itself is visible, so all descendants report the same ancestor.
+		if _, err := os.Lstat(gitJoin(checkout, path)); !errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		for dir, ok := checkpointParent(path); ok && dir != ""; dir, ok = checkpointParent(dir) {
+			if _, err := os.Lstat(gitJoin(checkout, dir)); !errors.Is(err, fs.ErrPermission) {
+				folders[dir] = true
+				break
+			}
+		}
+	}
+	problem.Folders = slices.Sorted(maps.Keys(folders))
+	_, err = gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}, Env: command.Env}, "check untracked files")
+	if _, warning := errors.AsType[*unreadableCheckoutError](err); err != nil && !warning {
+		return nil, err
+	}
+	if len(problem.Folders) > 0 || err != nil {
+		return nil, problem
+	}
+	slog.Debug("Git scan warning with readable checkout", "checkout", checkout, "action", action, "warning", problem.Problems)
+	return stdout, nil
+}
+
 // Git can skip files and still exit successfully. Keep partial stdout only
 // so untrackedPaths can attribute skipped directories without parsing warnings.
 func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) ([]byte, error) {
-	output, err := runner.Run(checkout, command)
+	scan := *command
+	scan.Arguments = append([]string{"-c", "core.fsmonitor=false"}, command.Arguments...)
+	output, err := runner.Run(checkout, &scan)
 	if err != nil {
 		return nil, err
 	}
@@ -3652,7 +3705,7 @@ func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitComma
 		problems = append(problems, fmt.Sprintf("(+%d more lines)", omitted))
 	}
 	if len(problems) > 0 {
-		return output.Stdout, &unreadableCheckoutError{checkout, strings.Join(problems, "\n")}
+		return output.Stdout, &unreadableCheckoutError{Checkout: checkout, Problems: strings.Join(problems, "\n")}
 	}
 	return output.Stdout, nil
 }
@@ -3737,7 +3790,7 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
-	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
+	output, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
 		"list the tracked files that are gone")
 	if err != nil {
 		return nil, err
