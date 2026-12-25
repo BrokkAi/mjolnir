@@ -2984,7 +2984,8 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	if args.json {
 		return printJSON(saved)
 	}
-	printReportLine(saved.Path)
+	// The documented local-path output: callers open this path as printed; --json is the structured form.
+	fmt.Println(saved.Path)
 	return nil
 }
 
