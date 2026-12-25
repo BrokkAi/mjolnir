@@ -254,6 +254,14 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 				return ParkOutcomeNotRunning, errors.New("a failed-start stop has its record")
 			}
 			if session.Target != nil {
+				terminated, err := SessionConfirmedTerminatedEc2(session)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				if terminated {
+					slog.Debug("skipping failed sub-agent worker stop on confirmed-terminated EC2 host", "session_id", sessionID)
+					return ParkOutcomeParked, nil
+				}
 				backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 				if err != nil {
 					return ParkOutcomeNotRunning, err
@@ -279,6 +287,26 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 		}
 		if session == nil {
 			return ParkOutcomeNotRunning, errors.New("a running session has its record")
+		}
+		terminated, err := SessionConfirmedTerminatedEc2(session)
+		if err != nil {
+			return ParkOutcomeNotRunning, err
+		}
+		if terminated {
+			if failure == nil {
+				slog.Debug("skipping idle worker park on confirmed-terminated EC2 host", "session_id", sessionID)
+				return ParkOutcomeNotRunning, nil
+			}
+			slog.Debug("recording failed sub-agent start without contacting confirmed-terminated EC2 host", "session_id", sessionID)
+			record := *session
+			record.State = core.SessionStateError
+			cause := *failure
+			record.LastError = &cause
+			record.UpdatedAt = now()
+			if err := store.SaveLifecycleSession(&record); err != nil {
+				return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
+			}
+			return ParkOutcomeParked, nil
 		}
 		var terms *core.IdleParkTerms
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
