@@ -250,8 +250,9 @@ func (r *RuntimeState) retireCancelledUpgradeLocked(owner *runtimeStateOwner, se
 
 // retireCancelledUpgrade is the work of a lifecycle that starts in
 // lifecyclePhaseCancellingRestart: like any cancelled Restart, it releases the
-// intent it holds as it ends. The session stays held for that long, because a
-// Nitro host refuses the next upgrade until the last one is released.
+// intent it holds as it ends. The session stays held for that long, so the
+// release reaches a Nitro host before the next upgrade's stage, which replaces
+// the record that the release would remove.
 func retireCancelledUpgrade(intentID string) lifecycleWork {
 	return func(_ context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		if err := state.bindRestartIntent(sessionID, intentID); err != nil {
@@ -469,7 +470,9 @@ func (r *RuntimeState) releaseRestartIntent(ctx context.Context, sessionID strin
 
 // releaseUpgradeImagePin tries once, for a bounded time, to remove the
 // temporary tag of an upgrade's image. A host that cannot be reached must not
-// hold the session, so a failure is reported and the tag is left.
+// hold the session, so a failure is reported and the tag is left. On a Nitro
+// host the next upgrade's stage replaces the record left behind, unless it
+// keeps the old root disk.
 func (r *RuntimeState) releaseUpgradeImagePin(sessionID string, plan *targets.RetainedContainer) {
 	if err := plan.ReleaseImagePin(core.CancellableProcessExecutorWithTimeout(15 * time.Second)); err != nil {
 		slog.Warn("could not remove the container upgrade's temporary image reference", "session_id", sessionID, "error", errorChainText(err))

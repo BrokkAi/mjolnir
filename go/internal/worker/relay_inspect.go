@@ -64,6 +64,9 @@ type inspectSummary struct {
 	// WorkerTimeMs is this host's clock at the answer. The times in the state
 	// were recorded on it, and the controller's clock may differ.
 	WorkerTimeMs int64 `json:"worker_time_ms"`
+	// UnfinishedToolRequests counts the session's tool requests with an effect
+	// that the daemon has not finished.
+	UnfinishedToolRequests int `json:"unfinished_tool_requests"`
 }
 
 type inspectEvents struct {
@@ -171,6 +174,10 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		return core.SerdeJSON(inspectReceiptCheck{Present: true, HandledCommands: handled})
 	case "summary":
 		execution, operational := snapshot.Execution, snapshot.OperationalState()
+		queue, err := readQueueState(root)
+		if err != nil {
+			return nil, err
+		}
 		return core.SerdeJSON(inspectSummary{
 			Present:                 true,
 			Execution:               &execution,
@@ -179,6 +186,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 			LocallyReportedFinishes: snapshot.LocallyReportedFinishes,
 			HandledCommands:         receipts,
 			Operational:             &operational,
+			UnfinishedToolRequests:  queue.unfinishedEffects(),
 			WorkerTimeMs:            core.EpochMillis(),
 		})
 	case "export-events":

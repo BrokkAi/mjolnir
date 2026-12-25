@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ exec sh -c "$last"
 	core.InstallScriptOnlyFake(bin, "transfer-worker", `case "$2 $FULL_SIDE" in
   "authorized-keys "*) exit 0 ;;
   "export-move-stream source") printf 'Error: append keep file k\n\nCaused by:\n    %s\n' "$FULL_DISK_ERROR" >&2 ;;
+  "export-move-stream engine") printf 'Error: %s\n' "$FULL_DISK_ERROR" >&2; exit 125 ;;
   "export-move-stream "*) exec head -c 1048576 /dev/zero ;;
   "receive-move-stream destination") printf 'Error: receive archive payload\n\nCaused by:\n    %s\n' "$FULL_DISK_ERROR" >&2 ;;
   "receive-move-stream "*) cat >/dev/null; printf 'Error: read move stream magic\n\nCaused by:\n    EOF\n' >&2 ;;
@@ -62,48 +64,116 @@ func assertOnlyFullHost(t *testing.T, want string) {
 	}
 }
 
+// moveTransferRoutes are the ways a framed transfer goes from one host to another.
+var moveTransferRoutes = map[string]func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error{
+	"push": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
+		_, _, err := tryDirectPush(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{}, peer, nil)
+		return err
+	},
+	"pull": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
+		_, _, err := tryDirectPull(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{}, peer, nil)
+		return err
+	},
+	"daemon-stream": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
+		pipe := NewProcessStreamPipe(core.ProcessExecutor{})
+		return TransferDaemonStreamWithWorker(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), peer, &pipe)
+	},
+}
+
+// fullDiskPeer is the peer of a transfer whose ends run worker.
+func fullDiskPeer(t *testing.T, worker string) *DirectPeerConfig {
+	dir := t.TempDir()
+	// An EC2 peer is dialled at an address the board does not know it by.
+	return &DirectPeerConfig{
+		OperationID: "op-full", SourceAddress: "10.0.0.1", DestinationAddress: "10.0.0.2",
+		DestinationSSHDestination: "user@10.0.0.2", SourceSSHDestination: "user@10.0.0.1",
+		DestinationHostKey: "ssh-ed25519 AAAA", SourceHostKey: "ssh-ed25519 BBBB",
+		SourceStageDir: dir, DestinationStageDir: dir,
+		DestinationAuthorizedKeys: filepath.Join(dir, "keys"), SourceAuthorizedKeys: filepath.Join(dir, "keys"),
+		SourceWorkerBin: worker, DestinationWorkerBin: worker,
+		SourceHostWorkerBin: worker, DestinationHostWorkerBin: worker,
+		Cleanup: NewDirectCleanupTracker(),
+	}
+}
+
 // A direct transfer is one command on one host that runs another over ssh, so
 // both hosts' errors arrive as that command's stderr.
 // The daemon stream runs one command on each host; when the destination stops
 // reading, the source is killed, and the destination's error is the cause.
 func TestMoveTransferRecordsAFullDiskAgainstTheHostThatReportedIt(t *testing.T) {
-	routes := map[string]func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error{
-		"push": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
-			_, _, err := tryDirectPush(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{}, peer, nil)
-			return err
-		},
-		"pull": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
-			_, _, err := tryDirectPull(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{}, peer, nil)
-			return err
-		},
-		"daemon-stream": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
-			pipe := NewProcessStreamPipe(core.ProcessExecutor{})
-			return TransferDaemonStreamWithWorker(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), peer, &pipe)
-		},
-	}
-	for route, transfer := range routes {
+	for route, transfer := range moveTransferRoutes {
 		for _, full := range []string{"source", "destination"} {
 			t.Run(route+"/"+full, func(t *testing.T) {
 				worker := installFullDiskFakes(t, full)
-				dir := t.TempDir()
 				source, destination := transportSSHBare("user@source"), transportSSHBare("user@destination")
-				// An EC2 peer is dialled at an address the board does not know it by.
-				peer := &DirectPeerConfig{
-					OperationID: "op-full", SourceAddress: "10.0.0.1", DestinationAddress: "10.0.0.2",
-					DestinationSSHDestination: "user@10.0.0.2", SourceSSHDestination: "user@10.0.0.1",
-					DestinationHostKey: "ssh-ed25519 AAAA", SourceHostKey: "ssh-ed25519 BBBB",
-					SourceStageDir: dir, DestinationStageDir: dir,
-					DestinationAuthorizedKeys: filepath.Join(dir, "keys"), SourceAuthorizedKeys: filepath.Join(dir, "keys"),
-					SourceWorkerBin: worker, DestinationWorkerBin: worker,
-					SourceHostWorkerBin: worker, DestinationHostWorkerBin: worker,
-					Cleanup: NewDirectCleanupTracker(),
-				}
-				err := transfer(&source, &destination, peer)
+				err := transfer(&source, &destination, fullDiskPeer(t, worker))
 				if err == nil || !strings.Contains(err.Error(), fullDiskError) {
 					t.Fatalf("error = %v, want it to give the cause", err)
 				}
 				assertOnlyFullHost(t, full)
 			})
+		}
+	}
+}
+
+// A worker in a container names the container's paths, and the host has other
+// file systems at the same paths.
+func TestMoveIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
+	const containerError = "write /var/file: No space left on device"
+	routes := maps.Clone(moveTransferRoutes)
+	routes["same-host"] = func(_, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
+		source := transportSSHBare("user@destination")
+		_, err := transferSameHostStreamConfig(&source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{},
+			&WorkerStreamConfig{SourceWorkerBin: peer.SourceWorkerBin, DestinationWorkerBin: peer.DestinationWorkerBin})
+		return err
+	}
+	for route, transfer := range routes {
+		t.Run(route, func(t *testing.T) {
+			worker := installFullDiskFakes(t, "destination")
+			t.Setenv("FULL_DISK_ERROR", containerError)
+			bin := t.TempDir()
+			core.InstallScriptOnlyFake(bin, "podman", "shift 3\nexec \"$@\"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			targets.RecordSamples([]core.HostStorageSample{{Host: "destination", Filesystems: []core.FilesystemSpace{
+				{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{"/var"}},
+			}}}, core.EpochSeconds())
+			source := transportSSHBare("user@source")
+			destination := core.TargetsTargetLocator{
+				Kind: core.TargetsTargetLocatorSshPodman, SSH: &core.SshTarget{Destination: "user@destination"}, ContainerID: strings.Repeat("a", 64),
+			}
+			err := transfer(&source, &destination, fullDiskPeer(t, worker))
+			if err == nil || !strings.Contains(err.Error(), containerError) {
+				t.Fatalf("error = %v, want it to give the cause", err)
+			}
+			assertOnlyFullHost(t, "destination")
+		})
+	}
+}
+
+// The worker that sends a direct pull names no path in its errors, not even that
+// of the temporary file it writes, so a path is its engine's. The status of the
+// pipeline, which is the destination's, does not say otherwise.
+func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
+	worker := installFullDiskFakes(t, "engine")
+	t.Setenv("FULL_DISK_ERROR", "open /srv/storage/exec: No space left on device")
+	targets.RecordSamples([]core.HostStorageSample{{Host: "source", Filesystems: []core.FilesystemSpace{
+		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{core.TemporaryDirectory}},
+		{Mount: "/srv", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{"/srv/storage"}},
+	}}}, core.EpochSeconds())
+	source := core.TargetsTargetLocator{
+		Kind: core.TargetsTargetLocatorSshPodman, SSH: &core.SshTarget{Destination: "user@source"}, ContainerID: strings.Repeat("a", 64),
+	}
+	destination := transportSSHBare("user@destination")
+	if err := moveTransferRoutes["pull"](&source, &destination, fullDiskPeer(t, worker)); err == nil {
+		t.Fatal("the pull succeeded")
+	}
+	view, _ := targets.View("source")
+	if view.UnattributedNoSpace != nil {
+		t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
+	}
+	for _, filesystem := range view.Filesystems {
+		if full := filesystem.Condition == core.StorageConditionFull; full != (filesystem.Mount == "/srv") {
+			t.Errorf("%s is %s, want only /srv full", filesystem.Mount, filesystem.Condition)
 		}
 	}
 }

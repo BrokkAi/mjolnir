@@ -88,6 +88,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		wizard.mounts.selectedMount = 0
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
+			wizard.form.RevealTop()
 		} else {
 			wizard.step = WizardStepReview
 		}

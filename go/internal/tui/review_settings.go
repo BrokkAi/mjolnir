@@ -371,6 +371,12 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 	d.prepare()
 }
 
+// setSaveError shows why a save was refused, above the reviewers.
+func (d *ReviewSettingsDialog) setSaveError(message *string) {
+	d.saveError = message
+	d.form.RevealTop()
+}
+
 func (d *ReviewSettingsDialog) checkingEfforts() bool {
 	return d.pendingAutoconfigure != nil
 }
@@ -671,7 +677,10 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 		default:
 		}
 	}
-	d.saveError = nil
+	if interaction != nil {
+		// Scrolling the message and moving the focus leave it in place.
+		d.saveError = nil
+	}
 	d.prepare()
 	return action, outcome
 }
@@ -687,9 +696,11 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		chat.Title(true),
 		!setupSaving && !dialog.saving && !comboOpen,
 	)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	inner := chat.Modal().Inner(popup)
-	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-2, 0))
+	paragraph := func(lines []chat.Line) (chat.Paragraph, int) {
+		wrapped := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
+		return wrapped, wrapped.LineCount(max(inner.Dx(), 1))
+	}
 	selectors := dialog.selectors()
 	_, suggested := dialog.suggestedReviewers()
 	var notes string
@@ -709,33 +720,60 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 	}
 	// A roomy dialog keeps each reviewer's three controls together. On a
 	// narrow terminal, preserve the same focus order in three adjacent rows.
-	inline := body.Dx() >= 64
-	reviewerRows := 4
+	inline := inner.Dx() >= 64
+	controlRows := 3
 	notInline := 1
 	if inline {
-		reviewerRows = 2
+		controlRows = 1
 		notInline = 0
 	}
-	actionsRow := reviewerRows * len(dialog.review.Reviewers)
-	contentHeight := actionsRow + 3
-	focusRow := 0
+	// The refusal of a save comes first. Under each reviewer's controls comes
+	// what is wrong with its effort, or a blank row.
+	var refusal chat.Paragraph
+	actionsRow := 0
+	if dialog.saveError != nil {
+		refusal, actionsRow = paragraph(append(dialogsMessageLines(*dialog.saveError, dialogsWarningStyle()), chat.RawLine("")))
+	}
+	refusalRows := actionsRow
+	reviewerRow := make([]int, len(dialog.review.Reviewers))
+	problems := make([]chat.Paragraph, len(dialog.review.Reviewers))
+	problemRows := make([]int, len(dialog.review.Reviewers))
+	for i := range dialog.review.Reviewers {
+		reason := dialog.effortFailures[i]
+		if reason == "" && dialog.effortUnavailable(i) {
+			reason = l10n.T("Effort unavailable for this model")
+		}
+		problems[i], problemRows[i] = paragraph(dialogsMessageLines(reason, dialogsWarningStyle()))
+		reviewerRow[i] = actionsRow
+		actionsRow += controlRows + max(problemRows[i], 1)
+	}
+	note, noteRows := paragraph(dialogsMessageLines(notes, chat.Muted()))
+	contentHeight := actionsRow + 1 + noteRows
+	focusRow := -1
 	if focused, ok := form.Focused(); ok {
 		switch focused := focused.(type) {
 		case ReviewSettingsFocusModel:
-			focusRow = reviewerRows * int(focused)
+			focusRow = reviewerRow[focused]
 		case ReviewSettingsFocusEffort:
-			focusRow = reviewerRows*int(focused) + notInline
+			focusRow = reviewerRow[focused] + notInline
 		case ReviewSettingsFocusRemove:
-			focusRow = reviewerRows * int(focused)
-			if !inline {
-				focusRow += 2
-			}
+			focusRow = reviewerRow[focused] + 2*notInline
 		case ReviewSettingsFocusAdd, ReviewSettingsFocusAutoconfigure:
 			focusRow = actionsRow
 		default:
 		}
 	}
-	viewport := form.Viewport(body, contentHeight, &chat.RowRange{Start: focusRow, End: focusRow + 1})
+	var focusedBlock *chat.RowRange
+	if focusRow >= 0 {
+		focusedBlock = &chat.RowRange{Start: focusRow, End: focusRow + 1}
+	}
+	body := chat.DialogShellLayout(inner, 1).Body
+	if contentHeight > body.Dy() {
+		// A body that does not fit takes the blank row over the buttons.
+		body = chat.DialogShellLayout(inner, 0).Body
+	}
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, contentHeight, focusedBlock)
+	renderViewportText(frame, viewport, refusal, 0, refusalRows)
 	row := func(index int) uv.Rectangle { return viewport.Row(index, 1) }
 	type expandedCombo struct {
 		id       ReviewSettingsFocus
@@ -759,9 +797,9 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		var index int
 		switch id := id.(type) {
 		case ReviewSettingsFocusModel:
-			index = reviewerRows * int(id)
+			index = reviewerRow[id]
 		case ReviewSettingsFocusEffort:
-			index = reviewerRows*int(id) + notInline
+			index = reviewerRow[id] + notInline
 		case ReviewSettingsFocusRemove, ReviewSettingsFocusAdd, ReviewSettingsFocusAutoconfigure,
 			ReviewSettingsFocusBack, ReviewSettingsFocusCancel, ReviewSettingsFocusSave:
 			panic("selectors contain only combos")
@@ -830,16 +868,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			form.RenderActions(frame, removeArea, []chat.ButtonSpec[ReviewSettingsFocus]{
 				{ID: ReviewSettingsFocusRemove(i), Label: label, Enabled: !dialog.saving},
 			})
-			if dialog.effortUnavailable(i) || dialog.effortFailures[i] != "" {
-				reason := dialog.effortFailures[i]
-				if reason == "" {
-					reason = l10n.T("Effort unavailable for this model")
-				}
-				frame.RenderWidget(
-					chat.StyledLine(reason, chat.Style{}.Foreground(chat.ThemePalette().Warning)),
-					row(reviewerRows*i+reviewerRows-1),
-				)
-			}
+			renderViewportText(frame, viewport, problems[i], reviewerRow[i]+controlRows, problemRows[i])
 		}
 	}
 	form.RenderActions(frame, row(actionsRow), []chat.ButtonSpec[ReviewSettingsFocus]{
@@ -850,16 +879,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		},
 		{ID: ReviewSettingsFocusAutoconfigure{}, Label: l10n.T("Autoconfigure"), Enabled: !dialog.saving && suggested},
 	})
-	frame.RenderWidget(
-		chat.StyledLine(notes, chat.Style{}.Foreground(chat.ThemePalette().Muted)),
-		row(actionsRow+1),
-	)
-	if dialog.saveError != nil {
-		frame.RenderWidget(
-			chat.StyledLine(*dialog.saveError, chat.Style{}.Foreground(chat.ThemePalette().Warning)),
-			row(actionsRow+2),
-		)
-	}
+	renderViewportText(frame, viewport, note, actionsRow+1, noteRows)
 	footerHeight := 0
 	if inner.Dy() > 0 {
 		footerHeight = 1
