@@ -431,6 +431,29 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 		t.Fatalf("cutoff policy = %v", policy)
 	}
 
+	// A sub-agent that works in the checkout starts where its owner did.
+	child := rawSession
+	child.ID = "raw-child"
+	controller.State.Sessions.Insert(child.ID, child)
+	controller.State.EnvironmentOwners.Insert(child.ID, "raw-session")
+	for _, id := range []string{"raw-session", child.ID} {
+		layout, err := controller.SessionExportLayout(id, core.ProcessExecutor{})
+		requireNoError(t, err)
+		if layout.LaunchRecordSession != "raw-session" {
+			t.Fatalf("%s: launch record of %q", id, layout.LaunchRecordSession)
+		}
+	}
+
+	// An ordinary folder has no launch record to remove.
+	plainSession.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), plainSession.ID)}
+	requireNoError(t, controller.removeRawLaunchRecord(&plainSession, core.ProcessExecutor{}))
+	// A checkout whose repository cannot be reached may still have one.
+	gone, goneSession := t.TempDir(), plainSession
+	requireNoError(t, os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: "+filepath.Join(gone, "missing")+"\n"), 0o666))
+	goneSession.ProjectDirectory = &gone
+	if err := controller.removeRawLaunchRecord(&goneSession, core.ProcessExecutor{}); err == nil {
+		t.Fatal("a checkout that Git could not read counted as one without a launch record")
+	}
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)

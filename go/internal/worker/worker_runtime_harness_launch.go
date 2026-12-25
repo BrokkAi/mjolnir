@@ -695,7 +695,7 @@ func prepareReviewGate(
 	}
 	directories := append([]string{launch.Cwd}, reviewerWorkspaceDirectories(launch)...)
 	found, stuckAt, err := allAnswered(readDirectories(ctx, &budget, directories, func(ctx context.Context, directory string, _ func(string)) (reviewRepository, error) {
-		toplevel, _, err := workerreview.RepositoryRoot(reads.reviewGit(ctx), directory)
+		toplevel, _, err := workerreview.RepositoryRoot(reads.git(ctx), directory)
 		if ctx.Err() != nil {
 			return reviewRepository{}, ctx.Err()
 		}
@@ -729,7 +729,7 @@ func prepareReviewGate(
 			}
 			session := launch.SessionID
 			refused, err = boundedBlockingPreparationStep(ctx, &budget, func(ctx context.Context) (*l10n.Message, error) {
-				return prepareRepositoryReview(ctx, reads.reviewGit(ctx), repository.name, session)
+				return prepareRepositoryReview(ctx, reads.git(ctx), repository.name, session)
 			})
 			if errors.Is(err, context.DeadlineExceeded) {
 				return nil, stalled(repository.name, err)
