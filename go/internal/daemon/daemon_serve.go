@@ -4,14 +4,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -168,6 +171,69 @@ func (r *replyFirst) written() {
 	}
 }
 
+// peersAreForwarded reports whether a container engine forwards this daemon's
+// clients to it, so that their address is the engine's and not loopback:
+// Docker uses the bridge gateway, slirp4netns the container's own address. It
+// is so only when Mjolnir's launcher runs the daemon in Docker or Podman. The
+// launcher publishes the port on the host's loopback address alone and chooses
+// a random token, which keeps other containers on the same network out. A
+// container without an engine, such as a Kubernetes pod, has neither.
+func peersAreForwarded(placement client.DaemonPlacement) bool {
+	if _, inContainer := placement.Container(); !inContainer || placement.Runtime == nil {
+		return false
+	}
+	_, engine := placement.Runtime.Engine()
+	return engine
+}
+
+// acceptClients hands each connection the daemon accepts to serve, until
+// stopped is closed and the listener's deadline passes, or accepting fails. It
+// closes a connection from a non-loopback peer unless an engine forwards
+// this daemon's clients.
+//
+// Running out of file descriptors passes when some are closed, so accepting
+// then resumes after a delay, on the schedule net/http's Server uses. Ending
+// instead would end the daemon.
+func acceptClients(listener net.Listener, placement client.DaemonPlacement, stopped <-chan struct{}, serve func(net.Conn)) error {
+	forwarded := peersAreForwarded(placement)
+	exhausted := uint32(0)
+	for {
+		connection, err := listener.Accept()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
+		}
+		if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
+			if exhausted == 0 {
+				slog.Warn("no file descriptor is free to accept daemon clients; retrying until one is", "error", err)
+			}
+			exhausted++
+			select {
+			case <-stopped:
+				return nil
+			case <-time.After(core.BackoffDelay(5*time.Millisecond, time.Second, exhausted)):
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("accept Mjolnir daemon client: %w", err)
+		}
+		exhausted = 0
+		select {
+		case <-stopped:
+			connection.Close()
+			return nil
+		default:
+		}
+		peer, _ := connection.RemoteAddr().(*net.TCPAddr)
+		if peer == nil || (!peer.IP.IsLoopback() && !forwarded) {
+			slog.Warn("rejected non-loopback daemon client", "peer", connection.RemoteAddr())
+			connection.Close()
+			continue
+		}
+		serve(connection)
+	}
+}
+
 // serveClient answers one client's requests until it disconnects, and closes
 // stream when it returns, as Rust's by-value stream is dropped. Ending ctx
 // closes the stream too, which stops a read the way dropping the task does.
@@ -177,13 +243,14 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 	// A request whose reply is not written yet; whatever way serveClient
 	// leaves, a stop its handler asked for still takes effect.
 	var held *replyFirst
+	requestLimit := client.MaxRequestFrameBytes(metadata.Token)
 	defer func() {
 		if held != nil {
 			held.written()
 		}
 	}()
 	for {
-		request, err := client.ReadFrame[client.RequestEnvelope](stream)
+		request, err := client.ReadFrameLimited[client.RequestEnvelope](stream, requestLimit)
 		if err != nil {
 			if closedPeer(err) {
 				return nil
@@ -207,7 +274,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			result = client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentityProof{
 				Mac: client.IdentityProof(metadata.Token, prove.Nonce).Sum(nil),
 			})
-		} else if request.Token != metadata.Token {
+		} else if subtle.ConstantTimeCompare([]byte(request.Token), []byte(metadata.Token)) != 1 {
 			result = client.DaemonErr[client.DaemonReply]("daemon authentication failed")
 		} else if request.ProtocolVersion != client.ProtocolVersion && !isManagement {
 			result = client.DaemonErr[client.DaemonReply](fmt.Sprintf(

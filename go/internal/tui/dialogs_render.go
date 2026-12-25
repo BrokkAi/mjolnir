@@ -237,23 +237,6 @@ func importProgressStatus(progress *ImportProgress) chat.Line {
 	)
 }
 
-// importProgressMut finds an active import even while a cancellation
-// confirmation temporarily owns the foreground. Progress replies must keep
-// updating the preserved dialog so rejecting the confirmation returns to
-// current state. Nil when no import is open.
-func importProgressMut(mode *Mode) *ImportProgress {
-	switch current := (*mode).(type) {
-	case ModeImporting:
-		return current.ImportProgress
-	case ModeConfirm:
-		if dismiss, ok := current.confirmation.(ConfirmationDismiss); ok {
-			return importProgressMut(&dismiss.Mode)
-		}
-	default:
-	}
-	return nil
-}
-
 // dialogsInner is ratatui's `popup.inner(Margin { horizontal: 1, vertical: 1 })`.
 func dialogsInner(popup uv.Rectangle) uv.Rectangle {
 	return chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})

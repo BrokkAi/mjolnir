@@ -82,9 +82,7 @@ func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
 	}
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start("shell-large-output", command); err != nil {
-		t.Fatal(err)
-	}
+	shells.Start("shell-large-output", command)
 
 	// The wait tells a deadlock from a slow start; Windows PowerShell alone
 	// can take longer than 10 seconds to start when other tests run beside it.

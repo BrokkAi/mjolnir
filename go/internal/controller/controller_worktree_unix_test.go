@@ -3,8 +3,12 @@
 package controller
 
 import (
+	"context"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -48,6 +52,99 @@ func runSSHOnThisComputer(t *testing.T) {
 	requireNoError(t, os.WriteFile(filepath.Join(programs, "ssh"), []byte(standInSSH), 0o755))
 	t.Setenv("HOST_BIN", programs)
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// unprivilegedExecutor runs a command as a user whom file permissions stop,
+// which they do not when this user is root. It runs the command line meant for
+// an SSH host on this computer, with what a host adds to its standard error.
+type unprivilegedExecutor struct{ core.ProcessExecutor }
+
+const sshHostNoise = "*** Authorized users only. Permission denied to others. ***\n"
+
+func (unprivilegedExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	run := exec.Command(command.Program, command.Args...)
+	noise := ""
+	if command.Program == "ssh" {
+		run, noise = exec.Command("sh", "-c", command.Args[len(command.Args)-1]), sshHostNoise
+	}
+	run.Dir = "/"
+	if os.Geteuid() == 0 {
+		run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	}
+	output, err := core.Capture(context.Background(), run)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Status: run.ProcessState.ExitCode(), Stdout: output.Stdout, Stderr: append([]byte(noise), output.Stderr...)}, nil
+}
+
+// Git leaves out what it cannot read and calls the rest clean, and cleanup
+// deletes a clean worktree (#2549).
+func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
+	// The other user cannot read this one's configuration.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.DevNull, "none"))
+	write := func(path string) {
+		requireNoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		requireNoError(t, os.WriteFile(path, []byte("unsaved\n"), 0o644))
+	}
+	type answer struct{ dirty, unknown bool }
+	for _, test := range []struct {
+		state string
+		// The folder in the worktree that gets the mode.
+		folder string
+		mode   os.FileMode
+		work   []string
+		want   answer
+	}{
+		{state: "nothing unsaved", want: answer{}},
+		{state: "a changed file in a folder that cannot be searched", folder: "nested", mode: 0o600, work: []string{"nested/file.txt"}, want: answer{unknown: true}},
+		{state: "a new file in a folder that cannot be listed", folder: "new", work: []string{"new/file"}, want: answer{unknown: true}},
+		{state: "a new file in a submodule below a folder that cannot be searched", folder: "lib", mode: 0o600, work: []string{"lib/sub/new"}, want: answer{unknown: true}},
+		{state: "a worktree below a folder that cannot be searched", folder: "..", mode: 0o600, work: []string{"new"}, want: answer{unknown: true}},
+		{state: "a new file beside a folder that cannot be searched", folder: "nested", mode: 0o600, work: []string{"new"}, want: answer{dirty: true}},
+	} {
+		for host, target := range map[string]core.ManagedWorktreeTarget{"local": core.ManagedWorktreeTargetLocal{}, "SSH": SSHWorktreeTarget()} {
+			t.Run(test.state+"/"+host, func(t *testing.T) {
+				submodule, repository := CommittedRepository(t), CommittedRepository(t)
+				store.TestGit(repository, []string{"-c", "protocol.file.allow=always", "submodule", "add", submodule, "lib/sub"})
+				store.TestGit(repository, []string{"commit", "-m", "add a submodule"})
+				worktree := core.ManagedWorktree{
+					Kind:                   core.ManagedCheckoutKindWorktree,
+					SourceProjectDirectory: repository,
+					SourceRepository:       repository,
+					WorktreeRoot:           filepath.Join(repository, ".mj/worktrees/unreadable"),
+					Branch:                 "mj/unreadable",
+					Target:                 core.ManagedWorktreeTargetLocal{},
+				}
+				requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+				store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
+				worktree.Target = target
+				for _, path := range test.work {
+					write(filepath.Join(worktree.WorktreeRoot, path))
+				}
+				if os.Geteuid() == 0 {
+					// Git refuses another user's repository.
+					requireNoError(t, filepath.WalkDir(filepath.Dir(repository), func(path string, _ fs.DirEntry, err error) error {
+						if err != nil {
+							return err
+						}
+						return os.Lchown(path, 65534, 65534)
+					}))
+				}
+				if test.folder != "" {
+					folder := filepath.Join(worktree.WorktreeRoot, test.folder)
+					requireNoError(t, os.Chmod(folder, test.mode))
+					t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
+				}
+
+				dirty, err := managedWorktreeCheckoutIsDirty(unprivilegedExecutor{}, &worktree)
+				if got := (answer{dirty, err != nil}); got != test.want {
+					t.Fatalf("got %+v, want %+v: %v", got, test.want, err)
+				}
+			})
+		}
+	}
 }
 
 // Work in a session can leave its branch with no commit, and the session must

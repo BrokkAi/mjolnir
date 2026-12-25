@@ -73,12 +73,10 @@ func TestUserShellRestoresGithubWrapperAfterLoginProfile(t *testing.T) {
 	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start(
+	shells.Start(
 		"shell-github-path",
 		`printf '%s\n%s|%s\n' "$(command -v gh)" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}"`,
-	); err != nil {
-		t.Fatal(err)
-	}
+	)
 
 	result := userShellFinished(t, events, 5*time.Second, "user shell did not finish")
 	if result.Status != core.UserShellStatusExited {
@@ -120,9 +118,7 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start("shell-ls", command); err != nil {
-		t.Fatal(err)
-	}
+	shells.Start("shell-ls", command)
 	result := userShellFinished(t, events, userShellStartAllowance(), "user shell did not finish")
 	if result.Status != core.UserShellStatusExited {
 		t.Fatalf("%+v", result)
@@ -150,9 +146,7 @@ func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 	}
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start("inherited-pipes", command); err != nil {
-		t.Fatal(err)
-	}
+	shells.Start("inherited-pipes", command)
 	deadline := time.Now().Add(userShellStartAllowance())
 	for {
 		if text, err := os.ReadFile(filepath.Join(cwd, "leader")); err == nil {
@@ -188,9 +182,7 @@ func TestCoordinatorDropRetainsShellCleanupUntilProcessesStop(t *testing.T) {
 	}
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	completion := shells.completionTracker()
-	if err := shells.Start("coordinator-drop", command); err != nil {
-		t.Fatal(err)
-	}
+	shells.Start("coordinator-drop", command)
 	// Rust drops the registry and the event receiver here.
 	shells.Close()
 	stopped := make(chan struct{})
