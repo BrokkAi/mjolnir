@@ -3835,7 +3835,12 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 			return "", false, err
 		}
 	}
-	if err := retireRestartForDestroy(sessionID, executor, loss != nil && loss.StillMatches(&session, &c.Config), nil); err != nil {
+	_, terminated, err := placementEc2Terminated(session.TargetRuntime)
+	if err != nil {
+		return "", false, err
+	}
+	placementGone := terminated || loss != nil && loss.StillMatches(&session, &c.Config)
+	if err := retireRestartForDestroy(sessionID, executor, placementGone, nil); err != nil {
 		return "", false, err
 	}
 	owns, known := c.State.OwnsEnvironment(sessionID)

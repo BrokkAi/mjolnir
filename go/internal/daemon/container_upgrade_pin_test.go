@@ -323,6 +323,14 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 }
 
 func TestFailedDestroyKeepsRetainedContainerUpgrade(t *testing.T) {
+	testFailedDestroyKeepsUpgrade(t, core.SessionStateRunning)
+}
+
+func TestFailedDestroyKeepsRetainedContainerUpgradeInError(t *testing.T) {
+	testFailedDestroyKeepsUpgrade(t, core.SessionStateError)
+}
+
+func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -333,11 +341,12 @@ func TestFailedDestroyKeepsRetainedContainerUpgrade(t *testing.T) {
 	for _, name := range []string{"pin", "backup", "renamed"} {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
 	}
-	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, initial)
+	plan := targets.ContainerUpgradeTestPlan(id)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	resumeMust(t, store.SaveSession(&session))
 	state := testRuntimeState(t)
 	insertTestSession(state, session)
-	plan := targets.ContainerUpgradeTestPlan(id)
 	plan.ImagePinReserved = true
 	_, err := store.BeginContainerUpgrade(id, operation, new(atomic.Bool), plan, nil)
 	resumeMust(t, err)
@@ -360,13 +369,22 @@ func TestFailedDestroyKeepsRetainedContainerUpgrade(t *testing.T) {
 	}
 	retained, err := store.LoadState()
 	resumeMust(t, err)
-	if !retained.Sessions.ContainsKey(id) {
+	record, ok := retained.Sessions.Get(id)
+	if !ok {
 		t.Fatal("failed destroy removed the session")
+	}
+	if record.FailureKind() == core.SessionFailureDestruction {
+		t.Error("rejected destroy recorded a destruction failure")
+	}
+	if ids := interruptedDestroySessionIDs(retained.Sessions.Values()); len(ids) != 0 {
+		t.Errorf("startup would finish rejected destroy: %v", ids)
 	}
 	intent, err := store.LoadSessionRestart(id)
 	resumeMust(t, err)
-	if intent == nil {
+	if intent == nil || !intent.IsCommittedContainerUpgrade() {
 		t.Error("failed destroy removed the upgrade intent")
+	} else if replay := state.replayableRestarts(retained.Sessions.Values(), []store.SessionRestartIntent{*intent}); len(replay) != 1 {
+		t.Error("startup would not replay the retained upgrade")
 	}
 	for _, name := range []string{"backup", "pin"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {

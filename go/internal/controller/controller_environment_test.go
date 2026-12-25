@@ -1206,3 +1206,53 @@ func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
 		t.Fatalf("expected Released after reclaimed retry, got %#v", op.PreparedDestination.State)
 	}
 }
+
+func TestDestroyStoppedRetiresUpgradeOnTerminatedEc2(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_DESTROY_TERMINATED_EC2_UPGRADE") {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("e", 32)
+	key := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	session := boxSession(t)
+	session.State, session.Checkpoint = core.SessionStateStopped, nil
+	const host = "box.example.test"
+	plan := targets.ContainerUpgradeTestPlan(session.ID)
+	plan.ImagePinReserved = true
+	plan.Locator.Kind = core.TargetsTargetLocatorSshPodman
+	plan.Locator.SSH = &core.SshTarget{Destination: host}
+	session.Target = core.TargetLocatorSshPodman{
+		Host: host, ContainerID: plan.Name,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: plan.Locator.WorkspaceStorage.Name},
+	}
+	session.TargetRuntime = &core.TargetRuntimeSettings{
+		Kind:            core.LocatorKindName(session.Target),
+		Connection:      core.TargetConnectionSsh{SSH: core.SshConnection{Host: host, IdentityFile: &key}},
+		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone"}))
+	_, err := store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), plan, nil)
+	requireNoError(t, err)
+	outcome, err := store.TryCommitContainerUpgrade(session.ID, "upgrade-test", nil)
+	requireNoError(t, err)
+	if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+		t.Fatalf("commit = %#v", outcome)
+	}
+	ctrl, err := ControllerLoad()
+	requireNoError(t, err)
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		t.Errorf("unexpected command on terminated host: %v", cmd.Program)
+		return core.CommandOutput{}, errors.New("host terminated")
+	}}
+	err = store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+		_, _, err := ctrl.DestroySessionControlledWithCheckoutAndLoss(ctx, session.ID, executor, BranchDispositionKeep, CheckoutDispositionRemove, nil)
+		return err
+	})
+	requireNoError(t, err)
+	intent, err := store.LoadSessionRestart(session.ID)
+	requireNoError(t, err)
+	if intent != nil {
+		t.Error("destroy left the container upgrade intent")
+	}
+}
