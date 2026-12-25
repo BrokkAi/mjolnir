@@ -1463,14 +1463,14 @@ func spawnConfigRename(
 // the reports arrive through the runtime feed. The answer names request.
 func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnRefreshRequest("asking the daemon to refresh quota", updates, (*client.DaemonClient).RefreshQuota,
-		func(err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaRefreshRequested{request: request, err: err}
+		func(sentTo string, err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaRefreshRequested{request: request, sentTo: sentTo, err: err}
 		})
 }
 
 func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnRefreshRequest("asking the daemon to refresh capacity", updates, (*client.DaemonClient).RefreshCapacity,
-		func(err error) dashboardIoUpdate {
+		func(_ string, err error) dashboardIoUpdate {
 			return dashboardIoUpdateCapacityRefreshRequested{err: err}
 		})
 }
@@ -1481,16 +1481,21 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 // blocks without watching the context, and its expiry counts as no answer
 // (daemonAnswered). The daemon's answer is a value, not the task's failure,
 // so a daemon that could not be reached is not logged as a failed save; the
-// dashboard decides what it means (logRefreshFailure).
+// dashboard decides what it means (logRefreshFailure). The answer also names
+// the daemon the request was last sent to, "" when none (client.SentTo),
+// also when the deadline expired: the work's context has been cancelled by
+// then (awaitTask), so no later attempt is sent.
 func spawnRefreshRequest(
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	ask func(*client.DaemonClient, context.Context) error,
-	toUpdate func(error) dashboardIoUpdate,
+	toUpdate func(sentTo string, err error) dashboardIoUpdate,
 ) {
+	sent := &client.SentTo{}
 	spawnBackgroundAsync(label, updates, saveAckTimeout,
 		// The first error is the daemon's answer, a value; the second fails the task.
 		func(ctx context.Context) (error, error) {
+			ctx = client.WithSentTo(ctx, sent)
 			_, err := actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
 				return unit(ask(daemonClient, ctx))
 			})
@@ -1498,9 +1503,9 @@ func spawnRefreshRequest(
 		},
 		func(answer, failed error) dashboardIoUpdate {
 			if failed != nil {
-				return toUpdate(failed)
+				return toUpdate(sent.InstanceID(), failed)
 			}
-			return toUpdate(answer)
+			return toUpdate(sent.InstanceID(), answer)
 		},
 	)
 }
@@ -1536,8 +1541,8 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 		func(daemonClient *client.DaemonClient, ctx context.Context) error {
 			return daemonClient.ProbeQuotaProfiles(ctx, []string{profileID}, true)
 		},
-		func(err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, err: err}
+		func(sentTo string, err error) dashboardIoUpdate {
+			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: profileID, request: request, sentTo: sentTo, err: err}
 		})
 }
 
