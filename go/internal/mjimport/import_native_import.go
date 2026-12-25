@@ -177,11 +177,11 @@ func ImportNativeSession(
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
-	rawDirectory, rawTargetID, raw := RawProjectImport(config, &targets)
 	checkouts, err := repositoryCheckouts(&bundle, &targets)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
+	rawDirectory, rawTargetID, raw := rawProjectImport(config, &checkouts, &targets)
 	recordedRoot := ImportProjectRoot(transcriptForImport, &targets)
 	var remap *importProjectRemap
 	if destination := request.DaemonProjectRoot; destination != nil && importComparePaths(*destination, recordedRoot) != 0 {
@@ -415,21 +415,34 @@ func rawImportTargetID(config *core.Config) (string, bool) {
 }
 
 // RawProjectImport is the project directory and target of a raw project
-// import, ok false when the session is imported as a bundle session.
+// import into bundle, ok false when the session is imported as a bundle
+// session.
+func RawProjectImport(config *core.Config, bundle *core.ProjectBundle, targets *SessionEditTargets) (directory string, targetID string, ok bool, err error) {
+	checkouts, err := repositoryCheckouts(bundle, targets)
+	if err != nil {
+		return "", "", false, err
+	}
+	directory, targetID, ok = rawProjectImport(config, &checkouts, targets)
+	return directory, targetID, ok, nil
+}
+
+// rawProjectImport is RawProjectImport for checkouts already decided.
 //
-// A session that only wrote to its own repository can keep working in that
-// directory, so import it as a raw project session instead of a bundle
-// session. SessionEditTargetsFor always records the cwd root, so a single
-// durable root is that root.
-func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
-	if len(targets.GitRoots) != 1 {
+// A session that only worked in one repository can keep working in its
+// checkout, so import it as a raw project session instead of a bundle
+// session. Several checkouts of that repository are still one repository:
+// the import reads one of them, the one the conversation ran in, and leaves
+// the others out (see repositoryCheckouts).
+func rawProjectImport(config *core.Config, checkouts *importCheckouts, targets *SessionEditTargets) (directory string, targetID string, ok bool) {
+	imported := checkouts.imported(targets)
+	if len(imported) != 1 {
 		return "", "", false
 	}
 	targetID, ok = rawImportTargetID(config)
 	if !ok {
 		return "", "", false
 	}
-	return targets.GitRoots[0], targetID, true
+	return imported[0], targetID, true
 }
 
 // importCheckouts is the checkout each bundle repository is imported from,
