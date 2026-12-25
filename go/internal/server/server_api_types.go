@@ -728,10 +728,11 @@ type LaunchTarget struct {
 	// target out, and a request that names it is refused with
 	// UnavailableReason.
 	RuntimeMissing bool `json:"runtime_missing,omitempty" serde:"default"`
-	// DefaultCandidate is whether the target is a default candidate Mjolnir
-	// supplies, not one the user wrote in `config.toml`. With RuntimeMissing
-	// it means the user has no such runtime and never asked for the target,
-	// so a client should not list it.
+	// DefaultCandidate is whether the target is a standard one Mjolnir
+	// supplies, not one the user configured in `config.toml` (a block that
+	// repeats the standard target word for word is still standard). With
+	// RuntimeMissing it means the user has no such runtime and never asked
+	// for the target, so a client should not list it.
 	DefaultCandidate bool `json:"default_candidate,omitempty" serde:"default"`
 	// Host is how a person names the host, when a reading covers this
 	// target.

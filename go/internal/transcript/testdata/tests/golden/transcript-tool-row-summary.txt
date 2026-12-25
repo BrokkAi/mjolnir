@@ -27,7 +27,7 @@ exit status unavailable
 killed by SIGTERM
 
 === shell command (transcript row) ===
-cd && python | cat
+cd && python x.py | cat
 
 === ordinary argv command (transcript row) ===
 python
@@ -309,7 +309,7 @@ mytool
 mytool
 
 === python script (transcript row) ===
-python
+python script.py
 
 === gh API namespace (transcript row) ===
 gh api
@@ -336,25 +336,25 @@ cargo test
 cargo test
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice command options (transcript row) ===
-nice python3
+nice python3 script.py
 
 === nice shell command (transcript row) ===
-nice python3
+nice python3 script.py
 
 === timeout shell command (transcript row) ===
 timeout git status
@@ -375,7 +375,7 @@ nice timeout nice cargo test
 uv run timeout git status
 
 === wrapped shell command (transcript row) ===
-timeout bash -c git status && cargo test
+timeout bash -c { git status && cargo test }
 
 === timeout in a pipeline (transcript row) ===
 timeout git status | cat && timeout gh pr list
@@ -399,7 +399,7 @@ timeout
 timeout npm run git
 
 === ordinary command arguments are not invocations (transcript row) ===
-timeout python
+timeout python git
 
 === ssh remote command (transcript row) ===
 ssh builder git status
@@ -408,10 +408,10 @@ ssh builder git status
 ssh builder git worktree list
 
 === ssh quoted remote script (transcript row) ===
-ssh builder cd && git status | cat
+ssh builder { cd && git status | cat }
 
 === ssh quoted remote argv script (transcript row) ===
-ssh builder git status && cargo test
+ssh builder { git status && cargo test }
 
 === ssh connection options (transcript row) ===
 ssh builder git status
@@ -420,7 +420,7 @@ ssh builder git status
 ssh builder uv run pytest
 
 === ssh wrapped remote shell (transcript row) ===
-timeout ssh builder bash -c git status && cargo test
+timeout ssh builder bash -c { git status && cargo test }
 
 === ssh without remote command (transcript row) ===
 ssh builder
@@ -429,7 +429,7 @@ ssh builder
 ssh
 
 === ssh dynamic remote script (transcript row) ===
-ssh builder cd && git status
+ssh builder { cd && git status }
 
 === ssh dynamic remote command (transcript row) ===
 ssh builder
@@ -456,4 +456,4 @@ ssh builder git status
 mj ec2 tune
 
 === non-execute tool title (transcript row) ===
-Read
+Read lib.rs

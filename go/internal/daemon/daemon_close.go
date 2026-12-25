@@ -155,28 +155,6 @@ func (r *RuntimeState) CloseIsRequested(sessionID string) bool {
 	return requested
 }
 
-// Make the intent durable before an HTTP caller receives acceptance.
-// Waiting and store writes happen in the action task, never the UI loop.
-func (r *RuntimeState) PrepareSuspension(ctx context.Context, sessionID string) error {
-	if err := r.waitBeforeClose(ctx, sessionID); err != nil {
-		return err
-	}
-	suspending := withOwner(r, func(owner *runtimeStateOwner) bool {
-		operation, ok := owner.lifecycle[sessionID]
-		return ok && operation.kind == lifecycleKindSuspend && operation.isRunning()
-	})
-	if suspending {
-		return nil
-	}
-	foreground, err := r.sessionGate().EnterForeground(ctx, sessionID, "suspend preparation", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
-	if err != nil {
-		return err
-	}
-	defer foreground.Release()
-	_, err = r.persistSuspensionIntent(ctx, sessionID, nil, nil, false, nil, core.CloseKindSuspend, nil)
-	return err
-}
-
 func (r *RuntimeState) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
 	type outcome struct {
 		response core.ResolveSuspendBlockersResponse
@@ -408,9 +386,8 @@ func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, d
 	})
 }
 
-// persistSuspensionIntent makes the close intent durable. commit is the control
-// that arbitrates the parked borrower transition; it is nil for a caller that
-// is not a lifecycle.
+// persistSuspensionIntent makes the close intent durable. commit is the
+// lifecycle's control, which arbitrates the parked borrower transition.
 func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID string, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit *LifecycleControl) (core.SessionRecord, error) {
 	var consentCopy *core.SuspendConsent
 	if consent != nil {
@@ -438,10 +415,7 @@ func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID st
 			ready = &readyMove
 		}
 		return store.SaveSuspensionIntentWithOriginsWithCommit(record, ready, consentCopy, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, func() error {
-			if commit != nil {
-				return runtimeStateCommitClose(commit)
-			}
-			return nil
+			return runtimeStateCommitClose(commit)
 		})
 	})
 	if err != nil {
@@ -1468,53 +1442,6 @@ func (r *RuntimeState) tellLiveParentAboutStoppedSubagents(ctx context.Context, 
 	}); err != nil {
 		slog.Warn("could not clear the stopped sub-agents after telling the live parent", "session_id", parentSessionID, "error", errorChainText(err))
 	}
-}
-
-// Forget a sub-agent whose stop failed: its record, its relation to the
-// parent, its conversation and its attachments. Its worker lives on the
-// parent's target, which the parent's suspend releases next.
-//
-// Cancellation is a request: the old owner must actually finish before close
-// acquires the target, including an irreversible create commit.
-func (r *RuntimeState) waitBeforeClose(ctx context.Context, sessionID string) error {
-	type pending struct {
-		restartIntent *string
-		result        lifecycleWatch
-	}
-	found := withOwner(r, func(owner *runtimeStateOwner) *pending {
-		operation, ok := owner.lifecycle[sessionID]
-		if !ok || operation.kind == lifecycleKindSuspend || operation.kind == lifecycleKindCleanup {
-			return nil
-		}
-		var restartIntent *string
-		if operation.restartIntent != nil {
-			held := *operation.restartIntent
-			restartIntent = &held
-		}
-		if operation.origin == core.LifecycleOriginAutomatic && !operation.control.isCommitted() {
-			operation.requestCancel(sessionID, "close superseded automatic work")
-		}
-		return &pending{restartIntent: restartIntent, result: operation.result.Clone()}
-	})
-	if found == nil {
-		return nil
-	}
-	defer found.result.Close()
-	if _, err := runtimeStateWaitLifecycleResult(ctx, found.result); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		slog.Debug("previous lifecycle ended before close", "session_id", sessionID, "error", errorChainText(err))
-	}
-	if found.restartIntent != nil {
-		// The old task has stopped. Release its exact intent,
-		// including one retained by an already failed Restart.
-		if err := r.releaseRestartIntent(ctx, sessionID, *found.restartIntent); err != nil {
-			return err
-		}
-	}
-	r.removeCompletedLifecycle(found.result)
-	return nil
 }
 
 func (r *RuntimeState) closeOrchestrator(ctx context.Context, sessionID string) (any, error) {

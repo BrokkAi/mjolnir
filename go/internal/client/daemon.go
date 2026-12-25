@@ -1178,6 +1178,12 @@ type CreateSessionRequest struct {
 	// launch preferences.
 	RememberContainerSize bool  `json:"remember_container_size,omitempty" serde:"default"`
 	CreateManagedWorktree *bool `json:"create_managed_worktree" serde:"default"`
+	// ManagedWorktreeWhenAvailable asks for a managed worktree when the
+	// project folder can have one, and for the folder itself when it has no
+	// Git commit. Registration decides from its own reading of the folder and
+	// records the answer as CreateManagedWorktree. Requires a bare target and
+	// no CreateManagedWorktree.
+	ManagedWorktreeWhenAvailable bool `json:"managed_worktree_when_available,omitempty" serde:"default"`
 	// At is the full commit object ID to start the workspace at: an exact
 	// checkout of the bundle's primary repository, detached unless Branch is
 	// given.

@@ -254,10 +254,10 @@ func TestFailedSmokeTestOfABuiltinTargetStaysFixable(t *testing.T) {
 		"Disposable run/exec/remove smoke test failed",
 		"Fix the configured image or Docker runtime",
 	)
-	config := core.DefaultConfig().WithLocalTargets()
+	builtin := core.DefaultConfig().WithLocalTargets().IsDefaultTarget("docker")
 
-	smoke := builtinImageCheck(f2StatusOf(config), "docker", failedCheck, true)
-	presence := builtinImageCheck(f2StatusOf(config), "docker", failedCheck, false)
+	smoke := builtinImageCheck(builtin, "docker", failedCheck, true)
+	presence := builtinImageCheck(builtin, "docker", failedCheck, false)
 
 	if smoke.Status != CheckStatusFixable {
 		t.Fatalf("smoke %v", smoke.Status)
@@ -386,8 +386,8 @@ func TestMissingPodmanNamesItsFixOnceAndLinksThePublishedGuide(t *testing.T) {
 // Doctor judges a profile by the runtimes the daemon does
 // (core.Config.OfferedTargets): a standard Docker runtime whose engine is
 // installed but stopped, or not installed, does not count, and neither does a
-// block that repeats it word for word, as Settings writes when it detects
-// Docker; one the user changed counts while its engine is down (#2837). When
+// block that repeats it word for word, as Settings' runtime detection builds
+// it; one the user changed counts while its engine is down (#2837). When
 // no runtime can take a session, the profile is judged where sessions start
 // once one can, Docker among them (#2796). The daemon's side is TestAvailabilityJudgesAProfileByTheRuntimesDoctorDoes in
 // internal/daemon.

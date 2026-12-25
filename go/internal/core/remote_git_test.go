@@ -3,7 +3,10 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -233,5 +236,82 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 	}
 	if got := DisplayURL("git@github.com:org/repo.git"); got != "github.com:org/repo.git" {
 		t.Fatalf("display = %q", got)
+	}
+}
+
+// cancelledGit is a fakeGitExecutor whose caller has asked to stop.
+type cancelledGit struct{ fakeGitExecutor }
+
+func (cancelledGit) CancellationRequested() bool { return true }
+
+// Reading a local checkout can fail because of the person's configuration or
+// because Git or the file system did; only the first is a refusal, so the
+// second reaches the daemon log and answers as a server failure (#2876).
+func TestResolveRepositoryRefusesOnlyWhatThePersonCanFixInALocalCheckout(t *testing.T) {
+	const generic = `repository "repo" needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session`
+	local := func(path string) ProjectRepository {
+		return ProjectRepository{ID: "repo", Local: &path, Destination: "repo"}
+	}
+	networked := initializedTestRepository(t)
+	runTestGit(t, networked, "remote", "add", "origin", "https://example.com/repo.git")
+	crashed := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
+		return CommandOutput{}, errors.New("git: signal: killed")
+	}}
+	unreadable := failingGit(128, "fatal: unable to read tree 0123456789abcdef0123456789abcdef01234567")
+	missing := filepath.Join(t.TempDir(), "gone")
+	for _, failure := range []struct {
+		name     string
+		path     string
+		executor CommandExecutor
+		cause    error
+	}{
+		{"crashed", networked, crashed, nil},
+		{"unreadable", networked, unreadable, nil},
+		{"cancelled", networked, cancelledGit{crashed}, ErrOperationCancelled},
+		{"cancelled, missing directory", missing, cancelledGit{crashed}, ErrOperationCancelled},
+	} {
+		repository := local(failure.path)
+		_, err := ResolveRepository(&repository, failure.executor)
+		if err == nil {
+			t.Errorf("%s: resolved", failure.name)
+			continue
+		}
+		if refusal, refused := RefusalOf(err); refused {
+			t.Errorf("%s: refused with %q: %v", failure.name, refusal.Message(), err)
+		}
+		if failure.cause != nil && !errors.Is(err, failure.cause) {
+			t.Errorf("%s: error %v is not %v", failure.name, err, failure.cause)
+		}
+	}
+
+	noRemote := initializedTestRepository(t)
+	localOnly := initializedTestRepository(t)
+	runTestGit(t, localOnly, "remote", "add", "origin", "../local")
+	stale := initializedTestRepository(t)
+	runTestGit(t, stale, "remote", "add", "origin", "https://example.com/repo.git")
+	runTestGit(t, stale, "config", "branch.main.remote", "missing")
+	plain := t.TempDir()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"no remote":          noRemote,
+		"local-only remote":  localOnly,
+		"stale tracking":     stale,
+		"not a repository":   plain,
+		"missing directory":  missing,
+		"file, not a folder": file,
+	} {
+		repository := local(path)
+		_, err := ResolveRepository(&repository, ProcessExecutor{})
+		refusal, refused := RefusalOf(err)
+		if !refused {
+			t.Errorf("%s: error is not a refusal: %v", name, err)
+			continue
+		}
+		if refusal.Kind() != RefusalKindPrecondition || refusal.Message() != generic {
+			t.Errorf("%s: refusal = %q", name, refusal.Message())
+		}
 	}
 }

@@ -672,6 +672,8 @@ func (e notInGitRepositoryError) Unwrap() error { return e.error }
 // localGitRunner is a runner whose Git runs on this computer, so the
 // directory it ran in can be inspected here. runsHere also gives the context
 // that ends the runner's commands.
+//
+//sumtype:decl
 type localGitRunner interface {
 	runsHere() (context.Context, bool)
 }
@@ -2028,6 +2030,19 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 			present = append(append(present, record.path...), 0)
 		}
 	}
+	// The scan can have skipped a file whose folder it could not search then.
+	for _, change := range onDisk.changed {
+		if listed[string(change.path)] {
+			continue
+		}
+		listed[string(change.path)] = true
+		trees.filesChanged = trees.filesChanged || !change.submodule
+		if change.gone {
+			gone = append(append(gone, change.path...), 0)
+		} else {
+			present = append(append(present, change.path...), 0)
+		}
+	}
 	for _, record := range stagedRecords {
 		trees.filesChanged = trees.filesChanged || !record.submodule()
 		if record.status != "D" && !listed[string(record.path)] {
@@ -2144,6 +2159,7 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 	// Git 2.43 ls-files has no --pathspec-from-file. Keep each scan scoped
 	// to removed paths so unrelated unreadable folders cannot block it.
 	// Allow for quoting to double the command line length.
+	// The walk's command line without its pathspecs.
 	arguments := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
 	paths := slices.Sorted(maps.Keys(candidates))
 	var removed []byte
@@ -2157,9 +2173,18 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 			}
 			n++
 		}
-		output, err := gitScanTracked(runner, repository, &GitCommand{Arguments: slices.Concat(arguments, paths[:n])}, "find the removed files left on disk", paths[:n]...)
+		output, skipped, err := walkUntracked(runner, repository, []string{"--literal-pathspecs"}, []string{"-z"}, paths[:n], nil, "find the removed files left on disk")
 		if err != nil {
 			return nil, err
+		}
+		if skipped != "" {
+			// No lookup finds a folder that can be searched but not listed,
+			// which the walk skips too, so then the checkout is named.
+			folders := unsearchableFolders(repository, paths[:n])
+			if len(folders) == 0 {
+				folders = []string{"./"}
+			}
+			return nil, &unreadableCheckoutError{Checkout: repository, Folders: folders, Problems: skipped}
 		}
 		for _, raw := range snapshotNonEmptyFields(output.Stdout, 0) {
 			if candidates[string(raw)] {
@@ -3882,14 +3907,6 @@ func scanWarning(stderr []byte) string {
 	return strings.Join(problems, "\n")
 }
 
-func trackedScanPaths(runner GitCommandRunner, checkout string, env [][2]string) ([]string, error) {
-	tracked, err := gitSuccess(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-z"}, Env: env}, "list tracked files")
-	if err != nil {
-		return nil, err
-	}
-	return scanPaths(tracked)
-}
-
 func scanPaths(listed []byte) ([]string, error) {
 	var paths []string
 	for _, raw := range snapshotNonEmptyFields(listed, 0) {
@@ -3902,39 +3919,199 @@ func scanPaths(listed []byte) ([]string, error) {
 	return paths, nil
 }
 
-// Removed files have already left the index, so check their literal
-// candidates instead of the index when confirming a warning.
-func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string, candidates ...string) (GitOutput, error) {
+// trackedScan is the output of a scan of the tracked files.
+type trackedScan struct {
+	GitOutput
+	// changed holds, after Git warned, the tracked paths the scan can have
+	// left out.
+	changed []trackedChange
+	// gitlinks holds, after Git warned, the paths of the index's submodules
+	// that Git does not skip.
+	gitlinks []string
+}
+
+// trackedChange is a tracked path the scan can have left out.
+type trackedChange struct {
+	// path is the path as Git emitted it, which need not be UTF-8.
+	path []byte
+	// gone is whether Git counts the file as gone: nothing is at its path,
+	// or the path leads through a file or a symbolic link.
+	gone bool
+	// submodule is whether only a submodule changed: the index holds a
+	// gitlink, and nothing or a folder is at its path.
+	submodule bool
+}
+
+// gitScanTracked runs a scan of the tracked files. Git leaves out a tracked
+// file it cannot look up and only warns, but clean filters and configuration
+// write to standard error too, so a warning only starts a check. The check
+// cannot tell whether the scan was complete, since a folder can become
+// searchable after the scan skipped it (#2881). It returns instead every
+// file the scan would list now that it may not have listed then.
+//
+// `ls-files --modified` looks up each tracked file once: it lists one it
+// cannot look up and one it can when it changed. It follows a symbolic link
+// in the path, where the scan counts the file as gone, so each path in the
+// index is also looked up here. One that still cannot be looked up names the
+// folder that hides it. Git skips a file marked skip-worktree or
+// assume-unchanged, so they are not looked up.
+func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	output, err := gitScanWorktree(runner, checkout, command, action)
+	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
-		return output, err
+		return scan, err
 	}
-	if candidates == nil {
-		candidates, err = trackedScanPaths(runner, checkout, command.Env)
-		if err != nil {
-			return GitOutput{}, err
+	// --stage lists every index entry once per stage, and --modified adds a
+	// record tagged C. The change check can run a filter, so only the output
+	// counts.
+	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env}, action)
+	if err != nil {
+		return trackedScan{}, err
+	}
+	type entry struct {
+		raw              []byte
+		modified, hidden bool
+		gitlink          bool
+	}
+	var order []string
+	entries := map[string]*entry{}
+	for _, record := range snapshotNonEmptyFields(listing.Stdout, 0) {
+		tab := bytes.IndexByte(record, '\t')
+		fields := strings.Fields(string(record[:max(tab, 0)]))
+		if tab < 0 || len(fields) != 4 {
+			return trackedScan{}, fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
 		}
+		raw := record[tab+1:]
+		found := entries[string(raw)]
+		if found == nil {
+			found = &entry{raw: raw}
+			entries[string(raw)] = found
+			order = append(order, string(raw))
+		}
+		tag := fields[0]
+		switch {
+		case tag == "C":
+			found.modified = true
+		case tag == "S" || strings.ToLower(tag) == tag:
+			found.hidden = true
+		}
+		found.gitlink = found.gitlink || fields[1] == "160000"
 	}
 	folders := map[string]bool{}
-	for _, path := range candidates {
-		// Git finds nothing below a file or a link, wherever the link leads.
-		if _, err := worktreeEntry(checkout, path); !errors.Is(err, fs.ErrPermission) {
+	for _, key := range order {
+		found := entries[key]
+		path, err := core.FromGitBytes(found.raw)
+		if err != nil {
+			return trackedScan{}, err
+		}
+		if found.hidden && !found.modified {
 			continue
 		}
-		// Walk up until the folder itself is visible.
-		for dir, ok := checkpointParent(path); ok && dir != ""; dir, ok = checkpointParent(dir) {
-			if _, err := os.Lstat(gitJoin(checkout, dir)); !errors.Is(err, fs.ErrPermission) {
-				folders[dir] = true
-				break
-			}
+		if found.gitlink {
+			scan.gitlinks = append(scan.gitlinks, path)
+		}
+		metadata, err := gitWorktreeEntry(checkout, path)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			folders[hidingFolder(err)] = true
+		case err != nil:
+			return trackedScan{}, err
+		case metadata == nil:
+			scan.changed = append(scan.changed, trackedChange{path: found.raw, gone: true, submodule: found.gitlink})
+		case found.modified:
+			scan.changed = append(scan.changed, trackedChange{path: found.raw, submodule: found.gitlink && metadata.IsDir()})
 		}
 	}
 	warning := scanWarning(output.Stderr)
 	if len(folders) > 0 {
-		return GitOutput{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(folders)), Problems: warning}
+		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(folders)), Problems: warning}
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
-	return output, nil
+	return scan, nil
+}
+
+// submoduleStatus asks a submodule whether it holds any change, untracked
+// files included, whatever the user's configuration says.
+var submoduleStatus = []string{
+	"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
+	"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+}
+
+// statusDirty runs `git status` with arguments in checkout and reports
+// whether it found a change. After a warning, the walk for untracked files
+// is checked when status lists them. Status also leaves out a submodule it
+// cannot look up, and gitScanTracked compares only a submodule's commit, so
+// each submodule present is then asked in turn, as status asks it, untracked
+// files included.
+func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
+	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: arguments}, action)
+	if err != nil {
+		return false, err
+	}
+	if len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0 {
+		return true, nil
+	}
+	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
+		return false, nil
+	}
+	if untracked {
+		listed, err := scanUntracked(runner, checkout, nil)
+		if err != nil {
+			return false, err
+		}
+		if listed.skipped != "" || len(listed.files) != 0 {
+			return true, nil
+		}
+	}
+	for _, link := range scan.gitlinks {
+		metadata, err := gitWorktreeEntry(checkout, gitJoin(link, ".git"))
+		if errors.Is(err, fs.ErrPermission) {
+			return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: scanWarning(scan.Stderr)}
+		}
+		if err != nil {
+			return false, err
+		}
+		if metadata == nil {
+			continue
+		}
+		if dirty, err := statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action); dirty || err != nil {
+			return dirty, err
+		}
+	}
+	return false, nil
+}
+
+// unsearchableFolders names, for each path that cannot be looked up, the
+// folder that refused the lookup.
+func unsearchableFolders(checkout string, paths []string) []string {
+	folders := map[string]bool{}
+	for _, path := range paths {
+		if _, err := gitWorktreeEntry(checkout, path); errors.Is(err, fs.ErrPermission) {
+			folders[hidingFolder(err)] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(folders))
+}
+
+// deniedLookup is a lookup that a folder refused. The lookup that failed
+// names the folder, so no later lookup can disagree with it.
+type deniedLookup struct {
+	// folder is the folder that cannot be searched, relative to the root,
+	// or "./" for the root itself.
+	folder string
+	err    error
+}
+
+func (e *deniedLookup) Error() string { return e.err.Error() }
+
+func (e *deniedLookup) Unwrap() error { return e.err }
+
+// hidingFolder names the folder that refused the lookup err reports.
+func hidingFolder(err error) string {
+	if denied, ok := errors.AsType[*deniedLookup](err); ok {
+		return denied.folder
+	}
+	return "./"
 }
 
 func gitSuccess(runner GitCommandRunner, repository string, command *GitCommand, action string) ([]byte, error) {
@@ -3983,28 +4160,40 @@ func untrackedIn(prefix string, item string) string {
 	return gitJoin(prefix, item)
 }
 
-// scanUntracked lists the untracked files. Git warns about every folder it
-// cannot open, but configuration and the environment write to stderr too.
-// Only a walk of the working tree opens folders, so the listing skipped one
-// exactly when its stderr differs from that of a run that reads no folder.
+// scanUntracked lists the untracked files.
 func scanUntracked(runner GitCommandRunner, checkout string, env [][2]string) (untrackedListing, error) {
-	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}, Env: env}, "list untracked files")
-	result := untrackedListing{files: output.Stdout}
+	output, skipped, err := walkUntracked(runner, checkout, nil, []string{"--exclude-standard", "-z"}, nil, env, "list untracked files")
+	return untrackedListing{files: output.Stdout, skipped: skipped}, err
+}
+
+// walkUntracked runs `git ls-files --others` with Git's global options,
+// options and pathspecs, and returns Git's warning when the walk skipped a
+// folder. Git warns about every folder it cannot open, but configuration and
+// the environment write to stderr too. Only a walk of the working tree opens
+// folders, so the walk skipped one exactly when its stderr differs from that
+// of the same command without --others and with the pathspec ".git". That
+// reads the index alone, and ".git" matches no index entry, so it prints
+// nothing. The answer comes from the walk's own warning, so a folder that
+// becomes readable afterwards cannot change it.
+func walkUntracked(runner GitCommandRunner, checkout string, global []string, options []string, pathspecs []string, env [][2]string, action string) (GitOutput, string, error) {
+	walk := slices.Concat(global, []string{"ls-files", "--others"}, options)
+	if len(pathspecs) > 0 {
+		walk = slices.Concat(walk, []string{"--"}, pathspecs)
+	}
+	output, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: walk, Env: env}, action)
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
-		return result, err
+		return output, "", err
 	}
-	// The same options without --others read the index alone, and ".git"
-	// matches no index entry, so nothing is printed.
-	control, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "--exclude-standard", "-z", "--", ".git"}, Env: env}, "list untracked files")
+	control := slices.Concat(global, []string{"ls-files"}, options, []string{"--", ".git"})
+	quiet, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: control, Env: env}, action)
 	if err != nil {
-		return result, err
+		return output, "", err
 	}
-	if bytes.Equal(output.Stderr, control.Stderr) {
-		slog.Debug("Git listed untracked files with a warning that does not come from the walk", "checkout", checkout, "warning", scanWarning(output.Stderr))
-		return result, nil
+	if bytes.Equal(output.Stderr, quiet.Stderr) {
+		slog.Debug("Git listed untracked files with a warning that does not come from the walk", "checkout", checkout, "action", action, "warning", scanWarning(output.Stderr))
+		return output, "", nil
 	}
-	result.skipped = scanWarning(output.Stderr)
-	return result, nil
+	return output, scanWarning(output.Stderr), nil
 }
 
 // untrackedPaths lists the untracked files and repositories replacing tracked files.
@@ -4028,14 +4217,22 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
-	output, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
+	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
 		"list the tracked files that are gone")
 	if err != nil {
 		return nil, err
 	}
-	records, err := diffRecords(output.Stdout)
-	if err != nil || len(records) == 0 {
+	records, err := diffRecords(scan.Stdout)
+	if err != nil {
 		return nil, err
+	}
+	for _, change := range scan.changed {
+		if !change.submodule {
+			records = append(records, diffRecord{path: change.path})
+		}
+	}
+	if len(records) == 0 {
+		return nil, nil
 	}
 	unmerged, err := unmergedEntries(runner, checkout, nil)
 	if err != nil {
@@ -4060,14 +4257,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		}
 		seen[path] = true
 		directory := gitJoin(checkout, path)
-		metadata, err := worktreeEntry(checkout, path)
-		if errors.Is(err, errThroughJunction) {
-			// Git looks through a junction, so what is behind it counts.
-			metadata, err = os.Lstat(directory)
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-				continue
-			}
-		}
+		metadata, err := gitWorktreeEntry(checkout, path)
 		if err != nil {
 			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
 		}
@@ -4823,6 +5013,17 @@ var errThroughJunction = errors.New("traverses a junction")
 // systems report that differently. A Windows junction is refused: Git sees the
 // files behind it.
 func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
+	return walkWorktree(root, relative, false)
+}
+
+// gitWorktreeEntry is worktreeEntry as Git sees the checkout: Git looks
+// through a Windows junction as through a folder. It is only for deciding
+// what Git reports; nothing is written or removed through it.
+func gitWorktreeEntry(root string, relative string) (fs.FileInfo, error) {
+	return walkWorktree(root, relative, true)
+}
+
+func walkWorktree(root string, relative string, throughJunctions bool) (fs.FileInfo, error) {
 	current := root
 	components := archivePathComponents(relative)
 	for index, component := range components {
@@ -4834,13 +5035,21 @@ func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil, nil
+		case errors.Is(err, fs.ErrPermission):
+			folder := gitJoinComponents(components[:index])
+			if folder == "" {
+				folder = "./"
+			}
+			return nil, &deniedLookup{folder: folder, err: fmt.Errorf("inspect %s: %w", current, err)}
 		case err != nil:
 			return nil, fmt.Errorf("inspect %s: %w", current, err)
 		case index == len(components)-1:
 			return metadata, nil
 		case metadata.IsDir():
 		case core.ModeIsLink(metadata.Mode()) && metadata.Mode()&fs.ModeSymlink == 0:
-			return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
+			if !throughJunctions {
+				return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
+			}
 		default:
 			return nil, nil
 		}

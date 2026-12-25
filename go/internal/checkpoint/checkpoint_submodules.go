@@ -132,20 +132,9 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		// The user's configuration, or an ignore setting in .gitmodules, must
 		// not hide a file the snapshot leaves behind. Git runs another status in
 		// a nested repository, which gets only the -c settings.
-		status, err := gitScanTracked(runner, submodule, &GitCommand{Arguments: []string{
-			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
-			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
-		}}, "inspect submodules")
+		dirty, err := statusDirty(runner, submodule, submoduleStatus, true, "inspect submodules")
 		if err != nil {
 			return err
-		}
-		dirty := len(bytes.TrimSpace(status.Stdout)) != 0
-		if len(bytes.TrimSpace(status.Stderr)) != 0 {
-			listed, err := scanUntracked(runner, submodule, nil)
-			if err != nil {
-				return err
-			}
-			dirty = dirty || listed.skipped != ""
 		}
 		if dirty {
 			inspection.Dirty = append(inspection.Dirty, named)
@@ -557,9 +546,9 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
 			}
-			status, err := gitScanTracked(runner, directory, &GitCommand{Arguments: []string{
+			dirty, err := statusDirty(runner, directory, []string{
 				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
-			}}, "inspect submodules")
+			}, false, "inspect submodules")
 			if err != nil && !inspection.recordUnreadable(err) {
 				return err
 			}
@@ -573,7 +562,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 				return err
 			}
 			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
-			if len(status.Stdout) != 0 || delta {
+			if dirty || delta {
 				inspection.dirty = append(inspection.dirty, named)
 			}
 		}

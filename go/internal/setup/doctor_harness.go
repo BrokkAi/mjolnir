@@ -182,8 +182,27 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 // (core.ClaudeCredentialsBlockingSetupToken). `mj login` names those it finds
 // when it stores the token; this check names those added later (#2866). One check covers the profile and names each
 // credential with the targets whose sessions have it set.
+//
+// When the stored token cannot be read or accepted, the check reports that
+// instead: a launch starts without the token (workerstaging.ApplyClaudeSetupToken),
+// on the rotating login it was stored to avoid (#2885).
 func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.SessionSite) []DoctorCheck {
-	if profile.Kind != core.HarnessKindClaude || !core.ClaudeSetupTokenStored(id) {
+	if profile.Kind != core.HarnessKindClaude {
+		return nil
+	}
+	checkID := fmt.Sprintf("harness.%s.setup-token", id)
+	title := l10n.F("Claude setup token for profile %s", id)
+	path := core.ClaudeOauthTokenPath(id)
+	_, stored, err := core.ReadClaudeOauthToken(path)
+	if err != nil {
+		return []DoctorCheck{doctorCheckWarning(
+			checkID,
+			title,
+			l10n.F("The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.", path, alternate(err)),
+			l10n.F("To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.", id, path),
+		)}
+	}
+	if !stored {
 		return nil
 	}
 	var credentials []string
@@ -212,10 +231,10 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 		details = append(details, l10n.F("Sessions on %s have %s set, which keeps them from using the stored setup token.", strings.Join(names, ", "), credential))
 	}
 	return []DoctorCheck{doctorCheckWarning(
-		fmt.Sprintf("harness.%s.setup-token", id),
-		l10n.F("Claude setup token for profile %s", id),
+		checkID,
+		title,
 		strings.Join(details, " "),
-		l10n.F("For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.", core.ClaudeOauthTokenPath(id)),
+		l10n.F("For those sessions to use the stored token, remove each variable named above from the profile's `environment` and, for a container target, from the target's. The stored token at %s is for every session of this profile; remove it only if none of them should use it.", path),
 	)}
 }
 
@@ -860,14 +879,15 @@ func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites
 func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool, platform *targets.ApplePlatform) []DoctorCheck {
 	cfg, gap := harnessStatusConfig(config)
 	var effective configStatus
+	var local core.Config
 	explicit := false
 	if gap != nil {
 		effective = harnessStatusOf(nil, gap)
 	} else {
-		local := cfg.WithLocalTargets()
+		local = cfg.WithLocalTargets()
 		effective = harnessStatusOf(&local, nil)
-		for _, entry := range localPodmanTargets(cfg) {
-			if cfg.ConfiguresTarget(entry.V0) {
+		for _, entry := range localPodmanTargets(&local) {
+			if !local.IsDefaultTarget(entry.V0) {
 				explicit = true
 				break
 			}
@@ -883,7 +903,7 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	if preflightPassed {
 		for _, entry := range podmanImageChecks(effective, executor, smoke) {
-			checks = append(checks, builtinImageCheck(config, entry.V0, entry.V1, smoke))
+			checks = append(checks, builtinImageCheck(local.IsDefaultTarget(entry.V0), entry.V0, entry.V1, smoke))
 		}
 	}
 	return checks
@@ -892,14 +912,10 @@ func podmanChecks(config configStatus, executor core.CommandExecutor, smoke bool
 // An image check for a standard local target the user never configured.
 // The dashboard downloads that image itself when it starts, so a missing
 // image is a warning rather than a fault.
-func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
-	explicit := false
-	if cfg, gap := harnessStatusConfig(config); gap == nil {
-		explicit = cfg.ConfiguresTarget(targetID)
-	}
+func builtinImageCheck(builtin bool, targetID string, check DoctorCheck, smoke bool) DoctorCheck {
 	// A requested smoke test that fails is a runtime fault, not a missing
 	// image the dashboard would download (#1152).
-	if smoke || explicit || check.Status != CheckStatusFixable {
+	if smoke || !builtin || check.Status != CheckStatusFixable {
 		return check
 	}
 	remediation := ""
@@ -924,7 +940,7 @@ func builtinImageCheck(config configStatus, targetID string, check DoctorCheck, 
 // dashboard's Targets pane marks it, rather than as a fault to fix: nobody
 // asked for it. A target the user configured keeps the fixable result; a
 // block that only repeats a standard target does not count as configured
-// ([`Config::configures_target`]).
+// (core.Config.IsDefaultTarget).
 func builtinTargetAvailability(check DoctorCheck, explicit bool, engine string, targetID string) DoctorCheck {
 	if explicit || check.Status != CheckStatusFixable {
 		return check
@@ -1180,15 +1196,15 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 			l10n.F("Docker prerequisites cannot be evaluated until %s.", configGapAwaited(gap)),
 		)}
 	}
+	effective := cfg.WithLocalTargets()
+	dockerTargets := localDockerTargets(&effective)
 	explicit := false
-	for _, entry := range localDockerTargets(cfg) {
-		if cfg.ConfiguresTarget(entry.V0) {
+	for _, entry := range dockerTargets {
+		if !effective.IsDefaultTarget(entry.V0) {
 			explicit = true
 			break
 		}
 	}
-	effective := cfg.WithLocalTargets()
-	dockerTargets := localDockerTargets(&effective)
 	if len(dockerTargets) == 0 {
 		return []DoctorCheck{doctorCheckUnsupported(
 			"runtime.docker",
@@ -1208,7 +1224,7 @@ func dockerChecks(config configStatus, executor core.CommandExecutor, smoke bool
 	checks := []DoctorCheck{preflight}
 	for _, entry := range dockerTargets {
 		checks = append(checks, builtinImageCheck(
-			config,
+			effective.IsDefaultTarget(entry.V0),
 			entry.V0,
 			dockerImageCheck(entry.V0, entry.V1.Image, executor, smoke),
 			smoke,

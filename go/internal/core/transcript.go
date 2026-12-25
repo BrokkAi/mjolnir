@@ -1512,7 +1512,8 @@ type ChatEntry struct {
 	ToolPresentation *ToolCallPresentation `json:"tool_presentation,omitempty"`
 	// ToolInput holds the ACP arguments, kept separately so result updates
 	// cannot erase them.
-	ToolInput json.RawMessage `json:"tool_input,omitempty"`
+	ToolInput       json.RawMessage `json:"tool_input,omitempty"`
+	ToolUpdateState ToolUpdateState `json:"-"`
 	// ToolError is a diagnostic reported in ACP rawOutput.error, kept
 	// separate from textual tool content so partial result updates can
 	// replace it.
@@ -1564,6 +1565,17 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	}
 	return transcriptMarshal(p)
 }
+
+// ToolUpdateState keeps the original identity, raw location paths, and parsed
+// output command for partial ACP updates. Rendered location details may include
+// a line number.
+type ToolUpdateState struct {
+	Name          *string
+	LocationPaths []string
+	OutputCommand any
+}
+
+func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }
 
 // TranscriptSource is a handle on the transcript item an entry was derived
 // from. Unchanged items keep the same pointer from one projection to the

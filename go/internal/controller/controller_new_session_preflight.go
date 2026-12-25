@@ -76,7 +76,9 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 	if !found {
 		return NewSessionPreflight{}, errors.New("unknown bundle")
 	}
-	repairs, err := core.RepositoryRemoteRepairs(&bundle, executor)
+	// Each checkout is read once: a second read could fail where the first
+	// did not, and would add nothing.
+	sources, repairs, err := core.ResolveBundleRepositories(&bundle, executor)
 	if err != nil {
 		return NewSessionPreflight{}, err
 	}
@@ -96,10 +98,7 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		if executor.CancellationRequested() {
 			return NewSessionPreflight{}, core.OperationCancelled("repository preflight cancelled")
 		}
-		source, err := core.ResolveRepository(repository, executor)
-		if err != nil {
-			return NewSessionPreflight{}, fmt.Errorf("repository %s: %w", core.RustDebugString(repository.ID), err)
-		}
+		source := sources[i]
 		defaultBranch, err := core.DefaultBranch(&source, executor)
 		if err != nil {
 			return NewSessionPreflight{}, fmt.Errorf("repository %s: %w", core.RustDebugString(repository.ID), err)

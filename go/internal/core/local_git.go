@@ -488,11 +488,30 @@ func decodeUTF8(bytes []byte, context string) (string, error) {
 }
 
 func CanonicalRepository(path string) (string, error) {
-	output, err := runGit(path, "rev-parse", "--show-toplevel")
+	cmd := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	ctx := context.Background()
+	output, err := Capture(ctx, cmd)
 	if err != nil {
 		return "", fmt.Errorf("start git in %s: %w", path, err)
 	}
 	if !output.Status.Success() {
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			return "", RepositoryUnavailableDirectory{Path: path}
+		case err != nil:
+			return "", fmt.Errorf("inspect %s after Git failed: %w", path, err)
+		case !info.IsDir():
+			return "", RepositoryUnavailableDirectory{Path: path}
+		}
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, path, output.Status.ExitCode(), output.Stderr)
+		if err != nil {
+			return "", fmt.Errorf("inspect Git repository in %s: %w", path, err)
+		}
+		if absence == GitRepositoryNone {
+			return "", RepositoryUnavailableNotRepository{Path: path}
+		}
 		return "", fmt.Errorf("%s is not a Git repository with a readable worktree: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
 	}
 	root, err := decodeUTF8(output.Stdout, "decode Git repository root")
@@ -787,19 +806,29 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		branch, found := strings.CutPrefix(strings.TrimSpace(text), fmt.Sprintf("refs/remotes/%s/", initial))
+		target := strings.TrimSpace(text)
+		cached, found := strings.CutPrefix(target, fmt.Sprintf("refs/remotes/%s/", initial))
 		if !found {
-			return nil, errors.New("project remote HEAD does not name a branch on its remote")
+			break
 		}
-		defaultBranch = branch
+		specs, err := fetchRefspecsByRemote(path, executor)
+		if err != nil {
+			return nil, err
+		}
+		if cachedHeadShowsBranch(specs, initial, target, cached) {
+			defaultBranch = cached
+		}
 	case 1:
-		branch, err := DefaultBranch(&NetworkGitSource{FetchURL: initialURL}, executor)
+	default:
+		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
+	}
+	// The remote answers when the cache does not show its default branch.
+	if defaultBranch == "" {
+		branch, err := probeDefaultBranch(path, initial, initialURL, executor)
 		if err != nil {
 			return nil, err
 		}
 		defaultBranch = branch
-	default:
-		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
 	}
 	setting := fmt.Sprintf("branch.%s.remote", defaultBranch)
 	configured, err := gitConfig(path, setting, executor)
@@ -824,6 +853,24 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
 	}
 	return &url, nil
+}
+
+// cachedHeadShowsBranch tells whether target, the ref that remote's cached
+// HEAD names, shows that remote's branch. Git writes the symref once: git
+// clone as the ref its fetch refspecs then wrote from the default branch,
+// git remote set-head as refs/remotes/<remote>/<branch>. Neither the path
+// nor today's refspecs alone show which branch the writer meant once the
+// refspecs change or another remote's refspecs can write the same ref, as
+// Git's `branch --track` reports for remotes origin and origin/fork. So both
+// readings must give branch, and no other remote may map target.
+func cachedHeadShowsBranch(specs map[string][]string, remote string, target string, branch string) bool {
+	for name, others := range specs {
+		if name != remote && len(FetchRefspecSources(others, target)) > 0 {
+			return false
+		}
+	}
+	sources := FetchRefspecSources(specs[remote], target)
+	return branch != "" && len(sources) == 1 && sources[0] == "refs/heads/"+branch
 }
 
 func containsString(values []string, value string) bool {
@@ -884,52 +931,70 @@ func (r LocalRemoteRepair) Equal(other LocalRemoteRepair) bool {
 	return true
 }
 
-// RepositoryRemoteRepairs inspects every local source without changing host
-// Git configuration.
-func RepositoryRemoteRepairs(bundle *ProjectBundle, executor CommandExecutor) ([]LocalRemoteRepair, error) {
+// ResolveBundleRepositories reads the network source of every repository in
+// the bundle, each local checkout once, without changing host Git
+// configuration. When a checkout's tracking can be repaired it returns every
+// proposal and no sources; otherwise the sources are in bundle order. Every
+// other error names its repository.
+func ResolveBundleRepositories(bundle *ProjectBundle, executor CommandExecutor) ([]NetworkGitSource, []LocalRemoteRepair, error) {
+	sources := make([]NetworkGitSource, 0, len(bundle.Repositories))
 	var repairs []LocalRemoteRepair
-	for _, repository := range bundle.Repositories {
-		if repository.Local == nil {
-			continue
-		}
-		if err := checkRepairRepository(repository, executor); err != nil {
-			var repair LocalRemoteRepair
-			if !errors.As(err, &repair) {
-				return nil, err
-			}
+	for i := range bundle.Repositories {
+		repository := &bundle.Repositories[i]
+		source, err := resolveRepository(repository, executor)
+		var repair LocalRemoteRepair
+		switch {
+		case err == nil:
+			sources = append(sources, source)
+		case errors.As(err, &repair):
 			repairs = append(repairs, repair)
+		case repository.Github != nil && repository.Local == nil && repository.GitRef == nil:
+			// Only ExpandGithubSource's errors do not name the repository.
+			return nil, nil, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+		default:
+			return nil, nil, err
 		}
 	}
-	return repairs, nil
+	if len(repairs) != 0 {
+		return nil, repairs, nil
+	}
+	return sources, nil, nil
 }
 
-// checkRepairRepository inspects a bundle's local checkout for remote repair.
+// localCheckoutSource reads the network source of a bundle's local checkout.
 // A checkout that is missing, moved or not a directory, or not a repository,
-// is the person's to fix; a filesystem or Git failure is not. Every error but
-// a repair proposal names the repository.
-func checkRepairRepository(repository ProjectRepository, executor CommandExecutor) error {
+// is the person's to fix, and so is every refusal ResolveLocalRepository
+// returns; a repair proposal is returned as it is. A filesystem or Git
+// failure, cancellation included, is not the person's and stays unmarked.
+// Every error but a repair proposal names the repository.
+func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	// A cancelled request must not read a checkout it can no longer find
+	// as the person's missing directory.
+	if executor.CancellationRequested() {
+		return NetworkGitSource{}, OperationCancelled("repository check cancelled")
+	}
 	path := *repository.Local
 	info, err := os.Stat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return err
+		return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 	}
 	if err != nil || !info.IsDir() {
-		return RefusalPreconditionf(
+		return NetworkGitSource{}, RefusalPreconditionf(
 			"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
 		)
 	}
-	_, err = ResolveLocalRepository(path, executor)
+	source, err := ResolveLocalRepository(path, executor)
 	var repair LocalRemoteRepair
 	var absent RepositoryUnavailableNotRepository
 	switch {
 	case err == nil, errors.As(err, &repair):
-		return err
+		return source, err
 	case errors.As(err, &absent):
-		return RefusalPreconditionf(
+		return NetworkGitSource{}, RefusalPreconditionf(
 			"Project %s is not a Git repository. Restore the checkout or choose another directory.", debugString(repository.ID),
 		).Wrap(err)
 	}
-	return fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+	return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 }
 
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to
@@ -948,7 +1013,7 @@ func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRe
 			return RefusalUnusablef("remote repair repository is not part of the selected bundle")
 		}
 		// A recheck that could not run is not a changed configuration.
-		err := checkRepairRepository(*selected, executor)
+		_, err := localCheckoutSource(selected, executor)
 		var current LocalRemoteRepair
 		if err != nil && !errors.As(err, &current) {
 			return err
@@ -1306,6 +1371,54 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 		return nil, fmt.Errorf("read Git configuration key %s failed with status %d", debugString(key), output.Status)
 	}
 	return nil, fmt.Errorf("read Git configuration key %s failed: %s", debugString(key), detail)
+}
+
+// fetchRefspecsByRemote is every remote's `remote.<name>.fetch` values, in
+// Git's order, read in one call. A remote name can hold dots, so the name is
+// what lies between `remote.` and `.fetch`.
+func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]string, error) {
+	command := gitCommand(path, []string{"config", "--null", "--get-regexp", `^remote\..*\.fetch$`}).
+		WithPurpose("read Git fetch refspecs")
+	if executor.CancellationRequested() {
+		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, fmt.Errorf("read Git fetch refspecs: %w", err)
+	}
+	if executor.CancellationRequested() {
+		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
+	}
+	specs := map[string][]string{}
+	switch output.Status {
+	case 0:
+	case 1:
+		return specs, nil
+	default:
+		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
+		if detail == "" {
+			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
+		}
+		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
+	}
+	text, err := decodeUTF8(output.Stdout, "decode Git fetch refspecs")
+	if err != nil {
+		return nil, err
+	}
+	// Each entry is `key\nvalue\0`; a key set without a value has no
+	// newline and no refspec.
+	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+		remote, prefixed := strings.CutPrefix(key, "remote.")
+		remote, suffixed := strings.CutSuffix(remote, ".fetch")
+		if prefixed && suffixed {
+			specs[remote] = append(specs[remote], value)
+		}
+	}
+	return specs, nil
 }
 
 func parseLines(output []byte, kind string) ([]string, error) {
