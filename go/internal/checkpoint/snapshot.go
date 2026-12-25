@@ -2715,44 +2715,84 @@ type originTracking struct {
 	ambiguous bool
 }
 
-func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
-	specs, err := configValues(runner, checkout, "remote.origin.fetch")
-	if err != nil {
-		return originTracking{}, err
+// TrackingRefFilter tells, from a checkout's fetch refspecs, whether a
+// remote-tracking ref shows what a selected set of remotes has.
+type TrackingRefFilter struct {
+	selected [][]string
+	others   [][]string
+}
+
+// ReadTrackingRefFilter reads the fetch refspecs of selected and of every
+// other remote in remotes once.
+func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+	var filter TrackingRefFilter
+	for _, remote := range selected {
+		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
+		if err != nil {
+			return TrackingRefFilter{}, err
+		}
+		filter.selected = append(filter.selected, specs)
 	}
-	remotes, err := gitText(runner, checkout, []string{"remote"})
-	if err != nil {
-		return originTracking{}, err
-	}
-	var otherMappings [][]string
-	for _, remote := range gitLines(remotes) {
-		if remote == "origin" {
+	for _, remote := range remotes {
+		if slices.Contains(selected, remote) {
 			continue
 		}
-		values, err := configValues(runner, checkout, "remote."+remote+".fetch")
+		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
 		if err != nil {
-			return originTracking{}, err
+			return TrackingRefFilter{}, err
 		}
-		otherMappings = append(otherMappings, values)
+		filter.others = append(filter.others, specs)
+	}
+	return filter, nil
+}
+
+// Classify tells whether a selected remote fetches destination, a ref under
+// `refs/remotes/`, from one of its branches or tags. It is usable when no
+// other mapping can fill it; contested when one can: a mapping of another
+// remote, or a selected remote's from elsewhere, such as pull or review refs.
+func (f TrackingRefFilter) Classify(destination string) (usable bool, contested bool) {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false, false
 	}
 	eligible := func(source string) bool {
 		return strings.HasPrefix(source, "refs/heads/") || strings.HasPrefix(source, "refs/tags/")
 	}
+	tracked := false
+	for _, specs := range f.selected {
+		sources := mappedFetchSources(specs, destination)
+		if slices.ContainsFunc(sources, eligible) {
+			tracked = true
+		}
+		if slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) }) {
+			contested = true
+		}
+	}
+	if !tracked {
+		return false, false
+	}
+	for _, specs := range f.others {
+		if len(mappedFetchSources(specs, destination)) > 0 {
+			contested = true
+		}
+	}
+	return !contested, contested
+}
+
+func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
+	remotes, err := gitText(runner, checkout, []string{"remote"})
+	if err != nil {
+		return originTracking{}, err
+	}
+	filter, err := ReadTrackingRefFilter(runner, checkout, gitLines(remotes), []string{"origin"})
+	if err != nil {
+		return originTracking{}, err
+	}
 	var tracking originTracking
 	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		sources := mappedFetchSources(specs, name)
-		if !strings.HasPrefix(name, "refs/remotes/") || !slices.ContainsFunc(sources, eligible) {
-			continue
-		}
-		ambiguous := slices.ContainsFunc(sources, func(source string) bool { return !eligible(source) })
-		for _, other := range otherMappings {
-			if len(mappedFetchSources(other, name)) > 0 {
-				ambiguous = true
-			}
-		}
-		if ambiguous {
+		usable, contested := filter.Classify(name)
+		if contested {
 			tracking.ambiguous = true
-		} else {
+		} else if usable {
 			tracking.objects = append(tracking.objects, refs[name])
 		}
 	}

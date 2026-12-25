@@ -107,12 +107,36 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
 			commit(t, app, "local")
 		}},
-		// The selected source's remote is named inside another remote's.
-		{name: "closer ref on the remote a source remote is named inside", base: "fork/origin/main", direct: true, prepare: func(t *testing.T, app string) {
+		// The selected source's remote is named inside another remote's, whose
+		// default refspec writes the same refs, so no ref shows the source.
+		{name: "refs that another remote's refspec also writes", refusal: "the fetch refspecs of its remotes write to the same refs", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "remote", "rename", "origin", "fork/origin")
 			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
+			commit(t, app, "local")
+		}},
+		{name: "closer ref a fork fetched into origin's refs", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/origin/cache/*")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/cache/main", "HEAD")
+			commit(t, app, "local")
+		}},
+		// origin's branch fork/topic is origin's even though a remote is
+		// named origin/fork, because that remote fetches elsewhere.
+		{name: "origin's branch named like another remote", base: "origin/fork/topic", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			importTestGit(t, app, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/fork/*")
+			commit(t, app, "topic1")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/topic", "HEAD")
+			commit(t, app, "local")
+		}},
+		{name: "origin's HEAD naming another remote's ref", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
+			importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/fork/main")
 			commit(t, app, "local")
 		}},
 		{name: "unrelated history", refusal: "shares no history", prepare: func(t *testing.T, app string) {

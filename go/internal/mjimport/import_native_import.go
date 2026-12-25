@@ -668,11 +668,37 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			continue
 		}
 		matching = append(matching, remote)
-		revision := "refs/remotes/" + remote + "/HEAD"
-		if hasUpstream && trackingRefRemote(upstreamRef, all) == remote {
-			revision = upstreamRef
+	}
+	if len(matching) == 0 {
+		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+	}
+	// A ref names its remote by where the fetch refspecs put it, not by its
+	// path: a remote's name can hold a slash, and a refspec can write into
+	// another remote's refs/remotes/<name>/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	if err != nil {
+		return "", err
+	}
+	preferred := []string{}
+	if hasUpstream {
+		preferred = append(preferred, upstreamRef)
+	}
+	for _, remote := range matching {
+		head := "refs/remotes/" + remote + "/HEAD"
+		target, symbolic, err := gitOptionalText(path, "symbolic-ref", "--quiet", head)
+		if err != nil {
+			return "", err
 		}
-		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision)
+		if symbolic {
+			head = target
+		}
+		preferred = append(preferred, head)
+	}
+	for _, revision := range preferred {
+		if usable, _ := filter.Classify(revision); !usable {
+			continue
+		}
+		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision+"^{commit}")
 		if err != nil {
 			return "", err
 		}
@@ -680,39 +706,19 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			return base, nil
 		}
 	}
-	if len(matching) == 0 {
-		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
-	}
-	base, ok, err := nearestRemoteTrackingBase(path, func(ref string) bool {
-		return slices.Contains(matching, trackingRefRemote(ref, all))
-	})
+	base, ok, err := nearestRemoteTrackingBase(path, filter)
 	if err != nil || ok {
 		return base, err
 	}
 	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch its remote first", path)
 }
 
-// trackingRefRemote is the remote among remotes whose tracking refs hold ref,
-// or "" for none. A remote name can contain a slash, so `origin/fork` keeps
-// its refs under `refs/remotes/origin/fork/` inside origin's prefix; the
-// longest prefix owns the ref.
-func trackingRefRemote(ref string, remotes []string) string {
-	owner := ""
-	for _, remote := range remotes {
-		if strings.HasPrefix(ref, "refs/remotes/"+remote+"/") && len(remote) > len(owner) {
-			owner = remote
-		}
-	}
-	return owner
-}
-
 // nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
 // remote HEAD, the commit on HEAD's history that the remote-tracking refs
-// for which belongs is true have and that leaves the fewest commits to
-// bundle. A clone
-// of the source has it. A branch with no commit has no history to share, so
-// it takes the newest ref. False when there is no such ref.
-func nearestRemoteTrackingBase(path string, belongs func(ref string) bool) (string, bool, error) {
+// filter finds usable have and that leaves the fewest commits to bundle. A
+// clone of the source has it. A branch with no commit has no history to
+// share, so it takes the newest ref. False when there is no such ref.
+func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter) (string, bool, error) {
 	// The type and name of the ref's object, then those of the object a tag
 	// points at, which are empty for any other object.
 	listed, err := gitText(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
@@ -723,9 +729,15 @@ func nearestRemoteTrackingBase(path string, belongs func(ref string) bool) (stri
 	}
 	var exclusions []byte
 	newest := ""
+	contested := false
 	for _, line := range importLines(listed) {
 		fields := strings.Fields(line)
-		if len(fields) < 3 || !belongs(fields[0]) {
+		if len(fields) < 3 {
+			continue
+		}
+		usable, overlapping := filter.Classify(fields[0])
+		contested = contested || overlapping
+		if !usable {
 			continue
 		}
 		var commit string
@@ -741,6 +753,9 @@ func nearestRemoteTrackingBase(path string, belongs func(ref string) bool) (stri
 			newest = commit
 		}
 		exclusions = append(exclusions, "^"+commit+"\n"...)
+	}
+	if newest == "" && contested {
+		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path)
 	}
 	if newest == "" {
 		return "", false, nil
