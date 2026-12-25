@@ -3324,9 +3324,12 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	}
 	// branchArguments is nil for a detached worktree, empty for a new branch
 	// made from the commit, and the branch name for an existing branch.
-	// unborn is a branch made again with no commit.
+	// unborn is a branch made again with no commit. fallback says why a
+	// worktree saved on a branch is restored detached, and refusal is what
+	// Git said when it would not make the branch.
 	var branchArguments []string
 	detached, unborn := true, false
+	var fallback, refusal string
 	if metadata.Branch != nil {
 		branch := *metadata.Branch
 		if _, err := gitBytes(runner, repository, []string{"check-ref-format", "--branch", branch}, nil,
@@ -3353,35 +3356,28 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		heldElsewhere := slices.ContainsFunc(listed, func(entry listedWorktree) bool {
 			return gitComparePaths(entry.path, target) != 0 && entry.branch != nil && *entry.branch == branch
 		})
-		// A branch can be made only where no other ref is in its way,
-		// refs/heads/a/b for refs/heads/a or the other way round.
-		var inTheWay []string
-		if existing == nil {
-			ref := "refs/heads/" + branch
-			if inTheWay, err = refsInTheWay(runner, repository, map[string]bool{ref: true}, []string{ref}); err != nil {
-				return nil, err
-			}
-		}
 		switch {
 		case heldElsewhere:
-			slog.Warn("linked worktree restored detached: its branch is checked out in another worktree",
-				"worktree", metadata.Path, "branch", branch)
-		case len(inTheWay) > 0:
-			slog.Warn("linked worktree restored detached: its branch name conflicts with an existing ref",
-				"worktree", metadata.Path, "branch", branch, "ref", inTheWay[0])
+			fallback = "the branch is checked out in another worktree"
 		case existing != nil && metadata.HeadCommit == "":
-			slog.Warn("linked worktree restored detached: its branch had no commit at the checkpoint and has one here",
-				"worktree", metadata.Path, "branch", branch)
+			fallback = "the branch had no commit when it was saved and has one here"
 		case existing != nil && *existing != metadata.HeadCommit:
-			slog.Warn("linked worktree restored detached: its branch moved since the checkpoint",
-				"worktree", metadata.Path, "branch", branch)
+			fallback = "the branch has moved since it was saved"
 		case existing != nil:
 			detached, branchArguments = false, []string{branch}
-		case metadata.HeadCommit == "":
-			detached, unborn = false, true
 		default:
-			detached = false
-			arguments = append(arguments, "-b", branch)
+			if refusal, err = branchRefusal(runner, repository, branch, start); err != nil {
+				return nil, err
+			}
+			switch {
+			case refusal != "":
+				fallback = "Git cannot create the branch here"
+			case metadata.HeadCommit == "":
+				detached, unborn = false, true
+			default:
+				detached = false
+				arguments = append(arguments, "-b", branch)
+			}
 		}
 	}
 	arguments = append(arguments, directory)
@@ -3417,7 +3413,39 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		}
 		return nil, err
 	}
+	if fallback != "" {
+		slog.Warn("linked worktree restored detached", "worktree", metadata.Path, "branch", *metadata.Branch,
+			"reason", fallback, "git_error", refusal)
+		notice := fmt.Sprintf("Restored linked worktree %s detached at %s instead of on branch '%s', because %s.",
+			metadata.Path, start, *metadata.Branch, fallback)
+		if metadata.HeadCommit == "" {
+			notice += " The branch had no commit, so the worktree starts from an empty commit."
+		}
+		notices = append(notices, notice)
+	}
 	return notices, nil
+}
+
+// branchRefusal is what Git says when it cannot create branch at commit in
+// repository, or "" when it can. Git prepares the ref and lets it go again,
+// so it checks the name against the refs on that disk, which alone decides
+// whether refs/heads/a and refs/heads/A/b are in each other's way. A valid
+// branch name has no white space, so it fits the plain --stdin format.
+func branchRefusal(runner GitCommandRunner, repository string, branch string, commit string) (string, error) {
+	transaction := fmt.Sprintf("start\ncreate refs/heads/%s %s\nprepare\nabort\n", branch, commit)
+	output, err := runGit(runner, repository, []string{"update-ref", "--stdin"}, []byte(transaction))
+	switch {
+	case err != nil:
+		return "", err
+	case output.Status == 0:
+		return "", nil
+	case output.Status < 0:
+		return "", gitFailure("check whether the linked worktree's branch can be created", &output)
+	}
+	if refusal := strings.TrimSpace(gitFromUTF8Lossy(output.Stderr)); refusal != "" {
+		return refusal, nil
+	}
+	return fmt.Sprintf("git update-ref exited with status %d", output.Status), nil
 }
 
 // restorePatches applies a checkout's staged and unstaged patches onto its
@@ -3563,6 +3591,10 @@ func isRestoredLinkedWorktree(
 	}
 	if head.Commit == "" {
 		return metadata.HeadCommit == "" && head.Name == "refs/heads/"+*metadata.Branch, nil
+	}
+	if metadata.HeadCommit == "" && head.Kind != core.SnapshotHeadDetached {
+		// The empty commit is only ever a detached HEAD of a restore.
+		return false, nil
 	}
 	return head.Commit == start, nil
 }

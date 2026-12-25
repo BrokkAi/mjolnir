@@ -242,10 +242,10 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 	}
 	for _, test := range []struct {
 		name string
-		// saved names the archived branch anew, which only the worktree's
-		// own restore then sees.
+		// saved names the archived branch anew.
 		saved string
-		// branch is the restored worktree's, "" for detached.
+		// branch is the restored worktree's, "" for detached; "?" when the
+		// disk decides, because it may take two names for one.
 		branch  string
 		prepare func(clone string)
 	}{
@@ -259,34 +259,42 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 		{name: "branch at a directory of its name", saved: "pages/site", prepare: func(clone string) {
 			gitLine(clone, "branch", "pages")
 		}},
+		{name: "branch below its name in other case", branch: "?", prepare: func(clone string) {
+			gitLine(clone, "branch", "Pages/site")
+		}},
 	} {
 		root := filepath.Join(temp, test.name)
 		checkpointMkdirAll(t, root)
 		gitLine(root, "clone", "-q", repository, "app")
 		restored := filepath.Join(root, "app")
 		test.prepare(restored)
-		before := gitLine(restored, "for-each-ref")
-		worktrees := snapshot.LinkedWorktrees
-		if test.saved == "" {
-			checkpointNoError(t, RestoreRepositories(archivePath, root, SystemGit{}))
-		} else {
-			worktrees = slices.Clone(worktrees)
+		before := gitLine(restored, "for-each-ref", "refs/heads")
+		worktrees := slices.Clone(snapshot.LinkedWorktrees)
+		if test.saved != "" {
 			worktrees[0].Metadata.Branch = &test.saved
-			checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t)
 		}
-		checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t)
+		saved := *worktrees[0].Metadata.Branch
+		notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t)
+		if retried := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t); len(retried) != 0 {
+			t.Fatalf("%s: the retry said %q", test.name, retried)
+		}
 		copy := filepath.Join(restored, ".mj/lanes/a")
 		if got, want := files(copy), files(lane); got != want {
 			t.Fatalf("%s: restored\n%s\nwant\n%s", test.name, got, want)
 		}
-		if got := gitLine(copy, "branch", "--show-current"); got != test.branch {
-			t.Fatalf("%s: branch = %q, want %q", test.name, got, test.branch)
+		branch := gitLine(copy, "branch", "--show-current")
+		if want := test.branch; branch != want && (want != "?" || (branch != "" && branch != saved)) {
+			t.Fatalf("%s: branch = %q, want %q", test.name, branch, want)
 		}
-		if status := gitLine(copy, "status", "--porcelain=v2", "--branch"); test.branch != "" &&
+		if status := gitLine(copy, "status", "--porcelain=v2", "--branch"); branch != "" &&
 			!strings.Contains(status, "# branch.oid (initial)\n") {
 			t.Fatalf("%s: the restored branch has a commit:\n%s", test.name, status)
 		}
-		if after := gitLine(restored, "for-each-ref", "refs/heads"); !strings.Contains(before, after) {
+		if detached := branch == ""; detached != (len(notices) == 1 && strings.Contains(notices[0], "detached")) ||
+			len(notices) > 1 {
+			t.Fatalf("%s: restored on %q with notices %q", test.name, branch, notices)
+		}
+		if after := gitLine(restored, "for-each-ref", "refs/heads"); after != before {
 			t.Fatalf("%s: the clone's branches changed from\n%s\nto\n%s", test.name, before, after)
 		}
 		gitLine(copy, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first")
@@ -330,7 +338,10 @@ func TestALinkedWorktreeOnABranchTheCloneCannotMakeIsRestoredDetached(t *testing
 		UnstagedPatch: []byte{},
 		UntrackedTar:  []byte{},
 	}
-	checkpointMust(restoreLinkedWorktrees(SystemGit{}, repository, []LinkedWorktreeSnapshot{snapshot}))(t)
+	notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repository, []LinkedWorktreeSnapshot{snapshot}))(t)
+	if len(notices) != 1 || !strings.Contains(notices[0], "Git cannot create the branch here") {
+		t.Fatalf("notices = %q", notices)
+	}
 	lane := filepath.Join(repository, ".mj/lanes/a")
 	if got := gitLine(lane, "branch", "--show-current"); got != "" {
 		t.Fatalf("branch = %q, want detached", got)
