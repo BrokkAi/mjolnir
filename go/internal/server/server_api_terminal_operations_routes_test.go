@@ -268,7 +268,7 @@ func (b *placementStatusBackend) TerminalStartCreateSession(ctx context.Context,
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "")
 	if req.Provider != nil {
-		_, err := ResolveProviderSessionSelection(ctx, &fakeSelectionBackend{}, &config, req.Provider, req.Subagents)
+		_, err := ResolveProviderSessionSelection(ctx, &fakeSelectionBackend{}, &config, req.Provider, req.Subagents, req.TargetTemplateID)
 		return client.RegisteredSession{}, err
 	}
 	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)

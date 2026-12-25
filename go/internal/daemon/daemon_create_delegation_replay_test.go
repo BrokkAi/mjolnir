@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -84,7 +85,7 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
-	candidates, err := backend.SessionProfileCandidates(t.Context(), nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

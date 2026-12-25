@@ -66,3 +66,31 @@ func (h HarnessProfile) TargetSelectedClaudeProvider(site LaunchSite) (ClaudeEnv
 	}
 	return selected, true
 }
+
+// TemplateSite is where a new session from template runs: its system and the
+// environment its container gives sessions. It is the only owner of that
+// pairing; a session that exists asks its own TargetRuntimeSettings instead.
+func TemplateSite(template TargetTemplate) LaunchSite {
+	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
+}
+
+// MissingNativeLogin is MissingNativeLoginReason at site, or, when site is nil
+// because the target is not chosen yet, at every one of SessionSites: the
+// profile is missing its login only when no runtime for new sessions can use
+// it, and the reason is the first site's.
+func (c Config) MissingNativeLogin(id string, profile HarnessProfile, site *LaunchSite) (string, bool) {
+	if site != nil {
+		return profile.MissingNativeLoginReason(id, *site)
+	}
+	var first string
+	for i, s := range c.SessionSites(profile.Kind) {
+		reason, missing := profile.MissingNativeLoginReason(id, s.LaunchSite)
+		if !missing {
+			return "", false
+		}
+		if i == 0 {
+			first = reason
+		}
+	}
+	return first, true
+}

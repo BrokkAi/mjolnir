@@ -10176,6 +10176,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
       "in": [
         "internal/setup/doctor_sshd.go"
@@ -16493,6 +16498,11 @@
     "Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "Session %s is missing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "Session %s is reachable again.": {

@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -37,7 +38,7 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	registry.Logins.Observe(&result, &profile)
 	backend, exports := selectionBackend(t, sameModels)
 	*backend = backend.WithRejectedLogins(registry)
-	candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 	}
 	offered := func() bool {
 		t.Helper()
-		candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+		candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,9 +170,11 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 		label string
 		call  func() (accounts.SubagentCandidates, error)
 	}{{"spawn", func() (accounts.SubagentCandidates, error) {
-		return backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
-	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) { return backend.SessionProfileCandidates(t.Context(), nil) }}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
-		return backend.ReviewerReadyCandidates(t.Context(), "luna", nil)
+		return backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
+	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) {
+		return backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+	}}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
+		return backend.ReviewerReadyCandidates(t.Context(), server.CandidateHost{}, "luna", nil)
 	}}}
 	for _, check := range checks {
 		c, err := check.call()
@@ -189,7 +192,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	if err := os.WriteFile(missing, []byte(`{"auth_mode":"chatgpt"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
+	restored, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +202,33 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}
 	if !reflect.DeepEqual(ids, []string{"codex-api-key", "codex-healthy", "codex-missing"}) || len(restored.Unavailable) != 0 {
 		t.Fatalf("restored = %#v", restored)
+	}
+}
+
+func TestCodexCandidatesReadKeyNamesByTheirHostsRules(t *testing.T) {
+	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"agent": profile}
+	config.Targets = map[string]core.TargetTemplate{
+		"win": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}},
+		"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}},
+	}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"agent": {"luna"}}))
+	catalog.SyncNow(t.Context(), &config)
+	_, feed := async.NewWatch(accounts.QuotaReportMap{})
+	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{})
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.withQuotaPublications(feed)
+	backend = backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
+	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "win"}, nil)
+	if err != nil || len(candidates.Offered) != 1 {
+		t.Fatalf("Windows candidates = %+v, %v", candidates, err)
+	}
+	if _, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil); err == nil || !strings.Contains(err.Error(), "auth.json") {
+		t.Errorf("POSIX refusal = %v", err)
 	}
 }

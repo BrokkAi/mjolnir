@@ -59,6 +59,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
+	var destinationID string
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
 		target, configured := config.Targets[id]
@@ -66,6 +67,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", fmt.Errorf("target %s is no longer configured", id)
 		}
 		destination = target
+		destinationID = id
 	}
 	profileCompatibleWithTarget := func(profile core.HarnessProfile) bool {
 		if destination == nil {
@@ -128,7 +130,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if err != nil {
 		return "", err
 	}
-	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, destination)
+	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, destinationID)
 	if err != nil {
 		return "", errors.New(apiFailureMessage(err))
 	}

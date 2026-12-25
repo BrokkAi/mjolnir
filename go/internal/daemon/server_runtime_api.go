@@ -844,13 +844,43 @@ func (q *quotaWait) wait(ctx context.Context) error {
 	return nil
 }
 
-// Partition `ids` into eligible profiles and those unavailable because
-// their login was refused, their required native login file is missing, or
-// the provider refuses the account until its owner verifies it.
-//
-// Runs filesystem checks on a blocking thread pool so the Tokio reactor
-// never blocks on disk I/O.
-func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
+// candidateSite is the launch site host names, or nil when the target is not
+// chosen yet. A session's site is its runtime as its launches use it; a
+// template's is checked the way a launch from it is, so a turned-off or
+// unknown runtime is refused here with the reason the launch would give.
+func (a *ApiBackend) candidateSite(host server.CandidateHost, config *core.Config) (*core.LaunchSite, error) {
+	if host.SessionID != "" {
+		record, ok := a.exports.SessionRecord(host.SessionID)
+		if !ok {
+			return nil, core.RefusalPreconditionf("Session %s is missing", host.SessionID)
+		}
+		runtime, err := record.TargetRuntimeSettings(config)
+		if err != nil {
+			return nil, err
+		}
+		site, err := runtime.LaunchSite()
+		if err != nil {
+			return nil, err
+		}
+		return &site, nil
+	}
+	if host.TargetTemplateID == "" {
+		return nil, nil
+	}
+	target, err := config.EnsureTargetEnabled(host.TargetTemplateID)
+	if err != nil {
+		return nil, err
+	}
+	site := core.TemplateSite(target)
+	return &site, nil
+}
+
+// filterEligibleProfiles partitions ids into eligible profiles and those
+// unavailable because their login was refused, the provider refuses the
+// account until its owner verifies it, or their required native login file is
+// missing and no key at host's launch site stands in for it. The file checks
+// run on a blocking goroutine so they never hold up the caller's context.
+func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }, config *core.Config) ([]struct {
@@ -860,6 +890,10 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 	V0 string
 	V1 string
 }, error) {
+	site, siteErr := a.candidateSite(host, config)
+	if siteErr != nil {
+		return nil, nil, siteErr
+	}
 	type profileKind = struct {
 		V0 string
 		V1 core.HarnessKind
@@ -916,7 +950,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 		for _, pending := range toCheck {
 			var missing *string
 			if pending.profile != nil {
-				if reason, found := pending.profile.MissingNativeLoginReason(pending.profileID); found {
+				if reason, found := config.MissingNativeLogin(pending.profileID, *pending.profile, site); found {
 					missing = &reason
 				}
 			}
@@ -969,7 +1003,7 @@ func addCandidate(candidates *accounts.SubagentCandidates, reports accounts.Quot
 	candidates.Offered = append(candidates.Offered, candidate)
 }
 
-func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct {
+func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }, candidateKind string) (accounts.SubagentCandidates, error) {
@@ -980,7 +1014,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	// A profile whose login the provider has refused or whose required
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
-	eligible, unavailable, err := a.filterEligibleProfiles(ctx, ids, &config)
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, ids, &config)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -1044,7 +1078,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	return candidates, nil
 }
 
-func (a *ApiBackend) reviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) reviewerCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -1062,7 +1096,7 @@ func (a *ApiBackend) reviewerCandidates(ctx context.Context, harnesses []core.Ha
 			V1 core.HarnessKind
 		}{candidate.ID, candidate.Kind})
 	}
-	return a.discoverProfileCandidates(ctx, ids, "reviewer")
+	return a.discoverProfileCandidates(ctx, host, ids, "reviewer")
 }
 
 func (a *ApiBackend) startFollowupWithID(ctx context.Context, sessionID string, followup store.StartFollowup, groupID string) error {
@@ -5846,7 +5880,7 @@ func (a *ApiBackend) ProfileCapabilitiesSnapshot() *core.ProfileCapabilitiesSnap
 }
 
 // Rust: `SubagentBackend::subagent_candidates`.
-func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SubagentCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -5854,16 +5888,16 @@ func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile strin
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
 		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
 	})
-	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "sub-agent")
+	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), "sub-agent")
 }
 
 // Rust: `SubagentBackend::reviewer_candidates`.
-func (a *ApiBackend) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
-	return a.reviewerCandidates(ctx, harnesses)
+func (a *ApiBackend) ReviewerCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return a.reviewerCandidates(ctx, host, harnesses)
 }
 
 // Rust: `SubagentBackend::reviewer_candidates_for_model`.
-func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server.CandidateHost, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -5877,7 +5911,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model strin
 	}
 	// Refused logins and missing login files fail at launch, so they
 	// are reported instead of probed.
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, profileKindPairs(candidates), &config)
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -5902,7 +5936,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model strin
 			if choice != nil {
 				harness = choice.Harness
 			}
-			ready, err := a.ReviewerReadyCandidates(ctx, model, harness)
+			ready, err := a.ReviewerReadyCandidates(ctx, host, model, harness)
 			if err != nil {
 				return accounts.SubagentCandidates{}, err
 			}
@@ -5932,7 +5966,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model strin
 }
 
 // Rust: `SubagentBackend::reviewer_autoconfigure_candidates`.
-func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host server.CandidateHost) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -5941,7 +5975,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailableReasonsList, err := a.filterEligibleProfiles(ctx, profileKindPairs(candidates), &config)
+	ids, unavailableReasonsList, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6001,7 +6035,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 	}) bool {
 		return !slices.Contains(answered, entry.V0)
 	})
-	discovered, err := a.discoverProfileCandidates(ctx, answeredIDs, "reviewer")
+	discovered, err := a.discoverProfileCandidates(ctx, host, answeredIDs, "reviewer")
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6024,7 +6058,7 @@ func (a *ApiBackend) CachedModelEfforts(profile string, model string) *[]core.Se
 }
 
 // Rust: `SubagentBackend::reviewer_ready_candidates`.
-func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.CandidateHost, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	// Remove refused logins and missing native login files before the
 	// shared selector resolves the requested alias once over the
 	// remaining ready profiles.
@@ -6039,7 +6073,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, 
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, profileKindPairs(candidates), &config)
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates), &config)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6066,7 +6100,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, 
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -6074,7 +6108,7 @@ func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, harnesses []c
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
 		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
 	})
-	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "configured")
+	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), "configured")
 }
 
 // Rust: `SubagentBackend::session_working_context`.

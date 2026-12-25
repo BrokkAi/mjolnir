@@ -328,8 +328,8 @@ func (*viewerTestBackend) SetConfig(context.Context, string, string, string) err
 func (*viewerTestBackend) SubagentHandedBack(context.Context, string) (bool, error) {
 	return false, errUnused
 }
-func (b *viewerTestBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+func (b *viewerTestBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host CandidateHost) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, host, b)
 }
 func (b *viewerTestBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
 	return DefaultReadContextFile(ctx, b, sessionID, path)
@@ -337,10 +337,10 @@ func (b *viewerTestBackend) ReadContextFile(ctx context.Context, sessionID, path
 func (*viewerTestBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
 	return core.ProfileConfig{}, errUnused
 }
-func (*viewerTestBackend) ReviewerCandidatesForModel(context.Context, string, []string, *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+func (*viewerTestBackend) ReviewerCandidatesForModel(context.Context, CandidateHost, string, []string, *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errUnused
 }
-func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (*viewerTestBackend) ReviewerReadyCandidates(context.Context, CandidateHost, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errUnused
 }
 
