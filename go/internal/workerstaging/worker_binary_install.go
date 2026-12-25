@@ -1226,7 +1226,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		}
 		stageFiles := core.NewCommandSpec("sh", []string{
 			"-c",
-			`umask 077; mkdir -p -- "$1"; exec tar -xf - --no-same-owner --no-same-permissions -C "$1"`,
+			`export LC_ALL=C; umask 077; mkdir -p -- "$1"; exec tar -xf - --no-same-owner --no-same-permissions -C "$1"`,
 			"mj-stage-worker-files",
 			upload,
 		})
@@ -1505,8 +1505,8 @@ func installWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, wo
 		return err
 	}
 	for _, command := range []core.CommandSpec{
-		core.SSHCommand(core.SshTrafficClassBulk, ssh, []string{"cp", "-R", incomingProfile + "/.", profileHome}).
-			WithPurpose("install SSH harness profile allowlist"),
+		core.SSHCommand(core.SshTrafficClassBulk, ssh, []string{"env", "LC_ALL=C", "cp", "-R", incomingProfile + "/.", profileHome}).
+			WithPurpose("install SSH harness profile allowlist").WithWritesPath(profileHome),
 		core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"rm", "-rf", "--", incomingProfile}).
 			WithPurpose("remove SSH profile staging"),
 		core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"chmod", "-R", "go-rwx", profileHome}).
@@ -1585,7 +1585,7 @@ func (u *profileUpload) drop() {
 // profileScript reuses teardown's process identity, including boot/start
 // identity on Linux. A failed identity query never authorizes deletion.
 func profileScript(body string) string {
-	return core.ProcessBirthScript + "\nmj_profile_stage_missing_status=" + strconv.Itoa(profileStageMissing) +
+	return "export LC_ALL=C\n" + core.ProcessBirthScript + "\nmj_profile_stage_missing_status=" + strconv.Itoa(profileStageMissing) +
 		"\n" + profileOwnerScript + "\n" + body
 }
 
@@ -2215,7 +2215,7 @@ func uploadLegacyProfileArchive(executor core.CommandExecutor, ssh *core.SshTarg
 		output, transferErr := func() (core.CommandOutput, error) {
 			command := core.SSHCommand(core.SshTrafficClassBulk, ssh, []string{
 				"sh", "-c", profileScript(stageProfileContent), "mj-profile-stage", work,
-			}).WithPurpose("send profile content").WithStage(syncing)
+			}).WithPurpose("send profile content").WithStage(syncing).WithWritesPath(work)
 			// The byte stream takes as long as the link needs; an operation
 			// deadline would cut a progressing transfer off (#1571). A
 			// cancellation still stops it.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,10 +12,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// An answer that arrives while dialogs cover its wizard leaves the dialogs on
-// screen, and does to the wizard what it does on screen.
+// An answer that arrives while dialogs cover the wizard or dialog that waits
+// for it leaves them on screen, and does to its screen what it does uncovered.
 // Hard-won: #2442: an answer under a dialog was dropped or closed the dialog
-func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
+func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 	configuration := config()
 	configuration.Targets["podman"] = containerTarget("alpha", "image")
 	attached := func(name string) func(*testing.T) *DashboardState {
@@ -47,10 +48,7 @@ func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
 		setLocalContainerCapacity(dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
 			core.HostContainerSize{}, core.HostContainerSize{Cpus: 12, MemoryBytes: 48 << 30}, known)
 	}
-	for name, test := range map[string]struct {
-		open   func(*testing.T) *DashboardState
-		answer func(*DashboardState)
-	}{
+	answers := map[string]coveredAnswer{
 		"new: repositories": {checking("new session"), func(d *DashboardState) {
 			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil)
 		}},
@@ -131,7 +129,9 @@ func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
 		"restore: checked": {checking("restore"), func(d *DashboardState) {
 			d.StartArchiveRestore(DashboardActionRestoreArchivedSession{WikiID: "wiki-1"})
 		}},
-	} {
+	}
+	maps.Copy(answers, dialogAnswers())
+	for name, test := range answers {
 		t.Run(name, func(t *testing.T) {
 			screen := func(dashboard *DashboardState) []string {
 				lines := capturedDrawn(dashboard, 120, 40)
