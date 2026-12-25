@@ -3485,7 +3485,8 @@ func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
 	if strings.Contains(remedy, "--work-tree") {
 		t.Fatal(remedy)
 	}
-	if got := worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
+	var q remedyQuoter
+	if got := q.worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
 		t.Fatal(got)
 	}
 }

@@ -3531,9 +3531,9 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		for _, blocker := range preflight.Blockers {
 			fmt.Fprintf(&out, "  %s\n", blocker.Title())
 			for _, path := range blocker.Paths {
-				fmt.Fprintf(&out, "    - %s\n", path)
+				fmt.Fprintf(&out, "    - %s\n", core.VisiblePath(path))
 			}
-			line(l10n.F("    fix: %s", blocker.Remedy))
+			line(l10n.F("    fix: %s", core.VisibleText(blocker.Remedy)))
 		}
 	}
 	out.WriteString(formatDryRunOperations(preflight))
@@ -3555,7 +3555,7 @@ func formatDryRunUntracked(preflight *core.SuspendPreflight) string {
 	}
 	out.WriteString(heading + "\n")
 	for _, path := range untracked {
-		fmt.Fprintf(&out, "  - %s\n", core.SanitizeTerminalLine(path))
+		fmt.Fprintf(&out, "  - %s\n", path)
 	}
 	return out.String()
 }
@@ -3567,7 +3567,7 @@ func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", core.SanitizeTerminalLine(operation.DisplayName()), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
 		}
 	}
 	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
