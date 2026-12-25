@@ -2704,6 +2704,10 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 // registration. An unlocked external worktree is included only when scope
 // asks for it and the checkout owns its Git directory, under a stable name
 // inside the clone.
+//
+// A folder that cannot be searched hides whether a registered worktree inside
+// the checkout is still there, and the worktree may hold work. The worktrees
+// found are then returned with an *unreadableCheckoutError naming the folder.
 func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
@@ -2723,8 +2727,15 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	var found []linkedWorktreeDirectory
 	type externalWorktree struct{ admin, directory string }
 	var external []externalWorktree
+	hidden := map[string]bool{}
+	var problems []string
 	for _, path := range registered {
 		if scope == worktreeScopeInCloneOnly && !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
+			continue
+		}
+		if folder, problem, ok := hidingWorktreeFolder(repository, topLevel, path); ok {
+			hidden[folder] = true
+			problems = append(problems, problem)
 			continue
 		}
 		directory, err := core.Canonicalize(path)
@@ -2808,7 +2819,42 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	slices.SortStableFunc(found, func(left, right linkedWorktreeDirectory) int {
 		return gitComparePaths(left.relative, right.relative)
 	})
+	if len(hidden) > 0 {
+		return found, &unreadableCheckoutError{Checkout: repository, Folders: slices.Sorted(maps.Keys(hidden)), Problems: strings.Join(problems, "\n")}
+	}
 	return found, nil
+}
+
+// hidingWorktreeFolder names the folder of the checkout that refuses the
+// lookup of the registered worktree at path, as Git looks it up, or the
+// worktree itself when its .git link leads through a folder that cannot be
+// searched. A worktree outside the checkout has none.
+func hidingWorktreeFolder(repository string, topLevel string, path string) (string, string, bool) {
+	root := topLevel
+	relative, inside := gitStripPrefix(path, topLevel)
+	if !inside {
+		root = repository
+		relative, inside = gitStripPrefix(path, repository)
+	}
+	if !inside || relative == "" {
+		return "", "", false
+	}
+	gitFile := gitJoin(relative, ".git")
+	metadata, err := gitWorktreeEntry(root, gitFile)
+	if err == nil && metadata != nil && core.ModeIsLink(metadata.Mode()) {
+		// Git follows the link, as submoduleCheckedOut does.
+		if _, err := os.Stat(gitJoin(root, gitFile)); errors.Is(err, fs.ErrPermission) {
+			return relative, err.Error(), true
+		}
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return "", "", false
+	}
+	cause := err
+	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+		cause = lookup.Err
+	}
+	return hidingFolder(err), fmt.Sprintf("%s: %v", gitFile, cause), true
 }
 
 // linkedWorktreeDirectoriesForHistory returns the absolute directories of

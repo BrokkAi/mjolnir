@@ -4717,6 +4717,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "All local Apple container runtimes are switched off.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "All off": {
       "in": [
         "internal/client/settings_schema.go"
@@ -12720,11 +12725,6 @@
       ]
     },
     "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]

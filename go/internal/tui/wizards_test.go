@@ -2350,6 +2350,54 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	stepIs(WizardStepProfile)
 }
 
+// A provider's profile is checked at the target once the target step is
+// passed. When the step offers one bare target and passes by itself, a
+// failed check waits for Next: the dashboard loop asks TakePrerequisiteCheck
+// after every event, so checking again there would repeat the failure
+// without end.
+func TestAFailedProfileCheckAtALoneTargetWaitsForNext(t *testing.T) {
+	dashboard := wzNewDashboard(standardLocalTargetsConfig(), wzStateWith(stoppedSession()))
+	openNewSessionWizard(dashboard)
+	answerTargetChecks(dashboard, []string{"podman", "docker"})
+	if lone, ok := dashboard.loneTarget(newWizard(dashboard)); !ok || lone != "localhost" {
+		t.Fatalf("fixture: lone target %q (%t), want localhost", lone, ok)
+	}
+	newWizard(dashboard).focusedProvider = core.QuotaProviderAnthropic{}
+	draw, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("Next on the provider asks the daemon for a profile")
+	}
+	// The reply passes the lone target step, which checks the drawn profile
+	// there as part of the same Next.
+	check, ok := dashboard.ApplyProviderProfileSelection(draw.Generation, "claude-1", nil).(DashboardActionSelectProviderProfile)
+	if !ok || check.Request.ProfileID == nil || *check.Request.ProfileID != "claude-1" ||
+		check.Request.TargetTemplateID == nil || *check.Request.TargetTemplateID != "localhost" {
+		t.Fatalf("target check %s, want claude-1 at localhost", wzDebug(check))
+	}
+	dashboard.ApplyProviderProfileSelection(check.Generation, "", errors.New("quota unavailable"))
+	if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.SelectionPending() {
+		t.Fatalf("step %v pending %t, want the target step with nothing pending", wizard.step, wizard.SelectionPending())
+	}
+	for range 3 {
+		action, _ := dashboard.TakePrerequisiteCheck()
+		captureAction(action)
+		if retry, drew := action.(DashboardActionSelectProviderProfile); drew {
+			t.Fatalf("the poll checked the profile again: %s", wzDebug(retry))
+		}
+	}
+	notice, _ := dashboard.Notice()
+	wzContains(t, notice, "quota unavailable")
+
+	retry, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || retry.Request.TargetTemplateID == nil || *retry.Request.TargetTemplateID != "localhost" {
+		t.Fatal("Next checks the profile again")
+	}
+	dashboard.ApplyProviderProfileSelection(retry.Generation, "claude-1", nil)
+	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+		t.Fatalf("step %v, want ProjectDirectory", step)
+	}
+}
+
 // wzProvider fails t unless the new-session wizard's selected provider is
 // want (nil for none).
 func wzProvider(t testing.TB, dashboard *DashboardState, want core.QuotaProvider) {

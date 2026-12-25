@@ -7,6 +7,7 @@ package worker
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -719,5 +720,46 @@ func TestUnfinishedQueuedRecoveryCancelIsFinishedBeforeCaptureOrClaim(t *testing
 			t.Errorf("legacy=%v: retried capture queue=%v", legacy, ids)
 		}
 		relay.Shutdown()
+	}
+}
+
+// A configuration change leaves the queue when it starts but never becomes
+// the active prompt, so a capture taken before it applies must queue it.
+func TestLiveSyncFieldsQueuesStartedConfigurationChange(t *testing.T) {
+	queueOf := func(fields core.SyncWorkerFields) []string {
+		var entries []string
+		for _, entry := range *fields.QueuedPrompts {
+			entries = append(entries, fmt.Sprintf("%s %q %s=%s", entry.CommandID, entry.Kind.Kind, entry.Kind.Key, entry.Kind.Value))
+		}
+		return entries
+	}
+	want := []string{`config-model "set_config" model=opus`, `prompt-after "" =`}
+	for _, claimed := range []bool{false, true} {
+		root := t.TempDir()
+		relay := holdConfigured(t, root)
+		submitRelay(relay, "config-model", core.RelayCommandSetConfig{Key: "model", Value: "opus"})
+		queuePrompt(t, relay, "prompt-after", "work")
+		rtMust(relay.ClaimPendingCommands(claimed))
+		state := core.RelayDispatchStatePending
+		if claimed {
+			state = core.RelayDispatchStateInFlight
+		}
+		if got := relay.snapshot.Dispatches["config-model"].State; got != state {
+			t.Fatalf("claimed=%v: state = %s", claimed, got)
+		}
+		live := rtMust(relay.liveSyncFields())
+		if got := queueOf(live); live.ActivePromptID != nil || !slices.Equal(got, want) {
+			t.Errorf("claimed=%v: live capture active=%v queue=%q", claimed, live.ActivePromptID, got)
+		}
+		relay.Shutdown()
+		if claimed {
+			continue
+		}
+		// Final Suspend and Move capture from a worker that cannot apply it.
+		relay = rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+		fields := rtMust(relay.liveSyncFields())
+		if got := queueOf(fields); fields.ActivePromptID != nil || !slices.Equal(got, want) {
+			t.Errorf("checkpoint-only capture active=%v queue=%q", fields.ActivePromptID, got)
+		}
 	}
 }
