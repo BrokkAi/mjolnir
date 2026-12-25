@@ -424,25 +424,70 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A bare or otherwise unusual layout has no `.git` parent to fall back to.
-	if name, ok := pathFileName(common); !ok || name != ".git" {
-		return root, nil
-	}
-	parent, ok := pathParent(common)
-	if !ok {
-		return root, nil
-	}
-	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
-		return root, nil
-	}
-	canonicalParent, err := Canonicalize(parent)
+	// Spelled like directory, so MainWorkingTree recognizes a main working
+	// tree without asking Git again.
+	canonicalCommon, err := Canonicalize(common)
 	if err != nil {
-		return "", fmt.Errorf("canonicalize main worktree %s: %w", parent, err)
+		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	if comparePaths(canonicalParent, root) == 0 {
+	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+		command := exec.Command("git", args...)
+		command.Dir = directory
+		output, err := RunWithInput(command, nil)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if err != nil {
+		return "", err
+	}
+	if main == directory {
 		return root, nil
 	}
-	return canonicalParent, nil
+	return main, nil
+}
+
+// MainWorkingTree is the top level of the main working tree of the repository
+// checked out at checkoutRoot, whose common Git directory is common. Both are
+// spelled as Git printed them on the machine that holds the repository.
+//
+// A repository with a main working tree keeps its Git directory in `.git` at
+// that tree's top level, so a linked worktree stands for the parent of a
+// common directory named `.git`. A bare repository has no main working tree,
+// whatever its directory is called (`git clone --bare <url> .git` is a common
+// layout for keeping worktrees side by side), so each of its worktrees stands
+// for itself, as with a bare `app.git`. Any other common directory, such as a
+// submodule's, leaves checkoutRoot as it is.
+//
+// git runs Git with args in directory on that machine and returns its
+// standard output; it is called only for a linked worktree of a `.git`
+// directory.
+func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
+	if name, ok := ProjectFileName(common); !ok || name != ".git" {
+		return checkoutRoot, nil
+	}
+	parent, ok := ProjectParent(common)
+	if !ok || parent == checkoutRoot {
+		return checkoutRoot, nil
+	}
+	// Asked in the common directory: inside a linked worktree Git reports
+	// that worktree, and `core.bare` may sit in the main `config.worktree`,
+	// which a linked worktree does not read.
+	output, err := git(common, []string{"rev-parse", "--is-bare-repository"})
+	if err != nil {
+		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
+	}
+	switch strings.TrimSpace(output) {
+	case "true":
+		return checkoutRoot, nil
+	case "false":
+		return parent, nil
+	}
+	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git

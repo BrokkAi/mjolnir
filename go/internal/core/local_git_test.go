@@ -133,6 +133,67 @@ func TestCanonicalRepositoryMapsALinkedWorktreeToItsMainRepository(t *testing.T)
 	}
 }
 
+// A bare repository has no main working tree, so each of its worktrees is its
+// own repository. A bare repository stored in `.git` (`git clone --bare <url>
+// .git`, then `git worktree add`) once mapped its worktrees to the plain
+// directory around it, where every work-tree Git command fails.
+func TestEachWorktreeOfABareRepositoryIsItsOwnRepositoryWhateverItsDirectoryIsCalled(t *testing.T) {
+	source := t.TempDir()
+	runTestGit(t, source, "init", "-q", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(source, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "nested", "tracked"), []byte("clean"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, source, "add", ".")
+	runTestGit(t, source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "-qm", "base")
+
+	for _, layout := range []struct {
+		name  string
+		setup func(repository string)
+	}{
+		{name: "app.git"},
+		{name: ".git"},
+		// `core.bare` moved to the main worktree's own configuration, which a
+		// linked worktree does not read.
+		{name: ".git", setup: func(repository string) {
+			runTestGit(t, repository, "config", "extensions.worktreeConfig", "true")
+			runTestGit(t, repository, "config", "--unset", "core.bare")
+			runTestGit(t, repository, "config", "--worktree", "core.bare", "true")
+		}},
+	} {
+		directory := t.TempDir()
+		runTestGit(t, directory, "clone", "-q", "--bare", source, layout.name)
+		repository := filepath.Join(directory, layout.name)
+		if layout.setup != nil {
+			layout.setup(repository)
+		}
+		runTestGit(t, repository, "worktree", "add", "-q", "-b", "side", filepath.Join(directory, "side"))
+		worktree, err := Canonicalize(filepath.Join(directory, "side"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		canonical, err := CanonicalRepository(filepath.Join(worktree, "nested"))
+		if err != nil {
+			t.Fatalf("%s: %v", layout.name, err)
+		}
+		resolved, err := ResolveDirectory(worktree, nil, &ProcessExecutor{})
+		if err != nil {
+			t.Fatalf("%s: %v", layout.name, err)
+		}
+		memory, err := RepositoryMemoryIdentityFromConfigured(&ProjectRepository{ID: "side", Local: &worktree})
+		if err != nil {
+			t.Fatalf("%s: %v", layout.name, err)
+		}
+		if comparePaths(canonical, worktree) != 0 || comparePaths(resolved.RepositoryRoot, worktree) != 0 ||
+			memory != RepositoryMemoryIdentity(RepositoryMemoryIdentityLocal{CanonicalRoot: worktree}) {
+			t.Fatalf("%s: worktree %s has repository %s, resolved %s and memory %#v", layout.name, worktree, canonical, resolved.RepositoryRoot, memory)
+		}
+	}
+}
+
 func initializedTestRepository(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
