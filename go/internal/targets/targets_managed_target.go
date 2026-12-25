@@ -160,7 +160,7 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 const listPathScript = failWhenHiddenScript + `if [ -L "$1" ]; then
 	printf '%s\n' "$1"
 elif [ -d "$1" ]; then
-	exec ls -A -- "$1"
+	exec ` + core.ListNames + ` -A -- "$1"
 elif [ -e "$1" ]; then
 	printf '%s\n' "$1"
 fi`
@@ -219,7 +219,7 @@ func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWo
 
 // A name can hold a newline, so each one ends with a NUL.
 const gitDirsScript = failWhenHiddenScript + `if [ -L "$1" ] || [ ! -d "$1" ]; then exit 0; fi
-CDPATH= cd -- "$1" || exit
+CDPATH= cd -P -- "$1" || exit
 exec find . \( -type d -o -name HEAD \) -exec sh -c 'for path do
 	if [ -d "$path" ] && [ ! -L "$path" ]; then
 		[ -x "$path" ] && continue

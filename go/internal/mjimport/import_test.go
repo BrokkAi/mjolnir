@@ -316,12 +316,13 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	importTestInitializeRepository(t, app, "app")
 	importTestInitializeRepository(t, sibling, "sibling")
 	targets := SessionEditTargets{
+		CwdRoot:         importTestCanonical(t, app),
 		GitRoots:        []string{importTestCanonical(t, app), importTestCanonical(t, sibling)},
 		ScratchGitRoots: []string{},
 		NonGitDirs:      []string{},
 	}
 	config := core.DefaultConfig()
-	resolution, err := ResolveBundle(&config, app, &targets, nil)
+	resolution, err := ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +341,7 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 	// Identities read just before and just after the resolution, so a
 	// failure shows whether a lookup was transiently wrong (#1310).
 	identitiesBefore := importTestRootIdentities(targets.GitRoots)
-	resolution, err = ResolveBundle(&config, app, &targets, nil)
+	resolution, err = ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Logf("identities before resolution: %s", identitiesBefore)
 		t.Logf("identities after resolution: %s", importTestRootIdentities(targets.GitRoots))
@@ -354,12 +355,13 @@ func TestResolveBundleRequiresAnExactRootSet(t *testing.T) {
 		t.Fatalf("got %T, want %q; configured bundle has %d repositories, primary %q", resolution, "multi", len(bundle.Repositories), bundle.PrimaryRepo)
 	}
 	appOnly := SessionEditTargets{
+		CwdRoot:         importTestCanonical(t, app),
 		GitRoots:        []string{importTestCanonical(t, app)},
 		ScratchGitRoots: []string{},
 		NonGitDirs:      []string{},
 	}
 	multi := "multi"
-	if _, err := ResolveBundle(&config, app, &appOnly, &multi); err == nil {
+	if _, err := ResolveBundle(&config, &appOnly, &multi); err == nil {
 		t.Fatal("expected an error")
 	}
 }
@@ -412,9 +414,9 @@ func TestResolveBundleMatchesAnExistingBundleFromALinkedWorktree(t *testing.T) {
 			Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 		},
 	}
-	targets := SessionEditTargets{GitRoots: []string{worktree}, NonGitDirs: []string{}, ScratchGitRoots: []string{}}
+	targets := SessionEditTargets{CwdRoot: worktree, GitRoots: []string{worktree}, NonGitDirs: []string{}, ScratchGitRoots: []string{}}
 
-	resolution, err := ResolveBundle(&config, worktree, &targets, nil)
+	resolution, err := ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,10 +429,10 @@ func TestResolveBundleSynthesizesAWorktreeSessionAsItsMainRepository(t *testing.
 	importTestInitializeLocalRepository(t, app, "app")
 	worktree := importTestAddWorktree(t, app, filepath.Join(directory, "app2"), "side")
 	app = importTestCanonical(t, app)
-	targets := SessionEditTargets{GitRoots: []string{worktree, app}, NonGitDirs: []string{}, ScratchGitRoots: []string{}}
+	targets := SessionEditTargets{CwdRoot: worktree, GitRoots: []string{worktree, app}, NonGitDirs: []string{}, ScratchGitRoots: []string{}}
 
 	config := core.DefaultConfig()
-	resolution, err := ResolveBundle(&config, worktree, &targets, nil)
+	resolution, err := ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,13 +458,14 @@ func TestSynthesizedBundlesKeepOneRepositoryPerSharedOrigin(t *testing.T) {
 	importTestInitializeRepository(t, app, "app")
 	importTestInitializeRepository(t, worktree, "app")
 	targets := SessionEditTargets{
+		CwdRoot:         importTestCanonical(t, app),
 		GitRoots:        []string{importTestCanonical(t, app), importTestCanonical(t, worktree)},
 		ScratchGitRoots: []string{},
 		NonGitDirs:      []string{},
 	}
 
 	config := core.DefaultConfig()
-	resolution, err := ResolveBundle(&config, app, &targets, nil)
+	resolution, err := ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,13 +500,14 @@ func TestSynthesizedBundlesKeepSeparateLocalRepositories(t *testing.T) {
 		importTestGit(t, repository[0], "remote", "remove", "origin")
 	}
 	targets := SessionEditTargets{
+		CwdRoot:         importTestCanonical(t, app),
 		GitRoots:        []string{importTestCanonical(t, app), importTestCanonical(t, tools)},
 		ScratchGitRoots: []string{},
 		NonGitDirs:      []string{},
 	}
 
 	config := core.DefaultConfig()
-	resolution, err := ResolveBundle(&config, app, &targets, nil)
+	resolution, err := ResolveBundle(&config, &targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +650,7 @@ func TestLocalRepositoryCollectionPreservesBundleOrder(t *testing.T) {
 		},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, []string{app, filepath.Join(workspace, "worker")}, true, nil)
+	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app, "worker": filepath.Join(workspace, "worker")}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +672,7 @@ func TestLocalSourceRepositoryImportCarriesNoCommittedBundle(t *testing.T) {
 		Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, []string{app}, false, nil)
+	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +712,7 @@ func TestIsolatedRepositoryImportRecordsNetworkProvenanceAndDelta(t *testing.T) 
 		Repositories: []core.ProjectRepository{{ID: "app", Github: &source, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, []string{app}, true, nil)
+	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,7 +734,7 @@ func TestIsolatedLocalSourceImportResolvesTheCheckoutNetworkRemote(t *testing.T)
 		Repositories: []core.ProjectRepository{{ID: "app", Local: &app, Destination: "app"}},
 	}
 
-	snapshots, err := collectLocalRepositories(&bundle, []string{app}, true, nil)
+	snapshots, err := collectLocalRepositories(&bundle, map[string]string{"app": app}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
