@@ -365,7 +365,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	var containerUpgrade *core.ContainerUpgradePreview
-	if !retry && targetID == source.TargetTemplateID && !inPlace {
+	// A parked session moves as it is. A replacement would first wake it, with
+	// the profile that this Move may be leaving.
+	if !retry && targetID == source.TargetTemplateID && !inPlace && source.State != core.SessionStateParked {
 		settings := core.ContainerSettingsChange{
 			ResourceAllocation: moveRequestedAllocation(source, &selection),
 			Mounts:             slices.Clone(requestedMounts),

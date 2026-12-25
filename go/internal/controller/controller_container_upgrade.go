@@ -612,12 +612,21 @@ func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, 
 	return c.planContainerReplacement(sessionID, operationID, nil, executor)
 }
 
+// PlanContainerSettingsReplacement plans the replacement that applies settings
+// to the session's container now. It reports false when the settings can only
+// wait for the next container. Planning starts nothing: a parked session is
+// woken once its owner has confirmed the plan.
 func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor) (targets.RetainedContainer, bool, error) {
 	record := c.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return targets.RetainedContainer{}, false, errors.New("session is missing")
 	}
-	if !(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected) || !ownsStorageEditableContainer(record.Target) {
+	switch record.State {
+	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
+	default:
+		return targets.RetainedContainer{}, false, nil
+	}
+	if !ownsStorageEditableContainer(record.Target) {
 		return targets.RetainedContainer{}, false, nil
 	}
 	current, err := record.TargetRuntimeSettings(&c.Config)
