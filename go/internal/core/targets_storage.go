@@ -414,12 +414,40 @@ func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string
 // failed. Docker and Apple's `container` have no status of their own for that.
 const containerHostFailure = 125
 
+// errorPaths says whose paths a command's errors name.
+type errorPaths int
+
+const (
+	// hostErrorPaths are the host's.
+	hostErrorPaths errorPaths = iota
+	// containerExecErrorPaths are a container's, unless the command ended with
+	// containerHostFailure.
+	containerExecErrorPaths
+	// containerErrorPaths are a container's whatever the status.
+	containerErrorPaths
+)
+
+// foreign reports whether the paths in the errors of a command that ended with
+// status are not its host's.
+func (p errorPaths) foreign(status int) bool {
+	return p == containerErrorPaths || p == containerExecErrorPaths && status != containerHostFailure
+}
+
 // InContainer records that this command, or the last program of its pipeline,
 // writes inside a container, so the paths in its errors are not the host's. A
 // script that also writes on the host ends with containerHostFailure when that
 // part failed.
 func (c CommandSpec) InContainer() CommandSpec {
-	c.writesInContainer = true
+	c.errorPaths = containerExecErrorPaths
+	return c
+}
+
+// IntoContainer records that this command copies into a container with the
+// engine's `cp` (ContainerUpload), alone or among commands in that container.
+// `podman cp` ends with 125 whatever failed, so no status makes a path the
+// host's.
+func (c CommandSpec) IntoContainer() CommandSpec {
+	c.errorPaths = containerErrorPaths
 	return c
 }
 
@@ -450,7 +478,10 @@ func TagPeerStderr(script string) string {
 // runs on.
 func (c CommandSpec) WithStderrPeer(peer *TargetsTargetLocator) CommandSpec {
 	c.stderrPeer = peer.SSH.Destination
-	_, c.peerWritesInContainer = peer.ContainerEngine()
+	c.peerErrorPaths = hostErrorPaths
+	if _, container := peer.ContainerEngine(); container {
+		c.peerErrorPaths = containerExecErrorPaths
+	}
 	return c
 }
 
@@ -482,13 +513,12 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	if command.writesLocally {
 		host = LocalStorageHost
 	}
-	hostFailed := output.Status == containerHostFailure
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer, command.peerWritesInContainer && !hostFailed)
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer, command.peerErrorPaths.foreign(output.Status))
 		stderr = own
 	}
-	observeHostStderr(command, host, command.writesPath, stderr, command.writesInContainer && !hostFailed)
+	observeHostStderr(command, host, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
 }
 
 func observeHostStderr(command *CommandSpec, host, path, stderr string, foreignPaths bool) {

@@ -420,16 +420,15 @@ type CommandSpec struct {
 	// whose full-disk error does not name it, such as `cat > path`; empty
 	// means unknown. Executor-local, never persisted in command plans.
 	writesPath string
-	// writesInContainer: this command writes inside a container, so the paths
-	// in its errors are the container's, unless the engine failed (see
-	// observeCommandOutput). Executor-local, never persisted in command plans.
-	writesInContainer bool
+	// errorPaths says whose paths this command's errors name. Executor-local,
+	// never persisted in command plans.
+	errorPaths errorPaths
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
 	// Executor-local, never persisted in command plans.
 	stderrPeer string
-	// peerWritesInContainer is writesInContainer for the second host's writes.
-	peerWritesInContainer bool
+	// peerErrorPaths is errorPaths for the second host's errors.
+	peerErrorPaths errorPaths
 	// SSHSession is the shared SSH connection this command runs on as one
 	// session, when it does. Just before spawning, the executor leases a
 	// session on one of the connection's masters with SshSessionsLease and
@@ -5497,6 +5496,13 @@ func SshBareWorkerRoot(os SshHostOs, workerID string) string {
 // ContainerExec runs args in a container with stdin attached.
 func ContainerExec(engine, containerID string, args []string) CommandSpec {
 	return EngineCommand(engine, append([]string{"exec", "-i", containerID}, args...)).InContainer()
+}
+
+// ContainerUpload copies source, a path of the engine's host, to destination in
+// a container. The engine writes there with the container's files as its root, so
+// its errors name the container's paths.
+func ContainerUpload(engine, source, containerID, destination string) CommandSpec {
+	return EngineCommand(engine, []string{"cp", source, containerID + ":" + destination}).IntoContainer()
 }
 
 // DrainedContainerExec is a container exec run on a remote host over SSH,

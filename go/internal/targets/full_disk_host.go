@@ -19,7 +19,8 @@ const FullDiskSession = "0123456789abcdef0123456789abcdef"
 // a shell of this machine, with Home as the login's home. Its `podman` runs a
 // container's command there too, with `/var/lib/hel` below Home. On the host a
 // write fails with an error that names no path; in the container the file cannot
-// even be opened, and the error names it. Unix only.
+// even be opened, and the error names it. A copy into the container always fills
+// it. Unix only.
 type FullDiskHost struct {
 	Home string
 	SSH  *core.SshTarget
@@ -35,6 +36,10 @@ while [ "$n" -gt 0 ]; do
     set -- "$@" "$a"
     n=$((n - 1))
 done
+if [ "$1" = cp ]; then # As Podman 6 words it.
+    echo 'Error: copying to container: copier: put: error creating "/var/lib/hel/file": copier: put: error writing file "/var/lib/hel/file": write /var/lib/hel/file: no space left on device' >&2
+    exit 125
+fi
 [ "$1" = exec ] || { echo "unexpected podman $*" >&2; exit 97; }
 shift
 [ "$1" != -i ] || shift

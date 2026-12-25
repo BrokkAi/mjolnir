@@ -192,3 +192,38 @@ func TestWorkerPreparationOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		})
 	}
 }
+
+// `podman cp` names the container's path, and its status is the engine's own
+// whatever failed.
+func TestCopyIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
+	root := "/var/lib/hel/workers/" + targets.FullDiskSession
+	for name, install := range map[string]func(t *testing.T, locator *core.TargetsTargetLocator, source string) error{
+		"worker files": func(t *testing.T, locator *core.TargetsTargetLocator, source string) error {
+			profile := t.TempDir()
+			writeFixture(t, filepath.Join(filepath.Dir(source), core.WorkerPeerFile), []byte("{}"))
+			return installWorkerProfileFiles(core.ProcessExecutor{}, locator, targets.FullDiskSession, root, root+"/profile",
+				StagedWorkerProfile{Launch: source, Ownership: source, Profile: profile}, "settings.json")
+		},
+		"replacement worker": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+			plan, err := binaryUploadPlan(locator, targets.FullDiskSession, &source, root+"/hel", &source)
+			if err != nil {
+				return err
+			}
+			_, err = targets.ExecuteChecked(core.ProcessExecutor{}, plan.Commands[0])
+			return err
+		},
+		"shared worker": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+			return storeTestInstall(core.ProcessExecutor{}, *locator, targets.FullDiskSession, source)
+		},
+		"mbx": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+			_, err := StageSSHContainerMbx(core.ProcessExecutor{}, locator, root, "policy", nil, &HostMbx{Program: source, Version: "1"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			host.CheckRecorded(t, install(t, host.Container(), storeTestSource(t, t.TempDir(), "worker")), targets.WholeHost)
+		})
+	}
+}

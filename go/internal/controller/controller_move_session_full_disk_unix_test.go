@@ -97,3 +97,26 @@ func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		})
 	}
 }
+
+// `podman cp` names the container's path, and its status is the engine's own
+// whatever failed.
+func TestCheckpointIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
+	for name, write := range map[string]func(locator *core.TargetsTargetLocator, archive string) error{
+		"specification": func(locator *core.TargetsTargetLocator, archive string) error {
+			return uploadCheckpointSpec(core.ProcessExecutor{}, locator, targets.FullDiskSession, archive, "/var/lib/hel/spec.json")
+		},
+		"cached snapshot": func(locator *core.TargetsTargetLocator, archive string) error {
+			return stageVerifiedHostCacheToTarget(core.ProcessExecutor{}, locator, targets.FullDiskSession, archive, "/var/lib/hel/archive.hel.zip")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			archive := filepath.Join(host.Home, "archive")
+			if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			host.CheckRecorded(t, write(host.Container(), archive), targets.WholeHost)
+		})
+	}
+}

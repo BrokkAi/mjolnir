@@ -736,11 +736,13 @@ func mbxBinaryStageCommands(locator *core.TargetsTargetLocator, workerRoot strin
 		return nil, errors.New("SSH container hosts stage the mbx with stage_ssh_container_mbx")
 	}
 	commands := []core.CommandSpec{
-		core.NewCommandSpec(engine, []string{"cp", hostBinary, containerID + ":" + staged}).
+		core.ContainerUpload(engine, hostBinary, containerID, staged).
 			WithPurpose("copy the host mbx into the session container"),
 		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, []string{staged})).
+			InContainer().
 			WithPurpose("match the staged mbx to the worker directory owner"),
 		core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "755", staged}).
+			InContainer().
 			WithPurpose("make the staged mbx executable"),
 	}
 	for index := range commands {
@@ -928,7 +930,7 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx in the container").
-		InContainer().
+		IntoContainer().
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1172,7 +1174,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	ownershipInstalled := workerRoot + "/ownership.json"
 	peerInstalled := workerRoot + "/peer.json"
 	copyInto := func(source, destination string) core.CommandSpec {
-		return core.NewCommandSpec(engine, []string{"cp", source, containerID + ":" + destination})
+		return core.ContainerUpload(engine, source, containerID, destination)
 	}
 	// Apple requires an absolute source for the contents-copy suffix `/.`.
 	// Resolve the home-relative staging path on the SSH host.
@@ -1193,7 +1195,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		return file
 	}
 	containerExec := func(args ...string) core.CommandSpec {
-		return core.NewCommandSpec(engine, append([]string{"exec", containerID}, args...))
+		return core.NewCommandSpec(engine, append([]string{"exec", containerID}, args...)).InContainer()
 	}
 	commands := []core.CommandSpec{
 		containerExec("mkdir", "-p", workerRoot, profileHome).
@@ -1207,6 +1209,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		profileCopy.WithPurpose("upload harness profile allowlist"),
 		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot,
 			[]string{launchInstalled, ownershipInstalled, peerInstalled, profileHome})).
+			InContainer().
 			WithPurpose("match uploaded files to the worker directory owner"),
 		// A copy from a Windows computer carries no Unix mode, so the worker
 		// files are restricted here with the profile.
@@ -1239,9 +1242,12 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			steps = append(steps, core.NewCommandStep("install remote container worker",
 				core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
 		}
+		// The steps on the host name only paths relative to its home, which an
+		// error does not place anyway.
 		_, err = targets.ExecuteChecked(executor,
 			core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
 				WithPurpose("install remote container worker").
+				IntoContainer().
 				WithSensitiveStdin(workerFiles))
 		return err
 	}
