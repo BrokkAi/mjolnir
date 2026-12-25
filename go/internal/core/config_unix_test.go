@@ -80,6 +80,16 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		}
 	}
 
+	// On a volume that ignores case, a link whose target spells its own
+	// parent in another case still steps back into the parent as written.
+	must(t, os.MkdirAll(at("Case", "sub"), 0o755))
+	if info, err := os.Stat(at("case")); err == nil && info.IsDir() {
+		must(t, os.Symlink(at("case", "sub"), at("Case", "link")))
+		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("Case"); got != want {
+			t.Errorf("resolveParentSteps through a link spelled in another case = %q, want %q", got, want)
+		}
+	}
+
 	unset := func(name string) {
 		t.Helper()
 		t.Setenv(name, "")

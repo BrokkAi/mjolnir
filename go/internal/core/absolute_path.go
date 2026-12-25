@@ -135,9 +135,11 @@ func linkTargetParent(path string) (string, bool) {
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		return "", false
 	}
-	parent := filepath.Dir(target)
-	if own, err := Canonicalize(filepath.Dir(path)); err == nil && own == parent {
-		return filepath.Dir(path), true
+	own, parent := filepath.Dir(path), filepath.Dir(target)
+	ownInfo, errOwn := os.Stat(own)
+	parentInfo, errParent := os.Stat(parent)
+	if errOwn == nil && errParent == nil && os.SameFile(ownInfo, parentInfo) {
+		return own, true
 	}
 	return parent, true
 }
