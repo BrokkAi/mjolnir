@@ -2051,6 +2051,81 @@ editing after slash: true
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 filter active: false
 
+=== stacked dashboard at its minimum height (60x23) ===
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+│ default                                                ≡ │
+╰──────────────────────────────────────────────────────────╯
+╭ Sessions ───────────────────────────────────────── ▁   ▄ ╮
+│ Create   Open                                            │
+│  Priority — nothing needs you                            │
+│hel ──────────────────────────────────────────────────────│
+│› · ACP pretty name                                     ⋯ │
+│  Idle  podman  codex-1                                   │
+╰──────────────────────────────────────────────────────────╯
+╭ Conversation ────────────────────────────────────────────╮
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ No conversation open ────────────────────────────────────╮
+│No conversation open.                                     │
+╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM             Add machine │
+╰──────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                 ▐
+╰──────────────────────────────────────────────────────────╯
+Enter open │ ctrl+b then : / ? palette
+
+=== stacked sync line takes a list row (60x23) ===
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+│ default                                                ≡ │
+╰──────────────────────────────────────────────────────────╯
+╭ Sessions · /q · searching… × ───────────────────── ▁   ▄ ╮
+│ Create   Open                                            │
+│? Syncing session index…                                  │
+│  Priority — nothing needs you                            │
+│› · ACP pretty name                                     ⋯ │
+│  Idle  podman  codex-1                                   │
+╰──────────────────────────────────────────────────────────╯
+╭ Conversation ────────────────────────────────────────────╮
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ No conversation open ────────────────────────────────────╮
+│No conversation open.                                     │
+╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM             Add machine │
+╰──────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                 ▐
+╰──────────────────────────────────────────────────────────╯
+Enter open │ ctrl+b then : / ? palette
+
+=== stacked Esc clears the filter while the index syncs (60x23) ===
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+│ default                                                ≡ │
+╰──────────────────────────────────────────────────────────╯
+╭ Sessions ───────────────────────────────────────── ▁   ▄ ╮
+│ Create   Open                                            │
+│? Syncing session index…                                  │
+│  Priority — nothing needs you                            │
+│hel ──────────────────────────────────────────────────────│
+│› · ACP pretty name                                     ⋯ │
+╰──────────────────────────────────────────────────────────╯
+╭ Conversation ────────────────────────────────────────────╮
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ No conversation open ────────────────────────────────────╮
+│No conversation open.                                     │
+╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM             Add machine │
+╰──────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                 ▐
+╰──────────────────────────────────────────────────────────╯
+Enter open │ ctrl+b then : / ? palette
+
 === ASCII symbols keep the filter row ASCII (140x40) ===
 + Workspaces -------------- * MJOLNIR vX.Y.Z ++ Conversation ------------------------------------------------------------------------------+
 | default                                  = ||                                                                                            |

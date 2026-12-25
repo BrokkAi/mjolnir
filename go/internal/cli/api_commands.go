@@ -3536,15 +3536,25 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		}
 	}
 	out.WriteString(formatDryRunOperations(preflight))
-	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
-		heading := l10n.T("would be lost (ignored files are never kept):")
-		if preflight.Raw {
-			heading = l10n.T("untracked items staying in the raw checkout:")
-		}
-		line(heading)
-		for _, path := range untracked {
-			fmt.Fprintf(&out, "  - %s\n", path)
-		}
+	out.WriteString(formatDryRunUntracked(preflight))
+	return out.String()
+}
+
+// formatDryRunUntracked is what a suspend or Move dry run says about
+// untracked items. Managed checkouts lose them. Raw checkouts retain them.
+func formatDryRunUntracked(preflight *core.SuspendPreflight) string {
+	untracked := preflight.UntrackedDisplayPaths()
+	if len(untracked) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	heading := l10n.T("would be lost (ignored files are never kept):")
+	if preflight.Raw {
+		heading = l10n.T("untracked items staying in the raw checkout:")
+	}
+	out.WriteString(heading + "\n")
+	for _, path := range untracked {
+		fmt.Fprintf(&out, "  - %s\n", core.SanitizeTerminalLine(path))
 	}
 	return out.String()
 }

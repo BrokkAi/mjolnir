@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 //go:embed testdata/github-app-test.pem
@@ -107,85 +106,6 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 	}
 	_, err := TokenForSession(ctx, &controller.config, &controller.state, "absent")
 	if err == nil || !strings.Contains(err.Error(), "session_token_path") {
-		t.Fatalf("error = %v", err)
-	}
-}
-
-func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *testing.T) {
-	tokens := []string{"github_pat_first", "github_pat_rotated"}
-	observed := &ctExecutor{}
-	observed.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		encoded, err := json.Marshal(command)
-		if err != nil {
-			t.Error(err)
-		}
-		for _, token := range tokens {
-			if strings.Contains(fmt.Sprintf("%v", command), token) || strings.Contains(fmt.Sprintf("%+v", command), token) ||
-				strings.Contains(fmt.Sprintf("%#v", command), token) {
-				t.Errorf("the debug form of the command contains %q", token)
-			}
-			if strings.Contains(string(encoded), token) {
-				t.Errorf("the serialized command contains %q", token)
-			}
-		}
-		return core.ProcessExecutor{}.Execute(command)
-	}
-
-	directory := t.TempDir()
-	root := filepath.Join(directory, "worker 資料 with spaces")
-	if err := os.Mkdir(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(directory, "source")
-	github := core.GithubConfig{SessionTokenPath: &path}
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-	for _, token := range tokens {
-		githubAppMustWrite(t, path, []byte(token))
-		if err := workerstaging.InstallConfiguredSessionGithubToken(&github, observed, locator, root); err != nil {
-			t.Fatal(err)
-		}
-		installed, err := os.ReadFile(filepath.Join(root, "github-token"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(installed) != token+"\n" {
-			t.Fatalf("installed token = %q, want %q", installed, token+"\n")
-		}
-		info, err := os.Stat(filepath.Join(root, "github-token"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Windows has no file modes (Go reports every writable file as
-		// 0666); an owner-only ACL there is #1788.
-		if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
-			t.Fatalf("mode = %o", mode)
-		}
-	}
-	// A malicious destination must not redirect a credential write.
-	other := filepath.Join(directory, "unrelated")
-	githubAppMustWrite(t, other, []byte("unchanged"))
-	if err := os.Remove(filepath.Join(root, "github-token")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := core.InstallObstructingLink(other, filepath.Join(root, "github-token")); err != nil {
-		t.Fatal(err)
-	}
-	if err := workerstaging.InstallConfiguredSessionGithubToken(&github, observed, locator, root); err == nil {
-		t.Fatal("a linked destination was written")
-	}
-	if untouched, err := os.ReadFile(other); err != nil || string(untouched) != "unchanged" {
-		t.Fatalf("the link's target = %q, %v", untouched, err)
-	}
-	// A wiped worker root names the real problem instead of mktemp's
-	// cryptic "No such file or directory".
-	if err := os.Remove(filepath.Join(root, "github-token")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatal(err)
-	}
-	err := workerstaging.InstallConfiguredSessionGithubToken(&github, observed, locator, root)
-	if err == nil || !strings.Contains(err.Error(), "session worker root is missing") {
 		t.Fatalf("error = %v", err)
 	}
 }

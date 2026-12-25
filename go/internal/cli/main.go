@@ -1664,7 +1664,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			}
 			fmt.Println(string(encoded))
 		} else {
-			fmt.Print(formatMoveDryRun(preparation.RoutePreview, preparation.SkipKeepSizes, preparation.SuspendPreflight))
+			fmt.Print(formatMoveDryRun(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 		}
 		return nil
 	}
@@ -1720,7 +1720,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 	}
 	if !args.json {
-		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation))
+		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2199,16 +2199,66 @@ func readMoveAnswer(ctx context.Context) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
 
+// workingSubagents is how many of the session's sub-agents have not handed
+// back, or why that could not be read.
+type workingSubagents struct {
+	count int
+	// unreadable is why the count could not be read. The count is then
+	// unknown, not zero.
+	unreadable error
+}
+
+// readWorkingSubagents reads the count from the session's verdict, the one
+// the dashboard reads too. Only a Move that stops sub-agents asks for it.
+// The count only words a warning, so failing to read it does not stop the
+// Move.
+func readWorkingSubagents(ctx context.Context, daemon *client.DaemonClient, preparation *core.MovePreparation) workingSubagents {
+	if !preparation.StopsSubagents {
+		return workingSubagents{}
+	}
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return workingSubagents{unreadable: err}
+	}
+	current, err := api.SessionRecordWithVerdict(ctx, preparation.Selection.SessionID)
+	if err != nil {
+		return workingSubagents{unreadable: err}
+	}
+	// A session that is gone has no sub-agents to stop; submitting the Move
+	// reports that it is gone.
+	if current == nil {
+		return workingSubagents{}
+	}
+	return workingSubagents{count: current.Verdict.UnfinishedChildren}
+}
+
+// warning is what `mj move` says about the sub-agents the Move stops.
+func (w workingSubagents) warning(preparation *core.MovePreparation) (string, bool) {
+	if preparation.StopsSubagents && w.unreadable != nil {
+		return l10n.F("This Move stops the session's sub-agents, but how many of them are working could not be read: %s",
+			core.SanitizeTerminalLine(w.unreadable.Error())), true
+	}
+	return preparation.StoppedSubagentsWarning(w.count)
+}
+
 // formatMoveNotices is what `mj move` says about a prepared Move without
 // asking anything.
-func formatMoveNotices(preparation *core.MovePreparation) string {
+func formatMoveNotices(preparation *core.MovePreparation, subagents workingSubagents) string {
 	var out strings.Builder
 	if preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
 		fmt.Fprintln(&out, core.EC2MovePreparationNotice)
 	}
+	if warning, ok := subagents.warning(preparation); ok {
+		out.WriteString(warning + "\n")
+	}
 	if found := preparation.SuspendPreflight; found != nil {
 		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
 			out.WriteString(notice + "\n")
+		}
+		// A managed checkout's untracked items were listed when the Move
+		// asked to discard them. A raw checkout keeps them without asking.
+		if found.Raw {
+			out.WriteString(formatDryRunUntracked(found))
 		}
 	}
 	if len(preparation.SkipKeepSizes) > 0 {
@@ -2244,18 +2294,21 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 }
 
 // formatMoveDryRun is what `mj move --dry-run` prints without `--json`.
-func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
+func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubagents) string {
 	var out strings.Builder
+	route, skipKeepSizes, preflight := preparation.RoutePreview, preparation.SkipKeepSizes, preparation.SuspendPreflight
 	if route != nil {
 		out.WriteString(l10n.F("Route: %s", route.Label()) + "\n")
+	}
+	if warning, ok := subagents.warning(preparation); ok {
+		out.WriteString(warning + "\n")
 	}
 	if len(skipKeepSizes) > 0 {
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
 		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
 	}
 	if preflight != nil {
-		out.WriteString(l10n.F("Untracked files: %d, nested repositories: %d, untracked stashes: %d",
-			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+		out.WriteString(formatDryRunUntracked(preflight))
 		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
 			out.WriteString(l10n.F("Keep directory contents to discard (%s):",
 				core.KeepSizeLabel(preflight.DryRun.KeepDirBytes, preflight.KeepDirBytesIncomplete, core.FormatBytes, core.FormatBytesDown)) + "\n")

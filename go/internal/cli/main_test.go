@@ -43,15 +43,18 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 	}
 	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
 	route := core.RoutePreviewDirectOrDaemonStream
-	output := formatMoveDryRun(&route, nil, &preflight)
+	dryRun := func(skipKeepSizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
+		return formatMoveDryRun(&core.MovePreparation{RoutePreview: &route, SkipKeepSizes: skipKeepSizes, SuspendPreflight: preflight}, workingSubagents{})
+	}
+	output := dryRun(nil, &preflight)
 	preflight.Blockers = nil
 	preflight.DryRun.KeepDirBytes = 12_099_999
 	preflight.KeepSizeGaps = core.KeepSizeGaps{KeepDirBytesIncomplete: true, IncompleteSkipKeepPaths: []string{"build", "cache", "logs", "models", "sealed"}}
-	output += "\n=== part of the keep directory unreadable ===\n" + formatMoveDryRun(&route, []core.SkipKeepSize{
+	output += "\n=== part of the keep directory unreadable ===\n" + dryRun([]core.SkipKeepSize{
 		{Path: "build", Bytes: 1_999}, {Path: "cache", Bytes: 1_100}, {Path: "logs", Bytes: 1_000},
 		{Path: "models", Bytes: 1_999_999_999}, {Path: "open", Bytes: 1_999}, {Path: "sealed"},
 	}, &preflight)
-	output += "\n=== the Move cannot copy a keep file ===\n" + formatMoveDryRun(&route, nil, &core.SuspendPreflight{
+	output += "\n=== the Move cannot copy a keep file ===\n" + dryRun(nil, &core.SuspendPreflight{
 		Blockers: []core.SuspendBlocker{{
 			Kind:   core.SuspendBlockerUncopyableKeepFiles,
 			Paths:  []string{"/workspace/.mj/keep/session-1/sealed"},
@@ -62,9 +65,23 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase},
 		{Checkout: core.CheckoutKey{RepositoryID: core.DefaultCheckoutKey().RepositoryID, CheckoutPath: "linked"}, Kind: core.GitOperationKindMerge},
 	}}
-	output += "\n=== Git operations in progress ===\n" + formatMoveDryRun(&route, nil, &rebase)
+	output += "\n=== Git operations in progress ===\n" + dryRun(nil, &rebase)
 	rebase.Raw = true
-	output += "\n=== Git operations in progress in a raw checkout ===\n" + formatMoveDryRun(&route, nil, &rebase)
+	output += "\n=== Git operations in progress in a raw checkout ===\n" + dryRun(nil, &rebase)
+	path := func(name string) core.UntrackedPath {
+		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
+	}
+	untracked := core.SuspendPreflight{
+		Untracked:          []core.UntrackedPath{path("scratch.txt"), path("evil\x1b[2K\rname.txt")},
+		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
+		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
+	}
+	stopping := core.MovePreparation{RoutePreview: &route, SuspendPreflight: &untracked, StopsSubagents: true}
+	output += "\n=== untracked items, and two working sub-agents ===\n" + formatMoveDryRun(&stopping, workingSubagents{count: 2})
+	output += "\n=== the count of working sub-agents cannot be read ===\n" + formatMoveDryRun(&core.MovePreparation{RoutePreview: &route, StopsSubagents: true},
+		workingSubagents{unreadable: errors.New("HTTP 500 Internal Server Error: capture runtime:\n\x1b[2Jnotices unavailable")})
+	untracked.Raw = true
+	output += "\n=== untracked items in a raw checkout ===\n" + dryRun(nil, &untracked)
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
 }
 
