@@ -12,7 +12,6 @@ package accounts
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,16 +77,6 @@ func profileLoginStatusOnHosts(id string, profile *core.HarnessProfile, hosts []
 // ProfileLoginStatus is whether profile has a usable harness login or needs
 // no interactive login for a harness on host (Rust: `profile_login::status`).
 func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
-	// A Claude setup token is Mjolnir-owned and does not live in the harness
-	// home, so check it before the ordinary login file. A token supplied by
-	// the profile's own environment is a login too.
-	if profile.Kind == core.HarnessKindClaude {
-		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN", host)
-		if harnessAuthIsFile(core.ClaudeOauthTokenPath(profileID)) ||
-			(ok && strings.TrimSpace(token) != "") {
-			return core.LoginStatusSignedIn{}
-		}
-	}
 	switch scheme := profile.AuthSchemeForTarget(nil, host).(type) {
 	case core.AuthSchemeApiKey:
 		if profile.SuppliesAPIKey(scheme.EnvKey, host) {
@@ -113,6 +102,9 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, host cor
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
+		if ClaudeTokenSupplied(profileID, profile, host) {
+			return core.LoginStatusSignedIn{}
+		}
 		return nativeLoginStatus(profile, host, executor)
 	}
 	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthSchemeForTarget(nil, host)))

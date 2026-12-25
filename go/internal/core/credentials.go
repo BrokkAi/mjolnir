@@ -130,12 +130,21 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	if enabled("CLAUDE_CODE_USE_VERTEX") || enabled("CLAUDE_CODE_USE_FOUNDRY") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider}, true
 	}
-	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
-		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
-			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
-		}
+	if name, ok := ClaudeEnvironmentToken(environment, target); ok {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
 	}
 	return ClaudeEnvironmentAuth{}, false
+}
+
+// ClaudeEnvironmentToken is the variable in environment whose token or key
+// Claude Code on target authenticates to Anthropic with, in place of a login.
+func ClaudeEnvironmentToken(environment map[string]string, target SshHostOs) (string, bool) {
+	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // ClaudeOauthLoginPath is the staged OAuth login for a launch using native

@@ -397,7 +397,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, host core.SshH
 			)
 		}
 	}
-	if !accounts.HarnessIsAuthenticatedWithExecutor(profile, host, executor) {
+	if !accounts.ClaudeTokenSupplied(id, profile, host) && !accounts.HarnessIsAuthenticatedWithExecutor(profile, host, executor) {
 		return DoctorCheckFixable(
 			checkID,
 			title,

@@ -19,6 +19,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
+// ClaudeTokenSupplied is whether a launch of this profile on host gives Claude
+// Code a token in place of a login: one from the profile's environment, or the
+// setup token Mjolnir stores beside the configuration. A stored token that
+// cannot be read is not one; the launch goes on without it.
+func ClaudeTokenSupplied(profileID string, profile *core.HarnessProfile, host core.SshHostOs) bool {
+	if profile.Kind != core.HarnessKindClaude {
+		return false
+	}
+	if _, ok := core.ClaudeEnvironmentToken(profile.Environment.Resolved(host), host); ok {
+		return true
+	}
+	_, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID))
+	return err == nil && stored
+}
+
 // HarnessIsAuthenticatedWithExecutor is HarnessIsAuthenticatedWith for a
 // profile whose home may be the harness's own default.
 func HarnessIsAuthenticatedWithExecutor(profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) bool {

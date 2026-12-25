@@ -360,6 +360,59 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", strings.ReplaceAll(rendered.String(), home, "<home>"))
 }
 
+// A launch hands Claude Code a token from the profile's environment or the
+// stored setup token, so a profile with one needs no login on that target
+// (#2532).
+func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
+	const windows, posix = "winbox", "podman"
+	noLogin := alwaysFailingExecutor()
+	awsWorks := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		stored      string
+		off         string
+		executor    core.CommandExecutor
+		want        []string
+	}{
+		{"one host and a token", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, "", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and an API key", map[string]string{"ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and a stored token", nil, "token", windows, noLogin, []string{"ready harness.claude"}},
+		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
+		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
+		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
+		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			if tc.stored != "" {
+				path := core.ClaudeOauthTokenPath("claude")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			config := core.DefaultConfig()
+			config.Targets = map[string]core.TargetTemplate{
+				posix:   core.TargetTemplateLocalPodman{},
+				windows: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
+			}
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, tc.off: {}}
+			var got []string
+			for _, check := range harnessProfileChecks("claude", &profile, &config, tc.executor) {
+				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	profile.Environment = core.EnvironmentFromMap(map[string]string{

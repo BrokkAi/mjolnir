@@ -79,6 +79,7 @@ func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
 	// No harness CLI answers for a login the test did not supply.
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("MINIMAX_API_KEY", "")
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	windowsOff := map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, "winbox": {}}
 	windowsOn := maps.Clone(windowsOff)
 	delete(windowsOn, "winbox")
@@ -92,6 +93,8 @@ func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
 		{"an optional token", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "COPILOT_GITHUB_TOKEN API key"}},
 		{"an optional token and no Windows runtime", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOff, core.LoginStatusSignedOut{}},
 		{"a setup token", core.HarnessKindClaude, map[string]string{"Claude_Code_OAuth_Token": "token"}, windowsOn, core.LoginStatusSignedIn{}},
+		{"an API key for Claude", core.HarnessKindClaude, map[string]string{"Anthropic_Api_Key": "key"}, windowsOn, core.LoginStatusSignedIn{}},
+		{"Bedrock beside a token", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
 		{"Bedrock", core.HarnessKindClaude, map[string]string{"claude_code_use_bedrock": "1"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
 		{"a required key", core.HarnessKindMcode, map[string]string{"MiniMax_Api_Key": "key"}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
 		{"a required key only POSIX reads", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "key", "minimax_api_key": " "}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
