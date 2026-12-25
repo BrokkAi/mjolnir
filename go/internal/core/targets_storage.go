@@ -409,6 +409,12 @@ func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string
 	return c.WithWritesPath(path)
 }
 
+// WithWritesPathOf states the path inner states, for a command that runs inner
+// on the same host, such as through ssh.
+func (c CommandSpec) WithWritesPathOf(inner *CommandSpec) CommandSpec {
+	return c.WithWritesPath(inner.writesPath)
+}
+
 // containerHostFailure is the status of a command in a container that failed on
 // the host: `podman exec` and `microvm exec` end with it when the engine itself
 // failed. Docker and Apple's `container` have no status of their own for that.
@@ -526,7 +532,17 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	observeHostStderr(command, host, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
 }
 
+// sensitiveNoSpace is what is reported of a full disk that a command with
+// SensitiveOutput names: the fact, and no word of what it printed.
+const sensitiveNoSpace = "No space left on device"
+
 func observeHostStderr(command *CommandSpec, host, path, stderr string, foreignPaths bool) {
+	if command.SensitiveOutput {
+		if !ReportsNoSpace(stderr) {
+			return
+		}
+		stderr = sensitiveNoSpace
+	}
 	if ReportIfNoSpace(host, path, stderr, foreignPaths) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)

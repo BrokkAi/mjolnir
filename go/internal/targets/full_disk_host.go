@@ -151,6 +151,13 @@ func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string)
 	if uploadErr == nil || !core.ReportsNoSpace(uploadErr.Error()) {
 		t.Fatalf("error = %v, want the full disk in English", uploadErr)
 	}
+	h.CheckHeld(t, full)
+}
+
+// CheckHeld is CheckRecorded for a write whose error does not say why it
+// failed, and returns the host's view.
+func (h *FullDiskHost) CheckHeld(t testing.TB, full string) core.TargetStorageView {
+	t.Helper()
 	view, found := View("build")
 	if !found {
 		t.Fatal("the storage board has no record of the host")
@@ -170,4 +177,5 @@ func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string)
 			t.Errorf("%s is %s, want %s", filesystem.Mount, filesystem.Condition, want)
 		}
 	}
+	return view
 }
