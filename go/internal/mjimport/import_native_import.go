@@ -630,8 +630,10 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 }
 
 // importDeltaBase is the upstream revision an imported repository deltas
-// from. A repository without remote-tracking refs cannot tell us which
-// ancestry a newly provisioned clone has, and Hel never bundles full
+// from: the branch's upstream or the remote's HEAD when it has them, and
+// otherwise the nearest commit that the remote-tracking refs of the source's
+// remotes have. A repository without remote-tracking refs cannot tell us
+// which ancestry a newly provisioned clone has, and Hel never bundles full
 // history, so it fails here.
 func importDeltaBase(path string, fetchURL string) (string, error) {
 	remotes, _, err := gitOptionalText(path, "remote")
@@ -643,6 +645,7 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var prefixes []string
 	for _, remote := range importLines(remotes) {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
@@ -664,6 +667,7 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			continue
 		}
 		prefix := "refs/remotes/" + remote + "/"
+		prefixes = append(prefixes, prefix)
 		revision := prefix + "HEAD"
 		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
 			revision = upstreamRef
@@ -676,17 +680,132 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			return base, nil
 		}
 	}
+	if len(prefixes) == 0 {
+		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
+	}
+	base, ok, err := nearestRemoteTrackingBase(path, prefixes)
+	if err != nil || ok {
+		return base, err
+	}
 	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch its remote first", path)
+}
+
+// nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
+// remote HEAD, the commit on HEAD's history that the remote-tracking refs
+// under prefixes have and that leaves the fewest commits to bundle. A clone
+// of the source has it. A branch with no commit has no history to share, so
+// it takes the newest ref. False when there is no such ref.
+func nearestRemoteTrackingBase(path string, prefixes []string) (string, bool, error) {
+	// The type and name of the ref's object, then those of the object a tag
+	// points at, which are empty for any other object.
+	listed, err := gitText(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
+		"--format=%(if)%(symref)%(then)%(else)%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)%(end)",
+		"refs/remotes/")
+	if err != nil {
+		return "", false, err
+	}
+	var exclusions []byte
+	newest := ""
+	for _, line := range importLines(listed) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(fields[0], prefix) }) {
+			continue
+		}
+		var commit string
+		switch {
+		case fields[1] == "commit":
+			commit = fields[2]
+		case fields[1] == "tag" && len(fields) == 5 && fields[3] == "commit":
+			commit = fields[4]
+		default:
+			continue
+		}
+		if newest == "" {
+			newest = commit
+		}
+		exclusions = append(exclusions, "^"+commit+"\n"...)
+	}
+	if newest == "" {
+		return "", false, nil
+	}
+	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil || !hasHead {
+		return newest, true, err
+	}
+	walk, err := gitText(path, exclusions, "rev-list", "--boundary", "--stdin", "HEAD")
+	if err != nil {
+		return "", false, err
+	}
+	var boundaries []string
+	delta := false
+	for _, line := range importLines(walk) {
+		if boundary, ok := strings.CutPrefix(line, "-"); ok {
+			boundaries = append(boundaries, boundary)
+		} else {
+			delta = true
+		}
+	}
+	switch {
+	case !delta:
+		return head, true, nil
+	case len(boundaries) == 0:
+		return "", false, fmt.Errorf("repository %s shares no history with the remote-tracking refs of its selected network source", path)
+	case len(boundaries) == 1:
+		return boundaries[0], true, nil
+	}
+	// A merge of several remote branches has a boundary on each. Each is an
+	// ancestor of HEAD, so the one that leaves the fewest commits outside it
+	// is found by walking only those commits.
+	best, fewest := "", -1
+	for _, boundary := range boundaries {
+		count, err := gitText(path, nil, "rev-list", "--count", "HEAD", "^"+boundary)
+		if err != nil {
+			return "", false, err
+		}
+		value, err := strconv.Atoi(count)
+		if err != nil {
+			return "", false, fmt.Errorf("count the commits of HEAD beyond %s: %w", boundary, err)
+		}
+		if fewest < 0 || value < fewest {
+			best, fewest = boundary, value
+		}
+	}
+	return best, true, nil
+}
+
+// runGit runs `git <arguments>` in cwd with input on its standard input.
+func runGit(cwd string, input []byte, arguments ...string) (core.ProcessOutput, error) {
+	command := exec.Command("git", arguments...)
+	command.Dir = cwd
+	output, err := core.RunWithInput(command, input)
+	if err != nil {
+		return output, fmt.Errorf("start git in %s: %w", cwd, err)
+	}
+	return output, nil
+}
+
+// gitText runs `git <arguments>` in cwd with input on its standard input and
+// returns its trimmed output; an error when Git fails.
+func gitText(cwd string, input []byte, arguments ...string) (string, error) {
+	output, err := runGit(cwd, input, arguments...)
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() {
+		return "", fmt.Errorf("git %s in %s failed: %s", strings.Join(arguments, " "), cwd, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	if !utf8.Valid(output.Stdout) {
+		return "", errors.New("decode Git output: invalid utf-8 sequence")
+	}
+	return strings.TrimSpace(string(output.Stdout)), nil
 }
 
 // gitOptionalText runs `git <arguments>` in cwd and returns its trimmed
 // output; false when Git fails or prints nothing.
 func gitOptionalText(cwd string, arguments ...string) (string, bool, error) {
-	command := exec.Command("git", arguments...)
-	command.Dir = cwd
-	output, err := core.RunWithInput(command, nil)
+	output, err := runGit(cwd, nil, arguments...)
 	if err != nil {
-		return "", false, fmt.Errorf("start git in %s: %w", cwd, err)
+		return "", false, err
 	}
 	if !output.Status.Success() {
 		return "", false, nil
