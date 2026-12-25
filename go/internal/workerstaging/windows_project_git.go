@@ -42,11 +42,11 @@ func (p *ProjectGit) Executor() *targets.RemoteGitExecutor {
 		if command.Program != "git" && command.Program != "git.exe" {
 			return core.CommandOutput{}, fmt.Errorf("expected Git command, got %q", command.Program)
 		}
-		return p.run(executor, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
+		return p.run(executor, command, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
 	}}
 }
 
-func (p *ProjectGit) run(executor core.CommandExecutor, request core.WindowsGitRequest) (core.CommandOutput, error) {
+func (p *ProjectGit) run(executor core.CommandExecutor, inner *core.CommandSpec, request core.WindowsGitRequest) (core.CommandOutput, error) {
 	encoded, err := core.EncodeWindowsGitRequest(request)
 	if err != nil {
 		return core.CommandOutput{}, err
@@ -59,7 +59,7 @@ func (p *ProjectGit) run(executor core.CommandExecutor, request core.WindowsGitR
 	}
 	copy := *p.runner
 	copy.executor = executor
-	output, err := copy.run([]string{"windows-git", "--request", encoded}, false, true)
+	output, err := copy.runWithInput([]string{"windows-git", "--request", encoded}, false, true, "", inner)
 	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		return output, fmt.Errorf("%w: %w", ErrWindowsProjectHelperNotPublished, err)
 	}
@@ -72,7 +72,7 @@ func (p *ProjectGit) Validate(path string) error {
 		if err := core.ValidateBareProjectPath(p.ssh.Os, path); err != nil {
 			return err
 		}
-		result, err := p.run(p.executor, core.WindowsGitRequest{ValidateProject: path})
+		result, err := p.run(p.executor, nil, core.WindowsGitRequest{ValidateProject: path})
 		if err != nil {
 			return err
 		}
@@ -140,7 +140,7 @@ func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	command := targets.WindowsWorkerCommand(core.SshTrafficClassControl, ssh, root,
 		[]string{"--hel-run", "windows-git", "--request", encoded}).WithPurpose(purpose)
-	return runWindowsStoreOperation(func() (core.CommandOutput, error) {
+	return runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 		output, err := executor.Execute(&command)
 		if err == nil && windowsStoreDidNotStart(output) {
 			err = fmt.Errorf("the session's worker did not start on this Windows computer; it may not be installed yet: %s", bytes.TrimSpace(output.Stderr))

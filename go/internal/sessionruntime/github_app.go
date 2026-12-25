@@ -952,18 +952,17 @@ func GithubTokenForSession(ctx context.Context, sessionID string, github core.Gi
 	return TokenForSession(ctx, &config, &state, sessionID)
 }
 
-func RenewSessionGithubAppToken(ctx context.Context, sessionID string) (*string, error) {
-	// As above: "load controller for GitHub App export token" names only a
-	// failed task in Rust.
-	config, state, err := store.LoadConfigAndState()
+// CurrentSessionGithubToken is the token the session should hold now, read
+// afresh: the one credential sync delivers to it, from the configured
+// `session_token_path`, the App, or the controller's own login. Nil when it
+// has none. A session that sync cannot reach, such as one in Error, gets it
+// this way before a branch push.
+func CurrentSessionGithubToken(ctx context.Context, sessionID string) (*string, error) {
+	config, err := core.ConfigLoad()
 	if err != nil {
 		return nil, err
 	}
-	// Export may renew an App token, but must not replace an explicit PAT.
-	if config.Github.SessionTokenPath != nil {
-		return nil, nil
-	}
-	return AppTokenForSession(ctx, &config, &state, sessionID)
+	return GithubTokenForSession(ctx, sessionID, config.Github)
 }
 
 func sessionTokenOverride(ctx context.Context, github *core.GithubConfig) (*string, error) {

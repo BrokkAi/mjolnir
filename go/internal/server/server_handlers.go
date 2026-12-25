@@ -1587,6 +1587,9 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, newApiErrorf(http.StatusConflict, "move preparation was rejected; refresh and try again")
 	}
 	preparation := result.Value
+	if !direct && preparation.SuspendPreflightFailure != nil {
+		preparation.SuspendPreflightFailure = &core.SuspendPreflightFailure{}
+	}
 	if preparation.SuspendPreflight != nil {
 		preparation.SuspendPreflight.LocalizeKeepDirs(requestLocalizer(ctx))
 	}

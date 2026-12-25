@@ -32,8 +32,28 @@ import (
 const mbxX8664SHA256 = "e6aae938e4774173ae49cb37d3f45e5002d2294317b8219ed72698feb20deb9b"
 const mbxAarch64SHA256 = "cf5754e9c8fb33559490cca4d05426568002e1416ac6a3233646bc7fe89fde64"
 
-const profileScript = `set -eu
-login_shell=
+// shimDirScript sets shim_dir to the directory mbx setup fills with shims,
+// $XDG_DATA_HOME/mbx/bin, with single slashes: both profile blocks compare
+// PATH entries as text, so another spelling of the directory would be added
+// beside it. profileScript also resolves XDG_CONFIG_HOME with xdg_dir.
+const shimDirScript = `xdg_dir() {
+    # dir is $1 when it is absolute, else $2, with repeated slashes collapsed
+    # and a trailing slash removed (empty for the root).
+    dir=$1
+    case "$dir" in /*) ;; *) dir=$2 ;; esac
+    while :; do
+        case "$dir" in
+            *//*) dir=${dir%%//*}/${dir#*//} ;;
+            *) break ;;
+        esac
+    done
+    dir=${dir%/}
+}
+xdg_dir "${XDG_DATA_HOME-}" "$HOME/.local/share"
+shim_dir=$dir/mbx/bin
+`
+
+const profileScript = "set -eu\n" + shimDirScript + `login_shell=
 if command -v getent >/dev/null 2>&1 && command -v id >/dev/null 2>&1; then
     login_name=$(id -un 2>/dev/null || true)
     if [ -n "$login_name" ]; then
@@ -56,11 +76,8 @@ case "$shell_name" in
         shell_kind=posix
         ;;
     fish)
-        config_home=${XDG_CONFIG_HOME:-$HOME/.config}
-        case "$config_home" in /*) ;; *) config_home=$HOME/.config ;; esac
-        config_home=${config_home%/}
-        [ -n "$config_home" ] || config_home=/
-        profile=$config_home/fish/conf.d/mbx.fish
+        xdg_dir "${XDG_CONFIG_HOME-}" "$HOME/.config"
+        profile=$dir/fish/conf.d/mbx.fish
         case "$profile" in
             "$HOME"/*) shown="~/${profile#"$HOME"/}" ;;
             *) shown=$profile ;;
@@ -70,11 +87,6 @@ case "$shell_name" in
     *) profile=$HOME/.profile; shown='~/.profile'; shell_kind=unknown ;;
 esac
 binary_dir=$2
-data_home=${XDG_DATA_HOME:-$HOME/.local/share}
-case "$data_home" in /*) ;; *) data_home=$HOME/.local/share ;; esac
-data_home=${data_home%/}
-[ -n "$data_home" ] || data_home=/
-shim_dir=$data_home/mbx/bin
 action=$1
 if [ "$action" = preview ]; then
     printf 'preview\n%s\n%s\n%s' "$shown" "$shell_kind" "$shim_dir"
@@ -369,7 +381,7 @@ func discoverSSHMbxHost(host CacheHost, executor core.CommandExecutor, homeOverr
 	script := targets.ProbeHelperSh + `
 probe platform uname -sm
 probe arch uname -m
-probe home sh -c 'set -e; cd -- "$HOME" && pwd -P; data_home=${XDG_DATA_HOME:-$HOME/.local/share}; case "$data_home" in /*) ;; *) data_home=$HOME/.local/share ;; esac; data_home=${data_home%/}; [ -n "$data_home" ] || data_home=/; printf "%s/mbx/bin\n" "$data_home"'
+probe home sh -c ` + shellQuote("set -e\ncd -- \"$HOME\" && pwd -P\n"+shimDirScript+`printf '%s\n' "$shim_dir"`) + `
 probe native sh -c ` + shellQuote(NativeVersionScript) + `
 exit 0`
 	command := host.ShellCommand(script, "hel-mbx-discover", nil, "discover the mbx installation host")

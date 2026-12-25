@@ -1267,8 +1267,12 @@ type startupRetry struct {
 	// record that the step was given up either.
 	attempts     uint32
 	attemptError string
+	// sent is whether the worker may have the step: it was claimed for
+	// delivery, in this round or by an earlier round or daemon, or it is a
+	// child's seeded input. A step still pending has never been sent.
+	sent bool
 	// uncertain is whether the last failure leaves open that the worker
-	// accepted the step.
+	// accepted the step. It implies sent.
 	uncertain bool
 	panicked  bool
 	// refusal is why the step will not be delivered, once that is decided.
@@ -1376,7 +1380,11 @@ func (r *RuntimeState) reportStartupFailure(sessionID string, retry *startupRetr
 		slog.Debug("startup delivery is still paused", "session_id", sessionID, "command_id", retry.commandID, "attempt", retry.failures, "error", reason)
 		return
 	}
-	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
+	if retry.sent {
+		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
+	} else {
+		r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.", reason)
+	}
 	slog.Warn("durable startup delivery paused; retrying", "session_id", sessionID, "command_id", retry.commandID, "error", reason)
 }
 
@@ -2034,6 +2042,11 @@ func (r *RuntimeState) nextStartupStep(ctx context.Context, sessionID string, ca
 // the queue, and runStartupQueue decides when to try again. The delivery gate
 // it takes is released when the call returns.
 func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
+	// Initial worker input is already in the worker's FIFO. This
+	// daemon owns only its durable receipt monitoring, including after
+	// a fast first turn has finished and the child has parked.
+	workerInitial := r.isSeededChildStartup(sessionID, step)
+	retry.sent = workerInitial || step.Phase != "pending"
 	// These steps are decided. Only their final phase is missing, so they need
 	// neither their session nor a readable payload, and are never given up.
 	switch step.Phase {
@@ -2042,10 +2055,6 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	case "cancelling":
 		return r.finishStartupStep(ctx, step, "dismissed")
 	}
-	// Initial worker input is already in the worker's FIFO. This
-	// daemon owns only its durable receipt monitoring, including after
-	// a fast first turn has finished and the child has parked.
-	workerInitial := r.isSeededChildStartup(sessionID, step)
 	refuse := func(decoded store.StartupStep, words l10n.Message) error {
 		retry.refusal = &words
 		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, words)
@@ -2057,7 +2066,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 			// the seeded brief without resubmitting it.
 			return r.acceptStartupStep(ctx, step, retry)
 		}
-		retry.uncertain = true
+		retry.uncertain = retry.sent
 		return errors.New("child worker already accepted work; startup rejection held")
 	}
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
@@ -2163,6 +2172,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	}
 	redelivery := step.Phase == "delivering"
 	step.Phase = "delivering"
+	retry.sent = true
 	var ordinal uint64
 	var accepted bool
 	if workerInitial {

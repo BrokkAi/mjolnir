@@ -31,7 +31,7 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry,
 		[]string{"--hel-run", "windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}).WithPurpose("verify shared Mjolnir worker")
 	missing := errors.New("worker did not start")
-	output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+	output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 		return executor.Execute(&command)
 	}, func() error { return missing })
 	if err != nil && !errors.Is(err, missing) {
