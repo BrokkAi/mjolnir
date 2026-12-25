@@ -437,10 +437,7 @@ never receives one. The token comes from the first of these that is configured:
 the file that `[github] session_token_path` names; a [GitHub App](/github-app/),
 as a token limited to the session's repositories; or the controller's own
 `GH_TOKEN`, `GITHUB_TOKEN` or `gh` login. When that source has no token for a
-session, the session receives none. If the lookup fails instead, for example
-because the token file cannot be read, Mjolnir reports the error and the
-session keeps the token it already has, so removing the file does not withdraw
-a token that has already been delivered. While a session with GitHub credentials
+session, the session receives none. While a session with GitHub credentials
 has no token, its `gh` and Git can use a GitHub login the target itself holds;
 on a bare target, that can be your own account's `gh` login. The worker keeps
 the token in a `github-token` file in the session's worker directory (mode 0600
