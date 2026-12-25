@@ -159,7 +159,9 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 	history.AppliedEventOrdinal = 9
 	history.AppliedEventDigest = fmt.Sprintf("%064x", 9)
 	history.LastTurnOutcome = outcome("without-text", 8, 9)
-	history.Transcript = append(history.Transcript, agentItem(7, "unlisted"))
+	// A message that draws nothing (it only resets the colour) is not the
+	// turn's reply, so "through=5" still reads "bounded".
+	history.Transcript = append(history.Transcript, agentItem(5, "\x1b[0m\u202c "), agentItem(7, "unlisted"))
 	if err := store.SaveMaterializedSession(&history); err != nil {
 		t.Fatal(err)
 	}

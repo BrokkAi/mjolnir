@@ -774,6 +774,25 @@ func TestTranscriptWithoutUserEntriesKeepsAgentActivityForTheSidebar(t *testing.
 	}
 }
 
+// The transcript keeps an agent's exact text, so a message that draws nothing
+// (it only resets the colour or closes a bidirectional run) must not become
+// the Sessions preview and hide the reply or thought before it.
+func TestAMessageThatDrawsNothingDoesNotReplaceTheSessionPreview(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{
+		thought(2, "Checking the workspace"), thought(3, "\x1b[0m\u202c"),
+	})
+	if got := ingestText(ingestDetail(t, dashboard, "session-1").latestAgentActivityAfterLastUser); got != "Checking the workspace" {
+		t.Fatalf("latest activity = %q", got)
+	}
+	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{
+		agentMessage(4, "The \x1b[1mchecks\x1b[0m passed"), agentMessage(5, "\x1b[0m\u202c \r\n"),
+	})
+	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastAgentMessage); got != "The \x1b[1mchecks\x1b[0m passed" {
+		t.Fatalf("last agent message = %q", got)
+	}
+}
+
 func TestMaterializedIdleStateClearsAStaleTurnClock(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	running := core.MaterializedSessionEmpty("session-1")

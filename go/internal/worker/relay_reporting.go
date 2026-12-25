@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -84,7 +83,7 @@ func (t *localTurnReport) resetAt(startPosition uint64, commandID string) {
 }
 
 func (t *localTurnReport) closeSegment() {
-	if strings.TrimSpace(t.segment) != "" {
+	if !core.VisibleTextBlank(t.segment) {
 		t.lastSegment = t.segment
 		t.segment = ""
 	} else {
@@ -95,10 +94,10 @@ func (t *localTurnReport) closeSegment() {
 
 func (t *localTurnReport) lastMessage() *string {
 	text := t.segment
-	if strings.TrimSpace(t.segment) == "" {
+	if core.VisibleTextBlank(t.segment) {
 		text = t.lastSegment
 	}
-	if strings.TrimSpace(text) == "" {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	return &text

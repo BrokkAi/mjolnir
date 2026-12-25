@@ -769,8 +769,9 @@ func (v *WikiSearchPage) UnmarshalJSON(data []byte) error {
 type WikiHitBlock struct {
 	// Role is `user`, `assistant` or `tool`.
 	Role string `json:"role"`
-	// Text is the message text, redacted, and windowed to the caller's
-	// per-message budget when the message is longer than that.
+	// Text is the message text, redacted, drawn as SanitizeTerminalText draws
+	// it, and windowed to the caller's per-message budget when the message is
+	// longer than that.
 	Text string `json:"text"`
 	// Hits are byte ranges of the matches inside Text, on character
 	// boundaries, in order. A context message has none.

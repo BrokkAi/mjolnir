@@ -702,6 +702,51 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 	}
 }
 
+// The history index keeps what a session wrote, escape sequences and
+// bidirectional marks included, and the browser and the dashboard draw wiki
+// results as served. Search results therefore serve the drawn text, with each
+// highlight moved onto it, and a match that falls only inside an escape
+// sequence highlights nothing and leaves none of the sequence behind.
+func TestWikiResultsServeDrawnTextWithMatchingHighlights(t *testing.T) {
+	isolatedHistory(t)
+	const prompt = "rename \x1b[1mthe\x1b[0m file\u202e"
+	const reply = "renamed abc\u202etxt.exe \x1b[31m needle\x1b[0m \x1b]0;title\x07 done"
+	row := store.HistorySource{ID: "drawn", Harness: "codex", Native: "drawn-thread", Tool: "codex", Title: "plan\u202e \x1b[2Jtitle", Messages: []store.HistoryMessage{
+		{Key: "a", Position: 1, Role: "user", Text: prompt},
+		{Key: "b", Position: 2, Role: "assistant", Text: reply},
+	}}
+	if err := store.UpsertPolledNativeSession(t.Context(), &row); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := QueryRows(t.Context(), "needle", 1, nil, nil, nil, false, false, false, "", NativeScope{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%+v error=%v", rows, err)
+	}
+	const drawnReply = "renamed abctxt.exe  needle  done"
+	if got := rows[0]; got.Title != "plan title" || got.Preview == nil || *got.Preview != "rename the file" || got.Snippet == nil || *got.Snippet != drawnReply {
+		t.Fatalf("row title %q, preview %v, snippet %v", got.Title, got.Preview, got.Snippet)
+	}
+	hits, err := TranscriptHits("drawn", "needle", 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits.Blocks) != 1 || hits.Blocks[0].Text != drawnReply || len(hits.Blocks[0].Hits) != 1 {
+		t.Fatalf("needle blocks = %+v", hits.Blocks)
+	}
+	if span := hits.Blocks[0].Hits[0]; drawnReply[span[0]:span[1]] != "needle" {
+		t.Fatalf("highlight %v covers %q", span, drawnReply[span[0]:span[1]])
+	}
+	for _, inside := range []string{"31m", "title"} {
+		hits, err := TranscriptHits("drawn", inside, 0, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(hits.Blocks) != 0 {
+			t.Fatalf("%s matched only inside escape sequences, yet served %+v", inside, hits.Blocks)
+		}
+	}
+}
+
 // A shared store supersedes its legacy files. Tests use a real history
 // database so a single failing write cannot mask the other source.
 type historySharedReader struct {

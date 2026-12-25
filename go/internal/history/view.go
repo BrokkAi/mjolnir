@@ -99,6 +99,10 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 			return nil, err
 		}
 		row.Started, row.Ended = stamp(start), stamp(end)
+		// Native titles and every message are stored as written; the
+		// browser and the dashboard draw these fields as served.
+		row.Title = core.SanitizeTerminalText(row.Title)
+		row.Preview = drawnOptional(row.Preview)
 		_, held := live[row.ID]
 		_, running := active[row.ID]
 		if row.Tool == mjolnirTool && hasSession != nil && hasSession(row.ID) {
@@ -134,6 +138,7 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
  FROM history_messages_fts WHERE rowid=? AND history_messages_fts MATCH ?`, *messageID, match).Scan(&row.Snippet); err != nil {
 				return nil, err
 			}
+			row.Snippet = drawnOptional(row.Snippet)
 		}
 		out = append(out, row)
 		if len(out) >= limit {
@@ -371,6 +376,23 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 			}
 		}
 	}
+	// The browser and the dashboard draw these blocks as served, so serve
+	// each message's drawn text and move its highlights with it. A match
+	// that only fell inside an escape sequence highlights nothing, and its
+	// message no longer counts as a match.
+	drawn := make([]string, len(messages))
+	for _, message := range messages {
+		found := spans[message.i]
+		var moved [][2]int
+		drawn[message.i], moved = drawnText(message.text, found)
+		switch {
+		case len(found) == 0:
+		case len(moved) == 0:
+			delete(spans, message.i)
+		default:
+			spans[message.i] = moved
+		}
+	}
 	spanKeys := slices.Sorted(maps.Keys(spans))
 	blocks := []client.WikiHitBlock{}
 	previous := -1
@@ -384,7 +406,7 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 		if at == len(spanKeys) || spanKeys[at] > highest {
 			continue
 		}
-		text, hits, truncated := excerpt(message.text, spans[message.i], perMessageChars)
+		text, hits, truncated := excerpt(drawn[message.i], spans[message.i], perMessageChars)
 		if hits == nil {
 			hits = [][2]int{}
 		}
@@ -440,6 +462,30 @@ func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessio
 	}
 	return highlights, rows.Err()
 }
+
+// drawnOptional is text as SanitizeTerminalText draws it, or nil.
+func drawnOptional(text *string) *string {
+	if text == nil {
+		return nil
+	}
+	drawn := core.SanitizeTerminalText(*text)
+	return &drawn
+}
+
+// drawnText is text as SanitizeTerminalText draws it, with each byte range of
+// hits moved onto the drawn text. A range that covered only removed bytes is
+// dropped.
+func drawnText(text string, hits [][2]int) (string, [][2]int) {
+	sanitized, offsets := core.SanitizeTerminalTextMapped(text)
+	var moved [][2]int
+	for _, hit := range hits {
+		if start, end := offsets[hit[0]], offsets[hit[1]]; start < end {
+			moved = append(moved, [2]int{start, end})
+		}
+	}
+	return sanitized, moved
+}
+
 func excerpt(text string, hits [][2]int, chars int) (string, [][2]int, bool) {
 	total := utf8.RuneCountInString(text)
 	if chars == 0 || total <= chars {
