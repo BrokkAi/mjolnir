@@ -482,7 +482,7 @@ func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
 	debug.SetGCPercent(-1)
 	home := t.TempDir()
 	shell := filepath.Join(home, "shell")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\ntrap '' HUP\nsleep 600\n"), 0o700); err != nil {
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\ntrap '' HUP\nread line\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", shell)
