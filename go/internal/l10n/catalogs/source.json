@@ -19950,7 +19950,7 @@
     },
     "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
       "in": [
-        "internal/controller/controller_resume_select.go"
+        "internal/core/state.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {
