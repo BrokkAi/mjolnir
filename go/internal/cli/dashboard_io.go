@@ -2209,13 +2209,14 @@ func (c *dashboardContext) loadResumePreview() {
 // reportedSessionNotice is the newest runtime notice about sessionID the
 // dashboard has already shown, as it showed it.
 func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
-	if c.runtimeNotices == nil || c.reportedNoticeID == nil {
+	if c.runtimeNotices == nil {
 		return "", false
 	}
-	notices := c.runtimeNotices.Latest()
+	published := c.runtimeNotices.Latest()
+	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
-		if notice.SessionID == sessionID && notice.ID <= *c.reportedNoticeID {
+		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
 			return c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text), true
 		}
 	}

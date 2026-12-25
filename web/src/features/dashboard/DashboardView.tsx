@@ -76,7 +76,13 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const rows = useSessionStore(state => state.sessionsById);
   const navigate = useUiStore(state => state.navigate);
   const setSelectedWorkspaceId = useUiStore(state => state.setSelectedWorkspaceId);
-  const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<number>>(() => new Set());
+  // Every daemon numbers its notices from one, so a dismissal holds only for
+  // the daemon that published the notice.
+  const snapshotIncarnation = useSessionStore(state => state.snapshotIncarnation);
+  const [dismissedNotices, setDismissedNotices] = useState<{ incarnation: string | null; ids: ReadonlySet<number> }>(
+    () => ({ incarnation: null, ids: new Set() }),
+  );
+  const dismissedNoticeIds = dismissedNotices.incarnation === snapshotIncarnation ? dismissedNotices.ids : undefined;
 
   const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
   const reviewer = childKind === 'reviewer';
@@ -120,7 +126,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
   const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError)));
   const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
-  const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
+  const notices = (noticesValue ?? []).filter(notice => !dismissedNoticeIds?.has(notice.id));
 
   // Subscribed to the chain's rows only: each entry is the held row, or the id where none is held.
   const chainEntries = useSessionStore(useShallow(state => subagentParentId
@@ -260,7 +266,10 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                 type="button"
                 aria-label={t('Dismiss notice')}
                 onClick={() =>
-                  setDismissedNotices(current => new Set([...current, notice.id]))
+                  setDismissedNotices(current => ({
+                    incarnation: snapshotIncarnation,
+                    ids: new Set([...(current.incarnation === snapshotIncarnation ? current.ids : []), notice.id]),
+                  }))
                 }
                 className="inline-flex size-11 shrink-0 items-center justify-center rounded text-muted hover:text-fg"
               >
