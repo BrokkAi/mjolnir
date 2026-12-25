@@ -413,24 +413,24 @@ func (c *ActiveChat) applySessionView(prepared preparedView) {
 		c.SetNotice(l10n.F("transcript projection failed: %s", failure.Error()))
 		return
 	}
-	if err := prepared.err; c.sessionRetiring && err != nil {
-		// The feed closing is the expected end of a deliberate stop or
-		// destroy, so it is neither a lost connection nor a reason to chase
-		// a replacement actor. The transcript stays readable.
-		slog.Debug("session feed closed because the session is being retired",
-			"error", err.Error(), "session_id", c.session.SessionID())
+	if err := prepared.err; err != nil {
+		// The session's actor ended: the session was stopped, or another
+		// actor replaces this one. Neither is a lost connection, which a view
+		// reports, and the record that says which one it was can arrive after
+		// this. The chat stays as it is, and finishSessionReconnect reports
+		// when a session that should have an actor gets none.
+		slog.Debug("chat session feed closed", "error", err.Error(),
+			"session_id", c.session.SessionID(), "retiring", c.sessionRetiring)
 		c.sessionOpen = false
+		if !c.sessionRetiring {
+			c.beginSessionReconnect()
+		}
 		return
 	}
-	if prepared.err == nil {
-		c.applied = prepared.view
-	}
-	c.sessionOpen = applySessionView(c.ChatState, prepared)
+	c.applied = prepared.view
+	applySessionView(c.ChatState, prepared)
 	c.applyDeferredElicitationDraft()
 	c.surfaceReviewerElicitations()
-	if !c.sessionOpen && !c.sessionRetiring {
-		c.beginSessionReconnect()
-	}
 	dispatchDiffstatRequests(c.ChatState, c.chatIo, &c.diffstatsInFlight)
 }
 
@@ -482,6 +482,7 @@ func (c *ActiveChat) finishSessionReconnect(session client.SessionHandle, err er
 				"error", err, "session_id", c.session.SessionID())
 			return
 		}
+		c.activityConnection = client.RelayUnreachable
 		c.setConnectionNotice(l10n.F("Could not reconnect to session relay: %v", err))
 		if c.sessionFeedExpected {
 			c.beginSessionReconnect()

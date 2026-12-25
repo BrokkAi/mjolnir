@@ -619,9 +619,10 @@ def write(payload):
     try:
         sys.stdout.write(json.dumps(payload) + "\n")
         sys.stdout.flush()
-    except BrokenPipeError:
+    except OSError:
         # The worker closed its end while stopping this bridge; exit cleanly
         # rather than letting Python report an interpreter-shutdown failure.
+        # Windows reports EINVAL, not a broken pipe.
         os._exit(0)
 
 second = os.path.exists(marker)

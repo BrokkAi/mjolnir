@@ -205,8 +205,7 @@ func ObviousNoInteractiveLogin(profile *core.HarnessProfile) bool {
 	if _, ok := profile.Kind.APIKeyVariable(); ok {
 		return true
 	}
-	if profile.Kind != core.HarnessKindClaude {
-		return false
-	}
-	return core.ClaudeEnvironmentFlag(profile.Environment.Resolved(core.ThisMachineOS()), "CLAUDE_CODE_USE_BEDROCK")
+	// Claude's scheme comes from its environment alone; Codex's is read from
+	// its configuration file.
+	return profile.Kind == core.HarnessKindClaude && !profile.AuthScheme().SyncsLogin()
 }
