@@ -1556,15 +1556,14 @@ func containerArchitecture(platform *string) (string, error) {
 	return normalized, nil
 }
 
+// The image the local Apple container smoke test runs: the first local Apple
+// container runtime's. An SSH Apple container runtime's image may exist only
+// on its own host, where its own check runs it.
 func appleContainerImage(config configStatus) string {
 	if config.Err == nil {
 		for _, id := range slices.Sorted(maps.Keys(config.Value.Targets)) {
-			switch target := config.Value.Targets[id].(type) {
-			case core.TargetTemplateAppleContainer:
+			if target, ok := config.Value.Targets[id].(core.TargetTemplateAppleContainer); ok {
 				return target.ContainerTemplate.Image
-			case core.TargetTemplateSshAppleContainer:
-				return target.ContainerTemplate.Image
-			default:
 			}
 		}
 	}

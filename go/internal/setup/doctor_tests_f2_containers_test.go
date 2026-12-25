@@ -620,3 +620,17 @@ kind = "bare"
 		}
 	}
 }
+
+// The local Apple container smoke test runs a switched-on local runtime's
+// image, never one only a remote host has.
+func TestTheLocalAppleSmokeTestRunsALocalRuntimesImage(t *testing.T) {
+	blocks := "[targets.a-local]\nkind = \"apple-container\"\nimage = \"example.invalid/off\"\nenabled = false\n\n" +
+		"[machines.mac]\nkind = \"ssh\"\nhost = \"mac.invalid\"\n\n[targets.b-ssh]\nmachine = \"mac\"\nkind = \"apple-container\"\nimage = \"example.invalid/remote\"\n\n"
+	local := "[targets.z-local]\nkind = \"apple-container\"\nimage = \"example.invalid/local\"\n"
+	if got := appleContainerImage(enabledRuntimes(f2StatusOf(f2LoadConfig(t, blocks+local)))); got != "example.invalid/local" {
+		t.Fatalf("with a local runtime on: %s", got)
+	}
+	if got := appleContainerImage(enabledRuntimes(f2StatusOf(f2LoadConfig(t, blocks)))); got != smokeTestImage {
+		t.Fatalf("with no local runtime on: %s", got)
+	}
+}
