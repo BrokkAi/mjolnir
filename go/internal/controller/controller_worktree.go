@@ -2706,7 +2706,9 @@ func managedWorktreeCheckoutExists(executor core.CommandExecutor, worktree *core
 }
 
 // Whether a managed worktree's checkout holds work that removing it would
-// destroy. A checkout that is already gone holds nothing.
+// destroy. A checkout that is already gone holds nothing. Its registration in
+// Git can still hold submodule repositories, which
+// [removeManagedWorktreeCheckout] keeps (#2733).
 //
 // This asks the session's own worktree the porcelain question
 // [`create_managed_worktree`] asks of the primary checkout.
@@ -4078,27 +4080,34 @@ func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, workt
 	case 1:
 		return false, nil
 	case 0:
-		// Git 2.31 has no `worktree list -z`. A branch line holds a ref
-		// name, which cannot contain a newline.
-		worktrees, err := managedGitStdout(
-			executor,
-			worktree.Target,
-			worktree.SourceRepository,
-			[]string{"worktree", "list", "--porcelain"},
-			"check retained managed worktree checkout",
-		)
+		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
 		if err != nil {
 			return false, err
 		}
-		branchField := "branch " + branchRef
-		for _, field := range rustLines(worktrees) {
-			if field == branchField {
-				return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
-			}
+		if used {
+			return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
 		}
 		return true, nil
 	}
 	return false, fmt.Errorf("check retained managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+}
+
+// Whether a worktree that Git has registered is on the session branch,
+// including one whose directory is gone. Git refuses to delete such a branch.
+func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
+	// name, which cannot contain a newline.
+	worktrees, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"worktree", "list", "--porcelain"},
+		"check retained managed worktree checkout",
+	)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(rustLines(worktrees), "branch refs/heads/"+worktree.Branch), nil
 }
 
 // managedWorktreeRecoveryRefs is the prefix of the refs that keep commits of the
@@ -4322,8 +4331,22 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 			return false, err
 		}
 		release()
-	} else if _, err := removeMissingLinkedWorktreeAdmin(executor, worktree, ""); err != nil {
+		return true, nil
+	}
+	// The checkout was deleted by hand. Its registration keeps the repositories
+	// of its submodules, which can hold the only copy of a commit or stash, so
+	// it stays, as a locked one does. Resume asks the user about it (#2733).
+	recoveryRefs, err := managedWorktreeRecoveryRefs(worktree)
+	if err != nil {
 		return false, err
+	}
+	removal, err := removeMissingLinkedWorktreeAdmin(executor, worktree, recoveryRefs)
+	if err != nil {
+		return false, err
+	}
+	if removal.submodules != "" {
+		slog.Warn("keeping the submodule repositories of a deleted managed worktree",
+			"worktree_root", worktree.WorktreeRoot, "submodules", removal.submodules)
 	}
 	return true, nil
 }
@@ -4730,6 +4753,17 @@ func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.
 	case BranchDispositionKeep:
 	}
 	if deleteBranch {
+		// Git refuses while a worktree it has registered is on the branch. That
+		// includes a deleted one whose registration was kept because it is
+		// locked or holds submodule repositories (#2733).
+		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
+		if err != nil {
+			return err
+		}
+		if used {
+			slog.Info("keeping a session branch that a registered worktree is on", "branch", worktree.Branch)
+			return nil
+		}
 		command := managedGitCommand(
 			core.SshTrafficClassControl,
 			worktree.Target,

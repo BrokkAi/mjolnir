@@ -2856,12 +2856,15 @@ func ensureLinkedWorktreeExists(manifest *core.ArchiveManifest, payload *core.Pa
 
 // validateLinkedWorktreeMetadata: a linked worktree's directory is below the
 // checkout and names nothing outside it, and its commit and lock reason are
-// ones Git can have written.
+// ones Git can have written. Only a branch can be without a commit.
 func validateLinkedWorktreeMetadata(worktree *core.LinkedWorktreeMetadata) error {
 	if err := validateWorktreeRelativePath(worktree.Path); err != nil {
 		return fmt.Errorf("linked worktree '%s': %w", worktree.Path, err)
 	}
-	if !core.IsObjectID(worktree.HeadCommit) {
+	if worktree.HeadCommit == "" && worktree.Branch == nil {
+		return fmt.Errorf("linked worktree '%s' records neither a commit nor a branch", worktree.Path)
+	}
+	if worktree.HeadCommit != "" && !core.IsObjectID(worktree.HeadCommit) {
 		return fmt.Errorf("linked worktree '%s' has an invalid head commit", worktree.Path)
 	}
 	if worktree.GitOperation != nil {
