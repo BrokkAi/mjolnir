@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -12,7 +13,7 @@ import (
 	"os/exec"
 )
 
-func spawnTerminalShell(string, *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
+func spawnTerminalShell(context.Context, string, *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
 	return nil, nil, nil, errors.New("client terminals need Unix process groups")
 }
 

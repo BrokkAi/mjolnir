@@ -22,7 +22,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := registry.Create(TerminalSpawn{
+	id, err := registry.Create(t.Context(), TerminalSpawn{
 		Command:         `printf '%s|%s|%s' "${HOME-unset}" "${CARGO_MANIFEST_DIR-unset}" "$SESSION_SETTING"`,
 		Env:             [][2]string{{"SESSION_SETTING", "explicit"}},
 		Cwd:             cwd,
@@ -73,7 +73,7 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := func(registry *TerminalRegistry) string {
-		id, err := registry.Create(spawn())
+		id, err := registry.Create(t.Context(), spawn())
 		if err != nil {
 			t.Fatal(err)
 		}
