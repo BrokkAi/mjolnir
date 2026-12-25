@@ -88,7 +88,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 		t.Fatal(dshCheck.Detail)
 	}
 
-	secrets := secretChecks(f2StatusOf(config), configPath)
+	secrets := secretChecks(f2StatusOf(config), enabledRuntimes(f2StatusOf(config)), configPath)
 	targetIndex := slices.IndexFunc(secrets, func(check DoctorCheck) bool { return check.ID == "targets.boxed.environment" })
 	if targetIndex < 0 {
 		t.Fatal("the target is reported")
@@ -147,7 +147,7 @@ func TestDoctorPointsPlainTextCredentialsAtTheSecretsFileAndChecksItsMode(t *tes
 	target.Environment.Insert("GH_TOKEN", "plain")
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: target}
 
-	checks := secretChecks(f2StatusOf(config), configPath)
+	checks := secretChecks(f2StatusOf(config), enabledRuntimes(f2StatusOf(config)), configPath)
 	ids := make([]string, 0, len(checks))
 	for _, check := range checks {
 		ids = append(ids, check.ID)
@@ -175,7 +175,7 @@ func TestDoctorPointsPlainTextCredentialsAtTheSecretsFileAndChecksItsMode(t *tes
 		if err := os.Chmod(secrets, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		fileCheck := secretChecks(f2StatusOf(config), configPath)[0]
+		fileCheck := secretChecks(f2StatusOf(config), enabledRuntimes(f2StatusOf(config)), configPath)[0]
 		if fileCheck.ID != "secrets.file" {
 			t.Fatal(fileCheck.ID)
 		}
@@ -188,7 +188,7 @@ func TestDoctorPointsPlainTextCredentialsAtTheSecretsFileAndChecksItsMode(t *tes
 		if err := os.Chmod(secrets, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fileCheck = secretChecks(f2StatusOf(config), configPath)[0]
+		fileCheck = secretChecks(f2StatusOf(config), enabledRuntimes(f2StatusOf(config)), configPath)[0]
 		if fileCheck.Status != CheckStatusReady {
 			t.Fatalf("%+v", fileCheck)
 		}

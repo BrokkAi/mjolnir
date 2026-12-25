@@ -597,7 +597,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 			reader := pol.QuotaSourceReader
 			task := loop.jobs.Spawn(ctx, func(ctx context.Context) async.Result[completed] {
 				requests, err := delegationQuotaSourceScan(ctx, func() quotaSources {
-					return quotaSources{profiles: reader(held), extra: QuotaProbeRequests(&held.Config, probed)}
+					return scanQuotaSources(held, reader, probed)
 				})
 				if err != nil {
 					return async.Result[completed]{Err: err}

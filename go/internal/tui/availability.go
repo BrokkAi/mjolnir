@@ -107,7 +107,7 @@ func (d *DashboardState) missingTargetLines() []wiretypes.AvailabilityNote {
 func (d *DashboardState) targetUnavailable(id string) (string, bool) {
 	if target, ok := d.config.Get().Targets[id]; ok && target != nil {
 		if notice, refused := target.LaunchRefusal(); refused {
-			return notice, true
+			return notice.In(l10n.Current()), true
 		}
 	}
 	if d.targetOffered(id) {
@@ -306,6 +306,7 @@ func (d *DashboardState) reconcileResumeWizard() {
 		return
 	}
 	if mode.moving {
+		mode.dropStaleDraw(d)
 		mode.picker.observeMoveAccount(d)
 		if mode.picker.focusedProvider != nil {
 			profileGone = mode.picker.profile.Invalid || !mode.picker.providerOffered(d, mode.picker.focusedProvider)
@@ -355,6 +356,9 @@ func (d *DashboardState) reconcileResumeWizard() {
 		var id string
 		if profileID != nil {
 			id = *profileID
+		} else if provider := mode.picker.focusedProvider; provider != nil {
+			// A provider chosen on the profile step and not drawn yet.
+			id = provider.DisplayName()
 		}
 		d.reportWizardChoiceGone(returned, id, targetID)
 	}

@@ -4,7 +4,6 @@
 package core
 
 import (
-	"errors"
 	"path/filepath"
 	"runtime"
 )
@@ -69,7 +68,7 @@ func localHostPathIsSafe(path string) bool {
 // session, whose project is on this machine.
 func ValidateLocalBareProjectPath(path string) error {
 	if !localHostPathIsSafe(path) {
-		return errors.New("bare project directory must be an absolute safe path")
+		return RefusalUnusablef("bare project directory must be an absolute safe path")
 	}
 	return nil
 }

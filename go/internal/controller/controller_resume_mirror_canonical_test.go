@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -301,6 +302,143 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		data, err := core.SerdeJSON(mirrorCanonicalText(text))
 		requireNoError(t, err)
 		return data
+	}
+
+	// CommandStarted reaches the projection before the worker claims the prompt.
+	for _, pending := range []bool{true, false} {
+		id := "claimed-at-cut"
+		if pending {
+			id = "pending-at-cut"
+		}
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		prompt := "prompt-first"
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: prompt, CreatedAtMs: 100,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: prompt, StartedAtMs: 101})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		queue := []core.CanonicalQueuedPrompt{}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal, QueuedPrompts: &queue}
+		if pending {
+			queue = append(queue, core.CanonicalQueuedPrompt{
+				CommandID: prompt, QueuedAtMs: 100,
+				Kind:    core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+				Content: []json.RawMessage{rawBlock("work")},
+			})
+			fields.Mailbox.Mailbox.QuotaInput.FrozenPromptContexts = map[string]string{prompt: "frozen"}
+		} else {
+			// Older workers also wrote this shape for unclaimed prompts.
+			fields.ActivePromptID = &prompt
+		}
+		data, err := json.Marshal(fields)
+		requireNoError(t, err)
+		var decoded core.SyncWorkerFields
+		requireNoError(t, json.Unmarshal(data, &decoded))
+		result, err := prepareMirrorCanonicalWithFields(id, decoded, false)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		got := result.Canonical.QueuedPrompts
+		if !result.SettledInterruptedTurn || (!pending && len(got) != 0) {
+			t.Fatalf("%s: settled=%v queue=%+v", id, result.SettledInterruptedTurn, got)
+		}
+		if pending && (len(got) != 1 || core.IsRestartContinuation(got[0].CommandID) || !reflect.DeepEqual(got[0].Content, queue[0].Content) || result.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[got[0].CommandID] != "frozen") {
+			t.Fatalf("%s: queue=%+v mailbox=%+v", id, got, result.Canonical.Mailbox)
+		}
+	}
+
+	// The projection still queues a restart recovery the worker finished
+	// cancelling before the capture. Restore follows the captured queue and
+	// neither restores nor recreates the recovery, with or without Spot
+	// replacement.
+	for _, replacement := range []bool{false, true} {
+		id := "cancelled-recovery"
+		if replacement {
+			id += "-replacement"
+		}
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		original, later := "original-turn", "later-prompt"
+		recovery := core.RestartContinuationID(original)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: original, CreatedAtMs: 100,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("first task")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: original, StartedAtMs: 101})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: later, CreatedAtMs: 102,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("second task")}},
+		})
+		reason := core.OutcomeReasonWorkerRestarted
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandInterrupted{
+			CommandID: original, Command: core.RelayCommandKindPrompt, Reason: &reason, ContinuationID: &recovery, Message: "restart",
+		})
+		if len(projection.QueuedPrompts) != 2 || projection.QueuedPrompts[0].CommandID != recovery {
+			t.Fatalf("%s: projected queue %+v", id, projection.QueuedPrompts)
+		}
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		frozen := "frozen handoff"
+		queue := []core.CanonicalQueuedPrompt{{
+			CommandID: later, QueuedAtMs: 102,
+			Kind:    core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+			Content: []json.RawMessage{rawBlock("second task")},
+		}}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal + 2, QueuedPrompts: &queue, PendingPromptContext: &frozen}
+		result, err := prepareMirrorCanonicalWithFields(id, fields, replacement)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		got := result.Canonical.QueuedPrompts
+		pending := result.Canonical.PendingPromptContext
+		if result.ContinuationID != "" || len(got) != 1 || got[0].CommandID != later ||
+			pending == nil || strings.Count(*pending, frozen) != 1 {
+			t.Fatalf("%s: continuation=%q queue=%+v pending=%v", id, result.ContinuationID, got, pending)
+		}
+	}
+
+	// A configuration change the projection saw start but not settle is the
+	// head of the captured queue. Restore keeps it, under its own ID and
+	// ahead of the prompt, and settles no turn.
+	{
+		id := "config-at-cut"
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		config, later := "config-model", "prompt-after"
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: config, CreatedAtMs: 100, Command: core.RelayCommandSetConfig{Key: "model", Value: "opus"},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: later, CreatedAtMs: 101,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: config, StartedAtMs: 102})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		content, err := transcript.QueuedCommandContent(config, core.RelayCommandSetConfig{Key: "model", Value: "opus"})
+		requireNoError(t, err)
+		queue := []core.CanonicalQueuedPrompt{{
+			CommandID: config, QueuedAtMs: 103, Content: content,
+			Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: "model", Value: "opus"},
+		}, {
+			CommandID: later, QueuedAtMs: 101, Content: []json.RawMessage{rawBlock("work")},
+			Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		}}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal, QueuedPrompts: &queue}
+		data, err := json.Marshal(fields)
+		requireNoError(t, err)
+		var decoded core.SyncWorkerFields
+		requireNoError(t, json.Unmarshal(data, &decoded))
+		result, err := prepareMirrorCanonicalWithFields(id, decoded, false)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		if result.SettledInterruptedTurn || result.ContinuationID != "" || !reflect.DeepEqual(result.Canonical.QueuedPrompts, queue) {
+			t.Fatalf("%s: settled=%v continuation=%q queue=%+v", id, result.SettledInterruptedTurn, result.ContinuationID, result.Canonical.QueuedPrompts)
+		}
 	}
 
 	// Case 1: exact #2133 active-turn prompt_contexts + all four maps across

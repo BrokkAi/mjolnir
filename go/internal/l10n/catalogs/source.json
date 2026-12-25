@@ -2475,12 +2475,14 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
         "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
         "internal/worker/acp_instructions.go",
@@ -3712,6 +3714,7 @@
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
+        "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -4180,6 +4183,11 @@
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A directory project without a committed Git checkout cannot move to an isolated target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "A file attachment failed; remove its marker or attach it again": {
@@ -4707,6 +4715,11 @@
     "Agents: %s.": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "All local Apple container runtimes are switched off.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "All off": {
@@ -6348,6 +6361,11 @@
     "Commands:": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "Commit or stash uncommitted changes in the following submodules before moving this session: %s.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Compare against this Git commit or revision instead of the launch base": {
@@ -8527,6 +8545,21 @@
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the live checkpoint taken at %s": {
+      "in": [
+        "internal/controller/controller_environment.go"
       ]
     },
     "EC2 host %s record %s could not be read: %s": {
@@ -11140,6 +11173,16 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Loss of SSH host %s is unconfirmed. Move this session from that host.": {
+      "in": [
+        "internal/controller/controller_move_session_settle.go"
+      ]
+    },
+    "Loss of SSH host %s is unconfirmed. Restore access and resume this session there.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Lossy: text only; tool calls + reasoning dropped.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -11490,6 +11533,11 @@
     "Mjolnir already has session %s, in state %s. Nothing was changed.": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "Mjolnir cannot store a Mistral key for profile %[1]s, so Mistral sign-in did not start (%[2]s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
@@ -11882,6 +11930,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Move failed before destination delivery: %s": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "Move failed for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12010,6 +12063,11 @@
     "Move was cancelled at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move was cancelled before destination delivery": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -13494,6 +13552,11 @@
     "Per-message character budget": {
       "in": [
         "internal/cli/history_commands.go"
+      ]
+    },
+    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "Per-turn review was removed. Use `--review push`, or omit `--review` to review before push when reviewers are configured.": {
@@ -15168,6 +15231,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Repository destinations must be safe relative paths; ~ is not supported.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -16072,6 +16140,11 @@
     "SSH host": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "SSH host %s is unreachable and not confirmed gone. Restore access to it": {
+      "in": [
+        "internal/controller/controller_environment.go"
       ]
     },
     "SSH key file": {
@@ -18777,6 +18850,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The archived origin is not a network Git URL. Resume this session on its original target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -18839,6 +18917,11 @@
       ]
     },
     "The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
       ]
@@ -19016,6 +19099,11 @@
     "The hidden value of %s in runtime %s was changed or removed in another client. Reopen Settings, then enter it again.": {
       "in": [
         "internal/client/settings_hidden.go"
+      ]
+    },
+    "The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
@@ -19229,6 +19317,21 @@
         "internal/core/local_git.go"
       ]
     },
+    "The recorded EC2 instance is not terminated. Restore access to it, or terminate it": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
+    "The recorded SSH host %s is reachable. Resume this session there.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
+    "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -19273,6 +19376,11 @@
     "The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
@@ -19811,6 +19919,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "This older checkpoint cannot restore a lost checkout.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.": {
       "in": [
         "internal/controller/controller_resume_session.go"
@@ -19841,6 +19954,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "This project has no network remote. Resume on the target that holds it.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This question was already answered or has ended.": {
       "in": [
         "internal/sessionruntime/worker_client_reviewer.go"
@@ -19848,7 +19966,13 @@
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
-        "internal/controller/controller_resume_session.go"
+        "internal/controller/controller_resume_session.go",
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This repository has no remote. Resume on %s with the retained checkout.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This session": {
@@ -19887,6 +20011,11 @@
         "internal/core/state.go"
       ]
     },
+    "This session has no checkpoint to restore on the selected target.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "This session has no verified recovery copy to resume.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -19899,6 +20028,7 @@
     },
     "This session is no longer available.": {
       "in": [
+        "internal/daemon/server_runtime_preflight.go",
         "internal/tui/dialogs_container.go",
         "internal/tui/palette.go",
         "internal/tui/palette_workspace.go",
@@ -19919,6 +20049,16 @@
     "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session is suspended, and there is no recovery copy to resume from. Mjolnir kept its container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -19966,6 +20106,16 @@
         "internal/worker/acp_session_config.go"
       ]
     },
+    "This session opens a subdirectory of its checkout, and only a whole checkout can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
       "in": [
         "internal/controller/controller_resume_select.go"
@@ -19999,6 +20149,16 @@
     "This session's attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
@@ -21580,6 +21740,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "`bundle_id` is required for container targets": {
       "in": [
         "internal/server/server_validation.go"
@@ -21746,6 +21911,11 @@
     "a container": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "a container size needs a CPU count and a memory size above zero": {
+      "in": [
+        "internal/targets/targets_resources.go"
       ]
     },
     "a daemon upgrade handoff is waiting": {
@@ -21966,6 +22136,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "an EC2 resource allocation needs an instance type, a CPU count and a memory size": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "an MCP server environment entry needs a name": {
       "in": [
         "internal/cli/mcp.go"
@@ -22145,6 +22320,7 @@
     },
     "bare project directory must be an absolute safe path": {
       "in": [
+        "internal/core/session_host.go",
         "internal/core/targets_ssh.go"
       ]
     },
@@ -27068,6 +27244,11 @@
         "internal/review/driver.go"
       ]
     },
+    "startup configuration %s=%s for session %s (%s) failed": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup delivery gave up after %d attempts: %s": {
       "in": [
         "internal/daemon/daemon_state.go"
@@ -27236,6 +27417,11 @@
       ],
       "other": "targets %[1]s: %[2]s"
     },
+    "target %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
@@ -27264,6 +27450,11 @@
     "target %s needs a kind: one of %s": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "target %s on %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target %s sets `permissions`, which only applies to a bare runtime": {
@@ -27350,6 +27541,11 @@
     "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "target no longer registered": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
@@ -27831,6 +28027,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "the process listing lacks the listing shell or PID 1": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -28011,6 +28212,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "this agent does not offer %s as a %s": {
+      "in": [
+        "internal/daemon/daemon_startup_followup.go"
+      ]
+    },
     "this agent does not offer that model; check profile %s's models and third_party_models settings": {
       "in": [
         "internal/server/server_validation.go"
@@ -28131,6 +28337,11 @@
     "this prompt was withdrawn: its turn was interrupted before the session could take it": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "this resource allocation does not match the selected runtime; give a container size only to a container runtime, or leave the size out": {
+      "in": [
+        "internal/targets/targets_resources.go"
       ]
     },
     "this server has no subagent backend installed": {
@@ -28544,9 +28755,19 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown profile %s; choose another profile, or add it in Settings › Profiles": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "unknown profile %s; configured profiles: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "unknown runtime %s; choose another runtime, or add it in Settings › Runtimes": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "unknown session": {
@@ -28919,6 +29140,11 @@
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "worker acceptance is still unknown; it will keep reconciling with its original command ID: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

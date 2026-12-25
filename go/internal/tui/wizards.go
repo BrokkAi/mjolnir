@@ -261,6 +261,13 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
+	// Target and ConfigRevision are the target an automatic Move's account
+	// was drawn for and the configuration it was drawn under. The account
+	// holds only for that target; on the profile and target steps also only
+	// under that configuration, since the client cannot tell which of its
+	// facts the daemon's draw read.
+	Target         string
+	ConfigRevision uint64
 	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
 }
@@ -277,6 +284,9 @@ func profileChoiceProfile(id string) ProfileChoice { return ProfileChoice{ID: id
 type ProviderSelection struct {
 	Generation uint64
 	Request    client.ProviderProfileSelectionRequest
+	// ConfigRevision is the configuration a Move's draw was asked under;
+	// zero for New session.
+	ConfigRevision uint64
 }
 
 // profileSelectionNotice is the "Selecting profile" notice of the provider
@@ -688,7 +698,8 @@ func wizardProviderSelectionsEqual(left, right *ProviderSelection) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request)
+	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request) &&
+		left.ConfigRevision == right.ConfigRevision
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.

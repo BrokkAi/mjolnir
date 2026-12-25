@@ -600,11 +600,7 @@ func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, ta
 		}
 		return conversion, true, nil
 	case client.ResumePlanNeedsDaemonDecision:
-		return rawToWorkspaceConversion{}, false, errors.New(remoteRawRecoveryRefusal(
-			source,
-			checkout,
-			"the host is not confirmed lost; move it from there",
-		))
+		return rawToWorkspaceConversion{}, false, core.RefusalPreconditionf("Loss of SSH host %s is unconfirmed. Move this session from that host.", remoteRawHost(source)).Final()
 	case client.ResumePlanWorkspaceToRaw:
 		if _, err := c.planWorkspaceToRaw(source, targetID, false, executor); err != nil {
 			return rawToWorkspaceConversion{}, false, err

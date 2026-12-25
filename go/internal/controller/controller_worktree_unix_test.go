@@ -71,11 +71,15 @@ func runSSHOnThisComputer(t *testing.T) {
 // unprivilegedExecutor runs a command as a user whom file permissions stop,
 // which they do not when this user is root. It runs the command line meant for
 // an SSH host on this computer, with what a host adds to its standard error.
-type unprivilegedExecutor struct{ core.ProcessExecutor }
+// That user's home is home.
+type unprivilegedExecutor struct {
+	core.ProcessExecutor
+	home string
+}
 
 const sshHostNoise = "*** Authorized users only. Permission denied to others. ***\n"
 
-func (unprivilegedExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+func (executor unprivilegedExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	run := exec.Command(command.Program, command.Args...)
 	noise := ""
 	if command.Program == "ssh" {
@@ -85,7 +89,7 @@ func (unprivilegedExecutor) Execute(command *core.CommandSpec) (core.CommandOutp
 	if os.Geteuid() == 0 {
 		run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
 	}
-	run.Env = otherUserGitEnvironment(os.Environ())
+	run.Env = otherUserGitEnvironment(os.Environ(), executor.home)
 	output, err := core.Capture(context.Background(), run)
 	if err != nil {
 		return core.CommandOutput{}, err
@@ -95,19 +99,21 @@ func (unprivilegedExecutor) Execute(command *core.CommandSpec) (core.CommandOutp
 
 // otherUserGitEnvironment is environment for Git run as another user: none
 // of the variables through which Git reads configuration, which can name
-// files only this user can read (#2884), and no global or system file.
-func otherUserGitEnvironment(environment []string) []string {
+// files only this user can read (#2884), and no system file. Git looks for
+// the global files where it does for any user, under that user's home and
+// XDG_CONFIG_HOME (#2895).
+func otherUserGitEnvironment(environment []string, home string) []string {
 	environment = slices.DeleteFunc(slices.Clone(environment), func(variable string) bool {
-		return strings.HasPrefix(variable, "GIT_CONFIG=") || strings.HasPrefix(variable, "GIT_CONFIG_")
+		return strings.HasPrefix(variable, "HOME=") || strings.HasPrefix(variable, "GIT_CONFIG=") || strings.HasPrefix(variable, "GIT_CONFIG_")
 	})
-	return append(environment, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	return append(environment, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1")
 }
 
 func TestTheOtherUserGetsNoGitConfigurationFromTheEnvironment(t *testing.T) {
-	kept := []string{"XDG_CONFIG_HOME=/x", "HOME=/home/me", "PATH=/bin", "GIT_CONFIGURATOR=1"}
-	environment := append([]string{"GIT_CONFIG=/f", "GIT_CONFIG_GLOBAL=/f", "GIT_CONFIG_SYSTEM=/f", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='include.path=/f'", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/f"}, kept...)
-	want := append(slices.Clone(kept), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-	if got := otherUserGitEnvironment(environment); !slices.Equal(got, want) {
+	kept := []string{"XDG_CONFIG_HOME=/x", "PATH=/bin", "GIT_CONFIGURATOR=1", "HOMEPAGE=/p"}
+	environment := append([]string{"HOME=/home/me", "GIT_CONFIG=/f", "GIT_CONFIG_GLOBAL=/f", "GIT_CONFIG_SYSTEM=/f", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='include.path=/f'", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/f"}, kept...)
+	want := append(slices.Clone(kept), "HOME=/home/other", "GIT_CONFIG_NOSYSTEM=1")
+	if got := otherUserGitEnvironment(environment, "/home/other"); !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -115,7 +121,8 @@ func TestTheOtherUserGetsNoGitConfigurationFromTheEnvironment(t *testing.T) {
 // Git leaves out what it cannot read and calls the rest clean, and cleanup
 // deletes a clean worktree (#2549).
 func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
-	// The other user cannot read this one's configuration.
+	// Neither user has global configuration unless a case gives the other one
+	// some.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.DevNull, "none"))
 	write := func(path string) {
@@ -163,7 +170,7 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 	} {
 		for host, target := range map[string]core.ManagedWorktreeTarget{"local": core.ManagedWorktreeTargetLocal{}, "SSH": SSHWorktreeTarget()} {
 			t.Run(test.state+"/"+host, func(t *testing.T) {
-				submodule, repository := CommittedRepository(t), CommittedRepository(t)
+				submodule, repository, home := CommittedRepository(t), CommittedRepository(t), t.TempDir()
 				store.TestGit(repository, []string{"-c", "protocol.file.allow=always", "submodule", "add", submodule, "lib/sub"})
 				store.TestGit(repository, []string{"commit", "-m", "add a submodule"})
 				worktree := core.ManagedWorktree{
@@ -198,7 +205,7 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 					t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
 				}
 
-				dirty, err := managedWorktreeCheckoutIsDirty(unprivilegedExecutor{}, &worktree)
+				dirty, err := managedWorktreeCheckoutIsDirty(unprivilegedExecutor{home: home}, &worktree)
 				if got := (answer{dirty, err != nil}); got != test.want {
 					t.Fatalf("got %+v, want %+v: %v", got, test.want, err)
 				}

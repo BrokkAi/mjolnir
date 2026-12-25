@@ -61,6 +61,9 @@ type wizardReturn struct {
 	profileID  *string
 	targetID   *string
 	moveChoice ProfileChoice
+	// moveProvider is the provider a Move chose and has not drawn an
+	// account of yet.
+	moveProvider core.QuotaProvider
 }
 
 // loneRuntimeNote is what a wizard says where its target step would have
@@ -158,7 +161,7 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 		switch availability := lifecycleOfferFor(d, back.sessionID, moveSessionOffer).(type) {
 		case AvailabilityReady:
 			if record != nil {
-				return d.beginMoveOfWithChoice(*record, &back.moveChoice), true
+				return d.beginMoveOfWithChoice(*record, &back.moveChoice, back.moveProvider), true
 			}
 		case AvailabilityBlocked:
 			d.SetNotice(l10n.F("Move is unavailable now: %s.", availability.Reason))
@@ -187,7 +190,7 @@ func (d *DashboardState) observeMoveWizardReturn() {
 	if back == nil || !back.moving {
 		return
 	}
-	picker := profilePicker{moveSessionID: back.sessionID, profile: back.moveChoice}
+	picker := profilePicker{moveSessionID: back.sessionID, profile: back.moveChoice, focusedProvider: back.moveProvider}
 	picker.observeMoveAccount(d)
 	back.moveChoice = picker.profile
 }
