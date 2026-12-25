@@ -56,8 +56,8 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		{link + "/../new/../other", at("B", "other")},
 		{root + "/A/new/../link/..", b},
 		{"A/link/..", b},
-		{"rel/link/..", "rel"},
-		{alias + "/l2/../x", at("alias", "x")},
+		{"rel/link/..", at("rel")},
+		{alias + "/l2/../x", at("real", "x")},
 		{alias + "/l2/../../x", at("x")},
 		// No link directly before `..`: the text is cleaned, as before.
 		{alias + "/sub/../x", at("alias", "x")},
@@ -82,11 +82,11 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	}
 
 	// On a volume that ignores case, a link whose target spells its own
-	// parent in another case still steps back into the parent as written.
+	// parent in another case steps to the parent as the target spells it.
 	must(t, os.MkdirAll(at("Case", "sub"), 0o755))
 	if info, err := os.Stat(at("case")); err == nil && info.IsDir() {
 		must(t, os.Symlink(at("case", "sub"), at("Case", "link")))
-		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("Case"); got != want {
+		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
 			t.Errorf("resolveParentSteps through a link spelled in another case = %q, want %q", got, want)
 		}
 	}
@@ -163,7 +163,7 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		{"parent step after a directory through an alias", alias, alias + "/sub/../" + ProductDir,
 			at("real", ProductDir), at("alias", ProductDir), true, guardAlways},
 		{"link beside itself through an alias", alias, alias + "/l2/../" + ProductDir,
-			at("real", ProductDir), at("alias", ProductDir), true, guardAlways},
+			at("real", ProductDir), at("real", ProductDir), false, guardOnceMade},
 		{"parent step after a directory, other spelling", alias, at("real", "sub") + "/../" + ProductDir,
 			at("real", ProductDir), at("real", ProductDir), false, guardOnceMade},
 		{"link to the default", at("real"), filepath.Join(alias, ProductDir),
