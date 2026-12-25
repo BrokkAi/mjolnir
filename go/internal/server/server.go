@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -315,20 +316,118 @@ func RunServer(ctx context.Context, options ServerOptions) error {
 }
 
 const (
-	// unauthenticatedTimeout is how long a peer that has shown no valid
-	// credential has to send a request: its TLS handshake and headers, and then
-	// its body. Such a peer can be anything that reaches the port, such as
-	// another container on the daemon's network, and silent ones would use up
-	// the daemon's file descriptors (#2606). It is what net/http gives a client
-	// to send its HTTP/2 preface, and leaves a phone on a slow network time for
-	// the handshake.
-	unauthenticatedTimeout = 10 * time.Second
-	// keepAliveTimeout is how long a connection may stay open between requests.
-	// It is twice the 90 seconds after which Go's HTTP transport, and so `mj`,
-	// closes an idle connection. The client thus closes first and never sends a
-	// request on a connection that the daemon is closing.
-	keepAliveTimeout = 2 * 90 * time.Second
+	// headerTimeout is how long a peer has for its TLS handshake and for the
+	// headers of a request it has started. It is what net/http gives a client
+	// to send its HTTP/2 preface.
+	headerTimeout = 10 * time.Second
+	// strangerTimeout is how long a connection that has shown no valid
+	// credential may go without a byte in either direction. It is twice the 90
+	// seconds after which Go's HTTP transport, and so `mj`, drops an idle
+	// connection itself: the client closes first, and never sends a request on
+	// a connection that the daemon is closing.
+	strangerTimeout = 2 * 90 * time.Second
 )
+
+// strangerListener closes connections that show no credential and fall silent.
+// The peer can be anything that reaches the port, such as another container on
+// the daemon's network, and silent ones would use up the daemon's file
+// descriptors (#2606).
+//
+// One guard on the socket covers every way to fall silent: a body that is never
+// sent, a response that is never read, an HTTP/2 window that is never opened,
+// and requests that net/http answers without calling the handler. net/http's own
+// timeouts cover some of them each, and also apply to authenticated requests.
+type strangerListener struct{ net.Listener }
+
+func (l strangerListener) Accept() (net.Conn, error) {
+	connection, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	guarded := &strangerConn{Conn: connection}
+	guarded.silence = time.AfterFunc(strangerTimeout, func() { _ = connection.Close() })
+	return guarded, nil
+}
+
+// strangerConn is one such connection, until a request on it has a credential.
+type strangerConn struct {
+	net.Conn
+	// known is set under mu, together with stopping the timer, so that a byte
+	// counted at the same moment cannot start the timer again. Read and Write
+	// load it without mu, and then use the socket directly.
+	known   atomic.Bool
+	mu      sync.Mutex
+	silence *time.Timer
+}
+
+// moved records that n bytes went either way.
+func (c *strangerConn) moved(n int) {
+	if n == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.known.Load() {
+		c.silence.Reset(strangerTimeout)
+	}
+}
+
+// recognize ends the limit for good. Later requests are still authenticated one
+// by one; only the connection may now stay silent.
+func (c *strangerConn) recognize() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.known.Store(true)
+	c.silence.Stop()
+}
+
+func (c *strangerConn) Read(p []byte) (int, error) {
+	if c.known.Load() {
+		return c.Conn.Read(p)
+	}
+	n, err := c.Conn.Read(p)
+	c.moved(n)
+	return n, err
+}
+
+// Write goes in small pieces, so that a peer on a slow link shows progress.
+func (c *strangerConn) Write(p []byte) (int, error) {
+	if c.known.Load() {
+		return c.Conn.Write(p)
+	}
+	written := 0
+	for {
+		n, err := c.Conn.Write(p[written:min(len(p), written+4<<10)])
+		written += n
+		c.moved(n)
+		if err != nil || written == len(p) {
+			return written, err
+		}
+	}
+}
+
+func (c *strangerConn) Close() error {
+	c.recognize()
+	return c.Conn.Close()
+}
+
+// CloseWrite is what net/http uses to let a refusal arrive before it closes.
+func (c *strangerConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+type strangerConnKey struct{}
+
+// strangerContext lets a handler reach its request's connection.
+func strangerContext(ctx context.Context, connection net.Conn) context.Context {
+	if secure, ok := connection.(*tls.Conn); ok {
+		connection = secure.NetConn()
+	}
+	return context.WithValue(ctx, strangerConnKey{}, connection)
+}
 
 // RunServerOnListener serves a reserved socket so readiness and advertised
 // ports reflect a real listener. On shutdown it stops accepting, gives
@@ -336,6 +435,7 @@ const (
 // finishes the image builds unless they were delegated.
 func RunServerOnListener(ctx context.Context, options ServerOptions, listener net.Listener) error {
 	bind := listener.Addr().String()
+	listener = strangerListener{listener}
 	shutdown := options.Shutdown
 	if shutdown == nil {
 		shutdown = context.Background()
@@ -351,10 +451,9 @@ func RunServerOnListener(ctx context.Context, options ServerOptions, listener ne
 
 	server := &http.Server{
 		Handler: app,
-		// There is no ReadTimeout or WriteTimeout: they would end uploads and
-		// event streams.
-		ReadHeaderTimeout: unauthenticatedTimeout,
-		IdleTimeout:       keepAliveTimeout,
+		// ReadTimeout and WriteTimeout would end uploads and event streams.
+		ReadHeaderTimeout: headerTimeout,
+		ConnContext:       strangerContext,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	if tlsConfig != nil {
@@ -365,12 +464,6 @@ func RunServerOnListener(ctx context.Context, options ServerOptions, listener ne
 		server.Protocols = new(http.Protocols)
 		server.Protocols.SetHTTP1(true)
 		server.Protocols.SetUnencryptedHTTP2(true)
-		// A deadline on one HTTP/2 response cannot end a connection whose peer
-		// takes no bytes at all, because closing it politely needs a write too.
-		// The limit covers requests with a credential as well, but `mj` and
-		// browsers use HTTP/1.1 here. Over TLS, where browsers use HTTP/2, it
-		// would also cut off a phone that sleeps for longer.
-		server.HTTP2 = &http.HTTP2Config{WriteByteTimeout: keepAliveTimeout}
 	}
 	served := make(chan error, 1)
 	go func() {

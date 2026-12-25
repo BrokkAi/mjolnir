@@ -182,67 +182,19 @@ func newServerState(options ServerOptions) *serverState {
 //	/auth/login => GET create_session_from_query
 func routesRouter(options ServerOptions) http.Handler {
 	state := newServerState(options)
-	return limitUnauthenticated(state, routesRoutes(state).Serve(state))
+	return recognizeConnection(state, routesRoutes(state).Serve(state))
 }
 
-// limitUnauthenticated bounds how long a request without a valid credential can
-// hold its connection when the peer stops taking part.
-//
-// The peer has unauthenticatedTimeout to send the body. Refusing the request is
-// not enough: net/http reads the rest of a short body before it sends the
-// refusal. The peer has keepAliveTimeout to take each piece of the response, so
-// a slow download that still moves is not cut off.
-//
-// A request with a credential can take any time to upload or to stream. It can
-// follow one without on the same connection, so it starts without a write
-// deadline. (net/http ends the previous request's deadlines too: an HTTP/2
-// deadline belongs to one stream, and between HTTP/1.1 requests it clears them.)
-//
-// Setting a deadline fails only on a connection that is already closed, or for
-// a test's recorder, which has none.
-func limitUnauthenticated(state *serverState, next http.Handler) http.Handler {
+// recognizeConnection lifts the silence limit from the connection of a request
+// with a valid credential.
+func recognizeConnection(state *serverState, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		controller := http.NewResponseController(w)
-		if hasCredential(state, r.Header) {
-			_ = controller.SetWriteDeadline(time.Time{})
-			next.ServeHTTP(w, r)
-			return
+		if connection, ok := r.Context().Value(strangerConnKey{}).(*strangerConn); ok && hasCredential(state, r.Header) {
+			connection.recognize()
 		}
-		if r.ContentLength != 0 {
-			_ = controller.SetReadDeadline(time.Now().Add(unauthenticatedTimeout))
-		}
-		// A response without a body never reaches stallLimitedWriter.Write.
-		_ = controller.SetWriteDeadline(time.Now().Add(keepAliveTimeout))
-		next.ServeHTTP(&stallLimitedWriter{ResponseWriter: w, controller: controller}, r)
+		next.ServeHTTP(w, r)
 	})
 }
-
-// stallLimitedWriter gives the peer keepAliveTimeout to take each piece of the
-// response. It has no ReadFrom, so that io.Copy writes through Write.
-type stallLimitedWriter struct {
-	http.ResponseWriter
-	controller *http.ResponseController
-}
-
-// stallLimitedPiece is the size of the pieces: a peer that takes less than this
-// in keepAliveTimeout, about 180 bytes a second, counts as stalled.
-const stallLimitedPiece = 32 << 10
-
-func (w *stallLimitedWriter) Write(p []byte) (int, error) {
-	written := 0
-	for {
-		piece := p[written:min(len(p), written+stallLimitedPiece)]
-		_ = w.controller.SetWriteDeadline(time.Now().Add(keepAliveTimeout))
-		n, err := w.ResponseWriter.Write(piece)
-		written += n
-		if err != nil || written == len(p) {
-			return written, err
-		}
-	}
-}
-
-// Unwrap lets http.ResponseController reach the connection.
-func (w *stallLimitedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // routesRoutes is the route table routesRouter serves, so a test can serve it
 // with a state of its own.
