@@ -30,6 +30,7 @@ type pendingFinalSync struct {
 	ctx          context.Context
 	trigger      string
 	repositories *[]core.SyncRepository
+	prior        *PriorGit
 	historyOnly  bool
 	reply        *async.OneshotSender[async.Result[FinalSyncReceipt]]
 }
@@ -717,12 +718,14 @@ func (a *sessionActor) beginPass() bool {
 	isFinal := len(a.finalPending) > 0
 	projection := a.projection
 	var selectedRepositories *[]core.SyncRepository
+	var prior *PriorGit
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
 	if isFinal {
 		caller = a.finalPending[0].ctx
 		selectedRepositories = a.finalPending[0].repositories
+		prior = a.finalPending[0].prior
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
@@ -747,6 +750,7 @@ func (a *sessionActor) beginPass() bool {
 						return nil, provided.Err
 					}
 					if isFinal {
+						provided.Value.prior = prior
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -1852,9 +1856,13 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			ctx:          command.Context,
 			trigger:      command.Trigger,
 			repositories: command.Repositories,
+			prior:        command.Prior,
 			historyOnly:  command.HistoryOnly,
 			reply:        command.Reply,
 		})
+		// Only this actor starts ordinary publication. Until this queue is
+		// empty it schedules the first final request, even across reconnects.
+		command.selection.Release()
 	case ActorCommandSubmit:
 		a.handleSubmit(command)
 	case ActorCommandSync:

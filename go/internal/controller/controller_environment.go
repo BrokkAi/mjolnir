@@ -1088,6 +1088,9 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 
 // Directory evidence shared by advisory preflight and the lifecycle decision.
 func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).DirectoryExists(executor, "", directory)
+	}
 	command := workerstaging.DirectoryPresenceCommand(backend, directory)
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1838,4 +1841,37 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	default:
 		return resumeEnvironmentWorkerMissing{}, nil
 	}
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
+	session := c.State.Sessions.GetShared(sessionID)
+	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
+		return ""
+	}
+	unknown := func(err error) {
+		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	if path == "" {
+		return ""
+	}
+	present, err := directoryAvailable(&backend, path, executor)
+	if err != nil {
+		unknown(err)
+		return ""
+	}
+	if present {
+		return ""
+	}
+	return path
 }

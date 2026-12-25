@@ -259,8 +259,23 @@ func safeAWSHelperError(err error) error {
 	return nil
 }
 
-// ProbeAWSIdentity checks a harness environment without exposing helper diagnostics.
-func ProbeAWSIdentity(environment map[string]string, executor core.CommandExecutor) error {
+// ProbeAWSIdentity checks the AWS environment profile gives a harness on host,
+// without exposing helper diagnostics. The helper runs on this machine, so it
+// gets each AWS variable the harness reads in the upper case the AWS SDK asks
+// for, and none that the harness does not read.
+func ProbeAWSIdentity(profile *core.HarnessProfile, host core.SshHostOs, executor core.CommandExecutor) error {
+	resolved := profile.Environment.Resolved(host)
+	environment := maps.Clone(resolved)
+	for name := range resolved {
+		upper := strings.ToUpper(name)
+		if name == upper || !strings.HasPrefix(upper, "AWS_") {
+			continue
+		}
+		delete(environment, name)
+		if value, read := core.LookupEnvironmentForTarget(resolved, upper, host); read {
+			environment[upper] = value
+		}
+	}
 	out, err := runAWSHelper(awsHelperRequest{Identity: true}, environment, executor)
 	if safeErr := safeAWSHelperError(err); safeErr != nil {
 		return safeErr
