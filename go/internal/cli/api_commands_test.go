@@ -274,9 +274,15 @@ func withAPIVersion(handler http.Handler) http.Handler {
 	})
 }
 
-// captureStdout runs print with os.Stdout redirected to a pipe, drained while
-// print writes, and returns what it wrote.
+// captureStdout is capture of os.Stdout.
 func captureStdout(t *testing.T, print func() error) string {
+	t.Helper()
+	return capture(t, &os.Stdout, print)
+}
+
+// capture runs print with stream, os.Stdout or os.Stderr, redirected to a
+// pipe, drained while print writes, and returns what it wrote.
+func capture(t *testing.T, stream **os.File, print func() error) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -289,10 +295,10 @@ func captureStdout(t *testing.T, print func() error) string {
 		_, err := io.Copy(&captured, reader)
 		drained <- err
 	}()
-	saved := os.Stdout
-	os.Stdout = writer
+	saved := *stream
+	*stream = writer
 	printed := func() error {
-		defer func() { os.Stdout = saved }()
+		defer func() { *stream = saved }()
 		return print()
 	}()
 	if err := writer.Close(); err != nil {
@@ -3016,27 +3022,50 @@ func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
 	}
 }
 
-// A branch with no commit has no HEAD to name, so its warning has words of
-// its own.
-func TestADiffWarnsWhenHeadDoesNotDescendFromTheBase(t *testing.T) {
+// The patch on standard output may be piped into `git apply`, so it keeps its
+// exact bytes and the warning about the base goes to standard error.
+func TestADiffPrintsThePatchAndWarnsApartFromItWhenHeadDoesNotDescendFromTheBase(t *testing.T) {
 	t.Cleanup(func() { l10n.Configure("") })
-	base, head := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	const patch = "diff --git a/page.txt b/page.txt\n--- /dev/null\n+++ b/page.txt\n@@ -0,0 +1 @@\n+caf\u00e9 \x1b[1m\r\n"
+	base, commit := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	for _, test := range []struct {
+		name     string
 		language string
 		head     string
-		descends *bool
-		want     string
+		descends bool
+		warning  string
 	}{
-		{"en", "", pointer(false), "warning: the current branch has no commits, so it does not descend from base aaaaaaaaaaaa; files that are only in the base show as deleted."},
-		{"fr", "", pointer(false), "avertissement : la branche actuelle n'a aucun commit, elle ne descend donc pas de la base aaaaaaaaaaaa ; les fichiers présents uniquement dans la base apparaissent comme supprimés."},
-		{"en", head, pointer(false), "warning: HEAD cccccccccccc does not descend from base aaaaaaaaaaaa; the diff includes history changes, not only session work. Pass --base to pick another base."},
-		{"en", head, pointer(true), ""},
-		{"en", "", nil, ""},
+		{"no commit", "en", "", false, "warning: the current branch has no commits, so it does not descend from base aaaaaaaaaaaa; files that are only in the base show as deleted.\n"},
+		{"no commit in French", "fr", "", false, "avertissement : la branche actuelle n'a aucun commit, elle ne descend donc pas de la base aaaaaaaaaaaa ; les fichiers présents uniquement dans la base apparaissent comme supprimés.\n"},
+		{"diverged", "en", commit, false, "warning: HEAD cccccccccccc does not descend from base aaaaaaaaaaaa; the diff includes history changes, not only session work. Pass --base to pick another base.\n"},
+		{"descends", "en", commit, true, ""},
 	} {
-		l10n.Configure(test.language)
-		details := checkpoint.SessionDiff{Base: base, Head: test.head, HeadDescendsFromBase: test.descends}
-		if got := divergenceWarning(&details); got != test.want {
-			t.Errorf("%s, head %q: %q, want %q", test.language, test.head, got, test.want)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			l10n.Configure(test.language)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/sessions/s1/diff", func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("content-type", "application/json")
+				_ = json.NewEncoder(writer).Encode(checkpoint.SessionDiff{Diff: patch, Base: base, Head: test.head, HeadDescendsFromBase: &test.descends})
+			})
+			daemon := httptest.NewServer(withAPIVersion(mux))
+			defer daemon.Close()
+			api, err := newAPIClient(daemon.URL, "test-token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout string
+			stderr := capture(t, &os.Stderr, func() error {
+				stdout = captureStdout(t, func() error {
+					return printDiff(context.Background(), api, diffArgs{session: "s1", paths: []string{"page.txt"}})
+				})
+				return nil
+			})
+			if stdout != patch {
+				t.Errorf("stdout = %q, want %q", stdout, patch)
+			}
+			if stderr != test.warning {
+				t.Errorf("stderr = %q, want %q", stderr, test.warning)
+			}
+		})
 	}
 }

@@ -2844,8 +2844,7 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 // rustWhitespace is what Rust's `str::trim_end` trims: Unicode White_Space.
 const rustWhitespace = "\t\n\v\f\r \u0085                 　"
 
-// diff prints a unified diff of a session's work, and warns when HEAD does
-// not descend from the base.
+// diff prints a unified diff of a session's work.
 func diff(ctx context.Context, args diffArgs) error {
 	if args.json {
 		speakEnglish()
@@ -2854,6 +2853,12 @@ func diff(ctx context.Context, args diffArgs) error {
 	if err != nil {
 		return err
 	}
+	return printDiff(ctx, api, args)
+}
+
+// printDiff reads the diff args ask for from api and prints it, and warns on
+// standard error when HEAD does not descend from the base.
+func printDiff(ctx context.Context, api *apiClient, args diffArgs) error {
 	// The metadata form is always requested: the plain form prints only the
 	// patch, but the divergence warning comes from the same answer.
 	body, err := api.diff(ctx, args.session, args.base, args.paths, true)
@@ -2876,25 +2881,16 @@ func diff(ctx context.Context, args diffArgs) error {
 	if _, err := io.WriteString(os.Stdout, patch); err != nil {
 		return l10n.Errorf("write the session diff: %w", err)
 	}
-	if warning := divergenceWarning(&details); warning != "" {
-		fmt.Fprintln(os.Stderr, warning)
+	if details.HeadDescendsFromBase != nil && !*details.HeadDescendsFromBase {
+		head, base := []rune(details.Head), []rune(details.Base)
+		shortHead, shortBase := string(head[:min(12, len(head))]), string(base[:min(12, len(base))])
+		if shortHead == "" {
+			fmt.Fprintln(os.Stderr, l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase))
+		} else {
+			fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.", shortHead, shortBase))
+		}
 	}
 	return nil
-}
-
-// divergenceWarning says that HEAD does not descend from the diff's base. It
-// is empty when HEAD does, or when the worker did not say.
-func divergenceWarning(details *checkpoint.SessionDiff) string {
-	if details.HeadDescendsFromBase == nil || *details.HeadDescendsFromBase {
-		return ""
-	}
-	head, base := []rune(details.Head), []rune(details.Base)
-	shortBase := string(base[:min(12, len(base))])
-	if len(head) == 0 {
-		return l10n.F("warning: the current branch has no commits, so it does not descend from base %s; files that are only in the base show as deleted.", shortBase)
-	}
-	return l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.",
-		string(head[:min(12, len(head))]), shortBase)
 }
 
 // export gets a session's work out as a patch, a pushed branch, or a git
