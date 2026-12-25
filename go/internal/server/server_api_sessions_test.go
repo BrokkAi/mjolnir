@@ -362,7 +362,7 @@ func TestSessionDetailReportsLifecycleAndDisconnectedWorker(t *testing.T) {
 	backend := &FakeBackend{liveView: &view}
 	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
-		session.RelayState = ptr(RelayStateDisconnected)
+		session.RelayState = ptr(RelayStateConnecting)
 		session.Operation = &ViewerOperation{
 			ID:                    "create-1",
 			SessionID:             session.ID,
@@ -383,7 +383,7 @@ func TestSessionDetailReportsLifecycleAndDisconnectedWorker(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 	}
 	detail := jsonBody(t, response)
-	if got := detail["relay"]; !reflect.DeepEqual(got, map[string]any{"state": "disconnected"}) {
+	if got := detail["relay"]; !reflect.DeepEqual(got, map[string]any{"state": "connecting"}) {
 		t.Fatalf("relay = %v", got)
 	}
 	operation := detail["operation"].(map[string]any)

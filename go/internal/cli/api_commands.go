@@ -2765,8 +2765,8 @@ func relayStateName(state server.RelayState) string {
 	switch state {
 	case server.RelayStateConnected:
 		return l10n.Tc("relay state", "connected")
-	case server.RelayStateDisconnected:
-		return l10n.Tc("relay state", "not attached")
+	case server.RelayStateConnecting:
+		return l10n.Tc("relay state", "connecting")
 	case server.RelayStateUnreachable:
 		return l10n.Tc("relay state", "unreachable")
 	case server.RelayStateTargetMissing:
@@ -2776,7 +2776,8 @@ func relayStateName(state server.RelayState) string {
 	case server.RelayStateUnverifiedEvents:
 		return l10n.Tc("relay state", "worker events failed verification")
 	}
-	panic(fmt.Sprintf("unknown relay state %q", string(state)))
+	// A newer daemon can send a state this client does not know yet.
+	return string(state)
 }
 
 // outcomeName is the wait outcome's wire name.

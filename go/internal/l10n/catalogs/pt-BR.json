@@ -196,8 +196,8 @@
     },
     "relay state": {
       "connected": "conectado",
+      "connecting": "conectando",
       "missing its target": "sem o destino",
-      "not attached": "não conectado",
       "out of step with the worker's events": "fora de sincronia com os eventos do worker",
       "unreachable": "inacessível",
       "worker events failed verification": "os eventos do worker falharam na verificação"
