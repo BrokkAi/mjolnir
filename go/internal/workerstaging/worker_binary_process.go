@@ -378,13 +378,13 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 // directory that have one of the names. It fails when the directory cannot be
 // read. The target's settings can change the names that ls prints and what a
 // shell pattern expands to, but not what find finds (#2613). directory is shell
-// text; `/.` after it keeps cd from taking `-` for the previous directory.
+// text. `cd -P` follows a link before a `..` after it, as `[ -d ]` does.
 func entriesNamed(directory string, names ...string) string {
 	tests := make([]string, len(names))
 	for i, name := range names {
 		tests[i] = "-name " + core.PosixQuote(findLiteral.Replace(name))
 	}
-	return "CDPATH= cd -- " + directory + "/. && LC_ALL=C find . -mindepth 1 -maxdepth 1 \\( " + strings.Join(tests, " -o ") + " \\) -print"
+	return "CDPATH= cd -P -- " + directory + " && LC_ALL=C find . -mindepth 1 -maxdepth 1 \\( " + strings.Join(tests, " -o ") + " \\) -print"
 }
 
 // findLiteral escapes what `find -name` reads as a pattern.

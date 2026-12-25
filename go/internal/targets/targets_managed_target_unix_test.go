@@ -56,6 +56,14 @@ func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 	if err := os.Symlink("foo", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
+	// The host follows a link before the `..` after it.
+	elsewhere := t.TempDir()
+	if err := os.Symlink(filepath.Join(root, "foo"), filepath.Join(elsewhere, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(elsewhere, "foo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	unreadable := filepath.Join(root, "foo", "hidden")
 	if err := os.Mkdir(unreadable, 0o755); err != nil {
 		t.Fatal(err)
@@ -84,6 +92,9 @@ func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 				t.Fatalf("%T %q: %q, %v; want %q", target, path, found, err, want)
 			}
 		}
+	}
+	if found, err := find(remote, elsewhere+"/link/../foo"); err != nil || len(found) != 3 {
+		t.Fatalf("through a link and `..`: %q, %v", found, err)
 	}
 	if err := os.Chmod(unreadable, 0o111); err != nil {
 		t.Fatal(err)

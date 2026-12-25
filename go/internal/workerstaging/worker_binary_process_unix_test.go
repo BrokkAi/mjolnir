@@ -39,6 +39,35 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 		t.Errorf("missing: printed %q (%v)", output, err)
 	}
 
+	// The kernel follows a link before the `..` after it.
+	for _, directory := range []string{"work", "data/nested"} {
+		if err := os.MkdirAll(filepath.Join(root, directory), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "data/nested"), filepath.Join(root, "work/link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(root, "data/retained")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", core.RelayDBFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	above := root + "/work/link/.."
+	for _, test := range []struct {
+		command core.CommandSpec
+		want    string
+	}{
+		{DirectoryPresenceCommand(locator, above+"/retained"), ""},
+		{WorkerRecoveryCommand(locator, above), "recoverable\n"},
+	} {
+		output, err := exec.Command(test.command.Program, test.command.Args...).Output()
+		if string(output) != test.want || (err != nil) != (test.want == "") {
+			t.Errorf("%s: printed %q (%v), want %q", test.command.Purpose, output, err, test.want)
+		}
+	}
+
 	// Root can read and search every directory, so another user looks at these.
 	for directory, mode := range map[string]os.FileMode{"unreadable": 0o111, "unsearchable": 0o444} {
 		path := filepath.Join(root, directory)

@@ -219,7 +219,7 @@ func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWo
 
 // A name can hold a newline, so each one ends with a NUL.
 const gitDirsScript = failWhenHiddenScript + `if [ -L "$1" ] || [ ! -d "$1" ]; then exit 0; fi
-CDPATH= cd -- "$1" || exit
+CDPATH= cd -P -- "$1" || exit
 exec find . \( -type d -o -name HEAD \) -exec sh -c 'for path do
 	if [ -d "$path" ] && [ ! -L "$path" ]; then
 		[ -x "$path" ] && continue
