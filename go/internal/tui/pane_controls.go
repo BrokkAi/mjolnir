@@ -350,10 +350,14 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 		return DashboardActionNone{}
 	}
 	direct := -1
-	// A digit picks an entry of the list, so it waits for a frame that shows it.
-	if key, ok := event.(tea.KeyPressMsg); ok && menu.form.Shows(0) {
+	if key, ok := event.(tea.KeyPressMsg); ok {
 		if code := chat.KeyPressCode(key); code >= '1' && code <= '9' {
 			direct = int(code - '1')
+			// A digit picks the entry on its row, so it waits for a frame
+			// that shows that row.
+			if !menu.form.ShowsRow(0, direct) {
+				return DashboardActionNone{}
+			}
 		}
 	}
 	var interaction chat.Interaction[int]

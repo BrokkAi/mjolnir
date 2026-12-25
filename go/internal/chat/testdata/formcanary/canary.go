@@ -34,6 +34,7 @@ func UseForm[K comparable](form *chat.Form[K], id K, other K) any {
 	form.SetListKeepsPageKeys(id)
 	form.SetActivates(id, other)
 	_ = form.Shows(id)
+	_ = form.ShowsRow(id, 0)
 	form.SetListContents(id, []string{"a"})
 	form.SetListIdentity(id, "a")
 	form.SetSharedListIdentity(id, "a")

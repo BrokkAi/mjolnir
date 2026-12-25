@@ -1238,10 +1238,22 @@ func TestEnterPressesAButtonTheRowScrollsTo(t *testing.T) {
 
 // Shortcuts that a dialog handles itself, rather than its form, act only while
 // the last frame showed what they act on: `q` on the Move review toggles the
-// queue checkbox with Move focused, and a digit picks a pane menu entry.
+// queue checkbox with Move focused, and a digit picks the pane menu entry on
+// that row, which a short menu may have scrolled out of view.
 func TestDialogShortcutsActOnlyOnWhatTheFrameShows(t *testing.T) {
-	cases := map[string]func() (dashboard *DashboardState, press rune, shown func() bool, acted func() bool){
-		"queue": func() (*DashboardState, rune, func() bool, func() bool) {
+	type shortcut struct {
+		dashboard *DashboardState
+		press     rune
+		shown     func(screen string) bool
+		acted     func() bool
+	}
+	menu := func(dashboard *DashboardState, press rune, label string) shortcut {
+		return shortcut{dashboard, press,
+			func(screen string) bool { return strings.Contains(screen, label) },
+			func() bool { return dashboard.paneMenu == nil }}
+	}
+	cases := map[string]func() shortcut{
+		"queue": func() shortcut {
 			session := runningSession()
 			session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
 			dashboard := dashboardWithSession(session)
@@ -1252,31 +1264,72 @@ func TestDialogShortcutsActOnlyOnWhatTheFrameShows(t *testing.T) {
 			wizard := resumeWizard(dashboard)
 			wizard.form.Focus(WizardControlSubmit)
 			before := wizard.discardQueue
-			return dashboard, 'q', func() bool { return wizard.form.Shows(WizardControlDiscardQueue) },
-				func() bool { return resumeWizard(dashboard).discardQueue != before }
+			return shortcut{dashboard, 'q', func(string) bool { return wizard.form.Shows(WizardControlDiscardQueue) },
+				func() bool { return resumeWizard(dashboard).discardQueue != before }}
 		},
-		"pane menu": func() (*DashboardState, rune, func() bool, func() bool) {
+		"pane menu": func() shortcut {
 			dashboard := dashboardWithSession(runningSession())
 			dashboard.beginSupportPaneMenu(SupportPaneQuota)
-			menu := dashboard.paneMenu
-			return dashboard, '3', func() bool { return menu.form.Shows(0) }, func() bool { return dashboard.paneMenu == nil }
+			return menu(dashboard, '3', dashboard.paneMenu.entries[2].label)
+		},
+		"scrolled pane menu": func() shortcut {
+			dashboard := dashboardWithSession(runningSession())
+			entries := make([]paneMenuEntry, 30)
+			for index := range entries {
+				entries[index] = paneMenuEntry{label: fmt.Sprintf("Entry %d.", index+1), operation: PaneOperationInformation{}}
+			}
+			dashboard.showPaneMenu("Entries", entries)
+			// The list scrolls to its last entry, past the first ones.
+			dashboard.paneMenu.form.SetSelected(0, len(entries)-1)
+			return menu(dashboard, '1', "Entry 1.")
 		},
 	}
 	for name, open := range cases {
 		seen := map[bool]bool{}
-		for rows := 5; rows <= 24; rows++ {
-			dashboard, press, shown, acted := open()
-			drawn(dashboard, 60, rows)
-			visible := shown()
+		for rows := 5; rows <= 40; rows++ {
+			test := open()
+			visible := test.shown(strings.Join(drawn(test.dashboard, 60, rows), "\n"))
 			seen[visible] = true
-			dashboard.HandleKey(key(press))
-			if got := acted(); got != visible {
-				t.Fatalf("%s at 60x%d: %q acted %t, its target was shown %t", name, rows, press, got, visible)
+			test.dashboard.HandleKey(key(test.press))
+			if got := test.acted(); got != visible {
+				t.Fatalf("%s at 60x%d: %q acted %t, its target was shown %t", name, rows, test.press, got, visible)
 			}
 		}
 		if len(seen) != 2 {
 			t.Fatalf("%s: the target was expected on screen at some heights and not at others: %v", name, seen)
 		}
+	}
+}
+
+// Tab leaves an open combo box with the highlighted choice, unless the last
+// frame had no room for the box: then it closes the list without the choice.
+func TestTabTakesTheChoiceOfAnOpenComboBoxOnlyWhileItIsShown(t *testing.T) {
+	seen := map[bool]bool{}
+	for rows := 5; rows <= 30; rows++ {
+		dashboard := dashboardWithContainerSession()
+		openContainerEditor(t, dashboard)
+		drawn(dashboard, 60, 30)
+		for containerEditor(t, dashboard).focused() != ContainerEditFocusAccess {
+			dashboard.HandleKey(key(tea.KeyTab))
+		}
+		dashboard.HandleKey(key(tea.KeyEnter))
+		dashboard.HandleKey(key(tea.KeyDown))
+		drawn(dashboard, 60, rows)
+		editor := containerEditor(t, dashboard)
+		shown := editor.form.Shows(ContainerEditFocusAccess)
+		seen[shown] = true
+		before := editor.access
+		dashboard.HandleKey(key(tea.KeyTab))
+		editor = containerEditor(t, dashboard)
+		if took := editor.access != before; took != shown {
+			t.Fatalf("at 60x%d: Tab took the choice %t, the box was shown %t", rows, took, shown)
+		}
+		if editor.accessCombo.IsOpen(ContainerEditFocusAccess) {
+			t.Fatalf("at 60x%d: the list stayed open", rows)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("the box was expected on screen at some heights and not at others: %v", seen)
 	}
 }
 

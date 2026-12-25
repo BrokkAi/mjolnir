@@ -228,6 +228,13 @@ func (f *Form[K]) Shows(id K) bool {
 	return f.core.Shows(id)
 }
 
+// ShowsRow reports whether a key may act on item of list id: the list is
+// shown and, once a frame has drawn it, item's row is in the window that
+// frame showed. A dialog that picks an item by a shortcut asks this first.
+func (f *Form[K]) ShowsRow(id K, item int) bool {
+	return f.core.ShowsRow(id, item)
+}
+
 // ControlArea returns the last registered hitbox area for id, if present.
 func (f *Form[K]) ControlArea(id K) (uv.Rectangle, bool) {
 	return f.core.ControlArea(id)

@@ -956,6 +956,27 @@ func (f *formCore) Shows(id any) bool {
 	return control == nil || !control.hidden
 }
 
+// ShowsRow reports whether a key may act on item of list id: the list is
+// shown and, once a frame has drawn it, item's row is in the window that
+// frame showed.
+//
+//go:noinline
+func (f *formCore) ShowsRow(id any, item int) bool {
+	control := f.control(id)
+	if control == nil || control.area.Empty() {
+		return f.Shows(id)
+	}
+	row := item
+	if len(control.rowMap) > 0 {
+		mapped, ok := control.rowOf(item)
+		if !ok {
+			return false
+		}
+		row = mapped
+	}
+	return row >= control.listOffset && row < control.listOffset+control.area.Dy()
+}
+
 // RevealFocused reveals the focused block on the next layout, even if focus
 // did not change. Use after validation adds error or help rows beneath an
 // existing field.
@@ -1794,7 +1815,13 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 		}
 		if hasFocused {
 			if combo, ok := f.kind(focusedID).(ControlKindComboBox); ok && combo.Expanded {
-				return with(formAction{kind: actionComboBoxCommit, id: focusedID, index: combo.Selected})
+				if commit := (formAction{kind: actionComboBoxCommit, id: focusedID, index: combo.Selected}); f.reaches(commit) {
+					return with(commit)
+				}
+				// The highlighted choice is not on screen, so Tab closes the
+				// list without taking it and moves on, as from a path field.
+				f.focusPendingSibling(!isBackTab(key))
+				return with(formAction{kind: actionComboBoxDismiss, id: focusedID})
 			}
 		}
 		f.focusPendingSibling(!isBackTab(key))
