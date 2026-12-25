@@ -187,6 +187,21 @@ func (d droppedSettings) moveNotice() (l10n.Message, bool) {
 	return l10n.Message{}, false
 }
 
+// movePreviewNotice says what a Move to a bare target will remove, for the
+// person deciding whether to run it.
+func (d droppedSettings) movePreviewNotice() (l10n.Message, bool) {
+	sources := strings.Join(d.mounts, ", ")
+	switch {
+	case d.size && len(d.mounts) > 0:
+		return l10n.Msg("This Move drops this session's container size and attached directories %s, which don't apply on a bare target.", sources), true
+	case d.size:
+		return l10n.Msg("This Move drops this session's container size, which doesn't apply on a bare target."), true
+	case len(d.mounts) > 0:
+		return l10n.Msg("This Move drops this session's attached directories %s, which don't apply on a bare target.", sources), true
+	}
+	return l10n.Message{}, false
+}
+
 // resumeNotice says that the session runs without the settings: a Resume
 // leaves them saved on the session.
 func (d droppedSettings) resumeNotice() (l10n.Message, bool) {

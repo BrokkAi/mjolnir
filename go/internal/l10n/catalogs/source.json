@@ -19458,6 +19458,21 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Move drops this session's attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's container size and attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's container size, which doesn't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"

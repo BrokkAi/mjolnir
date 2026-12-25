@@ -79,7 +79,7 @@ kind = "bare"
 	if err := json.Unmarshal(result.Stdout, &outcome); err != nil || !result.Status.Success() || outcome.Outcome != "completed" || outcome.SessionID != session.ID {
 		t.Fatalf("mj move: %s (%v)\nstdout: %s\nstderr: %s", result.Status, err, result.Stdout, result.Stderr)
 	}
-	if !strings.Contains(string(result.Stderr), "This session's attached directories "+source+" don't apply on a bare target and were dropped.") {
+	if !strings.Contains(string(result.Stderr), "This Move drops this session's attached directories "+source+", which don't apply on a bare target.") {
 		t.Errorf("missing dropped settings notice on stderr: %s", result.Stderr)
 	}
 }
