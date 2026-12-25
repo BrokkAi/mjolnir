@@ -32,26 +32,27 @@ func suspendNoChildren() (bool, error) {
 }
 
 // signalVerified signals the process expected describes while it is still
-// the same process and stillOwned holds for it.
-func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) error {
+// the same process and stillOwned holds for it, and reports whether it did.
+func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOwned func(*processEntry) bool) (bool, error) {
 	// First pin the kernel process identity. The subsequent stat and
 	// ownership reads can reject a recycled PID, and signalling never uses
 	// the number.
 	descriptor, err := unix.PidfdOpen(int(expected.pid), 0)
 	if err != nil {
-		return disappeared(err)
+		return false, disappeared(err)
 	}
 	defer unix.Close(descriptor) //nolint:errcheck // pidfd: closing it cannot lose data
 	entry, found, err := processTableLookup(expected.pid)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if found && entry.isLiveInstanceOf(expected) && stillOwned(&entry) {
-		if err := unix.PidfdSendSignal(descriptor, signalNumber, nil, 0); err != nil {
-			return disappeared(err)
-		}
+	if !found || !entry.isLiveInstanceOf(expected) || !stillOwned(&entry) {
+		return false, nil
 	}
-	return nil
+	if err := unix.PidfdSendSignal(descriptor, signalNumber, nil, 0); err != nil {
+		return false, disappeared(err)
+	}
+	return true, nil
 }
 
 func checkoutHolders(checkout string) ([]string, error) {
