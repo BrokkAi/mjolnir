@@ -713,6 +713,7 @@ type ImportBundleConfirmation struct {
 	dirtyGitRoots         []string
 	omittedNonGitDirs     []string
 	scratchGitRoots       []string
+	leftOutCheckouts      []string
 	form                  chat.Dialog[DialogControl]
 }
 
@@ -1474,7 +1475,7 @@ func (d *DashboardState) UpdateImportProgress(step int, total *int, message stri
 // ShowImportBundleConfirmation asks what an import needs to know, in place of
 // the import's progress. It reports false, asking nothing, when the person has
 // left the import: another screen must not be replaced by its question.
-func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
+func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, leftOutCheckouts []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
 	form := dialogForm(
 		[]DialogControl{DialogControlField, DialogControlImportCancel, DialogControlImportContinue},
 		DialogControlImportContinue,
@@ -1490,6 +1491,7 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 			dirtyGitRoots:         dirtyGitRoots,
 			omittedNonGitDirs:     omittedNonGitDirs,
 			scratchGitRoots:       scratchGitRoots,
+			leftOutCheckouts:      leftOutCheckouts,
 			form:                  form,
 		}}
 	})

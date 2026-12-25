@@ -35,6 +35,7 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 		{name: "linked worktree at another path", raw: true, noRemote: true, path: "/srv/app"},
 		{name: "linked worktree into a workspace"},
 		{name: "both checkouts edited, into a workspace", mainEdited: true},
+		{name: "both checkouts edited, at another path", mainEdited: true, path: "/srv/app"},
 		{name: "second clone", raw: true, clone: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -64,6 +65,7 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 			edited := []any{map[string]any{"type": "text", "text": "done"}}
 			results := []any{}
 			if test.mainEdited {
+				importTestWrite(t, filepath.Join(app, "other"), "other")
 				edited = append(edited, map[string]any{"type": "tool_use", "id": "edit", "name": "Write",
 					"input": map[string]any{"file_path": filepath.Join(app, "other")}})
 				results = append(results, map[string]any{"type": "tool_result", "tool_use_id": "edit", "content": "ok"})
@@ -105,6 +107,19 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 			if synthesized, ok := resolution.(BundleResolutionSynthesized); ok {
 				config.ReplaceBundle(synthesized.ID, synthesized.Bundle)
 			}
+			// The warnings name the checkout the import leaves out, and only
+			// the imported checkout's changes.
+			bundle := config.Bundles["app"]
+			issues, err := ImportSafetyIssuesFor(&targets, &bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLeftOut := [][2]string{}
+			if test.mainEdited {
+				wantLeftOut = append(wantLeftOut, [2]string{app, side})
+			}
+			importTestEqual(t, issues.LeftOutCheckouts, wantLeftOut)
+			importTestEqual(t, issues.DirtyGitRoots, [][2]string{{side, "1 untracked path"}})
 			request := NativeImportRequest{
 				Harness: core.HarnessKindClaude, HarnessHome: home, NativeSessionID: importFixtureSession,
 				SourcePath: source, Transcript: &transcript, BundleID: "app",
@@ -150,6 +165,9 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 				if data, err := os.ReadFile(filepath.Join(workspace, "app", "nested", name)); err != nil || string(data) != name {
 					t.Fatalf("restored %s holds %q, %v", name, data, err)
 				}
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "app", "other")); !os.IsNotExist(err) {
+				t.Fatalf("the left-out checkout's change was restored: %v", err)
 			}
 		})
 	}

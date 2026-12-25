@@ -657,7 +657,7 @@ unchanged.
 
 Close the source harness before importing. If it changes the session during import, select it again after it stops. Unsupported native storage versions report an error rather than importing partial history.
 
-Edited non-Git or scratch directories are omitted. An interactive CLI or dashboard import shows those directories before proceeding. For non-interactive CLI use, pass `--allow-dirty` when the checkout has uncommitted changes and, when applicable, `--allow-omitted-non-git`. See the [CLI reference](/cli-reference/#import-a-native-session) for every flag.
+Edited non-Git or scratch directories are omitted. A session is imported with one checkout of each repository: when the conversation changed several checkouts of one repository, such as a main checkout and a linked worktree, the import uses one of them, the one the conversation ran in when it is among them, and leaves the others out. An interactive CLI or dashboard import shows those directories and checkouts before proceeding. For non-interactive CLI use, pass `--allow-dirty` when the checkout has uncommitted changes and, when applicable, `--allow-omitted-non-git`. See the [CLI reference](/cli-reference/#import-a-native-session) for every flag.
 
 ## Session history
 
