@@ -438,9 +438,10 @@ func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
 }
 
 // A remote session that is not connected is refused a Resume when its host can
-// be reached. During an outage of the daemon's store, that is not because of
-// the worker, and there is no worker connection to restore.
-func TestRemoteResumeDuringAStoreOutageDoesNotBlameTheWorker(t *testing.T) {
+// be reached. During an outage of the daemon's store, or before the daemon's
+// first attach to the worker ends, that is not because of the worker, and there
+// is no worker connection to restore.
+func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -463,16 +464,17 @@ func TestRemoteResumeDuringAStoreOutageDoesNotBlameTheWorker(t *testing.T) {
 	resumeSaveSession(t, &session)
 	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
 	for _, test := range []struct {
-		kind    wiretypes.ViewErrorKind
+		view    *wiretypes.ViewError
 		refusal string
 	}{
-		{wiretypes.ViewErrorKindUnreachable, "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"},
-		{wiretypes.ViewErrorKindStoreFailed, "Mjolnir cannot use its database: disk I/O error; run the command again once the database works"},
+		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "disk I/O error"}, "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"},
+		{&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}, "Mjolnir cannot use its database: disk I/O error; run the command again once the database works"},
+		{nil, "Mjolnir is still connecting to the session's worker; run the command again in a moment"},
 	} {
-		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: test.kind, Message: "disk I/O error"}})
+		startupTestPublish(t, manager, session.ID, client.ManagedSessionView{Error: test.view})
 		err := state.ResumeSession(t.Context(), resumeRequest(session.ID, core.DefaultWorkspaceID, "codex", "remote"))
 		if err == nil || !strings.HasSuffix(err.Error(), test.refusal) {
-			t.Errorf("%s: Resume = %v, want %q", test.kind, err, test.refusal)
+			t.Errorf("%v: Resume = %v, want %q", test.view, err, test.refusal)
 		}
 	}
 }

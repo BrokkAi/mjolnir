@@ -1834,7 +1834,8 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 // A session whose worker is gone has to be resumed before a review. While the
 // daemon cannot use its own store the session is not connected either, but
 // resuming it does not help, and the same request works after the outage.
-func TestAReviewRefusedDuringAStoreOutageDoesNotAskForAResume(t *testing.T) {
+// Before the daemon's first attach to the worker ends, the review waits for it.
+func TestAReviewAsksForAResumeOnlyWhenTheWorkerIsUnreachable(t *testing.T) {
 	session := testSessionID("storeoutage")
 	manager := newFakeManager(t, session)
 	host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
@@ -1860,6 +1861,46 @@ func TestAReviewRefusedDuringAStoreOutageDoesNotAskForAResume(t *testing.T) {
 	_, reply := groupCNextCapture(manager)
 	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
 	groupCShutdown(t, host)
+
+	// waitingForTheConnection prepares a review of the session while the daemon
+	// is still connecting to its worker, and returns once the preparation waits
+	// for the connection.
+	waitingForTheConnection := func(ctx context.Context) <-chan error {
+		groupCPublish(t, manager, session, client.ManagedSessionView{})
+		stages := &PreparationStages{}
+		result := make(chan error, 1)
+		go func() {
+			prepared, err := Prepare(ctx, manager.control, newFakeEnvironment(), session, pushConfig()(session), stages, ReviewScopeWorkingDirectory{}, false, nil)
+			prepared.release()
+			result <- err
+		}()
+		groupCWaitFor(t, "the review to wait for the connection", testWait, func() bool {
+			select {
+			case err := <-result:
+				t.Fatalf("a review was refused while the daemon was connecting: %v", err)
+			default:
+			}
+			stages.mu.Lock()
+			defer stages.mu.Unlock()
+			return stages.current != nil && stages.current.stage == "waiting for Mjolnir to connect to the session's worker"
+		})
+		return result
+	}
+	result := waitingForTheConnection(testContext(t))
+	groupCPublish(t, manager, session, live)
+	_, reply = groupCNextCapture(manager)
+	reply.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}}))
+	if refusal := groupCRefusal(t, <-result); refusal != "nothing to review because base == HEAD" {
+		t.Errorf("once connected, the review was refused with %q", refusal)
+	}
+	// A cancelled wait is a cancellation, which the caller words by the stage
+	// it stopped, and not advice to resume the session.
+	ctx, cancel := context.WithCancel(testContext(t))
+	result = waitingForTheConnection(ctx)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("a review cancelled while waiting for the connection returned %v", err)
+	}
 }
 
 func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {

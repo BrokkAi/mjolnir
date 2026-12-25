@@ -172,12 +172,45 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 	return nil
 }
 
+// connectedView is the session's view once the daemon has connected to its
+// worker. Until the daemon's first attach ends, for example just after a daemon
+// restart, the view is still connecting and the worker may be fine, so this
+// waits for the attach, which ends connected or with an error. The view's
+// connectivity and sessionruntime.StoreOutage decide each case; only a worker
+// that really cannot be reached needs a Resume.
+func connectedView(ctx context.Context, handle *sessionruntime.ManagedSessionHandle) (client.ManagedSessionView, error) {
+	view := handle.CurrentView()
+	for {
+		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
+			return view, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
+		}
+		switch view.Connectivity() {
+		case client.RelayConnected:
+			return view, nil
+		case client.RelayUnreachable:
+			return view, StartRefusal("this session is not connected; resume it before requesting review")
+		case client.RelayConnecting:
+		}
+		next, err := handle.Changed(ctx)
+		if ctx.Err() != nil {
+			// The caller words a cancellation by the stage it stopped.
+			return view, ctx.Err()
+		}
+		if err != nil {
+			// The session's actor retired: the session stopped, or a new actor
+			// took over after a change of its target.
+			return view, StartRefusal("Mjolnir stopped connecting to this session before it connected; request the review again, and resume the session if it has stopped")
+		}
+		view = next
+	}
+}
+
 // Prepare gathers everything a review needs that only the database and the
 // worker can answer. chainHeads is the commit each tracked review chain last
 // reported; the worker checks whether it landed on the remote default branch.
 //
 // The caller cancels preparation by cancelling ctx. The error is a
-// StartRefusal.
+// StartRefusal, or ctx's error once ctx is cancelled.
 func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool, chainHeads map[string]string) (prepared Prepared, failure error) {
 	{
 		stage := stages.enter(sessionID, "checking the session's project source")
@@ -196,15 +229,11 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// Capture actions and primary prompt submissions are serialized by the
 	// same session actor. Anything accepted before the admission hold is
 	// reflected here; anything after it was refused by the actor.
-	view := handle.CurrentView()
-	if !view.Connected {
-		if outage := sessionruntime.StoreOutage(view.Error); outage != nil {
-			return Prepared{}, StartRefusal(fmt.Sprintf("%s; request the review again once the database works", outage))
-		}
-		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
-	}
-	if view.Snapshot == nil {
-		return Prepared{}, StartRefusal("this session has no transcript yet")
+	stage = stages.enter(sessionID, "waiting for Mjolnir to connect to the session's worker")
+	view, err := connectedView(ctx, handle)
+	stage.release()
+	if err != nil {
+		return Prepared{}, err
 	}
 	snapshot := view.Snapshot
 	var protocol uint32
