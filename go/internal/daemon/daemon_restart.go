@@ -376,9 +376,6 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	}
 
 	if intent.Phase == store.SessionRestartPhaseFallback {
-		if err := ensureTargetUnavailableForFallback(&loaded, sessionID, &executor); err != nil {
-			return nil, err
-		}
 		slog.Info("Restart selected suspend-and-resume fallback", "session_id", sessionID)
 		if err := r.restartFallback(ctx, sessionAdmission, sessionID, intent.OperationID, &loaded, &executor, cancelled); err != nil {
 			return nil, err
@@ -783,7 +780,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		return ok && core.IsContainerTarget(template)
 	})
 	if containerTarget {
-		return errors.New("Restart preserves the original container; use explicit Resume to recover a missing container from its checkpoint")
+		return controllerArg.RestartFallbackContainerRefusal(record, executor)
 	}
 	if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
 		return err

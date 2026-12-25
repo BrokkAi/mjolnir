@@ -31,6 +31,11 @@ func (b *terminalRecorder) note(format string, args ...any) {
 	b.calls.Add(fmt.Sprintf(format, args...))
 }
 
+func (b *terminalRecorder) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error) {
+	b.note("test_target(%s)", request.TargetID)
+	return client.TargetTestResult{Warnings: []string{"linger disabled"}}, nil
+}
+
 func (b *terminalRecorder) TerminalRefreshImportedSession(ctx context.Context) {
 	b.note("refresh_imported_session")
 }
@@ -115,6 +120,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		answer             string
 		call               string
 	}{
+		{"POST", "/machines/targets/test", `{"target_id":"host"}`, 200, `{"warnings":["linger disabled"]}`, "test_target(host)"},
 		{"POST", "/sessions/session-1/interrupt-all", "", 200, `{"requested":2,"failures":[]}`, "interrupt_all(session-1)"},
 		{"POST", "/sessions/session-1/commands", `{"command_id":"id","command":{"type":"clear_queued_prompts"}}`, 200, "41", "submit_session_command(session-1,id)"},
 		{"POST", "/sessions/session-1/startup-prompts", `{"command_id":"id","text":"text","prompt":[],"encoded_draft":"text"}`, 204, "", "queue_startup_prompt(session-1,id,text)"},

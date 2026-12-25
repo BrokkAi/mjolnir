@@ -178,24 +178,13 @@ func templateSSH(template core.TargetTemplate) core.SshConnection {
 func sshTargetsEqual(left, right core.SshTarget) bool { return targets.SSHTargetsEqual(left, right) }
 
 // The full check behind the Targets pane's Test action.
-func (c *Controller) TestTarget(targetID string, executor core.CommandExecutor) error {
+func (c *Controller) TestTarget(targetID string, executor core.CommandExecutor) ([]targets.ContainerPreflightWarning, error) {
 	template, err := c.configuredTarget(targetID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, _, err = verifyTarget(template, executor, targetCheckBeforeLaunch)
-	return err
-}
-
-// The check a session wizard runs before it offers a target: the same
-// one a launch runs, worded for a launch that has not happened yet.
-func (c *Controller) CheckTargetReadiness(targetID string, executor core.CommandExecutor) error {
-	template, err := c.configuredTarget(targetID)
-	if err != nil {
-		return err
-	}
-	_, _, err = preflightTarget(template, executor, targetCheckBeforeLaunch)
-	return err
+	preflight, _, err := verifyTarget(template, executor, targetCheckBeforeLaunch)
+	return preflight.Warnings, err
 }
 
 func (c *Controller) configuredTarget(targetID string) (core.TargetTemplate, error) {
@@ -242,7 +231,8 @@ func preflightTarget(template core.TargetTemplate, executor core.CommandExecutor
 		target := core.SshTargetFromSshConnection(&ssh)
 		return targets.CgroupCapabilities{}, false, verifySSHConnectivity(&target, executor)
 	default:
-		return verifyTarget(template, executor, check)
+		preflight, checked, err := verifyTarget(template, executor, check)
+		return preflight.Cgroups, checked, err
 	}
 }
 
@@ -267,18 +257,10 @@ func preflightLaunchTarget(template core.TargetTemplate, target *core.TargetsTar
 // re-exported by this module in Rust; Go callers use the targets package.
 
 // Check that a target's host and runtime can run sessions.
-func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, check targetCheck) (targets.CgroupCapabilities, bool, error) {
+func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, check targetCheck) (targets.ContainerPreflight, bool, error) {
 	thenRetry := check.thenRetry()
-	capabilities := func(preflight targets.ContainerPreflight, showWarnings bool) (targets.CgroupCapabilities, bool, error) {
-		if showWarnings {
-			for _, warning := range preflight.Warnings {
-				executor.NotifyNotice(warning.Notice())
-			}
-		}
-		return preflight.Cgroups, true, nil
-	}
-	none := func(err error) (targets.CgroupCapabilities, bool, error) {
-		return targets.CgroupCapabilities{}, false, err
+	none := func(err error) (targets.ContainerPreflight, bool, error) {
+		return targets.ContainerPreflight{}, false, err
 	}
 	switch template := template.(type) {
 	case core.TargetTemplateLocalPodman:
@@ -287,7 +269,7 @@ func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, c
 			return none(fmt.Errorf("local Podman is not ready. Fix the problem below%s: %v", thenRetry, err))
 		}
 		// A launch reports the limits it actually drops.
-		return capabilities(preflight, check == targetCheckBeforeLaunch)
+		return preflight, true, nil
 	case core.TargetTemplateLocalDocker:
 		preflight, err := targets.VerifyLocalDocker(executor)
 		if err != nil {
@@ -304,21 +286,21 @@ func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, c
 			}
 			return none(fmt.Errorf("local Docker is not ready. Start Docker or fix the problem below%s: %v", thenRetry, err))
 		}
-		return capabilities(preflight, check == targetCheckBeforeLaunch)
+		return preflight, true, nil
 	case core.TargetTemplateSshPodman:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		preflight, err := targets.VerifySSHPodman(&ssh, executor)
 		if err != nil {
 			return none(fmt.Errorf("remote Podman is not ready on %s. Fix the problem below%s: %v", ssh.Destination, thenRetry, err))
 		}
-		return capabilities(preflight, true)
+		return preflight, true, nil
 	case core.TargetTemplateSshDocker:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		preflight, err := targets.VerifySSHDocker(&ssh, executor)
 		if err != nil {
 			return none(fmt.Errorf("remote Docker preflight failed for %s. Fix the problem below%s: %v", ssh.Destination, thenRetry, err))
 		}
-		return capabilities(preflight, true)
+		return preflight, true, nil
 	case core.TargetTemplateAppleContainer:
 		if _, err := targets.EnsureAppleContainerRuntime(nil, executor); err != nil {
 			return none(fmt.Errorf("Apple container is not ready%s. Fix the problem below: %v", thenRetry, err))

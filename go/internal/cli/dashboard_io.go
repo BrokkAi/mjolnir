@@ -367,8 +367,9 @@ type dashboardIoUpdateMountHistory struct {
 }
 
 type dashboardIoUpdateTargetTest struct {
-	run uint64
-	err error
+	warnings []string
+	run      uint64
+	err      error
 }
 
 type dashboardIoUpdateConfigRename struct {
@@ -382,7 +383,10 @@ type dashboardIoUpdateConfigRename struct {
 // (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
-	err     error
+	// acceptedBy is the daemon that accepted the request, "" unless it was
+	// accepted.
+	acceptedBy string
+	err        error
 }
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
@@ -1622,7 +1626,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if handle := c.targetTestCancel; handle != nil && handle.run == update.run {
 			c.targetTestCancel = nil
 		}
-		c.dashboard.ApplyTargetTest(update.run, update.err)
+		c.dashboard.ApplyTargetTest(update.run, update.warnings, update.err)
 	case dashboardIoUpdateConfigRename:
 		if update.err != nil {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
@@ -1661,8 +1665,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// the progress notice down, but the request stays: the daemon
 			// that takes over is asked again, also when it has already
 			// published.
+			c.manualQuotaRefresh.answered = true
 			c.advanceQuotaRefresh()
 		default:
+			c.manualQuotaRefresh.answered = true
+			c.manualQuotaRefresh.acceptedBy = update.acceptedBy
 			c.manualQuotaRefresh.accepted = true
 			c.advanceQuotaRefresh()
 		}

@@ -5657,6 +5657,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -7946,11 +7951,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Destination uses fixed/default resources; inherited sizing will be removed.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9318,11 +9318,6 @@
     "Fix:": {
       "in": [
         "internal/tui/setup_report.go"
-      ]
-    },
-    "Fixed/default destination resources will replace the source sizing.": {
-      "in": [
-        "internal/tui/wizards_render.go"
       ]
     },
     "Fixing safe blockers…": {
@@ -17993,11 +17988,6 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
-      "in": [
-        "internal/sessiontypes/lib.go"
-      ]
-    },
     "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -19064,6 +19054,11 @@
         "internal/core/local_git.go"
       ]
     },
+    "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
     "The recovery copy did not restore these repositories: %s.": {
       "in": [
         "internal/controller/controller_resume_in_place.go",
@@ -19481,6 +19476,21 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Move drops this session's attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size and attached directories %s, which don't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This Move drops this session's saved size, which doesn't apply on a bare target.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"
@@ -19806,12 +19816,12 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size and attached directories %s don't apply on a bare target and were dropped.": {
+    "This session's saved size and attached directories %s don't apply on a bare target and were dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size doesn't apply on a bare target and was dropped.": {
+    "This session's saved size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -19874,11 +19884,6 @@
     "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
       "in": [
         "internal/controller/controller_resume_select.go"
-      ]
-    },
-    "This target cannot attach directories. The session loses these: %s": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

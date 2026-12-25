@@ -1649,6 +1649,8 @@ export interface MovePreparation {
   conversion?: RawConversionPreview;
   selection: MoveSelection;
   sized_by_destination_default?: boolean;
+  /** What a bare destination drops from the saved session, worded for the request's language. */
+  dropped_settings?: string;
   source_profile_id: string;
   source_target_template_id: string;
   cross_harness: boolean;
