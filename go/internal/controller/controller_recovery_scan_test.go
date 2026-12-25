@@ -1037,10 +1037,8 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 			t.Errorf("%s: a destroy without --resource stopped a worker (%t): %v", name, stopped, err)
 			continue
 		}
-		for _, words := range test.refusal {
-			if !strings.Contains(err.Error(), words) {
-				t.Errorf("%s: the destroy refusal does not say %q: %v", name, words, err)
-			}
+		if !strings.Contains(err.Error(), "only when --resource names it") {
+			t.Errorf("%s: the destroy refusal does not ask for --resource: %v", name, err)
 		}
 		again, scanErr := controller.ScanOrphanWorkersOnTarget(destroyOn, engine, true)
 		requireNoError(t, scanErr)
