@@ -443,4 +443,6 @@ reconnects one back into Mjolnir as a tracked session; add `--profile` and
 `--bundle` when the orphan predates Mjolnir's ownership markers and can't be
 matched to a profile and bundle automatically. `destroy` removes one without
 adopting it first; `--confirm` must repeat the session ID exactly, as a
-safeguard against destroying the wrong container.
+safeguard against destroying the wrong container. If a session has more than one
+container on the target, `adopt` and `destroy` also need `--resource` with the
+container's name, which is the last column of `mj recover scan`.

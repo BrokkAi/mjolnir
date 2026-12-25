@@ -744,6 +744,10 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 			RelayVersion: "older-protocol-test",
 			SessionID:    core.LatchRelaySession,
 		}
+	case core.RelayRequestBeginLiveBaseline:
+		if _, lost := os.LookupEnv(core.LatchRelayLostHistory); lost {
+			payload = core.RelayResponsePayloadLiveBaselineWaiting{Blockers: []string{"a running turn"}}
+		}
 	case core.RelayRequestPollSubagentQueue, core.RelayRequestWaitForChange, core.RelayRequestSubagentRequests:
 		if response := subagentConnectionResponse(request); response != nil {
 			payload = response.Body.(core.RelayResponseBodyOk).Payload
@@ -1011,6 +1015,19 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 		standInMust(err, "seed the running prompt")
 		if len(claimed) != 1 || claimed[0].CommandID != "seed-running-prompt" {
 			panic(fmt.Sprintf("claimed %#v", claimed))
+		}
+	}
+	if _, lost := os.LookupEnv(core.LatchRelayLostHistory); lost {
+		response := relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "acknowledge-history",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestAcknowledge{
+				ThroughOrdinal: relay.LatestOrdinal(),
+				ThroughDigest:  relay.LatestDigest(),
+			},
+		})
+		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+			panic(fmt.Sprintf("the history was not acknowledged: %#v", response.Body))
 		}
 	}
 	return relay

@@ -151,8 +151,9 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 		if !manager.noRequestWithin(50 * time.Millisecond) {
 			t.Fatalf("%s reached the worker after it was refused", commandID)
 		}
+		// The outage of the queue has its own report, which can name the step.
 		for _, level := range []string{"WARN", "ERROR"} {
-			if got := startupLogLines(logs, level, "command_id="+commandID+" "); got != 1 {
+			if got := startupLogLines(logs, level, "command_id="+commandID+" error=\"constraint failed"); got != 1 {
 				t.Fatalf("%d %s lines for %s, want 1:\n%s", got, level, commandID, logs.String())
 			}
 		}
@@ -550,5 +551,141 @@ func TestAcceptingAStartupStepSavesItsEffectsWithIt(t *testing.T) {
 	if !manager.noRequestWithin(50 * time.Millisecond) {
 		t.Fatal("the worker was asked again for a step it had accepted")
 	}
+	startupTestCancelAndJoin(t, state)
+}
+
+// A store that the queue cannot use says nothing about the step's delivery: one
+// notice and one warning report the outage, and nothing says that the step may
+// have been accepted. A delivery that fails between outages is still reported.
+func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	const outageNotice, deliveryNotice = "Mjolnir cannot use its database: ", "delivery may have been accepted"
+	// refuseWrite makes saving phase fail as a broken store does: a phase is no
+	// JSON. RAISE would break a constraint, which is no failure of the store.
+	refuseWrite := func(t *testing.T, phase string) (repair func()) {
+		t.Helper()
+		startupRetryExec(t, `CREATE TRIGGER refuse_write BEFORE UPDATE OF phase ON startup_steps
+			WHEN NEW.phase='`+phase+`' BEGIN SELECT json(NEW.phase); END`)
+		repair = sync.OnceFunc(func() { startupRetryExec(t, "DROP TRIGGER refuse_write") })
+		t.Cleanup(repair)
+		return repair
+	}
+	// enqueue saves a step that no queue delivers yet.
+	enqueue := func(t *testing.T, commandID string) store.StartupDelivery {
+		t.Helper()
+		startupTestCancelAndJoin(t, state)
+		encoded, err := core.SerdeJSON(store.StartupStep(store.StartupStepApiPrompt{Text: commandID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivery := store.StartupDelivery{SessionID: "session-1", CommandID: commandID, StepJSON: string(encoded), GroupID: &commandID}
+		if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{delivery}); err != nil {
+			t.Fatal(err)
+		}
+		return delivery
+	}
+	notices := func(text string) int {
+		count := 0
+		for _, notice := range noticeTexts(state) {
+			if strings.Contains(notice, text) {
+				count++
+			}
+		}
+		return count
+	}
+	// outlast waits until the outage outlasted a step's attempts, and returns
+	// how much was reported since the log had the given length.
+	outlast := func(t *testing.T, commandID string, from int) (warnings, errors int) {
+		t.Helper()
+		since := func(level string) int {
+			count := 0
+			for line := range strings.Lines(logs.String()[from:]) {
+				if strings.Contains(line, "level="+level+" ") && strings.Contains(line, "command_id="+commandID+" ") {
+					count++
+				}
+			}
+			return count
+		}
+		startupTestWaitUntil(t, 10*time.Second, "the store to be tried past the step's attempts", func() bool {
+			return since("DEBUG") >= 2*int(startupStepAttempts)
+		})
+		return since("WARN"), since("ERROR")
+	}
+	finish := func(t *testing.T, commandID string) {
+		t.Helper()
+		startupTestWaitUntil(t, 5*time.Second, commandID+" to finish", func() bool { return startupStorePhase(t, commandID) == "done" })
+	}
+	for _, tc := range []struct {
+		name, commandID, logged string
+		block                   func(t *testing.T) (repair func())
+		// sent: the worker accepts the step before the store fails.
+		sent bool
+	}{
+		{"cannot read the queue", "unread", `""`, func(t *testing.T) func() { return startupUnreadable(t, "startup_steps") }, false},
+		{"cannot save the claim", "unclaimed", "unclaimed", func(t *testing.T) func() { return refuseWrite(t, "delivering") }, false},
+		{"cannot save the acceptance", "unsaved", "unsaved", func(t *testing.T) func() { return refuseWrite(t, "accepted") }, true},
+		{"cannot save the final phase", "unfinished", "unfinished", func(t *testing.T) func() { return refuseWrite(t, "done") }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
+			delivery := enqueue(t, tc.commandID)
+			repair := tc.block(t)
+			state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+			if tc.sent {
+				startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, tc.commandID).Reply, 7)
+			}
+			if warnings, errors := outlast(t, tc.logged, from); warnings != 1 || errors != 0 {
+				t.Errorf("the outage logged %d warnings and %d errors, want one warning:\n%s", warnings, errors, logs.String()[from:])
+			}
+			if got := notices(deliveryNotice) - deliveries; got != 0 {
+				t.Errorf("%d notices say that the step may have been accepted: %q", got, noticeTexts(state))
+			}
+			if got := notices(outageNotice) - outages; got != 1 {
+				t.Errorf("%d notices about the store, want 1: %q", got, noticeTexts(state))
+			}
+			if !manager.noRequestWithin(50 * time.Millisecond) {
+				t.Fatal("the worker was asked during the outage")
+			}
+			repair()
+			if !tc.sent {
+				startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, tc.commandID).Reply, 7)
+			}
+			finish(t, tc.commandID)
+		})
+	}
+	t.Run("a failed delivery between two outages", func(t *testing.T) {
+		const commandID = "retried"
+		outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
+		delivery := enqueue(t, commandID)
+		repair := refuseWrite(t, "delivering")
+		state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+		outlast(t, commandID, from)
+		repair()
+		submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID)
+		repair = refuseWrite(t, "delivering")
+		between := len(logs.String())
+		submit.Reply.Send(replyFailed(client.SubmitFailureFrom("the worker could not be reached")))
+		// The failed delivery and the second outage are reported once each.
+		if warnings, errors := outlast(t, commandID, between); warnings != 2 || errors != 0 {
+			t.Errorf("%d warnings and %d errors after the first outage, want two warnings:\n%s", warnings, errors, logs.String()[between:])
+		}
+		if got := notices(deliveryNotice) - deliveries; got != 1 {
+			t.Errorf("%d notices about the failed delivery, want 1: %q", got, noticeTexts(state))
+		}
+		if got := notices(outageNotice) - outages; got != 2 {
+			t.Errorf("%d notices about two outages: %q", got, noticeTexts(state))
+		}
+		repair()
+		startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, commandID).Reply, 8)
+		finish(t, commandID)
+	})
 	startupTestCancelAndJoin(t, state)
 }

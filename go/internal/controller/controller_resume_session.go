@@ -1128,9 +1128,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			record.ManagedWorktree = &worktree
 		}
 	}
-	var resumedProjectDirectory *string
-	if directory, found := record.RecordCheckout().ProjectDirectory(); found {
-		resumedProjectDirectory = &directory
+	if isAttachedCheckout && plan == client.ResumePlanInPlace && sourceEnvironment != nil &&
+		sourceEnvironment.Placement.Target != nil && sourceEnvironment.Placement.ManagedWorktree == nil {
+		// The session already ran in its project directory. Its work is there,
+		// so a commit made since must not move it into a clean managed clone.
+		useProjectDirectory := false
+		record.CreateManagedWorktree = &useProjectDirectory
 	}
 	resumedContainerWorkspace := cloneOptionalString(record.ContainerWorkspace)
 	if historyHostFound {
@@ -1473,6 +1476,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			// restore the durable checkpoint on the in-memory record
 			// before restore_into_target or any later persistence runs.
 			c.State.Sessions.GetMut(sessionID).Checkpoint = previous.Checkpoint
+		}
+		// Provisioning decides whether a raw session runs in a managed clone,
+		// so only the record it leaves names the directory to restore into.
+		var resumedProjectDirectory *string
+		if session := c.State.Sessions.GetShared(sessionID); session != nil {
+			if directory, found := session.RecordCheckout().ProjectDirectory(); found {
+				resumedProjectDirectory = &directory
+			}
 		}
 		var restoreRepositories bool
 		switch {

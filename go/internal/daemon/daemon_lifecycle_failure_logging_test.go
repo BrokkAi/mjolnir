@@ -850,9 +850,8 @@ func TestCancelledRestartIntentReleaseFailureLogsInfo(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("restart did not start")
 	}
-	restart, _, _, found, err := state.requestLifecycleCancel(session.ID, nil, nil)
-	if err != nil || !found || !restart {
-		t.Fatalf("cancel: restart=%v found=%v err=%v", restart, found, err)
+	if accepted, err := state.requestLifecycleCancel(session.ID, nil, nil); err != nil || accepted == nil || !accepted.restart {
+		t.Fatalf("cancel: %+v err=%v", accepted, err)
 	}
 	if err := writer.Shutdown(); err != nil {
 		t.Fatal(err)

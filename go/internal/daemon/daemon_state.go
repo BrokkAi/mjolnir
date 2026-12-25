@@ -1254,8 +1254,8 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	(*queues)[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
 }
 
-// startupRetry counts consecutive failures at one thing: reading a session's
-// queue, or one step of it.
+// startupRetry counts consecutive failures at one thing: using this daemon's
+// own store, or one step of a session's queue.
 type startupRetry struct {
 	// commandID is empty while the queue itself cannot be read.
 	commandID string
@@ -1302,36 +1302,42 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 	if backoff == 0 {
 		backoff = time.Second
 	}
-	// A queue that cannot be read says nothing about its step, so an outage
-	// neither uses up the step's attempts nor forgets what was decided.
-	var reading, delivery startupRetry
+	// A store that fails says nothing about the step, so an outage neither uses
+	// up the step's attempts nor forgets what was decided. It lasts until a
+	// round ends without a failure of the store.
+	var outage, delivery startupRetry
 	for {
-		failing, exhausted := &reading, false
+		failing, report, exhausted := &outage, r.reportStartupOutage, false
 		step, err := r.nextStartupStep(ctx, sessionID, cancel)
 		if err == nil && step == nil {
 			return
 		}
+		// A queue that cannot be read is an outage whatever the error is: a row
+		// or a schema that this daemon cannot decode is no local failure.
+		outage.commandID = ""
 		if err == nil {
 			if delivery.commandID != step.CommandID {
 				delivery = startupRetry{commandID: step.CommandID}
 			}
 			delivery.uncertain = false
-			failing = &delivery
 			attempts := delivery.attempts
 			err = r.drainStartupStepRecovering(ctx, sessionID, cancel, step, &delivery)
-			exhausted = attempts < startupStepAttempts && delivery.attempts >= startupStepAttempts
+			outage.commandID = step.CommandID
+			if !store.IsLocalFailure(err) {
+				failing, report, outage = &delivery, r.reportStartupFailure, startupRetry{}
+				exhausted = attempts < startupStepAttempts && delivery.attempts >= startupStepAttempts
+			}
 		}
 		if cancel.Err() != nil {
 			r.retireStartupDrain(sessionID, identity)
 			return
 		}
 		if err == nil {
-			reading = startupRetry{}
 			continue
 		}
 		failing.failures++
 		failing.lastError = errorChainText(err)
-		r.reportStartupFailure(sessionID, failing)
+		report(sessionID, failing)
 		// The round after the last attempt settles the step, so it does not wait.
 		if exhausted {
 			continue
@@ -1341,6 +1347,18 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 		case <-time.After(min(backoff<<min(failing.failures-1, 5), 30*time.Second)):
 		}
 	}
+}
+
+// reportStartupOutage reports once that the queue cannot use this daemon's own
+// store. Whether the worker has the step is unknown or already decided, so the
+// report says nothing about it.
+func (r *RuntimeState) reportStartupOutage(sessionID string, outage *startupRetry) {
+	if outage.failures > 1 {
+		slog.Debug("startup delivery still cannot use the store", "session_id", sessionID, "command_id", outage.commandID, "attempt", outage.failures, "error", outage.lastError)
+		return
+	}
+	r.pushNoticef(sessionID, "Mjolnir cannot use its database: %s. Startup work remains saved for this session and continues when the database works again.", outage.lastError)
+	slog.Warn("startup delivery cannot use the store; retrying", "session_id", sessionID, "command_id", outage.commandID, "error", outage.lastError)
 }
 
 // reportStartupFailure reports a failing step twice at most: when it first
