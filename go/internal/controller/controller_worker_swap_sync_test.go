@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +15,8 @@ import (
 // syncSwapExecutor looks at the session's sync slot when the swap stops the
 // worker, then fails the stop so that no replacement process is needed.
 type syncSwapExecutor struct {
-	core.CommandExecutor
-	slot     *core.ProjectMemorySyncSlot
+	suspendHandoffExecutor
+	syncs    *core.ProjectMemorySyncSlot
 	ended    atomic.Bool
 	stops    int
 	tooEarly bool
@@ -26,11 +25,11 @@ type syncSwapExecutor struct {
 
 func (e *syncSwapExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose != "stop Mjolnir worker daemon" {
-		return e.CommandExecutor.Execute(command)
+		return e.suspendHandoffExecutor.Execute(command)
 	}
 	e.stops++
 	e.tooEarly = e.tooEarly || !e.ended.Load()
-	if guard, free := e.slot.TryExclusive(); free {
+	if guard, free := e.syncs.TryExclusive(); free {
 		guard.Release()
 		e.unheld = true
 	}
@@ -55,17 +54,22 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 	slot := channels.Control.SessionGate.ProjectMemorySyncSlot(id)
 	older := "older-build"
 	for _, swap := range []struct {
-		name, label string
-		run         func(admission *core.SessionAdmission, executor core.CommandExecutor) error
+		name string
+		// lifecycle: the swap runs in a lifecycle that holds handoff admission.
+		lifecycle bool
+		run       func(admission *core.SessionAdmission, executor core.CommandExecutor) error
 	}{
-		{"automatic upgrade", "worker swap", func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
+		{"automatic upgrade", false, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
 			outcome, err := controller.UpgradeSessionWorker(ctx, admission, id, executor, &channels.Control, &older)
 			if err == nil {
 				t.Errorf("the upgrade ended before the stop: %#v", outcome)
 			}
 			return err
 		}},
-		{"suspend upgrade", workerSwapPurposeSuspendUpgrade.swapAdmissionLabel(), func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
+		{"restart", true, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
+			return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, preparedRestart(t, ctx, controller, executor))
+		}},
+		{"suspend upgrade", true, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
 			_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
 				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
 			})
@@ -80,7 +84,11 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 				running, turn, started = slot.StartTurn()
 			}
 			defer running.Release()
-			executor := &syncSwapExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), slot: slot}
+			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot}
+			if swap.lifecycle {
+				requireNoError(t, executor.EndResumableWork("lifecycle"))
+				defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+			}
 			admission := store.SessionAdmission(id)
 			defer admission.Release()
 			swapped := make(chan error, 1)
@@ -91,7 +99,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 				t.Fatalf("the swap ended without cancelling the sync: %v", err)
 			}
 			// A sync can take long to end, and a daemon handoff must not wait for it.
-			if labels := core.UpgradeActiveLabels(); slices.Contains(labels, swap.label) {
+			if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
 				t.Errorf("the swap waits for the sync under handoff admission: %v", labels)
 			}
 			executor.ended.Store(true)

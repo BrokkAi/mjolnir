@@ -730,6 +730,10 @@ func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admissi
 	}, onAccepted)
 }
 
+// syncHeldAdmissionLabel names the lifecycle admission a worker replacement
+// takes back once it holds the session's sync slot.
+const syncHeldAdmissionLabel = "replace worker after live sync"
+
 // replaceSessionWorkerFor builds the replacement; nothing runs until the
 // returned function is called, under the caller's worker permit. Rust builds
 // the boxed future here because embedding it in checkpoint capture exhausted
@@ -831,11 +835,20 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		syncExclusion, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-		if err != nil {
+		// An export can hold the slot for minutes, which a daemon handoff must
+		// not wait for. Nothing is accepted or changed yet, so a handoff that
+		// closes meanwhile refuses this as it does during preparation.
+		if err := executor.BeginResumableWork(); err != nil {
 			return err
 		}
+		syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
 		defer syncExclusion.Release()
+		if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
+			return err
+		}
+		if holdErr != nil {
+			return holdErr
+		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
 			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {
@@ -846,7 +859,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		harness := session.HarnessKind
 		var swap *core.UpgradeWork
 		// readmit takes lifecycle admission back after the swap, once. A
-		// Restart keeps its admission throughout and has nothing to take.
+		// Restart keeps its admission during the swap and has nothing to take.
 		readmit := func() error { return nil }
 		if purpose == workerSwapPurposeSuspendUpgrade {
 			swap, err = takeSuspendWorkerSwap(executor, purpose.swapAdmissionLabel())
