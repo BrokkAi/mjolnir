@@ -97,13 +97,19 @@ func (r *RuntimeState) sessionGate() *core.RecoveryGate {
 	return r.sessionGateField
 }
 
-func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *lifecycleKind, expectedMoveOperationID *string) (bool, *string, lifecycleWatch, bool, error) {
-	type accepted struct {
-		restart bool
-		intent  *string
-		pending lifecycleWatch
-	}
-	result, err := func() (*accepted, error) {
+// acceptedLifecycleCancel is a cancel that the lifecycle registry took.
+type acceptedLifecycleCancel struct {
+	restart bool
+	intent  *string
+	// pending is the result of the operation that ends the work: the cancelled
+	// one, or the retirement of an upgrade that had already failed.
+	pending lifecycleWatch
+	retires bool
+}
+
+// requestLifecycleCancel answers nil when no operation is there to cancel.
+func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *lifecycleKind, expectedMoveOperationID *string) (*acceptedLifecycleCancel, error) {
+	result, err := func() (*acceptedLifecycleCancel, error) {
 		owner := r.owner()
 		defer r.ownerField.Unlock()
 		durable, hasDurable := durableSessionState(owner.controller(), sessionID)
@@ -133,6 +139,15 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return nil, fmt.Errorf("the %s of %s cannot be cancelled on its own", label, sessionID)
 		}
+		if active.pendingUpgradeFailed() {
+			// Its lifecycle has ended, so another one has to end the upgrade. It is
+			// registered under this lock: no operation can come between.
+			started, err := r.retireCancelledUpgradeLocked(owner, sessionID, *active.restartIntent)
+			if err != nil {
+				return nil, err
+			}
+			return &acceptedLifecycleCancel{restart: true, pending: started.result, retires: true}, nil
+		}
 		// The control decides: a close that committed first refuses this.
 		if !active.requestCancel(sessionID, "person cancel from dashboard") {
 			if active.control.isCommitted() && (active.kind == lifecycleKindSuspend || active.kind == lifecycleKindRestart) {
@@ -144,50 +159,38 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
 		}
-		return &accepted{restart: restart, intent: active.restartIntent, pending: active.result}, nil
+		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, pending: active.result}, nil
 	}()
 	if err != nil || result == nil {
-		return false, nil, nil, false, err
+		return nil, err
 	}
 	r.publishRevision()
-	return result.restart, result.intent, result.pending, true, nil
+	return result, nil
 }
 
-func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, intentID *string, pending lifecycleWatch) error {
-	if intentID == nil {
+func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+	if cancel.retires {
+		defer cancel.pending.Close()
+		_, err := runtimeStateWaitLifecycleResult(ctx, cancel.pending)
+		r.removeCompletedLifecycle(cancel.pending)
+		return err
+	}
+	if cancel.intent == nil {
 		// Cancellation may precede durable admission. Wait for that owner
 		// to reject admission or release its intent before acknowledging.
-		if _, err := runtimeStateWaitLifecycleResult(ctx, pending.Clone()); err != nil {
+		if _, err := runtimeStateWaitLifecycleResult(ctx, cancel.pending.Clone()); err != nil {
 			slog.Debug("Restart stopped before cancellation acknowledgment", "session_id", sessionID, "error", err)
 		}
-		r.removeCompletedLifecycle(pending)
+		r.removeCompletedLifecycle(cancel.pending)
 		return nil
 	}
-	intent := *intentID
-	if _, err := blocking(ctx, func() (struct{}, error) {
+	// The cancelled lifecycle releases its intent as it ends. The record is for
+	// the next daemon, in case this one stops first.
+	intent := *cancel.intent
+	_, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.RequestSessionRestartCancel(sessionID, intent)
-	}); err != nil {
-		return err
-	}
-	if pending.Borrow() == nil {
-		return nil
-	}
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RecoverCancelledSessionRestart(sessionID, intent)
-	}); err != nil {
-		return err
-	}
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		if active, ok := owner.lifecycle[sessionID]; ok && active.result.SameChannel(pending) && active.control.cancelAccepted() {
-			delete(owner.lifecycle, sessionID)
-		}
-		return struct{}{}
 	})
-	if err := r.ReloadController(ctx); err != nil {
-		return err
-	}
-	r.publishRevision()
-	return nil
+	return err
 }
 
 func (r *RuntimeState) CancelLifecycleWithIntent(ctx context.Context, sessionID string) error {
@@ -200,29 +203,29 @@ func (r *RuntimeState) CancelContainerUpgrade(ctx context.Context, sessionID str
 }
 
 func (r *RuntimeState) cancelSelectedLifecycle(ctx context.Context, sessionID string, expectedKind *lifecycleKind, expectedMoveOperationID *string) error {
-	restart, intentID, pending, found, err := r.requestLifecycleCancel(sessionID, expectedKind, expectedMoveOperationID)
+	cancel, err := r.requestLifecycleCancel(sessionID, expectedKind, expectedMoveOperationID)
 	if err != nil {
 		return err
 	}
-	if !found {
+	if cancel == nil {
 		return fmt.Errorf("no lifecycle operation is running for session %s", sessionID)
 	}
-	if restart {
-		return r.persistRestartCancellation(ctx, sessionID, intentID, pending)
+	if cancel.restart {
+		return r.persistRestartCancellation(ctx, sessionID, cancel)
 	}
 	return nil
 }
 
 func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID string) (bool, error) {
-	restart, intentID, pending, found, err := r.requestLifecycleCancel(sessionID, nil, nil)
+	cancel, err := r.requestLifecycleCancel(sessionID, nil, nil)
 	if err != nil {
 		return false, err
 	}
-	if !found {
+	if cancel == nil {
 		return false, nil
 	}
-	if restart {
-		if err := r.persistRestartCancellation(ctx, sessionID, intentID, pending); err != nil {
+	if cancel.restart {
+		if err := r.persistRestartCancellation(ctx, sessionID, cancel); err != nil {
 			return false, err
 		}
 	}
