@@ -1664,11 +1664,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			}
 			fmt.Println(string(encoded))
 		} else {
-			unfinished, err := unfinishedSubagents(ctx, daemon, &preparation)
-			if err != nil {
-				return err
-			}
-			fmt.Print(formatMoveDryRun(&preparation, unfinished))
+			fmt.Print(formatMoveDryRun(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 		}
 		return nil
 	}
@@ -1724,11 +1720,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 	}
 	if !args.json {
-		unfinished, err := unfinishedSubagents(ctx, daemon, &preparation)
-		if err != nil {
-			return err
-		}
-		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, unfinished))
+		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2207,38 +2199,56 @@ func readMoveAnswer(ctx context.Context) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
 
-// unfinishedSubagents is how many of the session's sub-agents have not
-// handed back, from the verdict the dashboard reads too. Only a Move that
-// stops sub-agents asks for it.
-func unfinishedSubagents(ctx context.Context, daemon *client.DaemonClient, preparation *core.MovePreparation) (int, error) {
+// workingSubagents is how many of the session's sub-agents have not handed
+// back, or why that could not be read.
+type workingSubagents struct {
+	count int
+	// unreadable is why the count could not be read. The count is then
+	// unknown, not zero.
+	unreadable error
+}
+
+// readWorkingSubagents reads the count from the session's verdict, the one
+// the dashboard reads too. Only a Move that stops sub-agents asks for it.
+// The count only words a warning, so failing to read it does not stop the
+// Move.
+func readWorkingSubagents(ctx context.Context, daemon *client.DaemonClient, preparation *core.MovePreparation) workingSubagents {
 	if !preparation.StopsSubagents {
-		return 0, nil
+		return workingSubagents{}
 	}
 	api, err := daemon.HTTP(ctx)
 	if err != nil {
-		return 0, err
+		return workingSubagents{unreadable: err}
 	}
 	current, err := api.SessionRecordWithVerdict(ctx, preparation.Selection.SessionID)
 	if err != nil {
-		return 0, err
+		return workingSubagents{unreadable: err}
 	}
 	// A session that is gone has no sub-agents to stop; submitting the Move
 	// reports that it is gone.
 	if current == nil {
-		return 0, nil
+		return workingSubagents{}
 	}
-	return current.Verdict.UnfinishedChildren, nil
+	return workingSubagents{count: current.Verdict.UnfinishedChildren}
+}
+
+// warning is what `mj move` says about the sub-agents the Move stops.
+func (w workingSubagents) warning(preparation *core.MovePreparation) (string, bool) {
+	if preparation.StopsSubagents && w.unreadable != nil {
+		return l10n.F("This Move stops the session's sub-agents, but how many of them are working could not be read: %s",
+			core.SanitizeTerminalLine(w.unreadable.Error())), true
+	}
+	return preparation.StoppedSubagentsWarning(w.count)
 }
 
 // formatMoveNotices is what `mj move` says about a prepared Move without
-// asking anything. unfinishedSubagents is the session's count of sub-agents
-// that have not handed back.
-func formatMoveNotices(preparation *core.MovePreparation, unfinishedSubagents int) string {
+// asking anything.
+func formatMoveNotices(preparation *core.MovePreparation, subagents workingSubagents) string {
 	var out strings.Builder
 	if preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
 		fmt.Fprintln(&out, core.EC2MovePreparationNotice)
 	}
-	if warning, ok := preparation.StoppedSubagentsWarning(unfinishedSubagents); ok {
+	if warning, ok := subagents.warning(preparation); ok {
 		out.WriteString(warning + "\n")
 	}
 	if found := preparation.SuspendPreflight; found != nil {
@@ -2284,15 +2294,13 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 }
 
 // formatMoveDryRun is what `mj move --dry-run` prints without `--json`.
-// unfinishedSubagents is the session's count of sub-agents that have not
-// handed back.
-func formatMoveDryRun(preparation *core.MovePreparation, unfinishedSubagents int) string {
+func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubagents) string {
 	var out strings.Builder
 	route, skipKeepSizes, preflight := preparation.RoutePreview, preparation.SkipKeepSizes, preparation.SuspendPreflight
 	if route != nil {
 		out.WriteString(l10n.F("Route: %s", route.Label()) + "\n")
 	}
-	if warning, ok := preparation.StoppedSubagentsWarning(unfinishedSubagents); ok {
+	if warning, ok := subagents.warning(preparation); ok {
 		out.WriteString(warning + "\n")
 	}
 	if len(skipKeepSizes) > 0 {

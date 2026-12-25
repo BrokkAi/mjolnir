@@ -44,6 +44,10 @@ would be lost (ignored files are never kept):
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)
 
+=== the count of working sub-agents cannot be read ===
+Route: direct host-to-host (or daemon stream fallback)
+This Move stops the session's sub-agents, but how many of them are working could not be read: HTTP 500 Internal Server Error: capture runtime: notices unavailable
+
 === untracked items in a raw checkout ===
 Route: direct host-to-host (or daemon stream fallback)
 untracked items staying in the raw checkout:

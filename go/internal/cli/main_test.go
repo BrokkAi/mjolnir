@@ -44,7 +44,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
 	route := core.RoutePreviewDirectOrDaemonStream
 	dryRun := func(skipKeepSizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
-		return formatMoveDryRun(&core.MovePreparation{RoutePreview: &route, SkipKeepSizes: skipKeepSizes, SuspendPreflight: preflight}, 0)
+		return formatMoveDryRun(&core.MovePreparation{RoutePreview: &route, SkipKeepSizes: skipKeepSizes, SuspendPreflight: preflight}, workingSubagents{})
 	}
 	output := dryRun(nil, &preflight)
 	preflight.Blockers = nil
@@ -77,7 +77,9 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
 	}
 	stopping := core.MovePreparation{RoutePreview: &route, SuspendPreflight: &untracked, StopsSubagents: true}
-	output += "\n=== untracked items, and two working sub-agents ===\n" + formatMoveDryRun(&stopping, 2)
+	output += "\n=== untracked items, and two working sub-agents ===\n" + formatMoveDryRun(&stopping, workingSubagents{count: 2})
+	output += "\n=== the count of working sub-agents cannot be read ===\n" + formatMoveDryRun(&core.MovePreparation{RoutePreview: &route, StopsSubagents: true},
+		workingSubagents{unreadable: errors.New("HTTP 500 Internal Server Error: capture runtime:\n\x1b[2Jnotices unavailable")})
 	untracked.Raw = true
 	output += "\n=== untracked items in a raw checkout ===\n" + dryRun(nil, &untracked)
 	core.AssertGolden(t, "testdata", "move-dry-run", output)

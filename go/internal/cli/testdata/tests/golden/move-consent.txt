@@ -139,7 +139,8 @@ Clone https://github.com/example/repo.git (default branch main) into /workspace/
 Ignored files such as build output, .env, and node_modules will not be copied.
 submitted: discard true, abort false
 
-=== a raw checkout moves into a container ===
+=== a raw checkout moves into a container; the sub-agents' verdict cannot be read ===
+This Move stops the session's sub-agents, but how many of them are working could not be read: connection refused
 untracked items staying in the raw checkout:
   - scratch.txt
   - evil name.txt
