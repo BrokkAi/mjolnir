@@ -449,9 +449,11 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 			t.Fatal(err)
 		}
 	}
-	// startDaemon runs the restart recovery of one daemon start and returns
-	// the error of each session it recovered.
-	startDaemon := func() map[string]error {
+	// startDaemon runs the restart recovery of one daemon start. It returns
+	// the sessions it recovered and the error of each whose lifecycle it could
+	// still wait on. A recovery that finished and removed its lifecycle first
+	// has committed its outcome to the store.
+	startDaemon := func() (map[string]struct{}, map[string]error) {
 		t.Helper()
 		loaded, err := store.LoadState()
 		if err != nil {
@@ -466,15 +468,21 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		recovered := map[string]error{}
+		waited := map[string]error{}
 		for id := range owned {
 			result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
-				return owner.lifecycle[id].result.Clone()
+				if active, ok := owner.lifecycle[id]; ok {
+					return active.result.Clone()
+				}
+				return nil
 			})
-			_, recovered[id] = runtimeStateWaitLifecycleResult(t.Context(), result)
+			if result == nil {
+				continue
+			}
+			_, waited[id] = runtimeStateWaitLifecycleResult(t.Context(), result)
 			result.Close()
 		}
-		return recovered
+		return owned, waited
 	}
 
 	// Shutdown stops this daemon after the refusal but before it is saved.
@@ -516,19 +524,20 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		t.Fatalf("notices after shutdown = %+v (%v), want none", notices, err)
 	}
 
-	first := startDaemon()
-	if len(first) != 2 {
-		t.Fatalf("the first start recovered %v, want both legacy intents", first)
+	recovered, first := startDaemon()
+	if len(recovered) != 2 {
+		t.Fatalf("the first start recovered %v, want both legacy intents", recovered)
 	}
-	refusal, ok := core.RefusalOf(first["session-gone"])
-	if !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "Start a new session") {
-		t.Fatalf("recovered Restart error = %v, want the final refusal for a missing container", first["session-gone"])
+	if err, ok := first["session-gone"]; ok {
+		if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() {
+			t.Fatalf("recovered Restart error = %v, want a final refusal", err)
+		}
 	}
 	if intent, err := store.LoadSessionRestart("session-gone"); err != nil || intent != nil {
 		t.Fatalf("the refused intent was kept: %+v (%v)", intent, err)
 	}
 	refused, err := store.LoadSessionRecord("session-gone")
-	if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, refusal.Message()) {
+	if err != nil || refused == nil || refused.LastError == nil || !strings.Contains(*refused.LastError, "Start a new session") {
 		t.Fatalf("saved record = %+v (%v), want the refusal in last_error", refused, err)
 	}
 	notices, err := store.LoadSessionNotices("session-gone")
@@ -539,9 +548,9 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		t.Fatalf("uninspected container error = %v, want a failure that is not a refusal", first["session-unknown"])
 	}
 
-	second := startDaemon()
-	if _, replayed := second["session-gone"]; replayed || second["session-unknown"] == nil {
-		t.Fatalf("the next start recovered %v, want only the uninspected container again", second)
+	recoveredAgain, second := startDaemon()
+	if _, replayed := recoveredAgain["session-gone"]; replayed || len(recoveredAgain) != 1 || second["session-unknown"] == nil {
+		t.Fatalf("the next start recovered %v (%v), want only the uninspected container again", recoveredAgain, second)
 	}
 	again, err := store.LoadSessionRecord("session-gone")
 	if err != nil || !reflect.DeepEqual(again, refused) {
