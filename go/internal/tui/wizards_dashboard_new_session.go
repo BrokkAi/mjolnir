@@ -348,15 +348,15 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	if action, ok := d.takeStaleMovePreparation(); ok {
 		return action, true
 	}
-	// A sole raw target whose readiness just arrived needs no selector.
+	// A sole raw target whose readiness just arrived needs no selector. A
+	// draft that still asks the daemon for its profile there waits for Next
+	// instead, so a failed check or draw is not asked again on every event.
 	skipTarget := false
 	switch mode := d.mode.(type) {
 	case ModeNew:
 		_, lone := d.loneTarget(mode.NewWizard)
-		skipTarget = mode.step == WizardStepTarget && lone
+		skipTarget = mode.step == WizardStepTarget && lone && mode.providerSelectionRequest(d) == nil
 	case ModeResume:
-		// A Move that still draws its account waits for Next instead, so a
-		// failed draw is not asked again on every event.
 		_, lone := d.loneTarget(mode.ResumeWizard)
 		skipTarget = mode.step == WizardStepTarget && lone && d.moveDraw(mode.ResumeWizard) == nil
 	default:
