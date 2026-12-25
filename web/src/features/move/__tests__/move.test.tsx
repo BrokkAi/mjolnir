@@ -471,6 +471,23 @@ describe('move session', () => {
       expect(moves[0].request.preparation).toMatchObject({ fingerprint: 'fingerprint-2', selection: selections[1] });
     });
 
+    it('draws names with their spaces and quotes names a browser would hide or reorder', async () => {
+      const exact = (text: string) => text;
+      daemon(() => ({
+        untracked: [file('notes  draft.txt')],
+        nested_repositories: [{ checkout: { ...checkout, checkout_path: ' wt' }, path: 'abc\u202Efdp.exe' }],
+        untracked_stashes: [{ checkout: { ...checkout, checkout_path: 'wt\n2' }, commit: '0123456789ab', message: 'WIP\x1b[2J' }],
+        blockers: [{ kind: 'unsupported_path', paths: [' lead', 'a, b', 'two  spaces'], remedy: 'rename\nit' }],
+      }), { skip_keep_sizes: [['cache  big\t.bin', 2048]] });
+      await openPrepared();
+      for (const shown of [
+        'notes  draft.txt', '" wt/abc\\u202efdp.exe" (nested repository)', '"wt\\n2": stash 01234567 (WIP\\x1b[2J)',
+        '" lead"', 'a, b', 'two  spaces', 'Fix: rename\\nit', '"cache  big\\t.bin"',
+      ]) {
+        expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
+      }
+    });
+
     it('keeps every earlier answer when another one, or a changed file list, prepares again', async () => {
       const files = [file('first.txt')];
       const { selections, moves } = daemon(

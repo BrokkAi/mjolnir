@@ -1,5 +1,6 @@
-import { checkoutLabel, checkoutPath, type SuspendPreflight } from '../../api/types';
+import { checkoutLabel, checkoutPath, type SuspendBlocker, type SuspendPreflight } from '../../api/types';
 import { t, tc, tf, tn } from '../../l10n';
+import { visiblePath, visibleText } from '../../visibleText';
 
 /** Counts what will be lost. A checkout's keep directory counts once, however many agents wrote in it. */
 export function countUntracked(preflight: SuspendPreflight): number {
@@ -16,12 +17,13 @@ export function operationsLeftBehind({ raw, operations }: SuspendPreflight): str
   );
 }
 
+/** `paths` are already drawn with `visiblePath`; the list keeps their spaces. */
 export function pathList(paths: string[], empty: string) {
   if (paths.length === 0) return <p className="text-xs text-muted">{empty}</p>;
   const shown = paths.slice(0, 20);
   return (
     <div className="flex flex-col gap-1">
-      <ul className="ml-4 list-disc break-all text-xs text-fg">
+      <ul className="ml-4 list-disc whitespace-pre-wrap break-all text-xs text-fg">
         {shown.map((path, index) => (
           <li key={`${path}-${index}`}>{path}</li>
         ))}
@@ -43,7 +45,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Files')}</p>
           {pathList(
-            preflight.untracked.map(checkoutPath),
+            preflight.untracked.map(entry => visiblePath(checkoutPath(entry))),
             tc('file list', 'None'),
           )}
         </div>
@@ -52,7 +54,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
           {pathList(
-            preflight.nested_repositories.map(entry => tf('%s (nested repository)', checkoutPath(entry))),
+            preflight.nested_repositories.map(entry => tf('%s (nested repository)', visiblePath(checkoutPath(entry)))),
             tc('file list', 'None'),
           )}
         </div>
@@ -62,12 +64,29 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
           <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
           {pathList(
             preflight.untracked_stashes.map(entry =>
-              checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message)),
+              checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), visibleText(entry.message))),
             ),
             tc('file list', 'None'),
           )}
         </div>
       )}
     </>
+  );
+}
+
+/** What stops a Suspend or a Move, each blocker with its paths and its fix. */
+export function BlockerList({ blockers }: { blockers: SuspendBlocker[] }) {
+  return (
+    <ul className="flex flex-col gap-2">
+      {blockers.map((blocker, index) => (
+        <li key={`${blocker.kind}-${index}`} className="rounded-lg bg-danger/10 p-2.5">
+          <p className="text-xs font-semibold text-danger">
+            {blocker.kind.replaceAll('_', ' ')}
+          </p>
+          <div className="mt-1">{pathList(blocker.paths.map(visiblePath), t('No paths reported.'))}</div>
+          <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted">{tf('Fix: %s', visibleText(blocker.remedy))}</p>
+        </li>
+      ))}
+    </ul>
   );
 }
