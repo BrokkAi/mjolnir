@@ -1301,84 +1301,47 @@ func summarizeShell(source string, nesting int) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	collector := shellCollector{source: source, nesting: nesting}
-	syntax.Walk(file, collector.visit)
-	commands, operators, subshells := collector.commands, collector.operators, collector.subshells
-	slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
-	slices.SortStableFunc(operators, func(a, b shellOperatorToken) int { return cmp.Compare(a.start, b.start) })
-	slices.SortStableFunc(subshells, func(a, b shellSubshell) int { return cmp.Compare(a.start, b.start) })
-
-groups:
-	for _, group := range slices.Backward(collector.groups) {
-		for i, cmd := range slices.Backward(commands) {
-			if cmd.start < group.start || cmd.end > group.end {
-				continue
-			}
-			// Subshells are sorted by opening position, outermost first.
-			for j, sub := range subshells {
-				if sub.start >= group.start && sub.end <= group.end && cmd.start >= sub.start && cmd.end <= sub.end {
-					subshells[j].redirs = strings.TrimSpace(sub.redirs + " " + group.summary)
-					continue groups
-				}
-			}
-			commands[i].summary += " " + group.summary
-			continue groups
-		}
-		commands = append(commands, group.shellCommandToken)
-		slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
-	}
+	summary, _, _, named := collectShell(file, source, nesting)
 	// A script whose every command is named by an expansion says nothing the
 	// tool's title does not.
-	if !slices.ContainsFunc(commands, func(command shellCommandToken) bool {
-		return command.summary != unnamedCommandSummary
-	}) {
+	if !named {
 		return "", false
 	}
-	var tokens []shellToken
-	for index := range commands {
-		command := &commands[index]
-		if index > 0 {
-			separator := shellSeparatorBetween(&commands[index-1], command, operators)
-			tokens = append(tokens, shellToken{start: separator.start, text: separator.kind, order: 1})
-		}
-		tokens = append(tokens, shellToken{start: command.start, text: command.summary, order: 2})
-	}
+	return summary, true
+}
 
-	// Parentheses are meaningful only for subshells that contain a command
-	// we retained. Other punctuation, such as case arms and group
-	// delimiters, is structural and must not leak into the compact summary.
-	for _, subshell := range subshells {
-		if !slices.ContainsFunc(commands, func(command shellCommandToken) bool {
-			return command.start >= subshell.start && command.end <= subshell.end
-		}) {
-			continue
-		}
-		closing := max(subshell.end-1, 0)
-		tokens = append(tokens,
-			shellToken{start: subshell.start, text: "(", order: 0},
-			shellToken{start: closing, text: ")", order: 3})
-		if subshell.redirs != "" {
-			tokens = append(tokens, shellToken{start: closing, text: subshell.redirs, order: 4})
-		}
+func collectShell(root syntax.Node, source string, nesting int) (summary string, count int, hasRedirect, named bool) {
+	collector := shellCollector{source: source, nesting: nesting}
+	syntax.Walk(root, collector.visit)
+	commands, operators := collector.commands, collector.operators
+	if len(commands) == 0 {
+		return "", 0, false, false
 	}
+	slices.SortStableFunc(commands, func(a, b shellCommandToken) int { return cmp.Compare(a.start, b.start) })
+	slices.SortStableFunc(operators, func(a, b shellOperatorToken) int { return cmp.Compare(a.start, b.start) })
 
-	slices.SortStableFunc(tokens, func(a, b shellToken) int {
-		if a.start != b.start {
-			return cmp.Compare(a.start, b.start)
+	var out strings.Builder
+	for i := range commands {
+		cmd := &commands[i]
+		if i > 0 {
+			sep := shellSeparatorBetween(&commands[i-1], cmd, operators)
+			out.WriteByte(' ')
+			out.WriteString(sep.kind)
+			out.WriteByte(' ')
 		}
-		return cmp.Compare(a.order, b.order)
-	})
-	texts := make([]string, len(tokens))
-	for i, token := range tokens {
-		texts[i] = token.text
+		out.WriteString(cmd.summary)
+		hasRedirect = hasRedirect || cmd.hasRedirect
+		named = named || cmd.named
 	}
-	return joinShellTokens(texts), true
+	return out.String(), len(commands), hasRedirect, named
 }
 
 type shellCommandToken struct {
-	start   int
-	end     int
-	summary string
+	start       int
+	end         int
+	summary     string
+	hasRedirect bool
+	named       bool
 }
 
 type shellOperatorToken struct {
@@ -1386,32 +1349,21 @@ type shellOperatorToken struct {
 	kind  string
 }
 
-type shellGroup struct {
-	start, end int
-	shellCommandToken
-}
-
-type shellSubshell struct {
-	redirs string
-	start  int
-	end    int
-}
-
-type shellToken struct {
-	start int
-	text  string
-	order uint8
-}
-
 // shellCollector gathers what summarizeShell reads from a parsed script: its
-// commands, the operators between them, and its subshells.
+// commands and the operators between them.
 type shellCollector struct {
 	source    string
 	nesting   int
 	commands  []shellCommandToken
 	operators []shellOperatorToken
-	subshells []shellSubshell
-	groups    []shellGroup
+}
+
+func isRedirectOnlyCall(call *syntax.CallExpr, source string) bool {
+	if len(call.Args) == 0 {
+		return true
+	}
+	name := wordText(call.Args[0], source)
+	return isNonCommandBuiltin(name) || (len(call.Args) == 1 && name == ":")
 }
 
 // visit is a syntax.Walk callback.
@@ -1420,10 +1372,6 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 	case *syntax.CmdSubst, *syntax.ProcSubst:
 		// What runs inside an expansion is not a step of the script.
 		return false
-	case *syntax.DeclClause:
-		// `export T="$(git rev-parse HEAD)"` runs its substitutions.
-		c.assignmentSubstitutions(node)
-		return false
 	case *syntax.Stmt:
 		if node.Background {
 			c.operators = append(c.operators, shellOperatorToken{start: int(node.Semicolon.Offset()), kind: "&"})
@@ -1431,61 +1379,74 @@ func (c *shellCollector) visit(node syntax.Node) bool {
 			c.operators = append(c.operators, shellOperatorToken{start: int(node.Semicolon.Offset()), kind: ";"})
 		}
 		redirs := fileRedirects(node.Redirs, c.source)
+		var summary string
+		var start, end int
+		var hasRedirect, named bool
 		switch cmd := node.Cmd.(type) {
 		case nil:
-			if redirs.summary != "" {
-				c.commands = append(c.commands, redirs)
-			}
-			return false
 		case *syntax.CallExpr:
-			switch {
-			case len(cmd.Args) == 0:
-				if len(cmd.Assigns) > 0 {
+			if isRedirectOnlyCall(cmd, c.source) {
+				if len(cmd.Args) == 0 && len(cmd.Assigns) > 0 {
 					c.assignmentSubstitutions(cmd)
 				}
-				if redirs.summary != "" {
-					c.commands = append(c.commands, redirs)
+			} else {
+				summary, named = summarizeCall(cmd, c.source, c.nesting)
+				if !named {
+					summary = unnamedCommandSummary
 				}
-			case len(cmd.Args) == 1 && wordText(cmd.Args[0], c.source) == ":":
-				// The null command only contributes its redirects.
-				if redirs.summary != "" {
-					c.commands = append(c.commands, redirs)
-				}
-			case !isNonCommandBuiltin(wordText(cmd.Args[0], c.source)):
-				c.addCommand(cmd, redirs)
+				start, end = int(cmd.Pos().Offset()), int(cmd.End().Offset())
 			}
-			return false
 		case *syntax.DeclClause:
+			// `export T="$(git rev-parse HEAD)"` runs its substitutions.
 			c.assignmentSubstitutions(cmd)
-			if redirs.summary != "" {
-				c.commands = append(c.commands, redirs)
-			}
-			return false
 		case *syntax.Subshell:
-			c.subshells = append(c.subshells, shellSubshell{start: int(cmd.Pos().Offset()), end: int(cmd.End().Offset()), redirs: redirs.summary})
-		case *syntax.Block, *syntax.ForClause, *syntax.WhileClause, *syntax.IfClause, *syntax.CaseClause:
-			if redirs.summary != "" {
-				c.groups = append(c.groups, shellGroup{start: int(cmd.Pos().Offset()), end: int(cmd.End().Offset()), shellCommandToken: redirs})
+			// Parentheses are meaningful only for subshells that contain a
+			// command we retained.
+			if inner, _, innerRedir, innerNamed := collectShell(cmd, c.source, c.nesting); inner != "" {
+				summary = "(" + inner + ")"
+				start, end = int(cmd.Pos().Offset()), int(cmd.End().Offset())
+				hasRedirect = innerRedir
+				named = innerNamed
+			}
+		default:
+			// Unredirected control structures stay flat; redirected compounds
+			// keep their scope so the redirect does not appear to target only
+			// the last command inside them.
+			if redirs.summary == "" {
+				return true
+			}
+			if inner, count, innerRedir, innerNamed := collectShell(cmd, c.source, c.nesting); inner != "" {
+				if count > 1 || innerRedir {
+					summary = "{ " + inner + " }"
+				} else {
+					summary = inner
+				}
+				start, end = int(cmd.Pos().Offset()), int(cmd.End().Offset())
+				hasRedirect = innerRedir
+				named = innerNamed
 			}
 		}
+		if summary != "" {
+			if redirs.summary != "" {
+				start = min(start, redirs.start)
+				end = max(end, redirs.end)
+				summary += " " + redirs.summary
+				hasRedirect = true
+				named = true
+			}
+			c.commands = append(c.commands, shellCommandToken{
+				start: start, end: end, summary: summary, hasRedirect: hasRedirect, named: named,
+			})
+		} else if redirs.summary != "" {
+			c.commands = append(c.commands, shellCommandToken{
+				start: redirs.start, end: redirs.end, summary: redirs.summary, hasRedirect: true, named: true,
+			})
+		}
+		return false
 	case *syntax.BinaryCmd:
 		c.operators = append(c.operators, shellOperatorToken{start: int(node.OpPos.Offset()), kind: node.Op.String()})
 	}
 	return true
-}
-
-func (c *shellCollector) addCommand(call *syntax.CallExpr, redirs shellCommandToken) {
-	summary, ok := summarizeCall(call, c.source, c.nesting)
-	if !ok {
-		summary = unnamedCommandSummary
-	}
-	start, end := int(call.Pos().Offset()), int(call.End().Offset())
-	if redirs.summary != "" {
-		start = min(start, redirs.start)
-		end = max(end, redirs.end)
-		summary += " " + redirs.summary
-	}
-	c.commands = append(c.commands, shellCommandToken{start: start, end: end, summary: summary})
 }
 
 func (c *shellCollector) assignmentSubstitutions(node syntax.Node) {
@@ -2045,27 +2006,6 @@ func stripMatchingQuotes(value string) string {
 		return value[1 : len(value)-1]
 	}
 	return value
-}
-
-func joinShellTokens(tokens []string) string {
-	output := ""
-	for _, token := range tokens {
-		switch token {
-		case "(":
-			if output != "" && !strings.HasSuffix(output, " ") {
-				output += " "
-			}
-			output += "("
-		case ")":
-			output = strings.TrimRightFunc(output, unicode.IsSpace) + ")"
-		default:
-			if output != "" && !strings.HasSuffix(output, " ") && !strings.HasSuffix(output, "(") {
-				output += " "
-			}
-			output += token
-		}
-	}
-	return output
 }
 
 // ToolInputText reads string arguments as text, including their real line

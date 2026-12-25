@@ -368,7 +368,7 @@ var operandOptions = map[string]fileOptions{
 	"mv":        {"bfinTuv", "tS", "force interactive no-clobber verbose no-target-directory update", "target-directory suffix"},
 	"ln":        {"bdfiLnPrsTv", "tS", "force symbolic relative verbose no-target-directory", "target-directory suffix"},
 	"touch":     {"acmh", "drt", "no-create", "date reference time"},
-	"stat":      {"LZt", "c", "dereference file-system terse", "format printf"},
+	"stat":      {"LZ", "c", "dereference file-system terse", "format printf"},
 	"file":      {"bhiLNz", "Fm", "brief mime mime-type mime-encoding", "separator magic-file"},
 	"diff":      {"abBdiNqrstwuyZ", "CIU", "brief recursive unified ignore-all-space", "exclude label"},
 	"cmp":       {"bsl", "in", "silent quiet", "bytes ignore-initial"},
@@ -379,7 +379,7 @@ var operandOptions = map[string]fileOptions{
 	"zstd":      {"0123456789cdfkqlrtv", "oT", "decompress stdout force keep rm quiet test verbose ultra", "output threads"},
 	"sha256sum": {"bctwz", "", "binary check text quiet status strict warn zero", ""},
 	"shasum":    {"bcptUw", "a", "binary check text quiet status strict warn", "algorithm"},
-	"ls":        {"aAbBcCdDfFgGhHiklLmnoNpPqQrRsStuUvxXZ1", "ITw", "all almost-all directory human-readable recursive reverse color", "sort time time-style format"},
+	"ls":        {"aAbBcCdFfGgGhHiklLmnoNpPqQrRsStuUvxXZ1", "ITw", "all almost-all directory human-readable recursive reverse color", "sort time time-style format"},
 	"mkdir":     {"pv", "m", "parents verbose", "mode"},
 	"chmod":     {"cfvR", "", "changes quiet silent verbose recursive preserve-root no-preserve-root", "reference"},
 	"chown":     {"cfvhRLPH", "", "changes quiet silent verbose recursive dereference no-dereference preserve-root no-preserve-root", "reference from"},
@@ -538,10 +538,15 @@ func invocationFiles(name string, args []invocationArgument) []string {
 			for j := 1; j < len(v); j++ {
 				flag := v[j]
 				if name == "sed" && flag == 'i' {
-					// GNU takes an attached suffix. BSD also accepts a separate backup extension.
+					// GNU takes an attached suffix; BSD requires a separate argument.
+					// When a bare -i is followed by a dot-prefixed non-path token and
+					// at least one more argument, consume it regardless of -e/-f order
+					// so BSD extensions are not shown as files (preferring omission over
+					// mislabeling a suffix, consistent with unknown-option handling).
 					if j+1 == len(v) && i+1 < len(args) {
 						next := args[i+1].operandText()
-						if next == "" || skip && strings.HasPrefix(next, ".") && i+3 < len(args) {
+						isSuffix := next == "" || (strings.HasPrefix(next, ".") && next != "." && next != ".." && !strings.ContainsAny(next, `/\`) && i+2 < len(args))
+						if isSuffix {
 							i++
 						}
 					}
