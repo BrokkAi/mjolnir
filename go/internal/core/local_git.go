@@ -780,10 +780,6 @@ func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRe
 // no path or host, so it may travel to any client.
 const noNetworkRemote = "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`"
 
-// localRemoteURL is the same, for a remote whose URL is a local path or
-// another transport a target cannot reach.
-const localRemoteURL = "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote"
-
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
 // push routing. stripped reports that HTTP credentials were removed from the
@@ -931,7 +927,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	}
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusablef(localRemoteURL), detail)
+		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", fetchRemote, fetchRemote).Wrap(detail)
 	}
 	for _, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {

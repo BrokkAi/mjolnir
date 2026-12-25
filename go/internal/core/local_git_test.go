@@ -413,17 +413,21 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	if err := os.WriteFile(filepath.Join(directory, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runTestGit(t, directory, "remote", "add", "origin", "../another-repository")
+	const private = "../another-repository"
+	runTestGit(t, directory, "remote", "add", "origin", "https://example.com/repo.git")
+	runTestGit(t, directory, "remote", "add", "upstream", private)
+	runTestGit(t, directory, "config", "branch.main.remote", "upstream")
 	_, err := ResolveLocalRepository(directory, ProcessExecutor{})
-	if err == nil || !strings.Contains(err.Error(), "local repository path") {
-		t.Fatalf("error = %v", err)
-	}
 	refusal, ok := RefusalOf(err)
-	if !ok {
-		t.Fatalf("error is not a reason the caller may see: %v", err)
+	if !ok || refusal.Kind() != RefusalKindUnusable {
+		t.Fatalf("expected an unusable remote refusal, got %v", err)
 	}
-	if !strings.Contains(refusal.Message(), "not a network URL") || strings.Contains(refusal.Message(), "another-repository") {
+	if !strings.Contains(refusal.Message(), "Git remote upstream is not a network URL") ||
+		!strings.Contains(refusal.Message(), "remote.upstream.url") || strings.Contains(refusal.Message(), private) {
 		t.Fatalf("refusal = %q", refusal.Message())
+	}
+	if cause := fmt.Sprint(errors.Unwrap(err)); !strings.Contains(cause, private) || !strings.Contains(cause, "local repository path") {
+		t.Fatalf("private diagnostic = %q", cause)
 	}
 }
 

@@ -18420,6 +18420,11 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "The `container` command is not installed: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -27266,11 +27271,6 @@
     "the prefix must use ctrl, alt or super, or be a function key": {
       "in": [
         "internal/core/config_keys.go"
-      ]
-    },
-    "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote": {
-      "in": [
-        "internal/core/local_git.go"
       ]
     },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
