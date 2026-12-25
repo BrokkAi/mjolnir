@@ -645,8 +645,9 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var prefixes []string
-	for _, remote := range importLines(remotes) {
+	all := importLines(remotes)
+	var matching []string
+	for _, remote := range all {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
 			return "", err
@@ -666,10 +667,9 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 		if !sameSource {
 			continue
 		}
-		prefix := "refs/remotes/" + remote + "/"
-		prefixes = append(prefixes, prefix)
-		revision := prefix + "HEAD"
-		if hasUpstream && strings.HasPrefix(upstreamRef, prefix) {
+		matching = append(matching, remote)
+		revision := "refs/remotes/" + remote + "/HEAD"
+		if hasUpstream && trackingRefRemote(upstreamRef, all) == remote {
 			revision = upstreamRef
 		}
 		base, ok, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", revision)
@@ -680,22 +680,39 @@ func importDeltaBase(path string, fetchURL string) (string, error) {
 			return base, nil
 		}
 	}
-	if len(prefixes) == 0 {
+	if len(matching) == 0 {
 		return "", fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
 	}
-	base, ok, err := nearestRemoteTrackingBase(path, prefixes)
+	base, ok, err := nearestRemoteTrackingBase(path, func(ref string) bool {
+		return slices.Contains(matching, trackingRefRemote(ref, all))
+	})
 	if err != nil || ok {
 		return base, err
 	}
 	return "", fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch its remote first", path)
 }
 
+// trackingRefRemote is the remote among remotes whose tracking refs hold ref,
+// or "" for none. A remote name can contain a slash, so `origin/fork` keeps
+// its refs under `refs/remotes/origin/fork/` inside origin's prefix; the
+// longest prefix owns the ref.
+func trackingRefRemote(ref string, remotes []string) string {
+	owner := ""
+	for _, remote := range remotes {
+		if strings.HasPrefix(ref, "refs/remotes/"+remote+"/") && len(remote) > len(owner) {
+			owner = remote
+		}
+	}
+	return owner
+}
+
 // nearestRemoteTrackingBase is, for a branch with neither an upstream nor a
 // remote HEAD, the commit on HEAD's history that the remote-tracking refs
-// under prefixes have and that leaves the fewest commits to bundle. A clone
+// for which belongs is true have and that leaves the fewest commits to
+// bundle. A clone
 // of the source has it. A branch with no commit has no history to share, so
 // it takes the newest ref. False when there is no such ref.
-func nearestRemoteTrackingBase(path string, prefixes []string) (string, bool, error) {
+func nearestRemoteTrackingBase(path string, belongs func(ref string) bool) (string, bool, error) {
 	// The type and name of the ref's object, then those of the object a tag
 	// points at, which are empty for any other object.
 	listed, err := gitText(path, nil, "for-each-ref", "--sort=refname", "--sort=-committerdate",
@@ -708,7 +725,7 @@ func nearestRemoteTrackingBase(path string, prefixes []string) (string, bool, er
 	newest := ""
 	for _, line := range importLines(listed) {
 		fields := strings.Fields(line)
-		if len(fields) < 3 || !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(fields[0], prefix) }) {
+		if len(fields) < 3 || !belongs(fields[0]) {
 			continue
 		}
 		var commit string

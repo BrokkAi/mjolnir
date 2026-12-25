@@ -1,6 +1,7 @@
 package mjimport
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,12 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// refusal is part of the error that refuses the import instead.
 		base    string
 		refusal string
+		// push is what the clone a workspace restores into gets from the
+		// checkout: the selected source's branches, by default origin's.
+		push string
+		// direct asks importDeltaBase for origin's base without an import,
+		// for a checkout whose own selection would pick another source.
+		direct bool
 	}{
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
@@ -83,6 +90,31 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
 			commit(t, app, "local")
 		}},
+		// Git allows a slash in a remote's name, which puts the refs of
+		// `origin/fork` inside origin's `refs/remotes/origin/`.
+		{name: "closer ref on a remote named inside origin", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
+			commit(t, app, "local")
+		}},
+		{name: "upstream on a remote named inside origin", base: "origin/main", direct: true, prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
+			// `git branch --set-upstream-to` refuses the ambiguous name.
+			importTestGit(t, app, "config", "branch.topic.remote", "origin/fork")
+			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
+			commit(t, app, "local")
+		}},
+		// The selected source's remote is named inside another remote's.
+		{name: "closer ref on the remote a source remote is named inside", base: "fork/origin/main", direct: true, prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "remote", "rename", "origin", "fork/origin")
+			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			commit(t, app, "forked")
+			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
+			commit(t, app, "local")
+		}},
 		{name: "unrelated history", refusal: "shares no history", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
 			commit(t, app, "local")
@@ -101,9 +133,16 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestInitializeRepository(t, app, "app")
 			importTestGit(t, app, "switch", "-q", "--no-track", "-c", "topic")
 			test.prepare(t, app)
-			if test.refusal != "" {
-				_, err := importDeltaBase(app, "https://github.com/example/app.git")
-				importTestErrorContains(t, err, test.refusal, "")
+			if test.refusal != "" || test.direct {
+				base, err := importDeltaBase(app, "https://github.com/example/app.git")
+				if test.refusal != "" {
+					importTestErrorContains(t, err, test.refusal, "")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				importTestEqual(t, base, strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", test.base)))
 				return
 			}
 			importTestWrite(t, filepath.Join(app, "edited"), "staged")
@@ -145,7 +184,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			// The clone a workspace restores into has the remote's branches.
 			origin := filepath.Join(directory, "origin.git")
 			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
-			importTestGit(t, app, "push", "-q", origin, "refs/remotes/origin/*:refs/heads/*")
+			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
 			workspace := filepath.Join(directory, "workspace")
 			restored := filepath.Join(workspace, "app")
 			importTestGit(t, directory, "clone", "-q", origin, restored)
