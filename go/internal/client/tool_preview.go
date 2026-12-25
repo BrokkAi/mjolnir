@@ -1,12 +1,14 @@
 package client
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // BrowserToolDisplay selects how the browser and desktop draw tool calls.
@@ -54,8 +56,18 @@ func (d BrowserToolDisplay) normalized() BrowserToolDisplay {
 // the diagnostic line of a failed call so each surface can word its prefix in
 // the reader's language.
 type ToolPreviewLine struct {
-	Text  string  `json:"text,omitempty"`
-	Error *string `json:"error,omitempty"`
+	// Words holds the status message when Mjolnir wrote this line.
+	Words *l10n.Message `json:"-"`
+	Text  string        `json:"text,omitempty"`
+	Error *string       `json:"error,omitempty"`
+}
+
+// In renders one preview row in the reader’s language.
+func (line ToolPreviewLine) In(l l10n.Localizer) string {
+	if line.Words == nil {
+		return line.Text
+	}
+	return core.SanitizeTerminalText(line.Words.In(l))
 }
 
 // BrowserToolPreview is the clipped output an inline tool call shows before it
@@ -66,14 +78,35 @@ type BrowserToolPreview struct {
 	Tail    []ToolPreviewLine `json:"tail"`
 }
 
-func toolContentWithoutError(entry *core.ChatEntry) []string {
-	var content []string
-	for _, text := range entry.ToolContent {
-		if entry.ToolError == nil || *entry.ToolError != text {
-			content = append(content, text)
+// Keep the line offsets in the sanitized output, before trimming the outer newlines.
+func previewOutput(entry *core.ChatEntry) []ToolPreviewLine {
+	var output strings.Builder
+	words := map[int]*l10n.Message{}
+	line := 0
+	for _, d := range entry.ToolContent {
+		text := d.English()
+		if entry.ToolError != nil && *entry.ToolError == text {
+			continue
 		}
+		if line > 0 {
+			output.WriteByte('\n')
+		}
+		output.WriteString(text)
+		line += strings.Count(text, "\n")
+		if !d.Words.IsZero() {
+			// A copy, so the cached preview does not keep the output alive.
+			status := d.Words
+			words[line] = &status
+		}
+		line++
 	}
-	return content
+	text := output.String()
+	first := len(text) - len(strings.TrimLeft(text, "\n"))
+	var lines []ToolPreviewLine
+	for i, t := range rustLines(strings.Trim(text, "\n")) {
+		lines = append(lines, ToolPreviewLine{Text: t, Words: words[first+i]})
+	}
+	return lines
 }
 
 // ToolInlinePreviewLines is every row an inline tool call can show before the
@@ -88,10 +121,7 @@ func ToolInlinePreviewLines(entry *core.ChatEntry) []ToolPreviewLine {
 		lines = append(lines, ToolPreviewLine{Text: diff})
 	}
 	if failed || !explored {
-		output := strings.Join(toolContentWithoutError(entry), "\n")
-		for _, line := range rustLines(strings.Trim(output, "\n")) {
-			lines = append(lines, ToolPreviewLine{Text: line})
-		}
+		lines = append(lines, previewOutput(entry)...)
 	}
 	if failed && entry.ToolError != nil {
 		errorLines := rustLines(*entry.ToolError)
@@ -151,7 +181,7 @@ func compactToolPreviewLines(lines []ToolPreviewLine) compactToolPreviewSource {
 			value := TruncateBrowserLine(*line.Error)
 			return ToolPreviewLine{Error: &value}
 		}
-		return ToolPreviewLine{Text: TruncateBrowserLine(line.Text)}
+		return ToolPreviewLine{Text: TruncateBrowserLine(line.Text), Words: line.Words}
 	}
 	for i := range lines {
 		lines[i] = truncate(lines[i])
@@ -194,7 +224,7 @@ func (s compactToolPreviewSource) preview(limit int) *BrowserToolPreview {
 }
 
 func toolPreviewLineEqual(a, b ToolPreviewLine) bool {
-	return a.Text == b.Text && optionalStringEqual(a.Error, b.Error)
+	return reflect.DeepEqual(a.Words, b.Words) && a.Text == b.Text && optionalStringEqual(a.Error, b.Error)
 }
 
 func browserToolPreviewEqual(a, b *BrowserToolPreview) bool {
