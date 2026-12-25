@@ -402,7 +402,7 @@ func TestSameHostFetchHandsThePayloadToTheStoreWithoutLeavingASpool(t *testing.T
 	}
 }
 
-func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
+func TestSameHostFetchPassesARefusalThrough(t *testing.T) {
 	scratch := t.TempDir()
 	refused := runSameHostScript(t,
 		fmt.Sprintf("echo 'path is outside the export root'; exit %d", checkpoint.ExportRefusedExitCode),
@@ -415,16 +415,6 @@ func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
 	if string(refused.Stdout) != "path is outside the export root\n" {
 		t.Fatalf("refused stdout = %q", refused.Stdout)
 	}
-
-	// A full disk or a dying worker: the status is the source's own.
-	failed := runSameHostScript(t, "echo disk full >&2; exit 7", sameHostStore, scratch)
-	if failed.Status.ExitCode() != 7 {
-		t.Fatalf("failed exit = %d", failed.Status.ExitCode())
-	}
-	if !strings.Contains(string(failed.Stderr), "disk full") {
-		t.Fatalf("failed stderr = %q", failed.Stderr)
-	}
-
 	if _, err := os.Stat(filepath.Join(scratch, "stored")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the store never ran")
 	}
@@ -433,15 +423,17 @@ func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
 	}
 }
 
-// Only the daemon's route can stage a worker for a source whose own is too old
-// for the fetch, or missing. The same statuses from the store are failures: it
-// may already have saved the copy.
-func TestSameHostFetchHandsASourceWithoutTheCommandToTheDaemon(t *testing.T) {
+// Only the daemon's route can decide whether a failed source's worker is
+// missing or too old for the fetch, and stage one, so every source failure
+// is handed to it: clap's usage status, a shell's 126 and 127, and any other.
+// The same statuses from the store are failures: it may already have saved
+// the copy.
+func TestSameHostFetchHandsAFailedSourceToTheDaemon(t *testing.T) {
 	outcome := func(source, store, scratch string) ([]byte, bool, error) {
 		output := runSameHostScript(t, source, store, scratch)
 		return sameHostOutcome(core.CommandOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr})
 	}
-	for _, status := range []int32{clapUsageExitCode, controlNotFoundExitCode} {
+	for _, status := range []int32{2, 7, 126, 127} {
 		scratch := t.TempDir()
 		body, found, err := outcome(fmt.Sprintf("echo \"error: unexpected argument '--encoded' found\" >&2; exit %d", status), sameHostStore, scratch)
 		if body != nil || found || err != nil {

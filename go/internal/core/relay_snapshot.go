@@ -649,6 +649,24 @@ func steeringEventNeedsFinalization(current *SteeringOperation, queuedPrompts it
 
 // QueuedRelayPrompt is the payload-free queue identity exposed in
 // attach/status responses.
+// ClearedQueuedPrompts is what the Clear accepted as clearCommandID removes:
+// the removable prompts queued before it was accepted, so finishing it late
+// never removes a prompt queued after it.
+func (s *RelaySnapshot) ClearedQueuedPrompts(clearCommandID string) []string {
+	cleared := []string{}
+	accepted := s.HandledCommands[clearCommandID].AcceptedOrdinal
+	for _, queued := range s.QueuedPrompts {
+		if !s.RemovableQueuedPrompt(queued.CommandID) {
+			continue
+		}
+		if handled, ok := s.HandledCommands[queued.CommandID]; ok && handled.AcceptedOrdinal > accepted {
+			continue
+		}
+		cleared = append(cleared, queued.CommandID)
+	}
+	return cleared
+}
+
 type QueuedRelayPrompt struct {
 	CommandID   string `json:"command_id"`
 	CreatedAtMs int64  `json:"created_at_ms"`

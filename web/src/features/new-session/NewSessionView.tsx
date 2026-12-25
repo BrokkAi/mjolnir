@@ -73,6 +73,11 @@ interface BundleChoice {
   search?: string;
 }
 
+// The daemon's `core.IsObjectID`: a full, nonzero SHA-1 or SHA-256 commit ID.
+function isObjectId(value: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value) && /[1-9a-f]/i.test(value);
+}
+
 function sessionActivityMs(row: SessionRow): number {
   return row.last_activity_at_ms ?? (Date.parse(row.updated_at) || 0);
 }
@@ -237,6 +242,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [branch, setBranch] = useState('');
   const [base, setBase] = useState('');
   const startPointHintId = useId();
+  const exactCheckoutHintId = useId();
+  const historyLimitHintId = useId();
+  const atErrorId = useId();
+  const baseErrorId = useId();
   const [noLaterHistory, setNoLaterHistory] = useState(false);
   const [title, setTitle] = useState('');
 
@@ -782,6 +791,22 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // stands, so the daemon refuses Branch and Diff base there. A container
   // checks them out in its own workspace either way.
   const startPointUnavailable = requiresProjectDirectory && !(worktreeAvailable && createManagedWorktree);
+  // At checks out a commit of the project bundle's primary repository, and a
+  // bare target opens a directory instead of a bundle, so the daemon refuses
+  // At and the history limit that depends on it there.
+  const exactCheckoutUnavailable = requiresProjectDirectory;
+  // Registration reads the bundle this preflight read, and gives only a
+  // single-repository bundle the history limit: the other repositories would
+  // start with their whole history.
+  const multiRepository =
+    preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 1;
+  const historyLimitUnavailable = exactCheckoutUnavailable || multiRepository;
+  const sendsAt = !exactCheckoutUnavailable && Boolean(at.trim());
+  const sendsHistoryLimit = sendsAt && noLaterHistory && !historyLimitUnavailable;
+  const atInvalid = sendsAt && !isObjectId(at.trim());
+  // The history limit leaves the workspace no remote branches or tags, so the
+  // daemon takes only a full commit ID as Diff base then.
+  const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
   const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const canLaunch =
@@ -793,6 +818,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     dirtyAcknowledged &&
     !needsModel &&
     !mountsIncomplete &&
+    !atInvalid &&
+    !baseInvalid &&
     !allocationError &&
     (preflight?.remote_repairs?.length ?? 0) === 0 &&
     (!requiresProjectDirectory || Boolean(projectDirectory.trim()));
@@ -822,12 +849,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (requiresProjectDirectory) {
       action.create_managed_worktree = worktreeAvailable ? createManagedWorktree : false;
     }
-    if (at.trim()) action.at = at.trim();
+    if (sendsAt) {
+      action.at = at.trim();
+      if (sendsHistoryLimit) action.no_later_history = true;
+    }
     if (!startPointUnavailable) {
       if (branch.trim()) action.branch = branch.trim();
       if (base.trim()) action.base = base.trim();
     }
-    if (noLaterHistory && at.trim()) action.no_later_history = true;
     action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
@@ -865,10 +894,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     worktreeAvailable,
     createManagedWorktree,
     startPointUnavailable,
+    sendsAt,
+    sendsHistoryLimit,
     at,
     branch,
     base,
-    noLaterHistory,
     draft,
     reviewMode,
     noProjectMemory,
@@ -1320,8 +1350,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <input
                   value={at}
                   onChange={event => setAt(event.target.value)}
+                  disabled={exactCheckoutUnavailable}
+                  aria-describedby={exactCheckoutUnavailable ? exactCheckoutHintId : atInvalid ? atErrorId : undefined}
+                  aria-invalid={atInvalid || undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
               <Field label={t('Branch')}>
@@ -1339,7 +1372,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   value={base}
                   onChange={event => setBase(event.target.value)}
                   disabled={startPointUnavailable}
-                  aria-describedby={startPointUnavailable ? startPointHintId : undefined}
+                  aria-describedby={startPointUnavailable ? startPointHintId : baseInvalid ? baseErrorId : undefined}
+                  aria-invalid={baseInvalid || undefined}
                   spellCheck={false}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
@@ -1350,14 +1384,39 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 {t('Branch and Diff base apply only with an isolated managed checkout.')}
               </p>
             )}
-            <label className="flex items-center gap-2 text-sm text-fg">
+            {atInvalid && (
+              <p id={atErrorId} className="text-xs text-danger" role="alert">
+                {t('At (commit) must be a full commit ID.')}
+              </p>
+            )}
+            {baseInvalid && (
+              <p id={baseErrorId} className="text-xs text-danger" role="alert">
+                {t('With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.')}
+              </p>
+            )}
+            <label className="flex items-center gap-2 text-sm text-fg has-[:disabled]:text-muted">
               <input
                 type="checkbox"
-                checked={noLaterHistory}
+                // Unavailable, it shows what the launch does and keeps the
+                // choice for a target or project that takes it.
+                checked={noLaterHistory && !historyLimitUnavailable}
                 onChange={event => setNoLaterHistory(event.target.checked)}
+                disabled={historyLimitUnavailable}
+                aria-describedby={
+                  exactCheckoutUnavailable ? exactCheckoutHintId : multiRepository ? historyLimitHintId : undefined
+                }
               />
               {t('Keep only commits reachable from At and Diff base')}
             </label>
+            {exactCheckoutUnavailable ? (
+              <p id={exactCheckoutHintId} className="text-xs text-muted">
+                {t('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.')}
+              </p>
+            ) : multiRepository && (
+              <p id={historyLimitHintId} className="text-xs text-muted">
+                {t('Keep only commits reachable from At and Diff base applies only to a single-repository project.')}
+              </p>
+            )}
             <label className="flex items-center gap-2 text-sm text-fg">
               <input
                 type="checkbox"
@@ -1586,9 +1645,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               ? t('Repair Git tracking before launching.')
               : dirtyRepositories.length && !dirtyAcknowledged
                 ? t('Acknowledge every repository with uncommitted changes.')
-                : allocationError || mountsIncomplete || !preflightFresh
-                  ? t('Finish the project and resource choices above.')
-                  : ''}
+                : atInvalid || baseInvalid
+                  ? t('Correct the Git start point above.')
+                  : allocationError || mountsIncomplete || !preflightFresh
+                    ? t('Finish the project and resource choices above.')
+                    : ''}
           </p>
         )}
       </Section>

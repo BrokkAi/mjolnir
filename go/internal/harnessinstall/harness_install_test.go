@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 
 	"github.com/klauspost/compress/zstd"
@@ -1970,15 +1971,10 @@ func TestCancellingAnInstallStopsNpmAndLeavesACacheTheNextInstallCompletes(t *te
 	}
 
 	pid, _ := readPID()
-	child := strconv.Itoa(pid)
 	// `kill -0` also succeeds on a zombie, which has already stopped
-	// running. Ask `ps` for the process state: no output (gone) or `Z` means
-	// it is not running, whether or not anything reaped it.
-	alive := func() bool {
-		output, _ := exec.Command("ps", "-o", "stat=", "-p", child).Output()
-		state := strings.TrimSpace(string(output))
-		return state != "" && !strings.HasPrefix(state, "Z")
-	}
+	// running; ProcessIsAlive counts a zombie as gone, whether or not
+	// anything reaped it.
+	alive := func() bool { return client.ProcessIsAlive(uint32(pid)) }
 	for range 100 {
 		if !alive() {
 			break

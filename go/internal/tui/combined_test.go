@@ -312,6 +312,38 @@ func TestComposerFooterKeepsTheChordLabelAndFirstChordApart(t *testing.T) {
 	}
 }
 
+// The focused composer draws the shared notice bar itself, so its clipped
+// notice must carry the same history hint, and drop it while a modal blocks
+// Recent messages.
+func TestFocusedComposerFooterPointsClippedNoticesToRecentMessages(t *testing.T) {
+	session := runningSession()
+	dashboard := dashboardWithSession(session)
+	dashboard.focus = FocusPrompt
+	fixture := client.NewReplacementSessionTestFixture(session.ID, 1)
+	chats := map[string]*chat.ActiveChat{session.ID: chat.ActiveChatOpen(
+		fixture.Stopped, "hel", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", dashboard.notices,
+	)}
+	footer := func() string {
+		buffer, _ := combinedDraw(80, 40, func(frame *chat.Frame) {
+			renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
+		})
+		lines := bufferLines(buffer)
+		return strings.TrimRight(lines[len(lines)-1], " ")
+	}
+	dashboard.SetNotice("Cannot open the selected session because the server is unavailable. Try again later, or check the daemon log.")
+	const hint = " · ctrl+b : › Recent messages"
+	if got := footer(); !strings.HasSuffix(got, "…"+hint) || chat.RawLine(got).Width() != 80 {
+		t.Fatalf("composer footer = %q", got)
+	}
+	dashboard.DispatchCommand(CommandIdNoticeLog)
+	if !dashboard.ModalOpen() {
+		t.Fatal("Recent messages opened as a modal")
+	}
+	if got := footer(); strings.Contains(got, "Recent messages") || !strings.HasSuffix(got, "…") {
+		t.Fatalf("composer footer under a modal = %q", got)
+	}
+}
+
 func TestFailedTranscriptSanitizesMultilineErrorCells(t *testing.T) {
 	buffer, _ := combinedDraw(100, 16, func(frame *chat.Frame) {
 		failure := "target\n\x1b[31mfailed\x1b[0m\twith\rreason"

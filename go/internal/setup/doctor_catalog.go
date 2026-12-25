@@ -83,14 +83,14 @@ func CatalogChecks(config *core.Config, catalogs Catalogs) []DoctorCheck {
 
 func notChecked(id string, reason string) DoctorCheck {
 	return doctorCheckReady(
-		"harness."+id+".catalog",
+		doctorCheckID("harness.catalog", id),
 		l10n.F("Model catalogue of profile %s", id),
 		l10n.F("Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.", reason),
 	)
 }
 
 func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.ProfileConfig) DoctorCheck {
-	checkID := "harness." + id + ".catalog"
+	checkID := doctorCheckID("harness.catalog", id)
 	title := l10n.F("Model catalogue of profile %s", id)
 	count := len(advertised.Models)
 	advertises := func(value string) bool {

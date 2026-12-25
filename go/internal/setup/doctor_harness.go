@@ -114,7 +114,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		names := strings.Join(site.TargetIDs, ", ")
 		// A site gets one check at most, and a target is at one site, so its
 		// first target names the check (#2772).
-		checkID := fmt.Sprintf("harness.%s.targets.%s", id, site.TargetIDs[0])
+		checkID := doctorCheckID("harness.profile.target", id, site.TargetIDs[0])
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -190,7 +190,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 	if profile.Kind != core.HarnessKindClaude {
 		return nil
 	}
-	checkID := fmt.Sprintf("harness.%s.setup-token", id)
+	checkID := doctorCheckID("harness.setup-token", id)
 	title := l10n.F("Claude setup token for profile %s", id)
 	path := core.ClaudeOauthTokenPath(id)
 	_, stored, err := core.ReadClaudeOauthToken(path)
@@ -313,7 +313,7 @@ func profileSkillChecks(id string, profile core.HarnessProfile) []DoctorCheck {
 	if len(details) == 0 {
 		return nil
 	}
-	return []DoctorCheck{doctorCheckWarning("harness."+id+".skills",
+	return []DoctorCheck{doctorCheckWarning(doctorCheckID("harness.skills", id),
 		l10n.F("Skills for profile %s", id), strings.Join(details, " "),
 		l10n.T("Give skills distinct names even when ignoring case and check that their paths are accessible."))}
 }
@@ -329,7 +329,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	if !profile.Enabled {
 		return nil
 	}
-	checkID := fmt.Sprintf("harness.%s.aws-scope", id)
+	checkID := doctorCheckID("harness.aws-scope", id)
 	title := l10n.F("AWS credentials for profile %s", id)
 	role := profile.AWS
 	// Sessions run, without scoping; they are not refused.
@@ -398,7 +398,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		)}
 	}
 	var checks []DoctorCheck
-	targetCheckID := func(targetID string) string { return fmt.Sprintf("%s.%s", checkID, targetID) }
+	targetCheckID := func(targetID string) string { return doctorCheckID("harness.aws-scope.target", id, targetID) }
 	targetTitle := func(targetIDs string) string {
 		return l10n.F("AWS credentials for profile %s on target %s", id, targetIDs)
 	}
@@ -516,7 +516,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(failures)) {
 		checks = append(checks, DoctorCheckFixable(
-			fmt.Sprintf("harness.%s.login", id),
+			doctorCheckID("harness.login", id),
 			l10n.F("Harness profile %s login", id),
 			failures[id],
 			l10n.F("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
@@ -531,7 +531,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 // of the saved configuration).
 func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
-	checkID := fmt.Sprintf("harness.%s", id)
+	checkID := doctorCheckID("harness.profile", id)
 	if !profile.Enabled {
 		return doctorCheckReady(
 			checkID,
@@ -627,7 +627,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 // site's environment settles it; the probe runs on this machine and reads only
 // the profile's, never the target's.
 func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
-	checkID := fmt.Sprintf("harness.%s", id)
+	checkID := doctorCheckID("harness.profile", id)
 	title := l10n.F("Harness profile %s", id)
 	if profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site) {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
@@ -765,7 +765,7 @@ func secretChecks(config, runtimes configStatus, configPath string) []DoctorChec
 	for _, id := range sortedTargetIDs(runtimes.Value) {
 		if err := runtimes.Value.Targets[id].EnsureReady(id); err != nil {
 			checks = append(checks, DoctorCheckFixable(
-				fmt.Sprintf("targets.%s.environment", id),
+				doctorCheckID("targets.environment", id),
 				l10n.F("Target %s environment", id),
 				strings.Join(core.ErrorChain(err), ": "),
 				l10n.T("Make the change named above. Sessions on this target are refused until then."),
@@ -774,7 +774,7 @@ func secretChecks(config, runtimes configStatus, configPath string) []DoctorChec
 	}
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		if check, ok := plainTextCredentialCheck(fmt.Sprintf("profiles.%s", id), &profile.Environment, secrets); ok {
+		if check, ok := plainTextCredentialCheck(doctorCheckID("profiles.secrets", id), fmt.Sprintf("profiles.%s", id), &profile.Environment, secrets); ok {
 			checks = append(checks, check)
 		}
 	}
@@ -784,7 +784,7 @@ func secretChecks(config, runtimes configStatus, configPath string) []DoctorChec
 		if container == nil {
 			continue
 		}
-		if check, ok := plainTextCredentialCheck(fmt.Sprintf("targets.%s", id), &container.Environment, secrets); ok {
+		if check, ok := plainTextCredentialCheck(doctorCheckID("targets.secrets", id), fmt.Sprintf("targets.%s", id), &container.Environment, secrets); ok {
 			checks = append(checks, check)
 		}
 	}
@@ -793,7 +793,7 @@ func secretChecks(config, runtimes configStatus, configPath string) []DoctorChec
 
 // A warning naming each literal environment value under `owner` whose
 // variable name suggests a credential.
-func plainTextCredentialCheck(owner string, environment *core.Environment, secrets string) (DoctorCheck, bool) {
+func plainTextCredentialCheck(checkID, owner string, environment *core.Environment, secrets string) (DoctorCheck, bool) {
 	sources := environment.Sources()
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
@@ -806,7 +806,7 @@ func plainTextCredentialCheck(owner string, environment *core.Environment, secre
 	}
 	example := names[0]
 	return doctorCheckWarning(
-		fmt.Sprintf("%s.secrets", owner),
+		checkID,
 		l10n.T("Credentials in config.toml"),
 		l10n.F(
 			"[%s.environment] holds %s as plain text; config.toml is copied into isolated instances and read as ordinary configuration",
@@ -1074,7 +1074,7 @@ func podmanImageChecks(config configStatus, executor core.CommandExecutor, smoke
 }
 
 func podmanImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := fmt.Sprintf("runtime.podman.image.%s", id)
+	checkID := doctorCheckID("runtime.podman.image", id)
 	title := l10n.F("Podman image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{
@@ -1286,7 +1286,7 @@ func localDockerTargets(config *core.Config) []struct {
 }
 
 func dockerImageCheck(id string, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
-	checkID := fmt.Sprintf("runtime.docker.image.%s", id)
+	checkID := doctorCheckID("runtime.docker.image", id)
 	title := l10n.F("Docker image for target %s", id)
 	if smoke {
 		target := core.TargetsTargetTemplate{

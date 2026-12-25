@@ -13,14 +13,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -326,33 +325,11 @@ func TestCancellationStopsTheCLIProcessGroupAndReachesTheCallerAsAnError(t *test
 	claudeWaitUntilGone(t, pids)
 }
 
-// claudeProcessIsRunning is whether a process is still running. An orphan
-// in a PID namespace can stay a zombie for a while; it is gone for this
-// purpose.
-func claudeProcessIsRunning(pid int) bool {
-	if runtime.GOOS == "linux" {
-		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		if err != nil {
-			return false
-		}
-		// The comm field can contain spaces and parentheses; the state is
-		// the first letter after the last ')'.
-		end := strings.LastIndexByte(string(stat), ')')
-		if end < 0 {
-			return false
-		}
-		fields := strings.Fields(string(stat[end+1:]))
-		return len(fields) != 0 && fields[0][0] != 'Z'
-	}
-	// Signal 0 is an existence probe that sends no signal.
-	return syscall.Kill(pid, 0) == nil
-}
-
 func claudeWaitUntilGone(t *testing.T, pids []int) {
 	t.Helper()
 	for _, pid := range pids {
 		deadline := time.Now().Add(10 * time.Second)
-		for claudeProcessIsRunning(pid) {
+		for client.ProcessIsAlive(uint32(pid)) {
 			if time.Now().After(deadline) {
 				t.Fatalf("process %d survived", pid)
 			}

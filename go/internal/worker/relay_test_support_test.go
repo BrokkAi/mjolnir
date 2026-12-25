@@ -203,6 +203,19 @@ func (r *DurableRelay) injectCommitWriteFault() {
 	r.db.setFault(relayCommitFaultWrite)
 }
 
+// injectCommitWriteFaultAfter lets commits succeed before the next one fails
+// as a write that rolled back.
+func (r *DurableRelay) injectCommitWriteFaultAfter(commits int) {
+	r.db.setFault(relayCommitFaultWrite)
+	r.db.faultAfter = commits
+}
+
+// clearCommitFault drops a fault that has not fired yet.
+func (r *DurableRelay) clearCommitFault() {
+	r.db.fault = nil
+	r.db.faultAfter = 0
+}
+
 // injectCommitSyncFault makes the next commit fail as a sync, which fences
 // every later write.
 func (r *DurableRelay) injectCommitSyncFault() {

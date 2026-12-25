@@ -60,7 +60,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 	}
 
 	profiles := harnessChecks(f2StatusOf(config), &config, alwaysFailingExecutor())
-	profileIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.deepseek" })
+	profileIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.profile:deepseek" })
 	if profileIndex < 0 {
 		t.Fatal("the profile is reported")
 	}
@@ -72,7 +72,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 		t.Fatal(profile.Detail)
 	}
 	// Hard-won: DSH campaign 2026-10-23: doctor reported a DSH profile ready while its AGENTS.md could not be loaded
-	dshIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.dsh" })
+	dshIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.profile:dsh" })
 	if dshIndex < 0 {
 		t.Fatal("the DSH profile is reported")
 	}
@@ -89,7 +89,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 	}
 
 	secrets := secretChecks(f2StatusOf(config), enabledRuntimes(f2StatusOf(config)), configPath)
-	targetIndex := slices.IndexFunc(secrets, func(check DoctorCheck) bool { return check.ID == "targets.boxed.environment" })
+	targetIndex := slices.IndexFunc(secrets, func(check DoctorCheck) bool { return check.ID == "targets.environment:boxed" })
 	if targetIndex < 0 {
 		t.Fatal("the target is reported")
 	}
@@ -152,7 +152,7 @@ func TestDoctorPointsPlainTextCredentialsAtTheSecretsFileAndChecksItsMode(t *tes
 	for _, check := range checks {
 		ids = append(ids, check.ID)
 	}
-	if want := []string{"profiles.plain.secrets", "targets.podman.secrets"}; !slices.Equal(ids, want) {
+	if want := []string{"profiles.secrets:plain", "targets.secrets:podman"}; !slices.Equal(ids, want) {
 		t.Fatalf("%q, want %q: %+v", ids, want, checks)
 	}
 	for _, check := range checks {
@@ -392,24 +392,24 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		executor    core.CommandExecutor
 		want        []string
 	}{
-		{"one host and a token", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, "", windows, noLogin, []string{"ready harness.claude"}},
-		{"one host and an API key", map[string]string{"ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"ready harness.claude"}},
-		{"one host and a stored token", nil, "token", windows, noLogin, []string{"ready harness.claude"}},
-		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
-		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
-		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.winbox"}},
-		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"warning harness.claude"}},
-		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.claude"}},
-		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
-		{"no login beside Claude Platform on Google Cloud", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
-		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
-		{"a gateway beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"ready harness.claude"}},
-		{"a gateway switch without its URL beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"fixable harness.claude"}},
-		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.claude"}},
-		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.winbox"}},
-		{"a token, and Foundry on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_foundry": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.winbox"}},
+		{"one host and a token", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token"}, "", windows, noLogin, []string{"ready harness.profile:claude"}},
+		{"one host and an API key", map[string]string{"ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"ready harness.profile:claude"}},
+		{"one host and a stored token", nil, "token", windows, noLogin, []string{"ready harness.profile:claude"}},
+		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.profile:claude"}},
+		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.profile:claude"}},
+		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
+		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"no login beside Claude Platform on Google Cloud", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"a gateway beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"ready harness.profile:claude"}},
+		{"a gateway switch without its URL beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"fixable harness.profile:claude"}},
+		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.profile:claude"}},
+		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
+		{"a token, and Foundry on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_foundry": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
 		// POSIX sessions do not read the token, so they need the login (#2743).
-		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.podman"}},
+		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:podman"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
@@ -495,77 +495,77 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 		detail   string
 	}{
 		{"a target selects Bedrock", claude(token), map[string]core.TargetTemplate{"box": box(bedrock)}, alwaysFailingExecutor,
-			[]string{"warning harness.agent"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"warning harness.profile:agent"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock with an API key", claude(token),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent"}, "an API key for it is available"},
+			[]string{"ready harness.profile:agent"}, "an API key for it is available"},
 		{"a target selects Bedrock over the profile's Vertex", claude(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}),
 			map[string]core.TargetTemplate{"box": box(bedrock)}, awsWorks,
-			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
+			[]string{"warning harness.profile:agent"}, "selects Amazon Bedrock"},
 		{"another target does not", claude(token), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock where another needs a login", claude(nil), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"fixable harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"fixable harness.profile:agent", "warning harness.profile.target:agent:box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target supplies the key", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent"}, "authentication is available"},
+			[]string{"ready harness.profile:agent"}, "authentication is available"},
 		{"another target does not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain cannot use this profile"},
 		{"a target that spells the key differently", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.other"}, "Sessions on other cannot use this profile"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:other"}, "Sessions on other cannot use this profile"},
 		// Each target's own warning has an ID of its own (#2772), even for a
 		// target named like the old environment check.
 		{"two targets do not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.other", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:other", "warning harness.profile.target:agent:plain"}, "Sessions on plain cannot use this profile"},
 		{"two targets select cloud providers", claude(token),
 			map[string]core.TargetTemplate{"environment": box(bedrock), "plain": plain, "vertex": box(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.environment", "warning harness.agent.targets.vertex"}, "environment of target vertex selects"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:environment", "warning harness.profile.target:agent:vertex"}, "environment of target vertex selects"},
 		// A target that supplies a credential does not vouch for targets whose
 		// sessions use the stored login (#2743).
 		{"a target supplies a Copilot token", signedIn(core.HarnessKindCopilot, ""),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"COPILOT_GITHUB_TOKEN": "token"}), "plain": plain, "plain2": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain, plain2 need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain, plain2 need the profile's stored login"},
 		{"a target supplies a Copilot token beside a login", signedIn(core.HarnessKindCopilot, copilotLogin),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"COPILOT_GITHUB_TOKEN": "token"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent"}, "authentication is available"},
+			[]string{"ready harness.profile:agent"}, "authentication is available"},
 		{"a target supplies a Claude token", claude(nil), map[string]core.TargetTemplate{"box": box(token), "plain": plain}, claudeSignedOut,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain need the profile's stored login"},
 		{"a target supplies an Anthropic API key", claude(nil), map[string]core.TargetTemplate{"box": box(map[string]string{"ANTHROPIC_API_KEY": "key"}), "plain": plain}, claudeSignedOut,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain need the profile's stored login"},
 		{"a target supplies an Anthropic API key beside a login", claude(nil), map[string]core.TargetTemplate{"box": box(map[string]string{"ANTHROPIC_API_KEY": "key"}), "plain": plain}, claudeStatus(claudeLoggedIn),
-			[]string{"ready harness.agent"}, "authentication is available"},
+			[]string{"ready harness.profile:agent"}, "authentication is available"},
 		{"a target selects Bedrock with an API key where another needs a login", claude(nil),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "key"}), "plain": plain}, claudeSignedOut,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain need the profile's stored login"},
 		{"sites around a token share one login check", claude(nil),
 			map[string]core.TargetTemplate{"a-plain": plain, "b-token": box(token), "c-plain": box(map[string]string{"TZ": "UTC"})}, claudeSignedOut,
-			[]string{"ready harness.agent", "warning harness.agent.targets.a-plain", "warning harness.agent.targets.c-plain"}, "Sessions on c-plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:a-plain", "warning harness.profile.target:agent:c-plain"}, "Sessions on c-plain need the profile's stored login"},
 		{"sites after a token share one login check", claude(nil),
 			map[string]core.TargetTemplate{"a-token": box(token), "b-plain": plain, "c-plain": box(map[string]string{"TZ": "UTC"})}, claudeSignedOut,
-			[]string{"ready harness.agent", "warning harness.agent.targets.b-plain", "warning harness.agent.targets.c-plain"}, "Sessions on b-plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:b-plain", "warning harness.profile.target:agent:c-plain"}, "Sessions on b-plain need the profile's stored login"},
 		{"a target supplies an OpenCode provider key", signedIn(core.HarnessKindOpenCode, ""),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"DEEPSEEK_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:plain"}, "Sessions on plain need the profile's stored login"},
 		{"no runtime takes sessions", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()), nil, alwaysFailingExecutor,
-			[]string{"fixable harness.agent"}, "MINIMAX_API_KEY"},
+			[]string{"fixable harness.profile:agent"}, "MINIMAX_API_KEY"},
 		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent"}, "An Amazon Bedrock API key is available"},
+			[]string{"ready harness.profile:agent"}, "An Amazon Bedrock API key is available"},
 		{"sites share one successful AWS probe", claude(bedrock),
 			map[string]core.TargetTemplate{"a-plain": plain, "b-plain": box(map[string]string{"TZ": "UTC"})}, awsWorks,
-			[]string{"ready harness.agent"}, "AWS credential chain is available"},
+			[]string{"ready harness.profile:agent"}, "AWS credential chain is available"},
 		{"sites around a Bedrock API key share one failed AWS probe", claude(bedrock),
 			map[string]core.TargetTemplate{"a-plain": plain, "b-key": box(map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "key"}), "c-plain": box(map[string]string{"TZ": "UTC"})},
 			func() core.CommandExecutor { return newFakeExecutor(respond(core.CommandOutput{Status: 1})) },
-			[]string{"ready harness.agent", "warning harness.agent.targets.a-plain", "warning harness.agent.targets.c-plain"}, "AWS credential chain could not be verified"},
+			[]string{"ready harness.profile:agent", "warning harness.profile.target:agent:a-plain", "warning harness.profile.target:agent:c-plain"}, "AWS credential chain could not be verified"},
 		{"a target holds its own AWS credentials", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id"})}, awsWorks,
-			[]string{"warning harness.agent"}, "sets AWS variables, so Mjolnir forwards no AWS credentials there"},
+			[]string{"warning harness.profile:agent"}, "sets AWS variables, so Mjolnir forwards no AWS credentials there"},
 		{"a target without them", claude(bedrock), map[string]core.TargetTemplate{"box": plain}, awsWorks,
-			[]string{"ready harness.agent"}, "AWS credential chain is available"},
+			[]string{"ready harness.profile:agent"}, "AWS credential chain is available"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := core.DefaultConfig()
@@ -618,11 +618,11 @@ func TestDoctorJudgesAProfileOnlyByRuntimesThatCanBeUsed(t *testing.T) {
 	}
 	var got []string
 	for _, check := range RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{}) {
-		if strings.HasPrefix(check.ID, "harness.windows-reads") || strings.HasPrefix(check.ID, "harness.posix-reads") {
+		if strings.HasPrefix(check.ID, "harness.profile:windows-reads") || strings.HasPrefix(check.ID, "harness.profile:posix-reads") {
 			got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
 		}
 	}
-	if want := []string{"fixable harness.posix-reads", "ready harness.windows-reads"}; !slices.Equal(got, want) {
+	if want := []string{"fixable harness.profile:posix-reads", "ready harness.profile:windows-reads"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -669,7 +669,7 @@ func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
 	checks := func() []DoctorCheck {
 		var found []DoctorCheck
 		for _, check := range harnessChecks(f2StatusOf(cfg), &cfg, alwaysFailingExecutor()) {
-			if check.ID == "harness.work.skills" {
+			if check.ID == "harness.skills:work" {
 				found = append(found, check)
 			}
 		}
@@ -804,7 +804,7 @@ func TestSettingsMjLoginAndDoctorAgreeWhetherASignInHelps(t *testing.T) {
 			offered := offeredTargets(&saved, nil)
 			var main *DoctorCheck
 			for _, check := range harnessChecks(configStatus{Value: &saved}, &offered, alwaysFailingExecutor()) {
-				if check.ID == "harness.agent" {
+				if check.ID == "harness.profile:agent" {
 					main = &check
 				}
 			}
@@ -853,7 +853,7 @@ func TestDoctorJudgesAProfileWhereSessionsStartWhenNoRuntimeIsUsable(t *testing.
 	}
 	checked := false
 	for _, check := range harnessChecks(configStatus{Value: &saved}, &offered, alwaysFailingExecutor()) {
-		if check.ID != "harness.agent" {
+		if check.ID != "harness.profile:agent" {
 			continue
 		}
 		checked = true
@@ -953,7 +953,7 @@ func TestGoldenDoctorNamesWhereAConfiguredCredentialKeepsSessionsOffTheStoredSet
 					t.Errorf("check ID %s repeats", check.ID)
 				}
 				ids[check.ID] = true
-				if strings.HasPrefix(check.ID, "harness.claude.setup-token") {
+				if strings.HasPrefix(check.ID, "harness.setup-token:claude") {
 					found = append(found, check)
 				}
 			}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -98,13 +99,13 @@ wait
 			// close has reaped Git. Its child was killed with it and is reaped by
 			// whoever adopted it.
 			for _, pid := range pids[:2] {
-				for deadline := time.Now().Add(10 * time.Second); !acpTestsProcessIsGone(pid); time.Sleep(5 * time.Millisecond) {
+				for deadline := time.Now().Add(10 * time.Second); client.ProcessIsAlive(uint32(pid)); time.Sleep(5 * time.Millisecond) {
 					if time.Now().After(deadline) {
 						t.Fatalf("process %d outlived close", pid)
 					}
 				}
 			}
-			if outputHeld && acpTestsProcessIsGone(pids[2]) {
+			if outputHeld && !client.ProcessIsAlive(uint32(pids[2])) {
 				t.Error("nothing held Git's output open")
 			}
 			if changes := relay.gitRefChanges.Borrow(); changes != 0 {
