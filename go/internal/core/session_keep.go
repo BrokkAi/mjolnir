@@ -280,10 +280,9 @@ func InstallSessionKeepDir(cwd, sessionID string, environment map[string]string)
 // InterpretCheckoutTopLevel interprets the result of `git -C <cwd> rev-parse
 // --show-toplevel` when locating a session's keep directory: the top level
 // and true inside a Git repository, cwd and false for a directory without one
-// (ReadGitRepositoryAbsence), and an error for any other Git failure. status is
-// nil when Git ended without an exit code.
-func InterpretCheckoutTopLevel(cwd string, status *int, stdout, stderr []byte) (string, bool, error) {
-	if status != nil && *status == 0 {
+// (ReadGitRepositoryAbsence), and an error for any other Git failure.
+func InterpretCheckoutTopLevel(cwd string, status int, stdout, stderr []byte, absence GitRepositoryAbsence) (string, bool, error) {
+	if status == 0 {
 		if !utf8.Valid(stdout) {
 			return "", false, errors.New("decode Git checkout top level: stream did not contain valid UTF-8")
 		}
@@ -293,7 +292,7 @@ func InterpretCheckoutTopLevel(cwd string, status *int, stdout, stderr []byte) (
 		}
 		return top, true, nil
 	}
-	if status != nil && ReadGitRepositoryAbsence(*status, stderr) != GitRepositoryNotAbsent {
+	if absence != GitRepositoryNotAbsent {
 		return cwd, false, nil
 	}
 	return "", false, fmt.Errorf("resolve checkout %s: %s", cwd, strings.TrimSpace(lossyUTF8(stderr)))
@@ -306,9 +305,9 @@ func InterpretCheckoutTopLevel(cwd string, status *int, stdout, stderr []byte) (
 // and absolute where a session records it relative to the target user's
 // home, while a Move's preview and capture find the keep directory under the
 // session's recorded checkout.
-func InterpretCheckoutTopLevelAsGiven(cwd string, status *int, stdout, stderr []byte) (string, bool, error) {
-	if status == nil || *status != 0 {
-		return InterpretCheckoutTopLevel(cwd, status, stdout, stderr)
+func InterpretCheckoutTopLevelAsGiven(cwd string, status int, stdout, stderr []byte, absence GitRepositoryAbsence) (string, bool, error) {
+	if status != 0 {
+		return InterpretCheckoutTopLevel(cwd, status, stdout, stderr, absence)
 	}
 	if !utf8.Valid(stdout) {
 		return "", false, errors.New("decode Git checkout top level: stream did not contain valid UTF-8")
@@ -320,7 +319,7 @@ func InterpretCheckoutTopLevelAsGiven(cwd string, status *int, stdout, stderr []
 	if prefix == "" {
 		return cwd, true, nil
 	}
-	return InterpretCheckoutTopLevel(cwd, status, []byte(top), stderr)
+	return InterpretCheckoutTopLevel(cwd, status, []byte(top), stderr, absence)
 }
 
 func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)) (string, bool, error) {
@@ -333,7 +332,12 @@ func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)
 	if err != nil {
 		return "", false, err
 	}
-	top, repository, err := InterpretCheckoutTopLevel(absolute, sessionKeepExitCode(output), output.Stdout, output.Stderr)
+	status := output.Status.ExitCode()
+	absence, err := ReadLocalGitRepositoryAbsence(ctx, absolute, status, output.Stderr)
+	if err != nil {
+		return "", false, err
+	}
+	top, repository, err := InterpretCheckoutTopLevel(absolute, status, output.Stdout, output.Stderr, absence)
 	if err != nil {
 		return "", false, err
 	}
@@ -342,14 +346,6 @@ func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)
 		return "", false, fmt.Errorf("resolve checkout top level %s: %w", top, err)
 	}
 	return canonical, repository, nil
-}
-
-func sessionKeepExitCode(output ProcessOutput) *int {
-	if output.Status == nil || output.Status.ExitCode() < 0 {
-		return nil
-	}
-	code := output.Status.ExitCode()
-	return &code
 }
 
 // createKeepDirectory creates the keep directory below checkout. It follows no
@@ -436,7 +432,11 @@ func planGitInfoExclude(ctx context.Context, repository, line string, reading fu
 		return none, err
 	}
 	if !output.Status.Success() {
-		if ReadGitRepositoryAbsence(output.Status.ExitCode(), output.Stderr) != GitRepositoryNotAbsent {
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, repository, output.Status.ExitCode(), output.Stderr)
+		if err != nil {
+			return none, err
+		}
+		if absence != GitRepositoryNotAbsent {
 			return none, nil
 		}
 		return none, fmt.Errorf("resolve info/exclude in %s: %s", repository, strings.TrimSpace(lossyUTF8(output.Stderr)))

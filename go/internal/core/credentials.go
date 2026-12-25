@@ -115,9 +115,39 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 	return ClaudeEnvironmentAuthFromForTarget(environment, target)
 }
 
-// ClaudeCloudProviderVariables are the variables ClaudeEnvironmentAuthFromForTarget
-// reads to select Amazon Bedrock, Vertex AI or Foundry.
-var ClaudeCloudProviderVariables = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+// ClaudeCloudProviderVariables are Claude Code's cloud provider switches, as
+// Claude Code 2.1.354 reads them: any one turned on makes it use that
+// provider instead of its own login. ClaudeEnvironmentAuthFromForTarget
+// recognizes Amazon Bedrock, Vertex AI and Foundry among them.
+var ClaudeCloudProviderVariables = []string{
+	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+}
+
+// ClaudeTokenVariables are the variables ClaudeEnvironmentAuthFromForTarget
+// reads a token from in place of Claude Code's login, in the order it
+// prefers them.
+var ClaudeTokenVariables = []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+
+// ClaudeEnvironmentLoginVariables are every variable through which Claude
+// Code 2.1.354 authenticates without its own login: ClaudeTokenVariables,
+// the file descriptors it reads an API key or an OAuth token from, and
+// ClaudeCloudProviderVariables.
+var ClaudeEnvironmentLoginVariables = slices.Concat(
+	ClaudeTokenVariables,
+	[]string{"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"},
+	ClaudeCloudProviderVariables,
+)
+
+// GrokLoginEnvironment are the variables through which Grok Build 1.0.112
+// uses a login other than the one saved in its home, hides that login, or
+// asks for billing somewhere else. Asking `grok agent stdio` for billing
+// with a saved login and one variable at a time showed them: GROK_AUTH holds
+// a login record, GROK_AUTH_PATH names another login file, GROK_LOCAL_AUTH
+// hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
+// request. XAI_API_KEY is not among them: Grok Build reports billing for a
+// grok.com login only.
+var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
 
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
 	enabled := func(name string) bool {
@@ -140,7 +170,7 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	if enabled("CLAUDE_CODE_USE_FOUNDRY") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Microsoft Foundry"}, true
 	}
-	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+	for _, name := range ClaudeTokenVariables {
 		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
 			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
 		}

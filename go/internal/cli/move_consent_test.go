@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
 	}
 	untracked := core.SuspendPreflight{
-		Untracked:          []core.UntrackedPath{path("scratch.txt"), path("evil\x1b[2K\rname.txt")},
+		Untracked:          []core.UntrackedPath{path("notes  draft.txt"), path("a\x1b[2Jb\r\n\t\u009b\u202e")},
 		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
 		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
 		KeepDirs:           []core.KeepDir{{Checkout: core.DefaultCheckoutKey(), Title: "Loose files in .mj/keep"}},
@@ -50,6 +51,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		name             string
 		given            core.SuspendConsent
 		detail           string
+		dropped          string
 		yes, unavailable bool
 		finds            []*core.SuspendPreflight // one for each preparation
 		answers          string
@@ -63,7 +65,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	}{
 		{name: "untracked, accepted, and another file appears", finds: []*core.SuspendPreflight{&untracked, &more}, answers: "y"},
 		{name: "untracked, declined", finds: []*core.SuspendPreflight{&untracked}, answers: "n"},
-		{name: "both, accepted", finds: []*core.SuspendPreflight{&both, &both}, answers: "yy"},
+		{name: "both, accepted", dropped: "Dropped /saved/\nlibrary on the bare target.", finds: []*core.SuspendPreflight{&both, &both}, answers: "yy"},
 		{name: "both, only the operation accepted", finds: []*core.SuspendPreflight{&both}, answers: "yn"},
 		{name: "a rebase starts after the first answer", finds: []*core.SuspendPreflight{&untracked, &both, &both}, answers: "yy"},
 		{name: "a blocker", finds: []*core.SuspendPreflight{&blocked}},
@@ -98,6 +100,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 				Selection:              core.MoveSelection{SessionID: "session-1", Consent: consent},
 				SourceTargetTemplateID: "podman",
 				SuspendPreflight:       found,
+				DroppedSettings:        tc.dropped,
 				SourceUnavailable:      tc.unavailable,
 				Conversion:             tc.converts,
 				StopsSubagents:         tc.subagents != workingSubagents{},
@@ -115,7 +118,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.detail != "" && !tc.yes && !tc.unavailable {
+		if tc.dropped != "" || tc.detail != "" && !tc.yes && !tc.unavailable {
 			golden.WriteString("dry run:\n" + formatMoveDryRun(&first, tc.subagents) + "interactive:\n")
 		}
 		ask := func(question string) (bool, error) {
@@ -146,5 +149,23 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)
 		}
 	}
+	// A bare destination requests a clear even when there is no size to lose.
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	saved := os.Stdin
+	os.Stdin = null
+	defer func() { os.Stdin = saved }()
+	golden.WriteString("=== bare destination without saved settings ===\n")
+	golden.WriteString(capture(t, &os.Stderr, func() error {
+		bare := "bare"
+		_, err := promptMoveConfirmation(t.Context(), &core.MovePreparation{
+			SourceProfileID: "source", SourceTargetTemplateID: "podman",
+			Selection: core.MoveSelection{SessionID: "session-1", TargetTemplateID: &bare, ClearResourceAllocation: true},
+		}, nil)
+		return err
+	}) + "n\n")
 	core.AssertGolden(t, "testdata", "move-consent", golden.String())
 }

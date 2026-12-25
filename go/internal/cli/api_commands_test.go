@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"io"
@@ -1592,34 +1591,6 @@ func TestARefusedStartNamesTheFlagsTheUserTyped(t *testing.T) {
 	}
 }
 
-// R2-3: the `mj suspend` refusal told the user to "retry with
-// acknowledge_unpublished_work=true", the API field. The CLI's flag is
-// `--acknowledge-unpublished-work`.
-// Hard-won: d7b2f496: the unpublished-work refusal named the API field instead of the CLI flag.
-func TestARefusedSuspendNamesTheFlagTheUserTypes(t *testing.T) {
-	if got := nameSuspendFlags(errors.New("retry with interrupt=true")).Error(); got != "retry with --interrupt" {
-		t.Errorf("%q, want %q", got, "retry with --interrupt")
-	}
-	interrupt, ok := mustParse(t, "suspend", "--interrupt").(commandSuspend)
-	if !ok || !interrupt.args.interrupt || interrupt.args.discardUntracked || interrupt.args.abortOperation {
-		t.Errorf("suspend --interrupt parsed as %+v", interrupt)
-	}
-	for _, entry := range []struct{ api, cli string }{
-		{
-			"the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with acknowledge_unpublished_work=true to suspend it",
-			"the Mjolnir API answered 409 Conflict: publication status is unverified for this live clone; retry with --acknowledge-unpublished-work to suspend it",
-		},
-		{
-			"the Mjolnir API answered 409 Conflict: the checkout has unpublished or unverified work; confirm suspension with acknowledge_unpublished_work=true",
-			"the Mjolnir API answered 409 Conflict: the checkout has unpublished or unverified work; confirm suspension with --acknowledge-unpublished-work",
-		},
-	} {
-		if got := nameSuspendFlags(fmt.Errorf("%s", entry.api)).Error(); got != entry.cli {
-			t.Errorf("%q, want %q", got, entry.cli)
-		}
-	}
-}
-
 // F-11: a destroyed session that never took a prompt was offered `mj resume
 // --history`, which then failed with "no prompt to restore from".
 // Hard-won: 94305629: a never-prompted archived session was offered a resume that always failed.
@@ -2629,6 +2600,10 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s\n=== dry run during rebase in a raw checkout ===\n%s", refusal, dryRunClean, dryRunRebase, dryRunRawRebase)
 	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
 	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
+	output += "\n=== dry run with blockers from an older worker ===\n" + formatSuspendDryRun(&core.SuspendPreflight{
+		SessionID: "session-4",
+		Blockers:  []core.SuspendBlocker{unusualPathBlocker()},
+	})
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)
 }
 

@@ -62,8 +62,8 @@ func (e *reservingEnvironment) Resolve(ctx context.Context, handle *sessionrunti
 	return resolved, err
 }
 
-func (e *reservingEnvironment) ResolveChoice(ctx context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
-	resolved, err := e.fakeEnvironment.ResolveChoice(ctx, choice)
+func (e *reservingEnvironment) ResolveChoice(ctx context.Context, sessionID string, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
+	resolved, err := e.fakeEnvironment.ResolveChoice(ctx, sessionID, choice)
 	if err != nil {
 		return resolved, err
 	}

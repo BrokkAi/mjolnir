@@ -559,7 +559,7 @@ func resolveMoveKeepDir(executor core.CommandExecutor, backend *core.TargetsTarg
 		return "", err
 	}
 	status := output.Status
-	topLevel, _, err := core.InterpretCheckoutTopLevelAsGiven(cwd, &status, output.Stdout, output.Stderr)
+	topLevel, _, err := core.InterpretCheckoutTopLevelAsGiven(cwd, status, output.Stdout, output.Stderr, core.ReadGitRepositoryAbsence(status, output.Stderr))
 	if err != nil {
 		return "", err
 	}

@@ -3272,6 +3272,17 @@ func (h HarnessProfile) ready(id string, site LaunchSite) error {
 		}
 	}
 	if needsKey && !h.SuppliesAPIKey(envKey, site) {
+		if !site.OS.IsWindows() {
+			var found string
+			for name, value := range h.Environment.Resolved(site.OS) {
+				if name != envKey && strings.EqualFold(name, envKey) && strings.TrimSpace(value) != "" {
+					found = max(found, name)
+				}
+			}
+			if found != "" {
+				return l10n.NewError("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", id, found, envKey)
+			}
+		}
 		if h.Kind == HarnessKindVibe {
 			return l10n.NewError("Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id)
 		}
@@ -3734,20 +3745,20 @@ func (h HarnessProfile) ExcludeHarnessEnvironmentForTarget(environment map[strin
 //
 // Codex AuthSchemeNativeLogin profiles require `auth.json` at launch unless
 // an accepted API-key/token environment variable is supplied.
-func (h HarnessProfile) MissingNativeLoginReason(id string) (string, bool) {
+func (h HarnessProfile) MissingNativeLoginReason(id string, site LaunchSite) (string, bool) {
 	if h.Kind != HarnessKindCodex {
 		return "", false
 	}
 	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
-		if h.SuppliesAPIKey(name, ProfileOnlySite(ThisMachineOS())) {
+		if h.SuppliesAPIKey(name, site) {
 			suppliesKey = true
 			break
 		}
 	}
-	info, err := os.Stat(h.AuthenticationMarker())
+	info, err := os.Stat(h.AuthenticationMarkerAt(nil, site))
 	filePresent := err == nil && info.Mode().IsRegular()
-	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthScheme()))
+	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthSchemeAt(nil, site)))
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
 		return "", false
 	}

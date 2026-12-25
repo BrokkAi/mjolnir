@@ -2,14 +2,51 @@ package mjimport
 
 import (
 	"cmp"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestMain(m *testing.M) {
+	if err := os.Setenv("GIT_ALLOW_PROTOCOL", "file"); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("LC_ALL", "C"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+type importTransport struct {
+	core.ProcessExecutor
+	server       string
+	failFetch    bool
+	inspectFetch func(string) error
+}
+
+func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.failFetch && slices.Contains(cmd.Args, "fetch") {
+		e.server += ".missing"
+	}
+	cmd.Env["GIT_CONFIG_COUNT"] = "2"
+	cmd.Env["GIT_CONFIG_KEY_1"] = "protocol.version"
+	cmd.Env["GIT_CONFIG_VALUE_1"] = "0"
+	cmd.Env["GIT_CONFIG_KEY_0"] = "url." + e.server + ".insteadOf"
+	cmd.Env["GIT_CONFIG_VALUE_0"] = "https://github.com/example/app.git"
+	out, err := e.ProcessExecutor.ExecuteWithStdin(cmd, input)
+	if err == nil && out.Status == 0 && e.inspectFetch != nil && slices.Contains(cmd.Args, "fetch") {
+		err = e.inspectFetch(cmd.Args[slices.Index(cmd.Args, "-C")+1])
+	}
+	return out, err
+}
 
 // A branch with neither an upstream nor a remote HEAD imports into a
 // workspace against the nearest commit that the selected source's
@@ -35,7 +72,22 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// push is what the clone a workspace restores into gets from the
 		// checkout: the selected source's branches, by default origin's.
 		push string
+		live string
 	}{
+		{name: "live deleted", live: "delete", base: "origin/main"},
+		{name: "live rewritten", live: "rewrite", base: "origin/main"},
+		{name: "live stale upstream", live: "upstream", base: "origin/main"},
+		{name: "live failed fetch", live: "fail-fetch", base: "origin/topic"},
+		{name: "live filtered", live: "filtered", base: "origin/topic"},
+		{name: "live advanced", live: "advance", base: "origin/topic"},
+		{name: "live annotated tag", live: "tag", base: "origin/topic"},
+		{name: "live unborn", live: "unborn", base: "origin/main"},
+		{name: "live unborn advanced", live: "unborn-advance", base: "origin/a-topic"},
+		// The local base was deleted on the server and main moved on since the
+		// last fetch; the old main is still in the checkout and in a clone.
+		{name: "live unborn deleted and advanced", live: "unborn-main-advance", base: "origin/main"},
+		{name: "live unrelated", live: "unrelated", refusal: "shares no history with the branches and tags"},
+		{name: "live offline", live: "offline", base: "origin/topic"},
 		{name: "closer feature ref", base: "origin/feature", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/feature", "HEAD")
@@ -90,7 +142,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// Git allows a slash in a remote's name, which puts the refs of
 		// `origin/fork` inside origin's `refs/remotes/origin/`.
 		{name: "closer ref on a remote named inside origin", base: "origin/main", push: "refs/remotes/origin/main:refs/heads/main", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/main", "HEAD")
 			commit(t, app, "local")
@@ -99,7 +151,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// default refspec writes the same refs, so no ref shows the source.
 		{name: "refs that another remote's refspec also writes", refusal: "the fetch refspecs of its remotes write to the same refs", prepare: func(t *testing.T, app string) {
 			importTestGit(t, app, "remote", "rename", "origin", "fork/origin")
-			importTestGit(t, app, "remote", "add", "fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "fork")
 			commit(t, app, "forked")
 			importTestGit(t, app, "update-ref", "refs/remotes/fork/main", "HEAD")
 			commit(t, app, "local")
@@ -114,7 +166,7 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		// origin's branch fork/topic is origin's even though a remote is
 		// named origin/fork, because that remote fetches elsewhere.
 		{name: "origin's branch named like another remote", base: "origin/fork/topic", prepare: func(t *testing.T, app string) {
-			importTestGit(t, app, "remote", "add", "origin/fork", "https://github.com/fork/app.git")
+			addNestedRemote(t, app, "origin/fork")
 			importTestGit(t, app, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/fork/*")
 			commit(t, app, "topic1")
 			importTestGit(t, app, "update-ref", "refs/remotes/origin/fork/topic", "HEAD")
@@ -155,11 +207,26 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			directory := t.TempDir()
-			app := filepath.Join(directory, "app")
+			app := filepath.Join(directory, "app checkout")
 			importTestInitializeRepository(t, app, "app")
 			importTestGit(t, app, "switch", "-q", "--no-track", "-c", "topic")
-			test.prepare(t, app)
-			if test.refusal != "" {
+			if test.prepare != nil {
+				test.prepare(t, app)
+			} else {
+				commit(t, app, "published")
+				if strings.HasPrefix(test.live, "unborn") {
+					// Sort before main if both commits have the same timestamp.
+					importTestGit(t, app, "update-ref", "refs/remotes/origin/a-topic", "HEAD")
+					importTestGit(t, app, "switch", "--orphan", "pages")
+				} else {
+					importTestGit(t, app, "update-ref", "refs/remotes/origin/topic", "HEAD")
+					if test.live == "upstream" {
+						importTestGit(t, app, "branch", "--set-upstream-to", "origin/topic")
+					}
+					commit(t, app, "private")
+				}
+			}
+			if test.refusal != "" && test.live == "" {
 				_, err := importDeltaBase(app, "https://github.com/example/app.git")
 				importTestErrorContains(t, err, test.refusal, "")
 				return
@@ -168,6 +235,66 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "add", "edited")
 			importTestWrite(t, filepath.Join(app, "edited"), "unstaged")
 			importTestWrite(t, filepath.Join(app, "untracked"), "new")
+			// The clone a workspace restores into has the remote's branches.
+			origin := filepath.Join(directory, "origin.git")
+			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
+			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
+
+			transport := importTransport{server: origin, failFetch: test.live == "fail-fetch"}
+			switch test.live {
+			case "advance", "filtered", "unborn-advance", "unborn-main-advance", "fail-fetch", "rewrite", "unrelated":
+				other := filepath.Join(directory, "other")
+				importTestGit(t, directory, "clone", "-q", origin, other)
+				branch := "topic"
+				if test.live == "unborn-advance" {
+					branch = "a-topic"
+				}
+				if test.live == "unborn-main-advance" {
+					branch = "main"
+					importTestGit(t, origin, "update-ref", "-d", "refs/heads/a-topic")
+				}
+				start := "origin/" + branch
+				if test.live == "rewrite" {
+					start = "main"
+				}
+				importTestGit(t, other, "switch", "--detach", start)
+				if test.live == "unrelated" {
+					importTestGit(t, other, "switch", "--orphan", "new")
+					importTestGit(t, origin, "update-ref", "-d", "refs/heads/main")
+				}
+				importTestWrite(t, filepath.Join(other, "server-only"), "server-only")
+				importTestGit(t, other, "add", "server-only")
+				importTestGit(t, other, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "server")
+				importTestGit(t, other, "push", "-qf", "origin", "HEAD:refs/heads/"+branch)
+				if test.live == "filtered" || test.live == "advance" {
+					filtered := test.live == "filtered"
+					if filtered {
+						importTestGit(t, origin, "config", "uploadpack.allowFilter", "true")
+					}
+					objects := importTestGitOutput(t, other, "rev-parse", "HEAD^{tree}", "HEAD:server-only")
+					transport.inspectFetch = func(scratch string) error {
+						result, err := gitOutput(scratch, nil, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+						if err != nil {
+							return err
+						}
+						for _, oid := range strings.Fields(objects) {
+							if strings.Contains(result, oid) == filtered {
+								return fmt.Errorf("filtered=%v: unexpected presence or absence of server-only object %s", filtered, oid)
+							}
+						}
+						return nil
+					}
+				}
+			case "unborn":
+				importTestGit(t, origin, "update-ref", "-d", "refs/heads/a-topic")
+			case "delete", "upstream", "tag":
+				if test.live == "tag" {
+					importTestGit(t, origin, "-c", "user.name=Test", "-c", "user.email=test@example.org", "tag", "-am", "published", "release", "topic")
+				}
+				importTestGit(t, origin, "update-ref", "-d", "refs/heads/topic")
+			case "offline":
+				transport.server = filepath.Join(directory, "missing")
+			}
 			config := core.DefaultConfig()
 			config.Bundles = map[string]core.ProjectBundle{"app": {
 				PrimaryRepo:  "app",
@@ -185,10 +312,23 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			imported, err := ImportNativeSession(&config, &state, NativeImportRequest{
 				Harness: core.HarnessKindMuse, HarnessHome: filepath.Join(directory, "muse"),
 				NativeSessionID: MuseID, SourcePath: session, Transcript: &transcript, BundleID: "app",
+				NetworkGit:       transport,
 				ArchiveDirectory: filepath.Join(directory, "archives"),
 			}, nil)
+			if test.refusal != "" {
+				importTestErrorContains(t, err, test.refusal, "")
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if test.live == "offline" || test.live == "fail-fetch" {
+				if len(imported.UnverifiedSources) != 1 {
+					t.Fatalf("got unverified sources %v", imported.UnverifiedSources)
+				}
+				importTestEqual(t, imported.UnverifiedSources[0], UnverifiedImportSource{RepositoryID: "app", Source: "https://github.com/example/app.git"})
+			} else if len(imported.UnverifiedSources) != 0 {
+				t.Fatalf("unexpected unverified sources: %v", imported.UnverifiedSources)
 			}
 			verified, err := checkpoint.ReadArchiveVerified(imported.ArchivePath)
 			if err != nil {
@@ -200,13 +340,9 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				t.Fatal("bundled commits the remote already has")
 			}
 
-			// The clone a workspace restores into has the remote's branches.
-			origin := filepath.Join(directory, "origin.git")
-			importTestGit(t, directory, "init", "-q", "--bare", "-b", "main", origin)
-			importTestGit(t, app, "push", "-q", origin, cmp.Or(test.push, "refs/remotes/origin/*:refs/heads/*"))
 			workspace := filepath.Join(directory, "workspace")
 			restored := filepath.Join(workspace, "app")
-			importTestGit(t, directory, "clone", "-q", origin, restored)
+			importTestGit(t, directory, "clone", "--no-local", "-q", origin, restored)
 			if err := checkpoint.RestoreRepositories(imported.ArchivePath, workspace, checkpoint.SystemGit{}); err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +357,48 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 				}
 				return text
 			}
+			if test.live == "upstream" {
+				importTestGit(t, app, "branch", "--unset-upstream")
+			}
 			importTestEqual(t, look(restored), look(app))
 		})
 	}
+}
+
+func TestLiveImportBaseCancellation(t *testing.T) {
+	app := t.TempDir()
+	importTestInitializeRepository(t, app, "app")
+	var cancelled atomic.Bool
+	cancelled.Store(true)
+	_, err := liveImportBase(app, "https://github.com/example/app.git", strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD")), core.NewCancellableProcessExecutor(&cancelled))
+	if err != errImportCancelled {
+		t.Fatalf("got %v, want %v", err, errImportCancelled)
+	}
+}
+
+func TestLiveImportBaseInShallowCheckout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	importTestInitializeRepository(t, source, "app")
+	importTestGit(t, source, "commit", "--allow-empty", "-qm", "tip")
+	app := filepath.Join(dir, "shallow checkout")
+	importTestGit(t, dir, "clone", "--depth=1", "--no-local", source, app)
+	tip := strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD"))
+	importTestGit(t, app, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "stale")
+	stale := strings.TrimSpace(importTestGitOutput(t, app, "rev-parse", "HEAD"))
+	base, err := liveImportBase(app, "https://github.com/example/app.git", stale, importTransport{server: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	importTestEqual(t, base, tip)
+}
+
+// addNestedRemote configures a remote of the fork whose name is inside another
+// remote's, or holds one. Newer Git refuses to add it, but still reads one that
+// an older Git added.
+func addNestedRemote(t *testing.T, app, name string) {
+	t.Helper()
+	importTestGit(t, app, "config", "remote."+name+".url", "https://github.com/fork/app.git")
+	importTestGit(t, app, "config", "remote."+name+".fetch", "+refs/heads/*:refs/remotes/"+name+"/*")
 }

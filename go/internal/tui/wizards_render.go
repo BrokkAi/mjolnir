@@ -877,12 +877,11 @@ type ReviewWizardView struct {
 	sourceRecovery           *core.MoveRecoveryNotice
 	// stoppedSubagents warns of the working sub-agents the Move stops; empty
 	// when it stops none (core.MovePreparation.StoppedSubagentsWarning).
-	stoppedSubagents        string
-	subagents               *SubagentDraft
-	clearResourceAllocation bool
-	queue                   *reviewWizardQueue
-	queuedEntries           []core.QueuedPrompt
-	preparedEntries         []core.MaterializedQueuedPrompt
+	stoppedSubagents string
+	subagents        *SubagentDraft
+	queue            *reviewWizardQueue
+	queuedEntries    []core.QueuedPrompt
+	preparedEntries  []core.MaterializedQueuedPrompt
 	// remoteRepositories is the resolved network plan; nil until resolved.
 	remoteRepositories      *[]RemoteRepositoryPreview
 	remotePreflightInFlight bool
@@ -950,7 +949,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(view.sizeWarning, warning))
 	}
 	for _, mountsWarning := range view.mountsWarnings {
-		lines = append(lines, blank, chat.StyledLine(mountsWarning, warning))
+		lines = append(lines, blank, chat.StyledLine(core.SanitizeTerminalLine(mountsWarning), warning))
 	}
 	if moving && view.crossHarness {
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
@@ -991,12 +990,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			interruption = l10n.T("Active work will be interrupted; the session keeps its environment.")
 		}
 		lines = append(lines, blank, chat.StyledLine(interruption, warning))
-		if view.clearResourceAllocation {
-			lines = append(lines, blank, chat.StyledLine(
-				l10n.T("Fixed/default destination resources will replace the source sizing."),
-				warning,
-			))
-		}
 	}
 	if conversion := view.conversion; conversion != nil && moving {
 		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()), blank)
@@ -1685,18 +1678,11 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	// A checked Move shows the size the daemon settled on.
 	size, sizeNote := dashboard.wizardSize(wizard), dashboard.defaultSizeNote(wizard)
-	var clearResourceAllocation bool
+	mountsWarnings := dashboard.leftOutMountsWarnings(wizard)
 	if preparation != nil {
 		size, sizeNote = preparation.Selection.ResourceAllocation, ""
-		clearResourceAllocation = preparation.Selection.ClearResourceAllocation
-	} else if wizard.moving {
-		record := dashboard.SessionRecord(wizard.sessionID)
-		if record != nil && record.ResourceAllocation != nil {
-			switch config.Targets[targetID].(type) {
-			case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-				clearResourceAllocation = true
-			default:
-			}
+		if preparation.DroppedSettings != "" {
+			mountsWarnings = append(mountsWarnings, preparation.DroppedSettings)
 		}
 	}
 	queue := wizard.reviewQueue(dashboard)
@@ -1725,7 +1711,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			addMachineNote:     addMachineNote,
 			allocation:         size,
 			sizeNote:           sizeNote,
-			mountsWarnings:     dashboard.leftOutMountsWarnings(wizard),
+			mountsWarnings:     mountsWarnings,
 			mounts:             &wizard.mounts,
 			title:              reviewTitle,
 			submitLabel:        submitLabel,
@@ -1744,12 +1730,11 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			crossHarness:       preparation != nil && preparation.CrossHarness,
 			destinationChecksPending: preparation != nil &&
 				preparation.DestinationChecks == core.DestinationChecksAfterProvisioning,
-			inPlaceMove:             preparation != nil && preparation.InPlace,
-			clearResourceAllocation: clearResourceAllocation,
-			queue:                   queue,
-			queuedEntries:           queuedEntries,
-			preparedEntries:         preparedEntries,
-			conversion:              conversion,
+			inPlaceMove:     preparation != nil && preparation.InPlace,
+			queue:           queue,
+			queuedEntries:   queuedEntries,
+			preparedEntries: preparedEntries,
+			conversion:      conversion,
 		},
 		&wizard.form,
 		surfaces,

@@ -1021,7 +1021,7 @@ func (e *fakeEnvironment) Resolve(ctx context.Context, _ *sessionruntime.Managed
 }
 
 // ResolveChoice implements ReviewEnvironment.
-func (e *fakeEnvironment) ResolveChoice(_ context.Context, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
+func (e *fakeEnvironment) ResolveChoice(_ context.Context, _ string, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
 	model := choice.Model
 	return core.ResolvedReviewSettings{
 		Profile: "writer",

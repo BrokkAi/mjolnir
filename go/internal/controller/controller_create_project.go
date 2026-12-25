@@ -209,7 +209,9 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 		return false, err
 	}
 	if output.Status != 0 {
-		return false, fmt.Errorf("git --version: status %d: %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		// Git can repeat a credential in what it prints, so only the status
+		// is kept.
+		return false, fmt.Errorf("git --version exited with status %d", output.Status)
 	}
 	if f.ssh.Os == core.SshHostOsWindows {
 		// The Windows helper tells a missing folder from an existing one, not

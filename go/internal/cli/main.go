@@ -1037,7 +1037,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 	for range count {
 		result := <-results
 		if result.err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %s", result.name, nameSuspendFlags(result.err)))
+			failures = append(failures, fmt.Sprintf("%s: %s", result.name, result.err))
 			continue
 		}
 		fmt.Println(l10n.F(result.outcome, result.name))
@@ -1720,9 +1720,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		return refusal
 	}
-	if !args.json {
-		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
-	}
+	// Notices go to stderr in every mode, so a --json caller learns what the
+	// Move changes while stdout stays one JSON outcome.
+	fmt.Fprint(os.Stderr, formatMoveNotices(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
 	switch {
@@ -2145,9 +2145,6 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.T("Active work will be interrupted and restored into a fresh environment."))
 		}
 	}
-	if preparation.Selection.ClearResourceAllocation {
-		fmt.Fprintln(os.Stderr, l10n.T("Destination uses fixed/default resources; inherited sizing will be removed."))
-	}
 	if queue != nil {
 		queued := preparation.QueuedCommands
 		if len(queued) > 0 {
@@ -2258,9 +2255,7 @@ func formatMoveNotices(preparation *core.MovePreparation, subagents workingSubag
 	if warning, ok := subagents.warning(preparation); ok {
 		out.WriteString(warning + "\n")
 	}
-	if failure := preparation.SuspendPreflightFailure; failure != nil {
-		out.WriteString(failure.DisplayNotice() + "\n")
-	}
+	writeMoveWarnings(&out, preparation)
 	if found := preparation.SuspendPreflight; found != nil {
 		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
 			out.WriteString(notice + "\n")
@@ -2283,7 +2278,7 @@ func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPrefl
 	var out strings.Builder
 	for _, skipped := range sizes {
 		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
-		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+		fmt.Fprintf(&out, "  %s (%s)\n", core.VisiblePath(skipped.Path), core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
 	}
 	return out.String()
 }
@@ -2296,9 +2291,9 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 		blocker := &blockers[index]
 		fmt.Fprintf(&out, "  %s\n", blocker.DisplayTitle())
 		for _, path := range blocker.Paths {
-			fmt.Fprintf(&out, "    - %s\n", core.SanitizeTerminalLine(path))
+			fmt.Fprintf(&out, "    - %s\n", core.VisiblePath(path))
 		}
-		out.WriteString(l10n.F("    fix: %s", core.SanitizeTerminalText(blocker.Remedy)) + "\n")
+		out.WriteString(l10n.F("    fix: %s", core.VisibleText(blocker.Remedy)) + "\n")
 	}
 	return out.String()
 }
@@ -2317,9 +2312,7 @@ func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubage
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
 		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
 	}
-	if failure := preparation.SuspendPreflightFailure; failure != nil {
-		out.WriteString(failure.DisplayNotice() + "\n")
-	}
+	writeMoveWarnings(&out, preparation)
 	if preflight != nil {
 		out.WriteString(formatDryRunUntracked(preflight))
 		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {

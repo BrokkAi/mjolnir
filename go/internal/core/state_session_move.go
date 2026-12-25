@@ -503,6 +503,9 @@ type MovePreparation struct {
 	SuspendPreflight  *SuspendPreflight        `json:"suspend_preflight,omitempty"`
 	// Mutually exclusive with SuspendPreflight. Both are absent when no check was needed.
 	SuspendPreflightFailure *SuspendPreflightFailure `json:"suspend_preflight_failure,omitempty"`
+	// DroppedSettings is worded per request and stripped before storing the preparation.
+	DroppedSettings        string        `json:"dropped_settings,omitempty"`
+	DroppedSettingsMessage *l10n.Message `json:"-"`
 	// SkipKeepSizes is the skipped `.mj/keep/` paths and their sizes in
 	// bytes, for `--dry-run` and dialogs.
 	SkipKeepSizes     []SkipKeepSize `json:"skip_keep_sizes,omitempty"`
