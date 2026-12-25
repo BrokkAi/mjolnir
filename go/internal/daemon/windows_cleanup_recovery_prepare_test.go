@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -91,5 +94,24 @@ esac
 	}
 	if !strings.Contains(log, "windows-store") {
 		t.Fatalf("candidate host was not prepared: %s", log)
+	}
+
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure("") })
+	for _, test := range []struct {
+		confirmation string
+		status       int
+		want         string
+	}{
+		{"wrong", http.StatusBadRequest, "--confirm doit correspondre exactement"},
+		{sessionID, http.StatusConflict, "ne porte aucune marque d'instance"},
+	} {
+		_, err := api.HTTP.DestroyRecovery(t.Context(), sessionID, "winbox", nil, test.confirmation, false)
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != test.status || !strings.Contains(failure.Message, test.want) {
+			t.Errorf("confirmation %q: %v", test.confirmation, err)
+		}
 	}
 }
