@@ -917,3 +917,32 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 		})
 	}
 }
+
+// Launch settings that cannot be looked up are not missing settings:
+// capture and restore must report the failure rather than pass over the
+// session's project memory.
+func TestProjectMemoryLaunchSettingsBehindAFolderThatCannotBeSearched(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	temp := t.TempDir()
+	relay, hidden := filepath.Join(temp, "relay"), filepath.Join(temp, "hidden")
+	home, workspace := filepath.Join(temp, "home"), filepath.Join(temp, "workspace")
+	for _, path := range []string{relay, hidden, home, workspace} {
+		snapMustDo(os.Mkdir(path, 0o700))
+	}
+	settings := filepath.Join(hidden, "launch.json")
+	snapMustDo(os.WriteFile(settings, []byte(`{"project_memory":{"root":"`+filepath.Join(home, "memory")+`"}}`), 0o600))
+	snapMustDo(os.Symlink(settings, filepath.Join(relay, "launch.json")))
+	t.Cleanup(func() { snapMustDo(os.Chmod(hidden, 0o700)) })
+	snapMustDo(os.Chmod(hidden, 0))
+
+	roots, err := projectMemoryRoots(&CheckpointRestoreSpec{RelayRoot: relay, HarnessHome: home})
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("restore: roots %v, error %v; want a permission error", roots, err)
+	}
+	artifacts, _, err := CollectCheckpointSupplementalArtifacts(relay, home, workspace, nil)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("capture: artifacts %v, error %v; want a permission error", artifactPaths(artifacts), err)
+	}
+}
