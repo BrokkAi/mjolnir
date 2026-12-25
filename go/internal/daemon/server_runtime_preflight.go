@@ -140,7 +140,7 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 	state := core.NewStateState()
 	snapshot := server.ViewerSnapshotFromConfigState(&config, &state, 0)
 	if err := server.ValidateNewPreflight(&request, &snapshot); err != nil {
-		return client.PreflightNew{}, errors.New(err.Error())
+		return client.PreflightNew{}, err
 	}
 	if err := validateNewMounts(&config, request.TargetID, request.AdditionalMounts, executor); err != nil {
 		return client.PreflightNew{}, &errorContext{message: (&invalidNewMount{}).Error(), cause: err, value: &invalidNewMount{}}

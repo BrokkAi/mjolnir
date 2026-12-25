@@ -24335,6 +24335,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "no enabled profile is configured": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "no enabled profile named %s is configured": {
       "in": [
         "internal/daemon/server_runtime_run.go"
@@ -25212,11 +25217,6 @@
       ]
     },
     "project_directory is required exactly for bare targets": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
-    "project_directory must be an absolute safe path": {
       "in": [
         "internal/server/server_validation.go"
       ]

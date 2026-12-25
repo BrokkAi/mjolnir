@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -293,6 +294,22 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != project {
 		t.Fatalf("preflight project directory = %v, want %q", preflight.ProjectDirectory, project)
 	}
+	// The isolated HTTP client sends the active language as Accept-Language.
+	language := l10n.Active()
+	l10n.Configure("fr")
+	for path, message := range map[string]string{
+		"relative":            "Saisissez un chemin absolu ou un chemin commençant par ~/.",
+		"/private/../project": "Le chemin ne doit pas contenir '..'.",
+	} {
+		_, err := http.PreflightNewSession(ctx, &client.NewSessionPreflightRequest{
+			ProfileID: "agent", TargetID: "raw", ProjectDirectory: &path,
+		})
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != message {
+			t.Fatalf("%s: localized preflight refusal = %v", path, err)
+		}
+	}
+	l10n.Configure(string(language))
 	discovered, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: root, Filter: "project"})
 	if err != nil {
 		t.Fatal(err)

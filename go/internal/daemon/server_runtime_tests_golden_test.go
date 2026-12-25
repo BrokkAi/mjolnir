@@ -76,11 +76,11 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 		t.Fatalf("error = %q, want one naming the missing project directory", err)
 	}
 	wrapped := fmt.Errorf("private host diagnostic: %w", err)
-	for _, direct := range []bool{true, false} {
-		failure := newPreflightFailure(wrapped, direct, true)
-		if refused, ok := failure.(server.PreflightFailureRefused); !ok || refused.Refusal.Message() != err.Error() {
-			t.Fatalf("direct=%t: expected only the project refusal, got %#v", direct, failure)
-		}
+	if refused, ok := newPreflightFailure(wrapped, true, true).(server.PreflightFailureRefused); !ok || refused.Refusal.Message() != err.Error() {
+		t.Fatalf("expected only the project refusal, got %#v", refused)
+	}
+	if failure := newPreflightFailure(wrapped, false, true); failure != (server.PreflightFailureValidation{}) {
+		t.Fatalf("browser received private project details: %#v", failure)
 	}
 }
 

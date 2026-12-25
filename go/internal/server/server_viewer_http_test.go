@@ -627,20 +627,18 @@ func TestABarePreflightValidationFailureIsActionableWithoutItsDetails(t *testing
 		t.Fatalf("the answer names the project: %s", response.Body)
 	}
 
-	done = startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
-		map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": "fr"},
-		`{"profile_id":"codex-1","bundle_id":"hel","target_id":"raw","project_directory":"/private/project"}`)
-	call = newPreflight(t, receiveCall(t, app.preflights, "the controller to be asked"))
-	err := core.ValidateAbsoluteInput("/private/../project")
-	refusal, ok := core.RefusalOf(err)
-	if !ok {
-		t.Fatalf("expected a path refusal, got %v", err)
-	}
-	call.reply.Send(InnerErr[client.PreflightNew, PreflightFailure](PreflightFailureRefused{Refusal: refusal}))
-	response = awaitResponse(t, done)
-	want = map[string]any{"error": "Le chemin ne doit pas contenir '..'."}
-	if response.Code != http.StatusBadRequest || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
-		t.Fatalf("localized refusal = %d %s", response.Code, response.Body)
+	for path, message := range map[string]string{
+		"relative":            "Saisissez un chemin absolu ou un chemin commençant par ~/.",
+		"/private/../project": "Le chemin ne doit pas contenir '..'.",
+	} {
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
+			map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": "fr"},
+			fmt.Sprintf(`{"profile_id":"codex-1","bundle_id":"hel","target_id":"raw","project_directory":%q}`, path))
+		response := awaitResponse(t, done)
+		want := map[string]any{"error": message}
+		if response.Code != http.StatusBadRequest || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
+			t.Fatalf("%s: localized refusal = %d %s", path, response.Code, response.Body)
+		}
 	}
 }
 

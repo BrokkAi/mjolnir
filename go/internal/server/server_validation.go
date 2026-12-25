@@ -564,7 +564,7 @@ func restartRefusal(session *ViewerSession) *apiError {
 func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, liveConfigOptions []ViewerConfigOption) error {
 	switch typed := action.(type) {
 	case ControllerActionNew:
-		return validateNewAction(typed, snapshot)
+		return newActionHTTPError(validateNewAction(typed, snapshot))
 	case ControllerActionResume:
 		if err := validatePublicID(typed.SessionID); err != nil {
 			return err
@@ -859,6 +859,21 @@ func invalidReviewText(value string) bool {
 	return strings.TrimSpace(value) == "" || len(value) > 256 || strings.ContainsFunc(value, unicode.IsControl)
 }
 
+// Keep path refusals intact for daemon preflight. Only the HTTP handlers
+// choose the validation status and wording.
+func newActionHTTPError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		return apiErrorFromRefusal(http.StatusBadRequest, refusal)
+	}
+	if _, ok := err.(*apiError); ok {
+		return err
+	}
+	return apiErrorBadRequest(err.Error())
+}
+
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {
 	if action.Review != nil {
 		var reviewers []core.SubagentChoice
@@ -982,9 +997,7 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		return apiErrorBadRequestf("project_directory is required exactly for bare targets")
 	}
 	if directory := action.ProjectDirectory; directory != nil {
-		if core.ValidateAbsoluteInput(*directory) != nil || slices.Contains(core.PathComponents(*directory), "..") {
-			return apiErrorBadRequestf("project_directory must be an absolute safe path")
-		}
+		return core.ValidateAbsoluteInput(*directory)
 	}
 	return nil
 }

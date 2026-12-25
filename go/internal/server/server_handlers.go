@@ -1288,7 +1288,7 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if !direct {
 		snapshot := state.snapshotRx.Borrow()
 		if err := ValidateNewPreflight(&request, &snapshot); err != nil {
-			return nil, apiErrorBadRequest(err.Error())
+			return nil, newActionHTTPError(err)
 		}
 	}
 	var admission *core.UpgradeWork
@@ -2060,7 +2060,7 @@ func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *
 	profileID := request.ProfileID
 	if profileID == "" {
 		if len(snapshot.Profiles) == 0 {
-			return errors.New("no enabled profile is configured")
+			return apiErrorBadRequestf("no enabled profile is configured")
 		}
 		profileID = snapshot.Profiles[0].ID
 	}
@@ -2072,8 +2072,5 @@ func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *
 		ProjectDirectory: request.ProjectDirectory,
 		AdditionalMounts: request.AdditionalMounts,
 	}
-	if err := validateAction(action, snapshot); err != nil {
-		return errors.New(err.Error())
-	}
-	return nil
+	return validateNewAction(action, snapshot)
 }

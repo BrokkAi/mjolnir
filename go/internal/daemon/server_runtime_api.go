@@ -5181,13 +5181,14 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 }
 
 func newPreflightFailure(err error, direct, projectValidation bool) server.PreflightFailure {
-	if refusal, ok := core.RefusalOf(err); ok {
-		return server.PreflightFailureRefused{Refusal: refusal}
+	if direct {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return server.PreflightFailureRefused{Refusal: refusal}
+		}
+		return server.PreflightFailureTerminal{Message: errorChainText(err)}
 	}
 	var invalidMount *invalidNewMount
 	switch {
-	case direct:
-		return server.PreflightFailureTerminal{Message: errorChainText(err)}
 	case errors.As(err, &invalidMount):
 		return server.PreflightFailureInvalidMount{}
 	case projectValidation:
