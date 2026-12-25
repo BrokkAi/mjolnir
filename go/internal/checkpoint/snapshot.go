@@ -8,6 +8,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -1139,8 +1140,10 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	if err != nil {
 		return LaunchRecord{}, err
 	}
+	// No reader acts on the worktrees listed, and the baseline must not be
+	// lost to a folder that cannot be searched; one hidden there is left out.
 	trees, err := discoverLinkedWorktrees(runner, topLevel)
-	if err != nil {
+	if _, hidden := errors.AsType[*unreadableCheckoutError](err); err != nil && !hidden {
 		return LaunchRecord{}, err
 	}
 	worktrees := make([]string, 0, len(trees))
@@ -5373,6 +5376,28 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	return nil
 }
 
+// withHiddenWorktrees is the root inventory's unreadable folders together
+// with those that hide linked worktrees, named from the root checkout, so one
+// cannot hide the other.
+func withHiddenWorktrees(unreadable *unreadableCheckoutError, hidden *unreadableCheckoutError) *unreadableCheckoutError {
+	if unreadable == nil || hidden == nil {
+		return cmp.Or(unreadable, hidden)
+	}
+	relative, ok := checkpointStripPrefix(unreadable.Checkout, hidden.Checkout)
+	if !ok {
+		return unreadable
+	}
+	folders := slices.Clone(hidden.Folders)
+	for _, folder := range unreadable.Folders {
+		if relative != "" {
+			folder = untrackedIn(relative, folder)
+		}
+		folders = append(folders, folder)
+	}
+	slices.Sort(folders)
+	return &unreadableCheckoutError{Checkout: hidden.Checkout, Folders: slices.Compact(folders), Problems: unreadable.Problems + "\n" + hidden.Problems}
+}
+
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
@@ -5565,8 +5590,11 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
+	// A worktree hidden by a folder that cannot be searched blocks capture;
+	// the rest are still inventoried.
 	nested, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
-	if err != nil {
+	hidden, _ := errors.AsType[*unreadableCheckoutError](err)
+	if err != nil && hidden == nil {
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {
@@ -5584,6 +5612,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
+	result.unreadable = withHiddenWorktrees(result.unreadable, hidden)
 	stash, err := selectedStash(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5622,7 +5651,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	for _, module := range result.InitializedSubmodules {
 		modules = append(modules, gitJoin(checkout, module.Value.Path))
 	}
-	uninspected := result.submoduleUninspected
+	uninspected := result.submoduleUninspected || hidden != nil
 	for _, nested := range result.Worktrees {
 		root := nested.Inventory.sourceDirectory
 		roots = append(roots, root)

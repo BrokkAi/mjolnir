@@ -793,3 +793,127 @@ func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing
 		})
 	}
 }
+
+// While a folder that cannot be searched hides a linked worktree inside the
+// checkout, nobody can tell whether the worktree is still there, and it may
+// hold work. That folder blocks capture as unreadable, together with any other
+// unreadable folder, rather than the registration being called
+// unrepresented, whose remedy deletes the worktree. A worktree outside the
+// checkout, or one whose folder is gone, is still unrepresented.
+func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name, worktree, locked                      string
+		mode                                        os.FileMode
+		submodule, link, tracked, external, removed bool
+	}{
+		{name: "listable worktree folder", worktree: "wt", locked: "wt", mode: 0o600},
+		{name: "unlistable worktree folder", worktree: "wt", locked: "wt", mode: 0},
+		{name: "folder holding the worktree", worktree: "lanes/wt", locked: "lanes", mode: 0o600},
+		{name: "worktree with a submodule", worktree: "wt", locked: "wt", mode: 0o600, submodule: true},
+		{name: "worktree .git linked through a folder that cannot be searched", worktree: "wt", mode: 0o600, link: true},
+		{name: "beside an unreadable tracked folder", worktree: "wt", locked: "wt", mode: 0o600, tracked: true},
+		{name: "external worktree", mode: 0o600, external: true},
+		{name: "removed worktree", worktree: "wt", removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			if tc.submodule {
+				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "sub")
+				snapGit(r.checkout, "commit", "-m", "sub")
+				snapGit(r.checkout, "push", "origin", "main")
+			}
+			worktree := filepath.Join(r.checkout, tc.worktree)
+			locked := filepath.Join(r.checkout, tc.locked)
+			if tc.external {
+				worktree = filepath.Join(t.TempDir(), "external")
+				locked = worktree
+			}
+			snapMustDo(os.MkdirAll(filepath.Dir(worktree), 0o755))
+			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			if tc.submodule {
+				// Git keeps the worktree's submodule below .git/worktrees/wt.
+				snapGit(worktree, "submodule", "update", "--init")
+			}
+			if tc.link {
+				locked = filepath.Join(t.TempDir(), "gitfile")
+				snapMustDo(os.Mkdir(locked, 0o755))
+				gitFile := filepath.Join(worktree, ".git")
+				snapMustDo(os.WriteFile(filepath.Join(locked, "git"), snapMust(os.ReadFile(gitFile)), 0o644))
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Symlink(filepath.Join(locked, "git"), gitFile))
+			}
+			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
+			folders := []string{tc.worktree}
+			if tc.locked != "" {
+				folders = []string{tc.locked}
+			}
+			if tc.tracked {
+				tracked := filepath.Join(r.checkout, "d")
+				snapMustDo(os.Mkdir(tracked, 0o755))
+				snapMustDo(os.WriteFile(filepath.Join(tracked, "f"), []byte("tracked"), 0o644))
+				snapGit(r.checkout, "add", "d")
+				snapGit(r.checkout, "commit", "-m", "tracked folder")
+				t.Cleanup(func() { snapMustDo(os.Chmod(tracked, 0o755)) })
+				snapMustDo(os.Chmod(tracked, 0o600))
+				folders = append([]string{"d"}, folders...)
+			}
+			if tc.removed {
+				snapMustDo(os.RemoveAll(worktree))
+			} else {
+				t.Cleanup(func() { snapMustDo(os.Chmod(locked, 0o755)) })
+				snapMustDo(os.Chmod(locked, tc.mode))
+			}
+			root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
+			inventory := func() WorkspaceInventory {
+				return snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+			}
+			blockers := func(inv WorkspaceInventory) []string {
+				var got []string
+				for _, blocker := range inv.Blockers {
+					for _, path := range blocker.Paths {
+						got = append(got, fmt.Sprintf("%s %s", blocker.Kind.refusedKind(), strings.TrimPrefix(path.Value, root)))
+					}
+				}
+				return got
+			}
+			live := func() error {
+				_, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				return err
+			}
+			export := func() error {
+				_, err := CollectGitSnapshot(fileGit{}, r.checkout, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{}})
+				return err
+			}
+			if tc.external || tc.removed {
+				want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}
+				if got := blockers(inventory()); !slices.Equal(got, want) {
+					t.Fatalf("blockers %q, want %q", got, want)
+				}
+				return
+			}
+			var want []string
+			for _, folder := range folders {
+				want = append(want, "unreadable_checkout "+folder)
+			}
+			if got := blockers(inventory()); !slices.Equal(got, want) {
+				t.Errorf("blockers %q, want %q", got, want)
+			}
+			hidden := folders[len(folders)-1]
+			for name, capture := range map[string]func() error{"live capture": live, "export": export} {
+				if problem, ok := errors.AsType[*unreadableCheckoutError](capture()); !ok || !slices.Contains(problem.Folders, hidden) {
+					t.Errorf("%s error = %v, want folder %s unreadable", name, problem, hidden)
+				}
+			}
+			snapMustDo(os.Chmod(locked, 0o755))
+			if tc.tracked {
+				snapMustDo(os.Chmod(filepath.Join(r.checkout, "d"), 0o755))
+			}
+			if inv := inventory(); len(inv.Blockers) != 0 || len(inv.Worktrees) != 1 || inv.Worktrees[0].Path != tc.worktree {
+				t.Fatalf("once searchable: blockers %q, worktrees %v", blockers(inv), inv.Worktrees)
+			}
+		})
+	}
+}
