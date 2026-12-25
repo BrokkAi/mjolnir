@@ -350,6 +350,34 @@ test('a button pressed while the connection is down acts when it returns, on the
   assert.deepEqual([app.sent.length, app.errors.length], [2, 1]);
 });
 
+test('a button pressed after the connection returns waits for the first list, even one that changed nothing', async () => {
+  const app = await desktop();
+  const rows = [session('m', 'needs_input'), session('n', 'needs_input')];
+  app.list(rows, []);
+  const [answered, asked] = [question('m', 'q1'), question('n', 'q1')];
+  app.list(rows, [answered, asked]);
+  app.disconnect();
+  await app.reconnect();
+  // The first question was answered while disconnected, which the page has not heard yet.
+  await app.press(answered, { kind: 'mute' });
+  await app.press(asked, { kind: 'mute' });
+  assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 2]);
+  app.list(rows, [asked]);
+  await settle();
+  const muted = { action: 'set-session-notifications-ignored', session_id: 'n', ignored: true };
+  assert.deepEqual([app.sent, app.errors], [[muted], ['This notification is no longer current.']]);
+  // Nothing changed this time, so only the list the press asks for arrives.
+  app.disconnect();
+  await app.reconnect();
+  await app.press(asked, { kind: 'mute' });
+  assert.deepEqual([app.sent.length, app.requested()], [1, 3]);
+  app.list(rows, [asked]);
+  await settle();
+  // That list is current, so the next press needs no other.
+  await app.press(asked, { kind: 'mute' });
+  assert.deepEqual([app.sent, app.errors.length, app.requested()], [[muted, muted, muted], 1, 3]);
+});
+
 test('signing out drops a held button press without a word', async () => {
   const app = await desktop();
   const rows = [session('d', 'idle')];

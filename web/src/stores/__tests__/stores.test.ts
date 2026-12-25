@@ -12,6 +12,7 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
+import { MIN_BACKOFF_MS } from '../../api/events';
 import { visiblePriorityNotificationCount } from '../priorityNotifications';
 import { configureLanguage } from '../../l10n';
 import { hasStartupAttention } from '../selectors';
@@ -2184,6 +2185,27 @@ describe('transcript cache: a change of language', () => {
     expect(transcripts().entries.main).toMatchObject({ latestSeq: 9, loading: false, loadingOlder: false, hasMoreHistory: true, historyCursor: null });
     expect(held.map(({ language, path }) => `${language} ${path}`)).toEqual(['en live', 'en history', 'fr live']);
   });
+});
+
+// The desktop app holds a notification button press until this list arrives.
+it('a requested snapshot replaces the Notifications list even when nothing changed', async () => {
+  const same = () => ({ ...snapshot([], { sequence: 4 }), priority_notifications: { incarnation: 'inc', revision: 1, count: 0, items: [] } });
+  mockFetch({ '/api/v1/snapshot': () => jsonResponse(same()) });
+  await sessions().boot();
+  const before = sessions().meta?.priority_notifications;
+  expect(before).toBeDefined();
+  sessions().requestFreshSnapshot();
+  // A failed attempt still owes the whole snapshot.
+  vi.useFakeTimers();
+  try {
+    FakeEventSource.last.emit('error');
+    vi.advanceTimersByTime(MIN_BACKOFF_MS);
+  } finally { vi.useRealTimers(); }
+  expect(FakeEventSource.instances).toHaveLength(3);
+  expect(FakeEventSource.last.url).not.toContain('since=');
+  FakeEventSource.last.emit('runtime', { kind: 'snapshot', cursor: cursor(4), snapshot: same() });
+  expect(sessions().meta?.priority_notifications).toEqual(before);
+  expect(sessions().meta?.priority_notifications).not.toBe(before);
 });
 
 describe('runtime stream: a change of language', () => {
