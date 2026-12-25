@@ -12729,11 +12729,6 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
