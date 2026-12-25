@@ -248,8 +248,9 @@ type WorkerUpgradeOutcomeAlreadyCurrent struct {
 	Build string
 }
 
-// The session was working when the upgrade reached it. A worker restart
-// would have killed that work, so nothing was touched.
+// The session was working, or its live sync was running, when the upgrade
+// reached it. A worker restart would have killed that work, so nothing was
+// touched.
 type WorkerUpgradeOutcomeDeferred struct{}
 
 func (WorkerUpgradeOutcomeUpgraded) isWorkerUpgradeOutcome()       {}
@@ -536,9 +537,12 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err != nil {
 		return nil, err
 	}
-	syncExclusion, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-	if err != nil {
-		return nil, err
+	// Nobody asked for this upgrade now, and a busy worker can still refuse
+	// it. Cancelling the running sync on every attempt could keep a long one
+	// from ever finishing, so let it end and try again.
+	syncExclusion, free := manager.SessionGate.ProjectMemorySyncSlot(sessionID).TryExclusive()
+	if !free {
+		return WorkerUpgradeOutcomeDeferred{}, nil
 	}
 	defer syncExclusion.Release()
 	harness := session.HarnessKind
@@ -835,9 +839,10 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		// An export can hold the slot for minutes, which a daemon handoff must
-		// not wait for. Nothing is accepted or changed yet, so a handoff that
-		// closes meanwhile refuses this as it does during preparation.
+		// How long the cancelled sync takes to end is not known here, and a
+		// daemon handoff must not wait for it. This swap has changed nothing
+		// yet, so a handoff that closes meanwhile refuses it as it does during
+		// preparation.
 		if err := executor.BeginResumableWork(); err != nil {
 			return err
 		}

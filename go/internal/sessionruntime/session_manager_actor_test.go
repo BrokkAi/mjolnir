@@ -460,7 +460,7 @@ func TestPreemptedSyncsStayOwed(t *testing.T) {
 	// The relay never answers, so only the preemption ends this sync.
 	target.ProjectMemory = &sessiontypes.ProjectMemorySyncTarget{
 		CanonicalRoot: t.TempDir(),
-		Relay:         core.NewCommandSpec("sh", []string{"-c", "sleep 60"}),
+		Relay:         recoverySpec("sh", "", "-c", "sleep 60"),
 	}
 	connection := &StandaloneSession{Client: &RelayClient{protocolVersion: core.RelayProjectMemoryTurnSyncProtocol}}
 	actor.memoryPending = true

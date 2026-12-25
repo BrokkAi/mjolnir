@@ -55,13 +55,14 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 	older := "older-build"
 	for _, swap := range []struct {
 		name string
-		// lifecycle: the swap runs in a lifecycle that holds handoff admission.
+		// lifecycle: a person's request, which cancels the running sync and
+		// holds handoff admission. An automatic upgrade gives way instead.
 		lifecycle bool
 		run       func(admission *core.SessionAdmission, executor core.CommandExecutor) error
 	}{
 		{"automatic upgrade", false, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
 			outcome, err := controller.UpgradeSessionWorker(ctx, admission, id, executor, &channels.Control, &older)
-			if err == nil {
+			if _, deferred := outcome.(WorkerUpgradeOutcomeDeferred); err == nil && !deferred {
 				t.Errorf("the upgrade ended before the stop: %#v", outcome)
 			}
 			return err
@@ -95,8 +96,23 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			go func() { swapped <- swap.run(&admission, executor) }()
 			select {
 			case <-turn.Done():
+				if !swap.lifecycle {
+					t.Error("the automatic upgrade cancelled the running sync")
+				}
 			case err := <-swapped:
-				t.Fatalf("the swap ended without cancelling the sync: %v", err)
+				if swap.lifecycle || err != nil {
+					t.Fatalf("the swap ended without cancelling the sync: %v", err)
+				}
+				go func() {
+					// The actor can start a sync of its own between two attempts.
+					var err error
+					for err == nil {
+						if err = slot.WaitAvailable(ctx); err == nil {
+							err = swap.run(&admission, executor)
+						}
+					}
+					swapped <- err
+				}()
 			}
 			// A sync can take long to end, and a daemon handoff must not wait for it.
 			if labels := core.UpgradeActiveLabels(); len(labels) != 0 {

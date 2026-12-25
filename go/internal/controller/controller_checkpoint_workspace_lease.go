@@ -39,11 +39,13 @@ type IdleWorkspaceLease struct {
 }
 
 // holdLiveSyncForWorkerStop keeps live and project-memory syncs away from a
-// worker that is about to stop: it cancels the running one, waits for it to
-// end, and lets none start until the guard is released. The session's actor
-// runs a cancelled sync again afterwards. Take it before daemon handoff
-// admission, because an export can hold it for minutes, and before the idle
-// lease, so the lease never takes the connection from a running sync.
+// worker that Restart or Suspend is about to stop: it cancels the running one,
+// waits for it to end, and lets none start until the guard is released. The
+// session's actor runs a cancelled sync again afterwards. Take it without
+// daemon handoff admission, because the wait has no bound of its own, and
+// before the idle lease, so the lease never takes the connection from a
+// running sync. A swap that retries on its own takes the slot only when it is
+// free, so that its attempts never keep a sync from finishing.
 func holdLiveSyncForWorkerStop(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sessionID string) (*core.ProjectMemorySyncGuard, error) {
 	// The wait is for a slot, so it does not count against a deadline.
 	slotWait := executor.PauseDeadline()
