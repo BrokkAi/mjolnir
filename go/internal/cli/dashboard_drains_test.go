@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -554,4 +555,28 @@ func idleDrainContext(dashboard *tui.DashboardState) *dashboardContext {
 
 func idleFeed[T any]() *daemonfeed.Feed[T] {
 	return daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(async.NewUnbounded[T]()))
+}
+
+// The notice bar is one line (#2819), so a multi-repository import's caveat
+// must lead its one notice and the session and repositories must follow.
+func TestDashboardImportedSessionNotice(t *testing.T) {
+	config, state := core.DefaultConfig(), core.NewStateState()
+	config.Bundles = map[string]core.ProjectBundle{"project": {}}
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	c := dashboardContext{dashboard: dashboard, controller: controller.Controller{Config: config, State: state}}
+	c.applyDashboardIoUpdate(dashboardIoUpdateImportedSessionApplied{applied: importedDashboardSessionApply{
+		harness: "Claude", nativeSessionID: "abc",
+		session: core.SessionRecord{ID: "imported", BundleID: "project", WorkspaceID: "elsewhere"},
+		unverifiedSources: []mjimport.UnverifiedImportSource{
+			{RepositoryID: "app", Source: "https://example.com/app"},
+			{RepositoryID: "lib", Source: "https://example.com/lib"},
+		},
+	}})
+	got, _ := dashboard.Notice()
+	caveat := strings.Index(got, "Resuming in a workspace may fail")
+	session := strings.Index(got, "Claude session abc")
+	repositories := strings.Index(got, "app, lib")
+	if caveat != 0 || session <= caveat || repositories <= session {
+		t.Fatalf("notice %q must lead with the caveat, then the session, then the repositories", got)
+	}
 }
