@@ -2862,7 +2862,6 @@
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": "Aucun processus visible à l'écoute n'a été trouvé. Il s'est peut-être arrêté, ou votre compte n'a peut-être pas l'autorisation de l'inspecter. Réessayez ou utilisez un autre port.",
     "No worker binary resolves for %s: %s": "Aucun binaire de worker ne se résout pour %s : %s",
     "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "Aucun worker de la session %s n'est connu comme appartenant à la cible %s, qui atteint : %s. Rien n'a été modifié. Relancez la commande avec le --target de celui que vous voulez, ou gardez cette cible et ajoutez --resource avec son nom.",
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": "Aucun worker de la session %s n'est connu comme appartenant à la cible %s, qui atteint : %s. Rien n'a été modifié. Pour en détruire un, exécutez sa commande :\n%s",
     "No workspaces.": "Aucun espace de travail.",
     "None (HTTP only)": "Aucun (HTTP uniquement)",
     "None yet": "Rien pour l'instant",

@@ -314,6 +314,9 @@ func dropMisnamedContainers(scan *OrphanScan) {
 // caller removes the worker, chooses a container or an EC2 instance only when
 // resource names it (#2659). A bare machine has one worker for each session
 // and no name for it. An adoption removes nothing, and acts on what it finds.
+// Only an adoption asks whether a worker belongs elsewhere: a destroy gives
+// every named worker's command through targetID whatever the answer, so it asks
+// no other target.
 func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, resource *string, allInstances, removes bool, executor core.CommandExecutor) (core.RecoveryCandidate, error) {
 	var none core.RecoveryCandidate
 	var refused error
@@ -327,7 +330,7 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 			refused = cmp.Or(refused, err)
 			continue
 		}
-		if resource != nil {
+		if resource != nil || removes {
 			found = append(found, candidate)
 			continue
 		}
@@ -341,7 +344,7 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 			found = append(found, candidate)
 		}
 	}
-	if resource == nil && len(found) == 1 && c.mayBelongElsewhere(&found[0], targetID) {
+	if resource == nil && !removes && len(found) == 1 && c.mayBelongElsewhere(&found[0], targetID) {
 		found, elsewhere = nil, append(elsewhere, found[0])
 	}
 	// destroyCommands names each worker through targetID: its scan listed them
@@ -361,7 +364,7 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 	case removes && resource == nil && len(found) != 0 && found[0].Resource() != "":
 		return none, core.RefusalPreconditionf(
 			"`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s",
-			sessionID, targetID, destroyCommands(append(slices.Clone(found), elsewhere...)))
+			sessionID, targetID, destroyCommands(found))
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
@@ -384,13 +387,6 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 			} else {
 				workers = l10n.Msg("%s, %s", workers, worker)
 			}
-		}
-		// Every worker here has a name, and a destroy removes one only when
-		// the caller names it, so a new --target alone would not do.
-		if removes {
-			return none, core.RefusalPreconditionf(
-				"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s",
-				sessionID, targetID, workers, destroyCommands(elsewhere))
 		}
 		return none, core.RefusalPreconditionf(
 			"No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",

@@ -2266,18 +2266,24 @@ aws_secret_access_key = fixture
 				// A destroy removes the instance only when the caller names it,
 				// and gives the command through this target, which reached it:
 				// the one its marker names can have another account or lack
-				// access (#2659).
-				if test.refusal == "" || strings.HasPrefix(test.refusal, "(target ") {
-					err := store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
-						_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
-						return err
-					})
-					if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), test.refusal) {
-						t.Errorf("a destroy without --resource did not say %q and give %q: %v", test.refusal, command, err)
-					}
-					if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, true, nil); err != nil || chosen.Resource() != resource {
-						t.Errorf("the suggested destroy of %q chooses %+v: %v", resource, chosen, err)
-					}
+				// access (#2659). Whatever that one would answer, the destroy
+				// refuses alike, so it lists through this target alone.
+				before := described.Load()
+				err = store.WorkerTestScope(t.Context(), sessionID, func(ctx context.Context) error {
+					_, err := controller.DestroyOrphanWorker(ctx, sessionID, "a", nil, sessionID, false, hosts.executor(t))
+					return err
+				})
+				if command := RecoveryDestroyCommand(sessionID, "a", &resource, false); err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), "only when --resource names it") {
+					t.Errorf("a destroy without --resource did not give %q: %v", command, err)
+				}
+				if listed := described.Load() - before; listed != 1 {
+					t.Errorf("a destroy without --resource listed %d times", listed)
+				}
+				if _, err := controller.chooseOrphan(&named, sessionID, "a", nil, false, true, nil); err == nil || !strings.Contains(err.Error(), "only when --resource names it") {
+					t.Errorf("a destroy without --resource chose a worker: %v", err)
+				}
+				if chosen, err := controller.chooseOrphan(&named, sessionID, "a", &resource, false, true, nil); err != nil || chosen.Resource() != resource {
+					t.Errorf("the suggested destroy of %q chooses %+v: %v", resource, chosen, err)
 				}
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {
