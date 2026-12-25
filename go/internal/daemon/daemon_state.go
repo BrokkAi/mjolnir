@@ -745,19 +745,32 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 	return answer.submit, answer.err
 }
 
+// readySession is a session that can take a startup step, and what its worker
+// said when that was decided. The view can stop being current at any time, so
+// nothing else about the step may be decided on a later one.
+type readySession struct {
+	handle      sessionruntime.ManagedSessionHandle
+	operational *core.RelayOperationalState
+}
+
 // Hold the delivery reservation until worker acceptance, never across the
 // wait for a destination to appear. Each attempt uses the current actor.
-func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (sessionruntime.ManagedSessionHandle, *async.Mutex[struct{}], error) {
-	deadline := time.Now().Add(30 * time.Minute)
+func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (readySession, *async.Mutex[struct{}], error) {
+	const readyWithin = 30 * time.Minute
+	deadline := time.Now().Add(readyWithin)
 	// One attempt: the delivery gate is held for it, and handed to the caller
 	// only with a ready session.
 	type attempt struct {
-		handle sessionruntime.ManagedSessionHandle
-		gate   *async.Mutex[struct{}]
-		ready  bool
+		session readySession
+		gate    *async.Mutex[struct{}]
+		ready   bool
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
 		checkDeadline bool
+		// storeOutage: the daemon cannot read its own store, so the session
+		// cannot become ready. The session's actor reports that; the wait
+		// goes on, and its time starts again when the outage ends.
+		storeOutage bool
 		// parked: the session has to be started first, without the gate, which
 		// a Move that waits for the session's lifecycle may hold.
 		parked bool
@@ -805,6 +818,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 					return attempt{}, fmt.Errorf("session %s lost its target: %s", sessionID, view.Error.Detail())
 				}
+				if storeOutage(view.Error) != nil {
+					return attempt{storeOutage: true}, nil
+				}
 				if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
 					operational := view.Snapshot.Operational.Get()
 					submit, err := r.startupCanSubmit(sessionID, moveOrigin, operational)
@@ -813,23 +829,23 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 					}
 					if submit {
 						held = false
-						return attempt{handle: *handle, gate: gate, ready: true}, nil
+						return attempt{session: readySession{handle: *handle, operational: operational}, gate: gate, ready: true}, nil
 					}
 				}
 			}
 			return attempt{checkDeadline: true}, nil
 		}()
 		if err != nil {
-			return sessionruntime.ManagedSessionHandle{}, nil, err
+			return readySession{}, nil, err
 		}
 		if tried.ready {
-			return tried.handle, tried.gate, nil
+			return tried.session, tried.gate, nil
 		}
 		if tried.parked {
 			// The queued step itself keeps the session from being parked again.
 			started, err := r.unparkSession(ctx, sessionID)
 			if err != nil {
-				return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
+				return readySession{}, nil, &startupWakeFailure{cause: err}
 			}
 			if started {
 				continue
@@ -838,11 +854,14 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			// it, since it was read: the next attempt sees which.
 			tried.checkDeadline = true
 		}
+		if tried.storeOutage {
+			deadline = time.Now().Add(readyWithin)
+		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
-			return sessionruntime.ManagedSessionHandle{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)
+			return readySession{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)
 		}
 		if !sleepUnlessDone(ctx, waitForReadySessionPoll) {
-			return sessionruntime.ManagedSessionHandle{}, nil, ctx.Err()
+			return readySession{}, nil, ctx.Err()
 		}
 	}
 }
@@ -2058,9 +2077,9 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if retry.attempts >= startupStepAttempts && !uncertain {
 		return refuse(decoded, l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.attemptError))
 	}
-	var handle *sessionruntime.ManagedSessionHandle
+	var ready *readySession
 	if !workerInitial {
-		ready, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
+		session, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
 		if err != nil {
 			var changed *startupQueueChanged
 			switch {
@@ -2085,7 +2104,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 			retry.uncertain = uncertain
 			return err
 		}
-		handle = &ready
+		ready = &session
 		defer gate.Unlock()
 	}
 	commandID := step.CommandID
@@ -2109,10 +2128,9 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	// A delivering retry may already have been accepted. Only the
 	// worker's receipt can decide that case, even if destination
 	// capabilities changed in the meantime.
-	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && handle != nil {
+	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && ready != nil {
 		hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
-		view := handle.View.Borrow()
-		if hasImage && (view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages()) {
+		if hasImage && !ready.operational.AcceptsPromptImages() {
 			return refuse(decoded, l10n.Msg("%s", "the destination harness does not support image prompts"))
 		}
 	}
@@ -2132,7 +2150,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if workerInitial {
 		ordinal, accepted, err = r.observeWorkerStartupStep(cancel, sessionID, decoded, commandID)
 	} else {
-		ordinal, accepted, err = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, redelivery)
+		ordinal, accepted, err = r.runStartupStep(cancel, sessionID, &ready.handle, decoded, commandID, redelivery)
 	}
 	switch {
 	case err == nil:

@@ -974,15 +974,9 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 			return nil, fmt.Errorf("child lost its target: %s", view.Error.Message)
 		}
 		if !view.Connected || view.Snapshot == nil || !view.Snapshot.Operational.Get().NativeSessionIsReady() {
-			waitCtx, cancel := context.WithTimeout(ctx, startPoll)
-			_, changeErr := handle.Changed(waitCtx)
-			// An error before the wait timed out: the view's owner changed.
-			timedOut := waitCtx.Err() != nil
-			cancel()
-			if changeErr != nil && !timedOut {
-				slog.Debug("reacquiring child actor while input is queued", "child_session_id", child, "error", changeErr)
-				sleepUnlessDone(ctx, 100*time.Millisecond)
-			}
+			// The next round gets a new handle, whose first wait for a change
+			// ends at once, so this has to be a pause.
+			sleepUnlessDone(waitCtx, inputPoll)
 			continue
 		}
 		submission, err := core.UpgradeActivityUnlessDraining("subagent input delivery")
