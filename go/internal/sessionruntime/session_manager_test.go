@@ -247,7 +247,8 @@ func TestReconnectDelayBacksOffAndStopsAtTheCeiling(t *testing.T) {
 
 // Hard-won: #1037: A request-only sub-agent update must reach the drain before the worker socket ceiling.
 func TestANewSubagentRequestPublishesWithoutATranscriptChange(t *testing.T) {
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 
 	// Establish a baseline view and drain its first-publish notification.
@@ -279,7 +280,8 @@ func TestANewSubagentRequestPublishesWithoutATranscriptChange(t *testing.T) {
 }
 
 func TestPublishingRelayStateThatMovedWithoutTheFrontierNotifiesWatchers(t *testing.T) {
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
 	updatesRx.TryRecv()
@@ -864,7 +866,8 @@ func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
 }
 
 func TestLosingTheRelayRepublishesTheSameSnapshotAsDisconnected(t *testing.T) {
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
 	updatesRx.TryRecv()
@@ -1075,7 +1078,7 @@ func TestDelegationBypassesAnUnconsumedDashboardAndObservesRequestOnlyChanges(t 
 	updates, _ := CoalescedUpdateChannel()
 	updates.Observer = feed.Register("parent")
 	view := smViewAtOrdinal(1)
-	watch, _ := async.NewWatch(client.ManagedSessionView{})
+	watch := async.NewWatchCell(client.ManagedSessionView{})
 	PublishView("parent", view, watch, updates)
 	_, observation, ok := observations.Recv(ctx)
 	if !ok || observation == nil {

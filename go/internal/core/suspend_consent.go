@@ -484,11 +484,19 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 	return false
 }
 
-// FormatSuspendBlockers is the human-readable refusal for a direct
-// `mj suspend` that still has blockers.
-func FormatSuspendBlockers(blockers []SuspendBlocker) string {
+// SuspendBlockedRefusal refuses a suspend whose checkout still has blockers.
+func SuspendBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPrecondition("Cannot suspend until these blockers are resolved:\n" + formatBlockers(blockers))
+}
+
+// MoveBlockedRefusal refuses a Move whose source checkout still has blockers.
+func MoveBlockedRefusal(blockers []SuspendBlocker) Refusal {
+	return RefusalPreconditionf("cannot move until these blockers are resolved:\n%s", formatBlockers(blockers))
+}
+
+// formatBlockers numbers the blockers, each with its paths and its fix.
+func formatBlockers(blockers []SuspendBlocker) string {
 	var text strings.Builder
-	text.WriteString("Cannot suspend until these blockers are resolved:\n")
 	for index := range blockers {
 		blocker := &blockers[index]
 		text.WriteByte('\n')

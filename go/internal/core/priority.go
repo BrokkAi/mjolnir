@@ -294,6 +294,10 @@ type PriorityProjectionInput struct {
 	Cards       []DecisionCard
 	Forms       []ActivityFeedEntry
 	Feed        *ActivityFeed
+	// RecordedSeq is the Activity sequence an event was first recorded at, or 0
+	// when it is not recorded yet. The daemon records an event once, so the
+	// sequence outlives a list that drops the item and shows it again.
+	RecordedSeq func(ActivityFeedEntry) uint64
 }
 
 // ProjectPriority derives the two immutable user-facing queues from durable facts.
@@ -307,6 +311,12 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 	groups := map[string][]PriorityItem{}
 	positions := map[string]int{}
 	open := map[string]bool{}
+	recorded := func(event ActivityFeedEntry) uint64 {
+		if in.RecordedSeq == nil {
+			return 0
+		}
+		return in.RecordedSeq(event)
+	}
 	add := func(item PriorityItem) {
 		positions[item.ID] = len(groups[item.SessionID])
 		groups[item.SessionID] = append(groups[item.SessionID], item)
@@ -317,7 +327,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 			continue
 		}
 		// Card bodies, including headlines, arrive on the decision-card stream.
-		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
+		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), Seq: recorded(ActivityFeedEntry{Kind: ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID}), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
 		if item.ReviewCheckin {
 			item.Reasons = []PriorityReason{PriorityReasonReviewCheckin}
 		}
@@ -349,7 +359,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		if f.FormMessage != nil {
 			message = *f.FormMessage
 		}
-		add(PriorityItem{ID: id, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message, Words: f.FormWords}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
+		add(PriorityItem{ID: id, Seq: recorded(f), SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message, Words: f.FormWords}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
 		liveForms[FormSlotKey(f.Holder, f.Native, f.RequestID)] = f
 	}
 	if in.Feed != nil {
@@ -371,10 +381,11 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 			if c.Relevance != nil {
 				importance = c.Relevance.Importance
 			}
-			item := PriorityItem{ID: id, SessionID: e.SessionID, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: e.CreatedAtMs, Reasons: []PriorityReason{PriorityReasonAnswer}, Importance: importance, Message: ref, Actions: PriorityActions{QuickReply: true, Dismiss: true, IgnoreFollowUps: true, Skip: true, OpenSession: true}}
+			item := PriorityItem{ID: id, Seq: e.Seq, SessionID: e.SessionID, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: e.CreatedAtMs, Reasons: []PriorityReason{PriorityReasonAnswer}, Importance: importance, Message: ref, Actions: PriorityActions{QuickReply: true, Dismiss: true, IgnoreFollowUps: true, Skip: true, OpenSession: true}}
 			if i, found := positions[id]; found {
 				old := &groups[e.SessionID][i]
-				old.CreatedAtMs = minPositiveTimestamp(old.CreatedAtMs, item.CreatedAtMs)
+				old.Seq = minPositive(old.Seq, item.Seq)
+				old.CreatedAtMs = minPositive(old.CreatedAtMs, item.CreatedAtMs)
 				old.Importance = max(old.Importance, item.Importance)
 				old.Message.Revision = max(old.Message.Revision, item.Message.Revision)
 			} else {
@@ -413,18 +424,20 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 			id = PriorityReplyItemID(sid, w.ReplyID)
 			ref = &PriorityMessageRef{MessageID: w.ReplyID, Revision: s.ContentRevisions[w.ReplyID]}
 		}
+		seq := recorded(ActivityFeedEntry{Kind: ActivityWorkComplete, SessionID: sid, EpisodeID: w.EpisodeID})
 		actions := PriorityActions{QuickReply: true, Suspend: true, Dismiss: true, IgnoreFollowUps: true, AckWorkOnOpen: true, Skip: true, OpenSession: true}
 		if i, found := positions[id]; found {
 			item := &groups[sid][i]
 			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
 			item.EpisodeID = w.EpisodeID
-			item.CreatedAtMs = minPositiveTimestamp(item.CreatedAtMs, createdAt)
+			item.Seq = minPositive(item.Seq, seq)
+			item.CreatedAtMs = minPositive(item.CreatedAtMs, createdAt)
 			item.Actions = actions
 			if ref != nil && item.Message != nil {
 				item.Message.Revision = max(item.Message.Revision, ref.Revision)
 			}
 		} else {
-			add(PriorityItem{ID: id, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: createdAt, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
+			add(PriorityItem{ID: id, Seq: seq, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: createdAt, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
 		}
 	}
 	ids := make([]string, 0, len(groups))
@@ -622,7 +635,7 @@ func priorityContentRevision(s PriorityProjectionSession, id string, fallback ui
 	return max(s.ContentRevisions[id], fallback)
 }
 
-func minPositiveTimestamp(a, b int64) int64 {
+func minPositive[T int64 | uint64](a, b T) T {
 	if a == 0 {
 		return b
 	}

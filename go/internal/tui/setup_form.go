@@ -287,7 +287,7 @@ func (d *SetupDialog) prepare() {
 	form.BeginUpdate()
 	openID, comboOpen := d.combo.OpenID()
 	var initial SetupControl
-	if d.editor != nil {
+	if d.editor != nil || d.managedKey != nil {
 		form.Declare(SetupControlField, chat.ControlKindTextField{})
 		initial = SetupControlField
 	} else {
@@ -329,9 +329,6 @@ func (d *SetupDialog) prepare() {
 				break
 			}
 		}
-	}
-	if d.managedKey != nil {
-		initial = SetupControlManagedContinue
 	}
 	for _, action := range actions {
 		form.DeclareWithEnabled(action.ID, chat.ControlKindButton{}, action.Enabled && !comboOpen)

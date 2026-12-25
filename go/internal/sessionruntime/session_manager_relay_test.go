@@ -94,7 +94,7 @@ type smActorChannels struct {
 	commands   async.MpscSender[ActorCommand]
 	releases   *async.Unbounded[ReturnedConnection]
 	retirement *async.WatchSender[bool]
-	view       *async.WatchReceiver[client.ManagedSessionView]
+	view       *async.WatchCellReader[client.ManagedSessionView]
 	updates    *SessionManagerUpdates
 	sender     CoalescedUpdateSender
 	// done is closed when the actor has returned.
@@ -112,7 +112,8 @@ func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTar
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	retirementTx, retirementRx := async.NewWatch(false)
-	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	viewRx := viewTx.Reader()
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -705,13 +706,14 @@ func TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection(t *testing.
 // smActorWithoutLoop is an actor connected to a live relay in relayRoot. The
 // test is the actor's loop: it calls the handlers itself, so no scheduled
 // sync can come between them. ctx bounds the actor's relay requests.
-func smActorWithoutLoop(ctx context.Context, t *testing.T, relayRoot string) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView]) {
+func smActorWithoutLoop(ctx context.Context, t *testing.T, relayRoot string) (*sessionActor, *async.WatchCellReader[client.ManagedSessionView]) {
 	t.Helper()
 	RegisterLeasedRelaySession()
 	target := LeasedRelayTarget(relayRoot)
 	_, commands := async.NewMpsc[ActorCommand](1)
 	_, retirement := async.NewWatch(false)
-	viewTx, views := async.NewWatch(client.ManagedSessionView{})
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	views := viewTx.Reader()
 	updates, _ := CoalescedUpdateChannel()
 	_, recovery := async.NewWatch(target.WorkerRecovery)
 	actor := newSessionActor(ctx, target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)

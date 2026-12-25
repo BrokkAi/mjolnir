@@ -122,7 +122,7 @@ func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		releases := async.NewUnbounded[ReturnedConnection]()
 		retirementTx, retirementRx := async.NewWatch(false)
 		workerRecoveryTx, workerRecoveryRx := async.NewWatch(target.WorkerRecovery)
-		viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+		sessionView := async.NewWatchCell(client.ManagedSessionView{})
 		actorUpdates := updates.ForActor(sessionID)
 		if updates.Delegation != nil {
 			actorUpdates.Observer = updates.Delegation.Register(sessionID)
@@ -130,7 +130,7 @@ func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		taskTarget := target
 		taskID := sessionID
 		abort := tasks.Spawn(ctx, func(ctx context.Context) string {
-			RunSessionActor(ctx, taskTarget, actorRx, releases, retirementRx, viewTx, actorUpdates, workerRecoveryRx)
+			RunSessionActor(ctx, taskTarget, actorRx, releases, retirementRx, sessionView, actorUpdates, workerRecoveryRx)
 			return taskID
 		})
 		registered := target
@@ -140,7 +140,7 @@ func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 			Commands:       actorTx,
 			Releases:       releases,
 			Retirement:     retirementTx,
-			View:           viewRx,
+			View:           sessionView,
 			Abort:          abort,
 		}
 	}
@@ -241,14 +241,12 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 func SpawnRemoteActor(ctx context.Context, sessionID string, view client.ManagedSessionView, requests async.MpscSender[RemoteSessionRequest], actors map[string]RemoteActorRegistration, updates CoalescedUpdateSender) {
 	actorTx, actorRx := async.NewMpsc[ActorCommand](32)
 	releases := async.NewUnbounded[ReturnedConnection]()
-	viewTx, viewRx := async.NewWatch(view)
 	actorCtx, cancel := context.WithCancel(ctx)
 	go RunRemoteSessionActor(actorCtx, sessionID, actorRx, requests)
 	actors[sessionID] = RemoteActorRegistration{
 		Commands: actorTx,
 		Releases: releases,
-		View:     viewRx,
-		ViewTx:   viewTx,
+		View:     async.NewWatchCell(view),
 		Abort:    async.NewAbortHandle(cancel),
 	}
 	updates.Send(SessionManagerUpdate{SessionID: sessionID, View: view})
@@ -283,7 +281,7 @@ func remoteHandle(sessionID string, actor RemoteActorRegistration) *ManagedSessi
 		SessionID: sessionID,
 		Commands:  actor.Commands,
 		Releases:  actor.Releases,
-		View:      actor.View.Clone(),
+		View:      actor.View.Reader(),
 	}
 }
 
@@ -300,10 +298,7 @@ func (m *remoteManager) answerWaiters(sessionID string) {
 	}
 	delete(m.waiters, sessionID)
 	for _, reply := range pending {
-		handle := remoteHandle(sessionID, actor)
-		if !reply.Send(async.Result[*ManagedSessionHandle]{Value: handle}) {
-			handle.View.Close()
-		}
+		reply.Send(async.Result[*ManagedSessionHandle]{Value: remoteHandle(sessionID, actor)})
 	}
 }
 
@@ -458,19 +453,14 @@ func (m *remoteManager) handleCommand(command ManagerCommand) {
 		if actor, found := m.actors[command.SessionID]; found {
 			handle = remoteHandle(command.SessionID, actor)
 		}
-		if !command.Reply.Send(handle) && handle != nil {
-			handle.View.Close()
-		}
+		command.Reply.Send(handle)
 	case ManagerCommandWaitForSession:
 		if changed, _ := m.targets.HasChanged(); changed {
 			m.reconcile(m.targets.BorrowAndUpdate())
 		}
 		if _, wanted := m.desired[command.SessionID]; wanted {
 			if actor, found := m.actors[command.SessionID]; found {
-				handle := remoteHandle(command.SessionID, actor)
-				if !command.Reply.Send(async.Result[*ManagedSessionHandle]{Value: handle}) {
-					handle.View.Close()
-				}
+				command.Reply.Send(async.Result[*ManagedSessionHandle]{Value: remoteHandle(command.SessionID, actor)})
 				return
 			}
 		}
@@ -485,7 +475,7 @@ func (m *remoteManager) publish(sessionID string, view client.ManagedSessionView
 		return
 	}
 	if actor, running := m.actors[sessionID]; running {
-		PublishView(sessionID, view, actor.ViewTx, m.updates)
+		PublishView(sessionID, view, actor.View, m.updates)
 		return
 	}
 	SpawnRemoteActor(m.ctx, sessionID, view, m.requests, m.actors, m.updates)

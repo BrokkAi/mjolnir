@@ -447,20 +447,6 @@ func (d *DashboardState) takeSetupSubagentChoices() DashboardAction {
 // setupKeyCode is the key a press names, as crossterm's KeyCode names it: a
 // printable key is the character it types, so a shifted letter is the
 // upper-case character (crossterm's `Char('A')`).
-// setupKeyTypesText reports whether a key edits typed text: printable text
-// without Ctrl or Alt, or a key that moves or deletes within it.
-func setupKeyTypesText(key tea.Key) bool {
-	mods := setupKeyMods(key)
-	if key.Text != "" && !mods.Contains(tea.ModCtrl) && !mods.Contains(tea.ModAlt) {
-		return true
-	}
-	switch key.Code {
-	case tea.KeyBackspace, tea.KeyDelete, tea.KeyLeft, tea.KeyRight, tea.KeyHome, tea.KeyEnd:
-		return true
-	}
-	return false
-}
-
 func setupKeyCode(key tea.Key) rune {
 	if character, size := utf8.DecodeRuneInString(key.Text); size > 0 && size == len(key.Text) {
 		return character
@@ -636,24 +622,6 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 					return DashboardActionNone{}
 				}
 			}
-		}
-	}
-	// The key page takes typed text itself. Enter, Esc and Tab still reach
-	// its buttons.
-	if dialog.managedKey != nil {
-		if paste, ok := event.(tea.PasteMsg); ok {
-			dialog.managedKey.input.InsertStr(paste.Content)
-			dialog.managedKey.err = nil
-			d.lastEventConsumed = true
-			d.mode = ModeSetup{dialog}
-			return DashboardActionNone{}
-		}
-		if isPress && setupKeyTypesText(press.Key()) {
-			dialog.managedKey.input.HandleKey(press)
-			dialog.managedKey.err = nil
-			d.lastEventConsumed = true
-			d.mode = ModeSetup{dialog}
-			return DashboardActionNone{}
 		}
 	}
 	var shortcut chat.Interaction[SetupControl]
@@ -939,6 +907,12 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 			}
 		}
 	case isSetupComboDismissRow(interaction):
+	case isEdit && edit.ID == SetupControlField && dialog.managedKey != nil:
+		if chat.TextFieldApply(&dialog.managedKey.input, edit.Edit) == chat.EditOutcomeChanged {
+			dialog.managedKey.err = nil
+		}
+	case activates(SetupControlField) && dialog.managedKey != nil:
+		action = dialog.saveManagedKey(&d.profileCapabilities)
 	case isEdit && edit.ID == SetupControlField:
 		if editor := dialog.editor; editor != nil {
 			chat.TextFieldApply(editor.input.text(), edit.Edit)

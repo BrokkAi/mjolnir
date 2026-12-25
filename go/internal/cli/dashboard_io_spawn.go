@@ -327,7 +327,7 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !dashboardExpectedRefusal(err) {
+		if err != nil && !isConfirmedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
@@ -336,7 +336,7 @@ func spawnAsyncJob[T any](
 
 // HTTP clients retain the typed response status; in-process refusals retain
 // core.Refusal. Neither is an unconfirmed save.
-func dashboardExpectedRefusal(err error) bool {
+func isConfirmedRefusal(err error) bool {
 	if _, ok := core.RefusalOf(err); ok {
 		return true
 	}

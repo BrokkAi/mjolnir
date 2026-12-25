@@ -83,7 +83,7 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 	submit := func(ctx context.Context, target sessiontypes.RelaySessionTarget, connection **StandaloneSession, commandID, text string) (uint64, error) {
 		t.Helper()
 		updates, _ := CoalescedUpdateChannel()
-		viewTx, _ := async.NewWatch(client.ManagedSessionView{})
+		viewTx := async.NewWatchCell(client.ManagedSessionView{})
 		reply, response := async.NewOneshot[SubmitReply]()
 		var repairWaiting *core.RefusalCause
 		DeliverSubmit(ctx, &target, connection, DeferredSubmit{

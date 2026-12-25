@@ -399,8 +399,8 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	requireNoError(t, os.Remove(keep.Directory))
 	requireNoError(t, os.WriteFile(keep.Directory, nil, 0o666))
 	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{DiscardUntracked: true}, &keep, nil, newPreflightHereExecutor())
-	if err == nil || !strings.Contains(err.Error(), keep.Directory) {
-		t.Fatalf("the Move preflight accepted a keep directory it cannot copy: %v", err)
+	if stated, ok := core.RefusalOf(err); !ok || !strings.HasPrefix(stated.Message(), "cannot move until") || !strings.Contains(stated.Message(), keep.Directory) {
+		t.Fatalf("the Move preflight did not refuse a keep directory it cannot copy: %v", err)
 	}
 	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, nil, nil, newPreflightHereExecutor())
 	requireNoError(t, err)

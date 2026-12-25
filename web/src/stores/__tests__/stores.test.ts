@@ -12,6 +12,7 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
+import { MIN_BACKOFF_MS } from '../../api/events';
 import { visiblePriorityNotificationCount } from '../priorityNotifications';
 import { configureLanguage } from '../../l10n';
 import { hasStartupAttention } from '../selectors';
@@ -2184,6 +2185,35 @@ describe('transcript cache: a change of language', () => {
     expect(transcripts().entries.main).toMatchObject({ latestSeq: 9, loading: false, loadingOlder: false, hasMoreHistory: true, historyCursor: null });
     expect(held.map(({ language, path }) => `${language} ${path}`)).toEqual(['en live', 'en history', 'fr live']);
   });
+});
+
+// The desktop app holds a notification button press until the store has caught up.
+it('a requested snapshot catches the store up even when nothing changed', async () => {
+  mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([], { sequence: 4 })) });
+  await sessions().boot();
+  const caughtUp = () => [sessions().streamStatus, sessions().caughtUp];
+  // The stream is live before it delivers anything.
+  FakeEventSource.last.emit('open');
+  expect(caughtUp()).toEqual(['live', false]);
+  FakeEventSource.last.emit('runtime', delta(4, 5));
+  expect(caughtUp()).toEqual(['live', true]);
+  sessions().requestFreshSnapshot();
+  expect(caughtUp()).toEqual(['reconnecting', false]);
+  // A failed attempt still owes the whole snapshot.
+  vi.useFakeTimers();
+  try {
+    FakeEventSource.last.emit('error');
+    vi.advanceTimersByTime(MIN_BACKOFF_MS);
+  } finally { vi.useRealTimers(); }
+  expect(FakeEventSource.instances).toHaveLength(3);
+  expect(FakeEventSource.last.url).not.toContain('since=');
+  FakeEventSource.last.emit('open');
+  expect(caughtUp()).toEqual(['live', false]);
+  FakeEventSource.last.emit('runtime', { kind: 'snapshot', cursor: cursor(5), snapshot: snapshot([], { sequence: 5 }) });
+  expect(caughtUp()).toEqual(['live', true]);
+  // Nothing here is current while the daemon replaces it.
+  FakeEventSource.last.emit('runtime', { kind: 'reset_required' });
+  expect(caughtUp()).toEqual(['live', false]);
 });
 
 describe('runtime stream: a change of language', () => {

@@ -403,7 +403,7 @@ func activeActorHandle(sessionID string, actors map[string]ActorRegistration, de
 		SessionID: sessionID,
 		Commands:  actor.Commands,
 		Releases:  actor.Releases,
-		View:      actor.View.Clone(),
+		View:      actor.View.Reader(),
 	}, true
 }
 
@@ -437,6 +437,5 @@ func notifySessionWaiters(waiters map[string][]*async.OneshotSender[async.Result
 		for _, reply := range pending {
 			reply.Send(async.Result[*ManagedSessionHandle]{Value: waiter.handle.Clone()})
 		}
-		waiter.handle.View.Close()
 	}
 }

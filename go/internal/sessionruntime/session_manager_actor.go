@@ -319,7 +319,7 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 	return captured.Value, captured.Err
 }
 
-func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan], target *sessiontypes.RelaySessionTarget, storageWait **string, lastRecoveryProbe *time.Time, schedule *syncSchedule, viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) bool {
+func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan], target *sessiontypes.RelaySessionTarget, storageWait **string, lastRecoveryProbe *time.Time, schedule *syncSchedule, viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender) bool {
 	next := workerRecovery.BorrowAndUpdate()
 	if workerRecoveryPlanEqual(target.WorkerRecovery, next) {
 		return false
@@ -367,7 +367,7 @@ func reviewerKeyOf(role *string) reviewerKey {
 // actor goroutine is the sole owner of the session's relay connection, its
 // view, its sync schedule and its lease state: everything else reaches it
 // through commands.
-func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *async.MpscReceiver[ActorCommand], releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *async.MpscReceiver[ActorCommand], releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
 	queue := NewActorCommandQueue(commands, target.SessionID)
 	runSessionActorInner(ctx, target, queue, releases, retirement, viewTx, updates, workerRecovery)
 }
@@ -428,7 +428,7 @@ type sessionActor struct {
 	commands          *ActorCommandQueue
 	releases          *async.Unbounded[ReturnedConnection]
 	retirement        *async.WatchReceiver[bool]
-	viewTx            *async.WatchSender[client.ManagedSessionView]
+	viewTx            *async.WatchCell[client.ManagedSessionView]
 	updates           CoalescedUpdateSender
 	workerRecovery    *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]
 	policies          *async.WatchReceiver[map[string]SessionModelPolicy]
@@ -499,7 +499,7 @@ type sessionActor struct {
 	late []actorEvent
 }
 
-func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
 	actor := newSessionActor(ctx, target, commands, releases, retirement, viewTx, updates, workerRecovery)
 	defer commands.Close()
 	defer updates.Release()
@@ -516,7 +516,7 @@ func (a *sessionActor) reconnectDelayBase() time.Duration {
 }
 
 // newSessionActor is the state of an actor that has not run yet.
-func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
+func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
 	crashReports := newCrashReportOwner(ctx, target.SessionID)
 	ctx = context.WithValue(ctx, crashReportOwnerKey{}, crashReports)
 	reviewerContext, reviewerCancel := context.WithCancel(ctx)
@@ -2671,7 +2671,7 @@ func (a *sessionActor) shutdown() {
 // DeliverSubmit submits one relay command and publishes the resulting
 // snapshot. Live and deferred submissions share this path so both report
 // identical results.
-func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, repairWaiting **core.RefusalCause) {
+func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, repairWaiting **core.RefusalCause) {
 	id := target.SessionID
 	reply := submission.Reply
 	if policy, ok := updates.ModelPolicies.Borrow()[id]; ok {
@@ -3564,7 +3564,7 @@ func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSes
 		core.ValueEqual(currentSession.QueuedPrompts, nextSession.QueuedPrompts)
 }
 
-func PublishView(sessionID string, view client.ManagedSessionView, watch *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) {
+func PublishView(sessionID string, view client.ManagedSessionView, watch *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender) {
 	// Compare and replace under one lock acquisition; a separate Borrow check
 	// would reacquire the lock and invite the read-then-write deadlock this
 	// function's callers must avoid.
