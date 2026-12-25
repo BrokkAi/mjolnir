@@ -274,6 +274,11 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
+	// The sign-in is interactive and its token cannot be minted twice for
+	// free, so a path the write would refuse stops the login before it.
+	if err := core.PrepareClaudeOauthTokenPath(tokenPath); err != nil {
+		return fmt.Errorf("cannot store a setup token for profile %s, so `claude setup-token` did not run: %w", profileID, err)
+	}
 
 	_, _ = fmt.Fprintf(out, "Running `claude setup-token` against %s.\n", profile.Home)
 	program, environment, release := setupTokenProgram(ctx, profile)
