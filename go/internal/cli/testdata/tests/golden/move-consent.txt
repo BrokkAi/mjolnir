@@ -24,8 +24,8 @@ refused: move cancelled before interruption
 dry run:
 Dropped /saved/ library on the bare target.
 would be lost (ignored files are never kept):
-  - scratch.txt
-  - evil name.txt
+  - notes  draft.txt
+  - "a\x1b[2Jb\r\n\t\u009b\u202e"
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)
 in-progress operations (would not be kept):
