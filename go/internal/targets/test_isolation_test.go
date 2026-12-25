@@ -1,6 +1,7 @@
 package targets
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -255,6 +256,17 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	// Accept while the child runs: Windows drops a connection that its peer's
+	// end resets before it is accepted.
+	type acceptance struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptance, 1)
+	go func() {
+		conn, err := listener.Accept()
+		accepted <- acceptance{conn, err}
+	}()
 	// The descendant must not have time to exit naturally.
 	parent := isolatedTestDeadline{t, time.Now().Add(10 * time.Second)}
 	output := NewIsolatedTest(t.Name()).Env(address, listener.Addr().String()).Run(parent)
@@ -265,10 +277,11 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
+	connected := <-accepted
+	if connected.err != nil {
+		t.Fatal(connected.err)
 	}
+	conn := connected.conn
 	defer conn.Close()
 	if err := conn.SetReadDeadline(deadline); err != nil {
 		t.Fatal(err)
@@ -277,7 +290,8 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 1 {
 		t.Fatalf("descendant readiness: %v, %v", b, err)
 	}
-	if n, err := conn.Read(b[:]); n != 0 || err != io.EOF {
-		t.Fatalf("descendant connection: read %d, %v, want EOF", n, err)
+	// The end of a killed process's connection is EOF, or on Windows a reset.
+	if n, err := conn.Read(b[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("descendant connection: read %d, %v, want its end", n, err)
 	}
 }

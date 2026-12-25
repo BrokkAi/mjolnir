@@ -738,9 +738,6 @@ func (r *RuntimeState) restartRecreateContainer(ctx context.Context, sessionID s
 		if reconnected {
 			return nil
 		}
-		if record.State == core.SessionStateRunning {
-			return r.reconnectRestartReplacement(ctx, sessionID, controllerArg, executor)
-		}
 		if record.State == core.SessionStateDestroying {
 			current := controllerArg.State.Sessions.GetMut(sessionID)
 			current.State = core.SessionStateClosing
@@ -769,47 +766,6 @@ func (r *RuntimeState) restartRecreateContainer(ctx context.Context, sessionID s
 		return controllerArg.RecoverRemovedRestartContainer(ctx, sessionID, executor)
 	default:
 		return errors.New("legacy upgrade source is unreachable; checkpoint and retained storage kept for recovery")
-	}
-}
-
-func (r *RuntimeState) reconnectRestartReplacement(ctx context.Context, sessionID string, controllerArg *controller.Controller, executor core.CommandExecutor) error {
-	// This container was already created from the accepted selection. Its
-	// worker may own work newer than the checkpoint; never recreate or replay it.
-	handle, err := r.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
-	if err != nil {
-		return fmt.Errorf("reconnect Restart replacement; container retained: %w", err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("Restart replacement reconnect cancelled; container retained")
-		}
-		view := handle.CurrentView()
-		if view.Connected && view.Snapshot != nil {
-			operational := view.Snapshot.Operational.Get()
-			if operational.NativeSessionIsReady() {
-				if err := controllerArg.MarkWorkerConnected(ctx, sessionID, operational.NativeSessionID); err != nil {
-					return err
-				}
-				return nil
-			}
-		}
-		if !time.Now().Before(deadline) {
-			return errors.New("Restart replacement worker is not ready; container retained for recovery")
-		}
-		waitCtx, stopWaiting := context.WithTimeout(ctx, 250*time.Millisecond)
-		_, changedErr := handle.Changed(waitCtx)
-		stopWaiting()
-		if changedErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// The pause elapsed: look again. Any other failure is the
-			// session manager stopping.
-			if waitCtx.Err() == nil {
-				return changedErr
-			}
-		}
 	}
 }
 

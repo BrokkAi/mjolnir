@@ -185,7 +185,11 @@ func ImportNativeSession(
 		}
 		remap = &created
 	}
-	repositories, err := collectLocalRepositories(&bundle, targets.GitRoots, !raw, control)
+	checkouts, err := repositoryCheckouts(&bundle, &targets)
+	if err != nil {
+		return ImportedClaudeSession{}, err
+	}
+	repositories, err := collectLocalRepositories(&bundle, checkouts, !raw, control)
 	if err != nil {
 		return ImportedClaudeSession{}, err
 	}
@@ -210,7 +214,7 @@ func ImportNativeSession(
 	}
 	var remappedBundle *core.ProjectBundle
 	if remap != nil {
-		if err := remap.apply(&project, repositories); err != nil {
+		if err := remap.apply(&project, checkouts, repositories); err != nil {
 			return ImportedClaudeSession{}, err
 		}
 		remapped := project.Bundle
@@ -425,53 +429,53 @@ func RawProjectImport(config *core.Config, targets *SessionEditTargets) (directo
 	return targets.GitRoots[0], targetID, true
 }
 
-func collectLocalRepositories(
-	bundle *core.ProjectBundle,
-	detectedRoots []string,
-	isolated bool,
-	control *ImportControl,
-) ([]checkpoint.RepositorySnapshot, error) {
-	// Rust collects (identity, root) pairs into a BTreeMap, so a later root
-	// with the same identity replaces an earlier one.
-	detected := map[core.RepositoryIdentity]string{}
-	for _, root := range detectedRoots {
+// repositoryCheckouts decides which detected checkout each bundle repository
+// is imported from, by repository ID.
+//
+// A repository is recognized by its identity, not its path: a bundle names
+// the main working tree of a linked worktree, and can name another clone.
+// When the conversation used several checkouts of one repository, the one it
+// ran in is imported, or else the one the bundle names.
+func repositoryCheckouts(bundle *core.ProjectBundle, targets *SessionEditTargets) (map[string]string, error) {
+	detected := map[string]core.RepositoryIdentity{}
+	for _, root := range targets.GitRoots {
 		identity, err := rootIdentity(root)
 		if err != nil {
 			return nil, err
 		}
-		detected[identity] = root
+		detected[root] = identity
 	}
-	repositoryPaths := map[string]string{}
+	checkouts := map[string]string{}
 	for index := range bundle.Repositories {
 		repository := &bundle.Repositories[index]
-		var path string
-		var found bool
-		if repository.Local != nil {
-			// A local source remains identified by its configured path even
-			// after its checkout gains a network origin. GitHub-origin
-			// detection is still used for configured network sources.
-			configuredPath := importCanonicalizeOr(*repository.Local)
-			for _, root := range detectedRoots {
-				if importComparePaths(importCanonicalizeOr(root), configuredPath) == 0 {
-					path, found = root, true
-					break
-				}
-			}
-		} else {
-			identity, err := ConfiguredRepositoryIdentity(repository)
-			if err != nil {
-				return nil, err
-			}
-			if identity == nil {
-				return nil, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
-			}
-			path, found = detected[identity]
+		identity, err := ConfiguredRepositoryIdentity(repository)
+		if err != nil {
+			return nil, err
 		}
-		if !found {
+		if identity == nil {
+			return nil, fmt.Errorf("repository %s has no usable source", core.RustDebugString(repository.ID))
+		}
+		candidates := []string{targets.CwdRoot}
+		if repository.Local != nil {
+			candidates = append(candidates, importCanonicalizeOr(*repository.Local))
+		}
+		candidates = append(candidates, targets.GitRoots...)
+		chosen := slices.IndexFunc(candidates, func(root string) bool { return detected[root] == identity })
+		if chosen < 0 {
 			return nil, fmt.Errorf("repository %s was not detected in the native session", core.RustDebugString(repository.ID))
 		}
-		repositoryPaths[repository.ID] = path
+		checkouts[repository.ID] = candidates[chosen]
 	}
+	return checkouts, nil
+}
+
+// collectLocalRepositories snapshots each bundle repository from its checkout.
+func collectLocalRepositories(
+	bundle *core.ProjectBundle,
+	checkouts map[string]string,
+	isolated bool,
+	control *ImportControl,
+) ([]checkpoint.RepositorySnapshot, error) {
 	git := checkpoint.SystemGit{}
 	repositoryCount := len(bundle.Repositories)
 	untrackedFiles := checkpoint.UntrackedFilesInclude
@@ -488,7 +492,7 @@ func collectLocalRepositories(
 		go func(index int) {
 			defer group.Done()
 			repository := &bundle.Repositories[index]
-			snapshot, err := collectLocalRepository(git, repository, repositoryPaths[repository.ID], index, repositoryCount, isolated, untrackedFiles, control)
+			snapshot, err := collectLocalRepository(git, repository, checkouts[repository.ID], index, repositoryCount, isolated, untrackedFiles, control)
 			snapshots[index], failures[index] = snapshot, err
 		}(index)
 	}
@@ -795,7 +799,10 @@ func (r *importProjectRemap) remap(path string) (string, bool) {
 	return core.Join(r.destination, relative), true
 }
 
-func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, repositories []checkpoint.RepositorySnapshot) error {
+// apply moves the project and its snapshots to the destination. A local
+// repository moves there from the checkout it was imported from, which the
+// bundle need not name.
+func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, checkouts map[string]string, repositories []checkpoint.RepositorySnapshot) error {
 	remapURL := func(url *string) {
 		if path, ok := r.remap(*url); ok {
 			*url = strings.ToValidUTF8(path, "�")
@@ -806,18 +813,14 @@ func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, reposito
 		if repository.Local == nil {
 			continue
 		}
-		mapped, ok := r.remap(*repository.Local)
+		mapped, ok := r.remap(checkouts[repository.ID])
 		if !ok {
 			return fmt.Errorf("repository %s at %s is outside recorded project root %s; import one repository at a time",
-				repository.ID, *repository.Local, r.recorded)
+				repository.ID, checkouts[repository.ID], r.recorded)
 		}
 		repository.Local = &mapped
-	}
-	for id, identity := range project.Identities {
-		if local, ok := identity.(core.RepositoryIdentityLocal); ok {
-			if mapped, ok := r.remap(local.Root); ok {
-				project.Identities[id] = core.RepositoryIdentityLocal{Root: mapped}
-			}
+		if _, local := project.Identities[repository.ID].(core.RepositoryIdentityLocal); local {
+			project.Identities[repository.ID] = core.RepositoryIdentityLocal{Root: mapped}
 		}
 	}
 	for id, source := range project.NetworkSources {

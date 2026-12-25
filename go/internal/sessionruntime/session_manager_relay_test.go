@@ -829,11 +829,14 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 		t.Fatalf("an accepted prompt with no harness to run it is work in flight: %v", err)
 	}
 	before = smRelayRequestsLogged(relayRoot)
-	// Measure over three intervals' worth of a loaded runner: one late tick
-	// must not look like the cadence stayed slow.
-	time.Sleep(3 * time.Second)
-	if working := smRelayRequestsLogged(relayRoot) - before; working < 30 {
-		t.Fatalf("a session with work in flight made only %d relay requests in 3 s", working)
+	// A loaded runner may be late with every tick, so this waits for the
+	// requests. At the quiet session's rate they would take 15 s.
+	busy := time.Now().Add(10 * time.Second)
+	for smRelayRequestsLogged(relayRoot)-before < 30 {
+		if time.Now().After(busy) {
+			t.Fatalf("a session with work in flight made only %d relay requests in 10 s", smRelayRequestsLogged(relayRoot)-before)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

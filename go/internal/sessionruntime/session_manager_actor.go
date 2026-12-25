@@ -367,8 +367,11 @@ func reviewerKeyOf(role *string) reviewerKey {
 // RunSessionActor runs one session's actor until it retires or ctx ends. The
 // actor goroutine is the sole owner of the session's relay connection, its
 // view, its sync schedule and its lease state: everything else reaches it
-// through commands.
+// through commands. The view closes when the actor ends, however it ends.
 func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *async.MpscReceiver[ActorCommand], releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+	// Last of all, after the command queue: whoever wakes on the closed view
+	// already finds the handle stopped, and a lookup no longer returns it.
+	defer viewTx.Close()
 	queue := NewActorCommandQueue(commands, target.SessionID)
 	runSessionActorInner(ctx, target, queue, releases, retirement, viewTx, updates, workerRecovery)
 }

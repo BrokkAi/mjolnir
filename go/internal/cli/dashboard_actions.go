@@ -134,7 +134,6 @@ func startSuspension(c *dashboardContext, sessionID string, consent core.Suspend
 		operation.suspendConsent = &kept
 		operation.notice = notice
 	}
-	markActiveChatRetiring(c.chats[sessionID], sessionID)
 	spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 		if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestSuspend{
 			SessionID:           sessionID,
@@ -1041,7 +1040,6 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnRemoveBundle(action.RequestID, action.BundleID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDestroyStopped:
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindDestroying)
-		markActiveChatRetiring(c.chats[action.SessionID], action.SessionID)
 		sessionID := action.SessionID
 		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestDestroyStopped{SessionID: sessionID}); err != nil {
@@ -1051,7 +1049,6 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		})
 	case tui.DashboardActionForceDestroy:
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindDestroying)
-		markActiveChatRetiring(c.chats[action.SessionID], action.SessionID)
 		sessionID := action.SessionID
 		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestForceDestroy{SessionID: sessionID}); err != nil {
@@ -1489,16 +1486,6 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 	}
 }
 
-// markActiveChatRetiring tells the open chat, if it is this session's, that
-// the session is being retired on purpose. The stop closes the relay feed,
-// and the chat must read that as the expected end rather than a lost actor
-// to chase.
-func markActiveChatRetiring(activeChat *chat.ActiveChat, sessionID string) {
-	if activeChat != nil && activeChat.SessionID() == sessionID {
-		activeChat.SetSessionRetiring(true)
-	}
-}
-
 // beginLifecycleOperation marks a session busy in the UI and hands back
 // what runs its operation off the loop. The daemon owns lifecycle/recovery
 // serialization.
@@ -1535,6 +1522,9 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 		suspendConsent: nil,
 		noticeName:     noticeName,
 	}
+	// A stop closes the relay feed, and the chat must read that as the expected
+	// end rather than a lost actor to chase.
+	c.syncChatRetirement()
 	return lifecycleOperationRequest{
 		sessionID:   sessionID,
 		sessionName: c.sessionNoticeName(sessionID),
