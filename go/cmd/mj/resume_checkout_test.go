@@ -53,6 +53,35 @@ func resumeAndWrite(t *testing.T, local localSession, session, name string) core
 	}
 }
 
+// importKimiConversation records a Kimi conversation in directory, imports it
+// and returns the new session.
+func importKimiConversation(t *testing.T, local localSession, id, directory string, args ...string) string {
+	t.Helper()
+	native := filepath.Join(local.root, "kimi-home", "sessions", "stand-in", id)
+	mustMkdirAll(t, filepath.Join(native, "agents", "main"))
+	state, err := json.Marshal(map[string]string{"id": id, "title": "Imported", "workDir": directory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(native, "state.json"), state, 0o644)
+	mustWrite(t, filepath.Join(native, "agents", "main", "wire.jsonl"),
+		[]byte(`{"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"first prompt"}]}`+"\n"), 0o644)
+	local.succeed(append([]string{"import", "kimi", "--session", id, "--allow-dirty", "--workspace", "Local"}, args...)...)
+	saved, err := store.LoadStateFrom(filepath.Join(local.data, "mj.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for session, record := range saved.Sessions.All() {
+		if record.NativeSessionID != nil && *record.NativeSessionID == id {
+			// A resumed session's worker outlives the daemon.
+			t.Cleanup(func() { local.succeed("destroy", "--session", session) })
+			return session
+		}
+	}
+	t.Fatalf("the import of %s left no session", id)
+	return ""
+}
+
 // #2675: a conversation imported from a local project with commits could never be resumed on localhost.
 func TestAnImportedConversationResumesInAManagedClone(t *testing.T) {
 	t.Parallel()
@@ -66,27 +95,7 @@ func TestAnImportedConversationResumesInAManagedClone(t *testing.T) {
 	resumeCheckoutGit(t, project, "commit", "-qm", "base")
 	mustWrite(t, filepath.Join(nested, "tracked"), []byte("edited\n"), 0o644)
 
-	native := filepath.Join(local.root, "kimi-home", "sessions", "stand-in", "imported-session")
-	mustMkdirAll(t, filepath.Join(native, "agents", "main"))
-	state, err := json.Marshal(map[string]string{"id": "imported-session", "title": "Imported", "workDir": nested})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(native, "state.json"), state, 0o644)
-	mustWrite(t, filepath.Join(native, "agents", "main", "wire.jsonl"),
-		[]byte(`{"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"first prompt"}]}`+"\n"), 0o644)
-	local.succeed("import", "kimi", "--session", "imported-session", "--path", nested, "--allow-dirty", "--workspace", "Local")
-	saved, err := store.LoadStateFrom(filepath.Join(local.data, "mj.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var session string
-	for id := range saved.Sessions.All() {
-		if id != local.session {
-			session = id
-		}
-	}
-
+	session := importKimiConversation(t, local, "imported-session", nested, "--path", nested)
 	record := resumeAndWrite(t, local, session, "written")
 	clone := filepath.Join(project, ".mj", "clones", session)
 	if record.ManagedWorktree == nil || !core.HostPathEqual(record.ManagedWorktree.WorktreeRoot, clone) {
@@ -103,6 +112,48 @@ func TestAnImportedConversationResumesInAManagedClone(t *testing.T) {
 		if data, err := os.ReadFile(path); err != nil || string(data) != want {
 			t.Fatalf("%s holds %q, %v; want %q", path, data, err, want)
 		}
+	}
+}
+
+// #2689: a conversation recorded in a linked worktree could not be imported.
+func TestAConversationImportedFromALinkedWorktreeResumesThere(t *testing.T) {
+	t.Parallel()
+	local := newLocalSession(t, nil)
+	project, linked := filepath.Join(local.root, "imported"), filepath.Join(local.root, "linked")
+	nested := filepath.Join(linked, "nested")
+	mustMkdirAll(t, project)
+	resumeCheckoutGit(t, project, "init", "-q", "-b", "main")
+	resumeCheckoutGit(t, project, "commit", "-q", "--allow-empty", "-m", "base")
+	resumeCheckoutGit(t, project, "worktree", "add", "-q", "-b", "feature", linked)
+	mustMkdirAll(t, nested)
+	mustWrite(t, filepath.Join(nested, "tracked"), []byte("base\n"), 0o644)
+	resumeCheckoutGit(t, linked, "add", ".")
+	resumeCheckoutGit(t, linked, "commit", "-qm", "feature")
+	mustWrite(t, filepath.Join(nested, "tracked"), []byte("edited\n"), 0o644)
+
+	for _, test := range []struct {
+		id, cwd, directory string
+		args               []string
+	}{
+		{id: "in-the-worktree", cwd: linked, directory: linked, args: []string{"--path", linked}},
+		{id: "in-a-subdirectory", cwd: nested, directory: linked},
+		{id: "relocated", cwd: nested, directory: nested, args: []string{"--path", nested}},
+	} {
+		session := importKimiConversation(t, local, test.id, test.cwd, test.args...)
+		record := resumeAndWrite(t, local, session, test.id)
+		// A linked worktree is a checkout of its own, so the session runs in it.
+		if record.ManagedWorktree != nil {
+			t.Fatalf("%s: the session moved to %s", test.id, record.ManagedWorktree.WorktreeRoot)
+		}
+		if _, err := os.Stat(filepath.Join(test.directory, test.id)); err != nil {
+			t.Fatalf("%s: the agent did not work in %s: %v", test.id, test.directory, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(nested, "tracked")); err != nil || string(data) != "edited\n" {
+		t.Fatalf("the user's edit is now %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(project); err != nil || len(entries) != 1 {
+		t.Fatalf("the main checkout holds %v, %v; want only .git", entries, err)
 	}
 }
 
