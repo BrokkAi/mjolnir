@@ -3519,15 +3519,24 @@ func launchPreparationReads() harnessPreparationReads {
 }
 
 // recordRawLaunchBase records the state of the user's own checkout that the
-// session starts from. Git ends with the step, so that a checkout that answers
-// after the step has failed is not recorded.
+// session starts from, at the first launch that gets this far. The step only
+// stages the record. Publishing it is left to the caller, which also decides
+// that the step failed, so a step that finishes too late records nothing.
 func recordRawLaunchBase(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) error {
 	budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 	if err != nil {
 		return err
 	}
 	cwd, sessionID := config.Cwd, config.SessionID
-	_, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+	unavailable := func(err error) {
+		// Capture falls back to keeping all local refs and stashes when the
+		// launch record is absent, and a diff refuses for want of a base, so a
+		// read-only Git directory must not block starting the session.
+		slog.Warn("could not record raw launch baseline; continuing without baseline",
+			"session_id", sessionID, "cwd", cwd, "error", err)
+	}
+	handoff := newStepHandoff((*checkpoint.StagedLaunch).Discard)
+	if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
 		if stepCtx.Err() != nil {
 			return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
 		}
@@ -3537,23 +3546,28 @@ func recordRawLaunchBase(ctx context.Context, root string, config *core.WorkerLa
 			// The session works in an ordinary folder.
 			return struct{}{}, nil
 		}
+		var staged *checkpoint.StagedLaunch
 		if err == nil {
-			err = checkpoint.RecordLaunchIfAbsent(git, cwd, sessionID)
+			staged, err = checkpoint.StageLaunchIfAbsent(git, cwd, sessionID)
 		}
-		if err != nil && stepCtx.Err() != nil {
+		switch {
+		case err == nil:
+			handoff.deliver(staged)
+		case stepCtx.Err() != nil:
 			return struct{}{}, err
-		}
-		if err != nil {
-			// Capture falls back to keeping all local refs and stashes when
-			// the launch record is absent, and a diff refuses for want of a
-			// base, so a read-only Git directory must not block starting the
-			// session.
-			slog.Warn("could not record raw launch baseline; continuing without baseline",
-				"session_id", sessionID, "cwd", cwd, "error", err)
+		default:
+			unavailable(err)
 		}
 		return struct{}{}, nil
-	})
-	return err
+	}); err != nil {
+		handoff.abandon()
+		return err
+	}
+	staged, _ := handoff.take()
+	if err := staged.Publish(); err != nil {
+		unavailable(err)
+	}
+	return nil
 }
 
 // prepareHarnessPrivateWith is prepareHarnessPrivate with reads supplied.

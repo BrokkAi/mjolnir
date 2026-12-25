@@ -197,7 +197,8 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 }
 
 // A checkout that answers after the step has failed is not where the session
-// starts: a later launch must record where the checkout is by then.
+// starts: a later launch must record where the checkout is by then. Nothing
+// here ends with the step, as a file system call does not.
 func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
 	root, err := core.Canonicalize(t.TempDir())
 	if err != nil {
@@ -209,8 +210,8 @@ func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
 	for _, stalled := range []string{"rev-parse", "worktree"} {
 		synctest.Test(t, func(t *testing.T) {
 			reads := launchPreparationReads()
-			reads.git = func(ctx context.Context) checkpoint.GitCommandRunner {
-				return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, _ string, arguments []string) error {
+			reads.git = func(context.Context) checkpoint.GitCommandRunner {
+				return waitingGit{checkpoint.SystemGit{}, func(_ context.Context, _ string, arguments []string) error {
 					if arguments[0] == stalled {
 						time.Sleep(time.Hour)
 					}
@@ -231,8 +232,8 @@ func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
 			}
 			<-gate.close()
 		})
-		if record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repository, launch.SessionID); err != nil || record != nil {
-			t.Fatalf("%s: record = %+v, %v", stalled, record, err)
+		if left, err := filepath.Glob(filepath.Join(repository, ".git/mj/sessions/session/*")); err != nil || len(left) != 0 {
+			t.Fatalf("%s: left %v, %v", stalled, left, err)
 		}
 	}
 }

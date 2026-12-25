@@ -1140,39 +1140,65 @@ func RecordLaunch(runner GitCommandRunner, checkout string, sessionID string) er
 // RecordLaunchIfAbsent writes the checkout's launch record for sessionID
 // unless one already exists.
 func RecordLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID string) error {
-	location, err := locateCheckout(runner, checkout)
+	staged, err := StageLaunchIfAbsent(runner, checkout, sessionID)
 	if err != nil {
 		return err
+	}
+	return staged.Publish()
+}
+
+// StagedLaunch is a launch record that is written but not yet the session's.
+// Its owner ends it with Publish or Discard. A nil one has nothing to do.
+type StagedLaunch struct{ temporary, path string }
+
+// StageLaunchIfAbsent writes a launch record for sessionID beside its place.
+// It is nil when the session already has one.
+func StageLaunchIfAbsent(runner GitCommandRunner, checkout string, sessionID string) (*StagedLaunch, error) {
+	location, err := locateCheckout(runner, checkout)
+	if err != nil {
+		return nil, err
 	}
 	topLevel := location.topLevel
 	path, err := launchPath(runner, topLevel, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if checkpointExists(path) {
-		return nil
+		return nil, nil
 	}
 	record, err := buildLaunchRecord(runner, topLevel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parent, ok := checkpointParent(path)
 	if !ok {
-		return errors.New("launch path has no parent")
+		return nil, errors.New("launch path has no parent")
 	}
 	temporary, err := writeLaunchRecordTemp(parent, record)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer core.RemoveLeftover(temporary, core.LeftoverScratch)
-	// Persist without replacing a record a concurrent launch wrote first.
-	if err := os.Link(temporary, path); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil
-		}
-		return fmt.Errorf("write %s: %w", path, err)
+	return &StagedLaunch{temporary: temporary, path: path}, nil
+}
+
+// Publish makes the staged record the session's, unless a concurrent launch
+// published one first.
+func (s *StagedLaunch) Publish() error {
+	if s == nil {
+		return nil
+	}
+	defer s.Discard()
+	if err := os.Link(s.temporary, s.path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("write %s: %w", s.path, err)
 	}
 	return nil
+}
+
+// Discard removes the staged copy.
+func (s *StagedLaunch) Discard() {
+	if s != nil {
+		core.RemoveLeftover(s.temporary, core.LeftoverScratch)
+	}
 }
 
 // RemoveLaunchRecord deletes the session's launch record and, when empty,
