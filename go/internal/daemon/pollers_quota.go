@@ -211,8 +211,8 @@ func sameQuotaRequest(a, b accounts.QuotaRefreshRequest) bool {
 //
 // Each profile has its own schedule. A profile whose stored report is younger
 // than [`QUOTA_REFRESH_INTERVAL`] is published as it is and probed when that
-// report ages out; anything else is probed now. A batch with `refresh` set
-// probes every profile.
+// report ages out; anything else is probed now. A batch with a new
+// `RefreshSequence` probes every profile.
 //
 // The poller ends when the batch sender closes or the update receiver
 // closes. The returned channel closes once it has ended: its idle
@@ -264,6 +264,8 @@ func runQuotaRefresher(cache QuotaCacheLoader, profilesRx *async.WatchReceiver[Q
 	// batch retains its requests, so comparing sequences instead of
 	// clearing a flag survives the channel coalescing rapid publishes.
 	consumedForced := map[string]uint64{}
+	// The last refresh of every profile this poller has answered, likewise.
+	var consumedRefresh uint64
 	// Each profile's check is its own task, so a slow one holds up only
 	// its own profile (#1595). This loop alone starts checks and applies
 	// their results, and runs at most one check per profile.
@@ -350,6 +352,7 @@ loop:
 			consumed, answered := consumedForced[request.ProfileID]
 			return !answered || consumed < sequence
 		}
+		refreshAll := batch.RefreshSequence > consumedRefresh
 		var due []accounts.QuotaRefreshRequest
 		for _, request := range batch.Profiles {
 			report := quotas.Report(request.ProfileID)
@@ -358,7 +361,7 @@ loop:
 			if !checks.runs(request.ProfileID) &&
 				!startingOwed(request.ProfileID) &&
 				!onHold(report, now) &&
-				(batch.Refresh || forcedPending(&request) || nextProbeAt(report) <= now) {
+				(refreshAll || forcedPending(&request) || nextProbeAt(report) <= now) {
 				due = append(due, request)
 			}
 		}
@@ -368,7 +371,7 @@ loop:
 				continue
 			}
 			previous, probed := probedExtra[request.ProfileID]
-			if !(batch.Refresh || forcedPending(&request) || slices.Contains(owedExtra, request.ProfileID) ||
+			if !(refreshAll || forcedPending(&request) || slices.Contains(owedExtra, request.ProfileID) ||
 				!probed || previous != request.CacheIdentity()) {
 				continue
 			}
@@ -380,15 +383,14 @@ loop:
 		// A batch that only changed the profile set and finds nothing due
 		// is not a cycle. A requested refresh always is, so the person's
 		// notice can end.
-		if len(due) == 0 && !batch.Refresh && len(freshExtra) == 0 && len(owedStarts) == 0 {
+		if len(due) == 0 && !refreshAll && len(freshExtra) == 0 && len(owedStarts) == 0 {
 			if !checks.reportFinished(ctx, updates) {
 				break loop
 			}
 			continue
 		}
 		generation := batch.Generation
-		forced := batch.Refresh
-		batch.Refresh = false
+		consumedRefresh = batch.RefreshSequence
 		// A running check may predate the request that asks for a new
 		// one, so that request waits for the check after it: a named
 		// request stays unanswered, and a refresh-all owes the profile a
@@ -398,7 +400,7 @@ loop:
 				consumedForced[profileID] = sequence
 			}
 		}
-		if forced {
+		if refreshAll {
 			for _, request := range batch.Extra {
 				if checks.runs(request.ProfileID) {
 					if _, owed := checks.owed[request.ProfileID]; !owed {
@@ -408,14 +410,14 @@ loop:
 			}
 		}
 		var owedNow []string
-		if forced {
+		if refreshAll {
 			for _, request := range batch.Profiles {
 				if checks.runs(request.ProfileID) {
 					owedNow = append(owedNow, request.ProfileID)
 				}
 			}
 		}
-		cycle := len(due) > 0 || forced
+		cycle := len(due) > 0 || refreshAll
 		if cycle || len(owedStarts) > 0 {
 			profileIDs := []string{}
 			for _, start := range owedStarts {
