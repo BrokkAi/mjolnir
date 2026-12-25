@@ -36,9 +36,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 			defer group.Done()
 			executor := core.NewCancellableProcessExecutor(cancelled).
 				WithDeadline(10 * time.Second)
-			// A profile that is ready nowhere still has a status: what it lacks.
-			host, _ := config.ProfileHost(id, profile)
-			result := ProfileLoginStatus(id, &profile, host, executor)
+			result := profileLoginStatusOnHosts(id, &profile, config.SessionHosts(profile.Kind), executor)
 			if executor.IsCancelled() {
 				result = core.LoginStatusUnknown{Detail: fmt.Sprintf(
 					"profile %s login probe cancelled or exceeded its 10 s deadline", id)}
@@ -53,6 +51,28 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 		statuses[result.id] = result.status
 	}
 	return statuses
+}
+
+// profileLoginStatusOnHosts is profile's status on the first of hosts where a
+// session could use it without a login first, and otherwise on the first of
+// them: what the profile lacks.
+func profileLoginStatusOnHosts(id string, profile *core.HarnessProfile, hosts []core.SshHostOs, executor core.CommandExecutor) core.LoginStatus {
+	var first core.LoginStatus
+	for _, host := range hosts {
+		status := ProfileLoginStatus(id, profile, host, executor)
+		if first == nil {
+			first = status
+		}
+		switch status.(type) {
+		case core.LoginStatusSignedIn, core.LoginStatusNotRequired:
+			// The status names a missing key; readiness refuses over it.
+			if profile.EnsureReadyForTarget(id, host) == nil {
+				return status
+			}
+		case core.LoginStatusSignedOut, core.LoginStatusExpired, core.LoginStatusUnknown:
+		}
+	}
+	return first
 }
 
 // ProfileLoginStatus is whether profile has a usable harness login or needs

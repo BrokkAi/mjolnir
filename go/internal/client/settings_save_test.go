@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -234,41 +235,66 @@ func TestSettingsRefuseAWorkspacePrefixNoSessionCanUse(t *testing.T) {
 }
 
 // Only Windows ignores the case of a variable's name, and no target is chosen
-// while Settings is open, so a profile is saved when some runtime can use it
-// (#2532).
+// while Settings is open, so a profile is saved when some runtime being saved
+// could start a session with it (#2532).
 func TestSettingsSaveAProfileThatSomeRuntimeCanUse(t *testing.T) {
 	const windows, posix = "winbox", "podman"
+	t.Setenv("MINIMAX_API_KEY", "")
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	literal := func(value string) core.EnvironmentValue { return core.EnvironmentValueLiteral{Value: value} }
+	type entries = map[string]core.EnvironmentValue
+	onlyWindows := entries{"MiniMax_Api_Key": literal("key")}
+	// Windows reads the spelling that sorts last, which holds no key.
+	onlyPosix := entries{"MINIMAX_API_KEY": literal("key"), "minimax_api_key": literal(" ")}
 	for _, tc := range []struct {
 		name        string
-		environment map[string]string
-		off         []string
-		saved       bool
+		kind        core.HarnessKind
+		environment entries
+		// off is the runtimes that are off in the draft, and offNow those that
+		// are off in the file by the time it is saved.
+		off, offNow []string
+		// unready gives the POSIX runtime a reference that does not resolve.
+		unready bool
+		saved   bool
 	}{
-		{"only Windows reads the key", map[string]string{"DeepSeek_Api_Key": "key"}, nil, true},
-		{"the Windows runtime is off", map[string]string{"DeepSeek_Api_Key": "key"}, []string{windows}, false},
-		// Windows reads the spelling that sorts last, which holds no key.
-		{"only POSIX reads the key", map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "}, nil, true},
-		{"the POSIX runtime is off", map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "}, []string{posix}, false},
+		{name: "only Windows reads the key", kind: core.HarnessKindMcode, environment: onlyWindows, saved: true},
+		{name: "the Windows runtime is off", kind: core.HarnessKindMcode, environment: onlyWindows, off: []string{windows}, offNow: []string{windows}},
+		{name: "only POSIX reads the key", kind: core.HarnessKindMcode, environment: onlyPosix, saved: true},
+		{name: "the POSIX runtime is off", kind: core.HarnessKindMcode, environment: onlyPosix, off: []string{posix}, offNow: []string{posix}},
+		{name: "another client switched the Windows runtime off", kind: core.HarnessKindMcode, environment: onlyWindows, offNow: []string{windows}},
+		{name: "another client switched the Windows runtime on", kind: core.HarnessKindMcode, environment: onlyWindows, off: []string{windows}, saved: true},
+		{name: "the harness cannot launch on Windows", kind: core.HarnessKindDsh, environment: entries{"DeepSeek_Api_Key": literal("key")}},
+		{name: "the POSIX runtime is not ready", kind: core.HarnessKindMcode, environment: onlyPosix, unready: true},
+		{name: "no runtime is ready", kind: core.HarnessKindMcode, environment: entries{"MINIMAX_API_KEY": literal("key")}, unready: true, off: []string{windows}, offNow: []string{windows}, saved: true},
+		{name: "the key is a secret beside the configuration", kind: core.HarnessKindMcode, environment: entries{"MINIMAX_API_KEY": core.EnvironmentValueFromSecret{Value: "TEAM_KEY"}}, saved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
 			path := filepath.Join(directory, "config.toml")
-			before := core.DefaultConfig().WithLocalTargets()
-			before.Targets = map[string]core.TargetTemplate{
-				posix:   core.DefaultConfig().WithLocalTargets().Targets["docker"],
-				windows: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `C:\work`},
+			if err := os.WriteFile(core.SecretsPathBeside(path), []byte("TEAM_KEY = \"key\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			container := core.ContainerTemplate{Image: core.DefaultSessionImage, PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}
+			if tc.unready {
+				container.Environment = core.EnvironmentFromSources(entries{"TOKEN": core.EnvironmentValueFromSecret{Value: "ABSENT"}})
 			}
 			// The other local runtimes are off, so the test does not depend on
 			// the system it runs on.
-			before.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
-			for _, id := range tc.off {
-				before.DisabledTargets[id] = struct{}{}
+			config := func(off []string) core.Config {
+				config := core.DefaultConfig()
+				config.Targets = map[string]core.TargetTemplate{
+					posix:   core.TargetTemplateLocalPodman{ContainerTemplate: container},
+					windows: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `C:\work`},
+				}
+				config = config.WithLocalTargets()
+				config.DisabledTargets = map[string]struct{}{}
+				for id := range config.Targets {
+					if (id != posix && id != windows) || slices.Contains(off, id) {
+						config.DisabledTargets[id] = struct{}{}
+					}
+				}
+				return config
 			}
-			before = before.WithLocalTargets()
-			after := core.DeepClone(before)
-			profile := core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(directory, "dsh"))
-			profile.Environment = core.EnvironmentFromMap(tc.environment)
-			after.Profiles = map[string]core.HarnessProfile{"dsh": profile}
 			encode := func(config core.Config) string {
 				encoded, err := json.Marshal(config)
 				if err != nil {
@@ -276,15 +302,23 @@ func TestSettingsSaveAProfileThatSomeRuntimeCanUse(t *testing.T) {
 				}
 				return string(encoded)
 			}
-			if err := before.SaveTo(path); err != nil {
+			before, after := config(tc.off), config(tc.off)
+			profile := core.NewHarnessProfile(tc.kind, filepath.Join(directory, "home"))
+			profile.Environment = core.EnvironmentFromSources(tc.environment)
+			after.Profiles = map[string]core.HarnessProfile{"edited": profile}
+			if err := config(tc.offNow).SaveTo(path); err != nil {
 				t.Fatal(err)
 			}
-			_, err := SaveAt(path, encode(before), encode(after), &core.StateState{})
-			if tc.saved && err != nil {
-				t.Errorf("the profile was refused: %v", err)
-			}
-			if !tc.saved && (err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY")) {
-				t.Errorf("a profile no runtime can use was not refused for its key: %v", err)
+			saved, err := SaveAt(path, encode(before), encode(after), &core.StateState{})
+			if tc.saved {
+				if err != nil {
+					t.Fatalf("the profile was refused: %v", err)
+				}
+				if _, kept := saved.Profiles["edited"]; !kept {
+					t.Fatal("the profile was not saved")
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "_API_KEY") {
+				t.Fatalf("a profile no runtime can use was not refused for its key: %v", err)
 			}
 		})
 	}

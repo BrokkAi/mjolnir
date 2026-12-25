@@ -2754,18 +2754,32 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 	return target, nil
 }
 
-// SessionTargets is the runtimes a session could start on now, in id order:
-// those available for new work, the standard local ones included.
-func (c Config) SessionTargets() iter.Seq2[string, TargetTemplate] {
-	return c.WithLocalTargets().EnabledTargets()
+// SessionTargets is the runtimes a session of harness could start on now, in
+// id order, the standard local ones included: those a launch would not refuse
+// for being switched off, for having no launch of harness, or for a reference
+// of their own that did not resolve.
+func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemplate] {
+	return func(yield func(string, TargetTemplate) bool) {
+		for id, target := range c.WithLocalTargets().EnabledTargets() {
+			if _, refused := TargetLaunchRefusal(harness, target); refused || target.EnsureReady(id) != nil {
+				continue
+			}
+			if !yield(id, target) {
+				return
+			}
+		}
+	}
 }
 
-// SessionHosts is the systems of SessionTargets, this machine's first. When
-// every runtime is switched off it is this machine's.
-func (c Config) SessionHosts() []SshHostOs {
+// SessionHosts is the systems of SessionTargets, this machine's first: those
+// by whose rules a question about a profile is answered before a session's
+// target is chosen. Only Windows ignores the case of a variable's name, so the
+// answers can differ. When there is no such runtime it is this machine's, so
+// that a runtime's trouble is not reported as the profile's.
+func (c Config) SessionHosts(harness HarnessKind) []SshHostOs {
 	here := ThisMachineOS()
 	hosts := []SshHostOs{}
-	for _, target := range c.SessionTargets() {
+	for _, target := range c.SessionTargets(harness) {
 		host := target.HostOS()
 		switch {
 		case slices.Contains(hosts, host):
@@ -2781,25 +2795,21 @@ func (c Config) SessionHosts() []SshHostOs {
 	return hosts
 }
 
-// ProfileHost is the system by whose rules a question about profile is
-// answered before a session's target is chosen: the first of SessionHosts on
-// which the profile is ready. Only Windows ignores the case of a variable's
-// name, so a profile can be ready on one runtime and not on another; a launch
-// asks EnsureReadyForTarget about its own. When the profile is ready on none
-// of them, the error is the first one's.
-func (c Config) ProfileHost(id string, profile HarnessProfile) (SshHostOs, error) {
-	hosts := c.SessionHosts()
+// EnsureProfileReady refuses a profile that is ready on none of SessionHosts,
+// with the first one's reason. A launch asks EnsureReadyForTarget about its own
+// target.
+func (c Config) EnsureProfileReady(id string, profile HarnessProfile) error {
 	var refusal error
-	for _, host := range hosts {
+	for _, host := range c.SessionHosts(profile.Kind) {
 		err := profile.EnsureReadyForTarget(id, host)
 		if err == nil {
-			return host, nil
+			return nil
 		}
 		if refusal == nil {
 			refusal = err
 		}
 	}
-	return hosts[0], refusal
+	return refusal
 }
 
 // NativeContinuity reports whether a session recorded under sourceProfileID,

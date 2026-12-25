@@ -60,7 +60,7 @@ func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 // sessions can run on. A profile usable on one of them is ready; the targets
 // that cannot use it are then named in a warning of their own.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
-	hosts := cfg.SessionHosts()
+	hosts := cfg.SessionHosts(profile.Kind)
 	byHost := make([]DoctorCheck, len(hosts))
 	usable := -1
 	for index, host := range hosts {
@@ -80,7 +80,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			continue
 		}
 		var targetIDs []string
-		for targetID, target := range cfg.SessionTargets() {
+		for targetID, target := range cfg.SessionTargets(profile.Kind) {
 			if target.HostOS() == hosts[index] {
 				targetIDs = append(targetIDs, targetID)
 			}

@@ -3,8 +3,10 @@
 package accounts
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -68,5 +70,46 @@ func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 	profile := profileLoginProfile(core.HarnessKindOpenCode, home)
 	if got := ProfileLoginStatus("opencode", &profile, core.ThisMachineOS(), core.ProcessExecutor{}); got != (core.LoginStatusSignedOut{}) {
 		t.Fatalf("status = %#v", got)
+	}
+}
+
+// Only Windows ignores the case of a variable's name, and Settings shows one
+// status per profile, so a login that some runtime can use counts (#2532).
+func TestAProfileIsSignedInWhenSomeRuntimeReadsItsLogin(t *testing.T) {
+	// No harness CLI answers for a login the test did not supply.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MINIMAX_API_KEY", "")
+	windowsOff := map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, "winbox": {}}
+	windowsOn := maps.Clone(windowsOff)
+	delete(windowsOn, "winbox")
+	for _, tc := range []struct {
+		name        string
+		kind        core.HarnessKind
+		environment map[string]string
+		disabled    map[string]struct{}
+		want        core.LoginStatus
+	}{
+		{"an optional token", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOn, core.LoginStatusNotRequired{Detail: "COPILOT_GITHUB_TOKEN API key"}},
+		{"an optional token and no Windows runtime", core.HarnessKindCopilot, map[string]string{"Copilot_GitHub_Token": "token"}, windowsOff, core.LoginStatusSignedOut{}},
+		{"a setup token", core.HarnessKindClaude, map[string]string{"Claude_Code_OAuth_Token": "token"}, windowsOn, core.LoginStatusSignedIn{}},
+		{"Bedrock", core.HarnessKindClaude, map[string]string{"claude_code_use_bedrock": "1"}, windowsOn, core.LoginStatusNotRequired{Detail: "AWS credentials"}},
+		{"a required key", core.HarnessKindMcode, map[string]string{"MiniMax_Api_Key": "key"}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
+		{"a required key only POSIX reads", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "key", "minimax_api_key": " "}, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY API key"}},
+		{"a missing key", core.HarnessKindMcode, nil, windowsOn, core.LoginStatusNotRequired{Detail: "MINIMAX_API_KEY missing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := profileLoginProfile(tc.kind, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"edited": profile}
+			config.Targets = map[string]core.TargetTemplate{
+				"podman": core.TargetTemplateLocalPodman{},
+				"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}},
+			}
+			config.DisabledTargets = tc.disabled
+			if got := ProfileLoginStatuses(&config, &atomic.Bool{})["edited"]; got != tc.want {
+				t.Fatalf("status = %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }

@@ -33,3 +33,4 @@ warning AWS credentials for profile bedrock on target resolved: [profiles.bedroc
 ready Harness profile copilot: Copilot CLI; quota as Copilot CLI reports it; sub-agents may use it. <home> is present and authentication is available
 warning Harness profile copilot on target podman: Sessions on podman cannot use this profile, although other targets can: No usable authentication was detected for <home>
   remediation: Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.
+ready Harness profile dsh: DSH; quota as DSH reports it; sub-agents may use it. <home> is present and authentication is available

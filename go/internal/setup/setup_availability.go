@@ -53,13 +53,13 @@ type ProfilePresenceFailure struct {
 }
 
 // Why no session config could start now can use `profile`, or nil when one can
-// (`Config.ProfileHost`; every launch asks again about its own target).
+// (`Config.EnsureProfileReady`; every launch asks again about its own target).
 // Harness installation is not judged here: every
 // target receives its harness from Mjolnir's pinned managed runtime or from
 // its container image, so a command on the controller's PATH is neither
 // required nor evidence that the selected target can run the profile.
 func ProfilePresence(config *core.Config, id string, profile *core.HarnessProfile) *ProfilePresenceFailure {
-	if _, err := config.ProfileHost(id, *profile); err != nil {
+	if err := config.EnsureProfileReady(id, *profile); err != nil {
 		return &ProfilePresenceFailure{
 			Detail:        alternate(err),
 			BrowserReason: l10n.F("%s failed its readiness check. Verify this profile in Settings › Profiles.", profile.Kind.DisplayName()),

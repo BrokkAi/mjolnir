@@ -336,6 +336,10 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	mixedHosts.Targets = hosts
 	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
 	checks = append(checks, harnessProfileChecks("copilot", &copilot, &mixedHosts, alwaysFailingExecutor())...)
+	// A runtime that cannot launch the harness at all is not one of them.
+	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
+	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})
+	checks = append(checks, harnessProfileChecks("dsh", &dsh, &mixedHosts, alwaysFailingExecutor())...)
 
 	// The identity probe runs here and must still get the AWS profile that only
 	// a Windows harness reads.
