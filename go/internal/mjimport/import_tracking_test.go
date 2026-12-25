@@ -300,6 +300,18 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
 			commit(t, app, "local")
 		}},
+		// origin's only branch shares no history with HEAD, which descends
+		// from origin's HEAD.
+		{name: "remote HEAD fetched by itself beside an unrelated branch", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "config", "--add", "remote.origin.fetch", "+HEAD:refs/remotes/origin/HEAD")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/pages", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			commit(t, app, "local")
+		}},
 		// The upstream and the remote's HEAD are taken over a closer ref.
 		{name: "upstream on origin", live: "offline", base: "origin/main", prepare: func(t *testing.T, app string) {
 			commit(t, app, "feature1")
