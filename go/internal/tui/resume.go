@@ -801,15 +801,19 @@ func (d *ResumeDialog) previewBody(rows []ResumeRow) (lines []chat.Line, hitLine
 	return lines, hitLines, true
 }
 
-func (d *ResumeDialog) errors() []string {
-	var errors []string
+func (d *ResumeDialog) scanFailures(width int) []chat.Line {
+	if d.tab != ResumeTabImport {
+		return nil
+	}
+	var lines []chat.Line
 	for index := range d.profiles {
 		profile := &d.profiles[index]
 		if failed, ok := profile.scanState().(ImportScanFailed); ok {
-			errors = append(errors, fmt.Sprintf("%s: %s", profile.ProfileID, failed.Message))
+			message := l10n.F("Scan failed for %s", fmt.Sprintf("%s: %s", profile.ProfileID, failed.Message))
+			lines = append(lines, dialogsMessageLines(message, dialogsWarningStyle())...)
 		}
 	}
-	return errors
+	return chat.WrapLines(lines, width)
 }
 
 // localizeBriefDate is the briefing's metadata line with its date moved to
@@ -3056,14 +3060,36 @@ func shareControlsRow(row, first, second int) (int, int) {
 }
 
 // resumeBands is the dialog body split into its bands: tabs, search, the
-// search controls, list, preview, footer. The preview band is present only when the dialog has
-// something to show in it, so the list keeps the whole height when it does
-// not. actionRows is the rows of buttons the footer holds.
-func resumeBands(inner uv.Rectangle, preview bool, actionRows int) []uv.Rectangle {
-	preview = preview && previewFits(inner)
+// search controls, list, optional preview, scan failures and footer.
+// actionRows is the number of rows of buttons the footer holds.
+func resumeBands(popup uv.Rectangle, preview bool, actionRows, failureRows int) []uv.Rectangle {
+	inner := chat.DialogShellPaddedInner(popup)
+	previewRows, previewGap := 0, 0
+	if preview && previewFits(inner) {
+		previewRows, previewGap = previewHeight(inner), 1
+	}
+	floor := listPanelFloor
+	if failureRows > 0 {
+		// On a short screen reclaim the top padding and the second session
+		// row before dropping the search field or buttons. The unpadded
+		// inner area never reaches the border, however short the popup.
+		if inner.Dy() < listPanelFloor+2+actionRows {
+			inner = chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1})
+			floor--
+		}
+		// Use the gap below a visible transcript for the first error
+		// row, so scan failures never displace the preview.
+		if previewRows > 0 {
+			previewGap = 0
+			failureRows = min(failureRows, 1+previewRows-previewMinimumHeight)
+			previewRows -= failureRows - 1
+		} else {
+			failureRows = min(failureRows, max(1, previewRoom(inner)))
+		}
+	}
 	// A short terminal gives the rows the list can spare to the other bands in
 	// this order, so the search and the buttons are the last to go.
-	spare := max(inner.Dy()-listPanelFloor, 0)
+	spare := max(inner.Dy()-floor-failureRows, 0)
 	take := func(rows int) int {
 		rows = min(rows, spare)
 		spare -= rows
@@ -3076,12 +3102,11 @@ func resumeBands(inner uv.Rectangle, preview bool, actionRows int) []uv.Rectangl
 		chat.ConstraintLength(tabs), chat.ConstraintLength(tabsGap),
 		chat.ConstraintLength(search), chat.ConstraintLength(0), // directly above its controls
 		chat.ConstraintLength(controls), chat.ConstraintLength(listGap),
-		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(footerGap),
+		chat.ConstraintMin(floor), chat.ConstraintLength(footerGap),
+		chat.ConstraintLength(previewRows), chat.ConstraintLength(previewGap),
+		chat.ConstraintLength(failureRows), chat.ConstraintLength(0),
+		chat.ConstraintLength(footer),
 	}
-	if preview {
-		constraints = append(constraints, chat.ConstraintLength(previewHeight(inner)), chat.ConstraintLength(1))
-	}
-	constraints = append(constraints, chat.ConstraintLength(footer))
 	bands := chat.VerticalLayout(constraints...).Split(inner)
 	var stepped []uv.Rectangle
 	for index := 0; index < len(bands); index += 2 {
@@ -3091,8 +3116,9 @@ func resumeBands(inner uv.Rectangle, preview bool, actionRows int) []uv.Rectangl
 }
 
 func resumeSessionsPane(area uv.Rectangle, dialog *ResumeDialog, rows []ResumeRow) uv.Rectangle {
-	inner := chat.DialogShellPaddedInner(centeredRect(84, resumeDialogHeight, area))
-	return resumeBands(inner, dialog.hasPreview(rows), dialog.actionRows(rows, inner.Dx()))[3]
+	popup := centeredRect(84, resumeDialogHeight, area)
+	inner := chat.DialogShellPaddedInner(popup)
+	return resumeBands(popup, dialog.hasPreview(rows), dialog.actionRows(rows, inner.Dx()), len(dialog.scanFailures(inner.Dx())))[3]
 }
 
 // actionRows is how many rows of buttons the footer needs at width. An
@@ -3119,16 +3145,20 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	inner := chat.DialogShellPaddedInner(popup)
 	listRows := dashboard.resumeRows()
 	previewLines, hitLines, hasPreview := dialog.previewBody(listRows)
-	hasPreview = hasPreview && previewFits(inner)
+	failures := dialog.scanFailures(inner.Dx())
 	actionRows := dialog.actionRows(listRows, inner.Dx())
-	rows := resumeBands(inner, hasPreview, actionRows)
-	// The footer is the last band whether or not a preview sits above it.
-	footerBand := rows[len(rows)-1]
+	rows := resumeBands(popup, hasPreview, actionRows, len(failures))
+	previewBand, failureArea, footerBand := rows[4], rows[5], rows[6]
 
 	form := &dialog.form
 	form.BeginFrame()
 	titleLine := dismissibleModalTitle(&form.Form, popup, l10n.T("Sessions"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
+	if len(failures) == 0 {
+		frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
+	} else {
+		viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), failureArea, len(failures), nil)
+		renderViewportText(frame, viewport, dialogsParagraph(failures), 0, len(failures))
+	}
 	tabLabels := resumeTabLabels(dashboard, dialog)
 	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), &form.Form, ResumeFocusTabs)
 	searchFocused := form.IsFocused(ResumeFocusSearch)
@@ -3220,6 +3250,8 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, func(index int) chat.Line {
 			return resumeRowLine(&listRows[index], &layout, now)
 		}, &form.Form, ResumeFocusSessions)
+		// Tab away from the list to page through scan failures.
+		form.SetListKeepsPageKeys(ResumeFocusSessions)
 	}
 	renderSessionScrollbar(
 		frame,
@@ -3229,8 +3261,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		max(listArea.Dy(), 1),
 	)
 
-	if hasPreview {
-		previewBand := rows[4]
+	if previewBand.Dy() > 0 {
 		_, active := dialog.activeQuery()
 		var title string
 		switch hits := len(hitLines); {
@@ -3312,12 +3343,6 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		footer = append(footer, chat.StyledLine(
 			truncateToCells(text, footerBand.Dx(), TruncateSummary),
 			chat.Style{}.Foreground(chat.ThemePalette().Muted),
-		))
-	}
-	if errors := dialog.errors(); dialog.tab == ResumeTabImport && len(errors) > 0 {
-		footer = append(footer, chat.StyledLine(
-			truncateToCells(l10n.F("Scan failed for %s", errors[0]), footerBand.Dx(), TruncateSummary),
-			chat.Style{}.Foreground(chat.ThemePalette().Warning),
 		))
 	}
 	buttons := []chat.ButtonSpec[ResumeFocus]{{ID: ResumeFocusCancel, Label: l10n.T("Cancel"), Enabled: true}}

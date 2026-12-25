@@ -1,3 +1,78 @@
+=== suspend: failed keep listing (80x24) ===
+╭ Workspa                                                             ─────────╮
+│ default                                                                      │
+╰────────  ╭ × Suspend session? ───────────────────────────────────╮           │
+╭ Session  │Could not list the keep directory: could not lock      │           │
+│ Create   │config file /home/ada/.config/git/config: Permission   │  conversat│
+│          │denied                                                 │           │
+│  Priori  │fatal: unable to write the new configuration because   │           │
+│          │the directory is owned by another user                 │           │
+│hel ────  │Session: ACP pretty name                               │           │
+│› · ACP   │Save a recovery copy and release the environment.      │  ─────────╯
+│  Idle    │You can resume this session later.                     │  ─────────╮
+│  │ No m  │                                                       │           │
+│  │       │c Cancel  ·  d Discard and suspend                     │  Enter on │
+╰────────  │                                                       │  ─────────╯
+╭ Targets  │Suspend deletes the keep directory without saving its  │  ── ▁   ▄ ╮
+│  Host /  │contents.                                              │   machine │
+╰────────  │This session/                                          │  ─────────╯
+╭ Profile  │Tab browse · Enter open · ← up                         │  ── ▁   ▄ ╮
+│ANTHROPI  │Retry                                                  │           │
+│ + refre  │  Cancel     Discard and suspend                       │           │
+│OPENAI    ╰───────────────────────────────────────────────────────╯           │
+│ + 2 ref                                                                      │
+╰────────                                                             ─────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
+=== suspend: failed keep listing on a short terminal (60x12) ===
+
+     I                                               2).
+        ╭ × Suspend session? ─────────────────────╮
+        │Suspend deletes the keep directory       │
+        │without saving its contents.             │
+        │Could not list the keep directory: could │
+        │not lock config file                     │
+        │Retry                                    │
+        │  Cancel     Discard and suspend         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== usage: loading (60x9) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────╮
+  │Loading usage…                                        │
+  │                                                      │
+  │  Refresh     Close                                   │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== usage: one result row (60x8) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────╮
+  │  First session [work] · 0 sub · 0/0            $0.000│
+  │  Refresh     Close                                   │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== usage: load failure (60x12) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────╮
+  │Usage load failed: could not lock config file         │
+  │/home/ada/.config/git/config: Permission denied       │
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user                │
+  │Please contact the owner.                             │
+  │  Refresh     Close                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
 === import: every checkout fits (80x24) ===
 ╭ Worksp                                                                ───────╮
 │ defaul                                                                       │
@@ -1625,6 +1700,20 @@ Enter ope                                                             ? palette
   │ Podman on nas                                        │
   │   Back     Save and Close                            │
   ╰ ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ────────╯
+
+
+
+=== sessions: import scan failure (60x12) ===
+
+
+     ╭ × Sessions ────────────────────────────────────╮
+     │ Search:                                        │
+     │ ╭ ? Syncing session index… ──────────────────╮ │
+     │ │  PROFI…  TARGET    LAST AC…  SESSION       │ │
+     │ │No importable sessions                      │ │
+     │ ╰────────────────────────────────────────────╯ │
+     │ Scan failed for codex-1: line-00: denied       │
+     ╰ PgUp/PgDn scroll ──────────────────────────────╯
 
 
 

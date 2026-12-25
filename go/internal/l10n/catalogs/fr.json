@@ -1713,6 +1713,7 @@
     "Could not interrupt all: %s": "Impossible de tout interrompre : %s",
     "Could not leave AFK mode: %v": "Impossible de quitter le mode absent : %v",
     "Could not list suspended sessions: %s": "Impossible de lister les sessions suspendues : %s",
+    "Could not list the keep directory: %s": "Impossible de lister le répertoire de conservation : %s",
     "Could not load form: %s": "Impossible de charger le formulaire : %s",
     "Could not load form: %s. Use Go to Session to answer it there.": "Impossible de charger le formulaire : %s. Utilisez Aller à la session pour y répondre là-bas.",
     "Could not load form: the session is suspended.": "Impossible de charger le formulaire : la session est suspendue.",

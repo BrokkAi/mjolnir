@@ -7018,6 +7018,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Could not list the keep directory: %s": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Could not load form: %s": {
       "in": [
         "internal/tui/priority_cards.go"
