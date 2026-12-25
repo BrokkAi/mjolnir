@@ -185,6 +185,9 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	library := CommittedRepository(t)
 	repository := filepath.Join(t.TempDir(), "my project")
 	requireNoError(t, os.Rename(CommittedRepository(t), repository))
+	// Git names the submodules' place with symlinks resolved, and macOS's
+	// temporary directory is below one.
+	repository = wtcCanonical(t, repository)
 	worktree := *ManagedWorktreeSession(repository, wtcSessionID).ManagedWorktree
 	worktree.Target = target
 	// Only its place tells this worktree from the session's.

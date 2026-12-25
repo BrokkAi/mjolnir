@@ -40,6 +40,36 @@ func TestAnAgentThatExitsWithoutAnsweringIsReportedNotAwaited(t *testing.T) {
 	}
 }
 
+// The usage probe measures the profile's saved login, so a login record, a
+// login file, a switch that hides the saved login or another billing address
+// in this process's environment must not reach Grok Build (#2824). The
+// profile's home still does.
+func TestTheGrokUsageProbeRunsWithoutTheDaemonsLoginVariables(t *testing.T) {
+	directory := t.TempDir()
+	seen := filepath.Join(directory, "seen")
+	names := []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_HOME"}
+	var report, want []string
+	for _, name := range names {
+		report = append(report, fmt.Sprintf(`%s=${%s-unset}`, name, name))
+		want = append(want, name+"=unset")
+	}
+	want[len(want)-1] = "GROK_HOME=" + directory
+	fakeGrok(directory, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"%s\" > %s\n", strings.Join(report, " "), core.PosixQuote(seen)))
+	for _, name := range names[:len(names)-1] {
+		t.Setenv(name, "1")
+	}
+
+	_, _ = GrokUsageQuery(context.Background(), slog.Default(), directory, map[string]string{"PATH": directory, "GROK_HOME": directory})
+
+	got, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("the fake grok ran: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != strings.Join(want, " ") {
+		t.Fatalf("grok saw %q", got)
+	}
+}
+
 // The harness installer and quota process must agree on the install
 // receipt and retain its lease, so cache repair cannot replace a running
 // CLI.

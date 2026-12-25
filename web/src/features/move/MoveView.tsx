@@ -610,7 +610,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </label>
               </div>
 
-              {destinationKind === 'container' ? (
+              {destinationKind === 'container' && (
                 <div className="flex flex-col gap-2 border-t border-line pt-3">
                   <label className="flex items-center gap-2 text-sm text-fg">
                     <input
@@ -681,13 +681,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     </>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-muted">
-                  {t("This target does not use container sizing; the session's allocation is cleared.")}
-                </p>
               )}
 
-              {!bareDestination ? (
+              {!bareDestination && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
                   <div className="mt-2">
@@ -700,13 +696,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     />
                   </div>
                 </details>
-              ) : !!detail.additional_mounts?.length && (
-                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  {tf(
-                    'A bare target cannot attach directories. The session loses its saved directories: %s.',
-                    detail.additional_mounts.map(mount => mount.source).join(', '),
-                  )}
-                </p>
               )}
             </>}
 
@@ -780,14 +769,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   {routeLabel(suspend?.dry_run?.transfer_route ?? preparation.route_preview)}
                 </dd>
                 <dt className="text-muted">{t('Resource sizing')}</dt>
-                <dd className="text-fg">
-                  {preparation.selection.resource_allocation
-                    ? allocationSummary(preparation.selection.resource_allocation)
-                    : preparation.selection.clear_resource_allocation
-                      ? t('Destination defaults')
-                      : t('Source sizing retained')}
-                </dd>
+                <dd className="text-fg">{allocationSummary(preparation.selection.resource_allocation)}</dd>
               </dl>
+
+              {/* The daemon owns what a bare destination drops from the saved session (moveDroppedSettings). */}
+              {preparation.dropped_settings && (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  {preparation.dropped_settings}
+                </p>
+              )}
 
               {preparation.in_place && (
                 <p className="rounded-lg border border-line bg-raised p-3 text-sm text-fg">

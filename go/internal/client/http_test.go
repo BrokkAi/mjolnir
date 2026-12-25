@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
@@ -1339,6 +1340,32 @@ func TestCreateSessionWorkCompleteIgnoredJSONCompatibility(t *testing.T) {
 		}
 		if decoded.WorkCompleteIgnored != want {
 			t.Fatalf("round trip = %v, want %v", decoded.WorkCompleteIgnored, want)
+		}
+	}
+}
+
+func TestTargetTestReadsWarningsAndLegacySuccess(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`{"warnings":["linger disabled"]}`, []string{"linger disabled"}},
+		{`{}`, nil},
+		{`null`, nil},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := fmt.Fprint(w, tc.body); err != nil {
+				t.Error(err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		client, err := NewHttpDaemonClient(server.URL, "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.TestTarget(t.Context(), "host")
+		if err != nil || !reflect.DeepEqual(got.Warnings, tc.want) {
+			t.Fatalf("response %s: got %#v, %v", tc.body, got, err)
 		}
 	}
 }

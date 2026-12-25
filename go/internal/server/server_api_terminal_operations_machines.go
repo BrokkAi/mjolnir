@@ -17,7 +17,7 @@ type MachinesOperations interface {
 	MachineInstallMbx(ctx context.Context, request client.InstallMbxRequest) (string, error)
 	MachineValidateProjectDirectory(ctx context.Context, request client.ValidateProjectDirectoryRequest) (client.PreflightNew, error)
 	MachineCheckpointArchiveSizes(ctx context.Context, request client.CheckpointArchiveSizesRequest) (client.ArchiveSizes, error)
-	MachineTestTarget(ctx context.Context, request client.TestTargetRequest) error
+	MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error)
 	MachineProfileLoginStatuses(ctx context.Context) (client.ProfileLoginStatuses, error)
 	MachineDiscoverSetup(ctx context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error)
 	// MachineCheckProjectDirectories answers (path, exists) pairs.
@@ -129,8 +129,8 @@ func testTarget(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if err != nil {
 		return nil, err
 	}
-	return runTerminalRead(ctx, state, func(ctx context.Context) (*struct{}, error) {
-		return nil, backend.MachineTestTarget(ctx, request)
+	return runTerminalRead(ctx, state, func(ctx context.Context) (client.TargetTestResult, error) {
+		return backend.MachineTestTarget(ctx, request)
 	})
 }
 

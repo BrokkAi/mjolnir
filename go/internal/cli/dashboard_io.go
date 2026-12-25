@@ -367,8 +367,9 @@ type dashboardIoUpdateMountHistory struct {
 }
 
 type dashboardIoUpdateTargetTest struct {
-	run uint64
-	err error
+	warnings []string
+	run      uint64
+	err      error
 }
 
 type dashboardIoUpdateConfigRename struct {
@@ -1625,7 +1626,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if handle := c.targetTestCancel; handle != nil && handle.run == update.run {
 			c.targetTestCancel = nil
 		}
-		c.dashboard.ApplyTargetTest(update.run, update.err)
+		c.dashboard.ApplyTargetTest(update.run, update.warnings, update.err)
 	case dashboardIoUpdateConfigRename:
 		if update.err != nil {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
