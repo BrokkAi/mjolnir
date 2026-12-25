@@ -1065,6 +1065,72 @@ func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvi
 	return &Controller{Config: config, State: state}, childID
 }
 
+// The advice for a rejected key points at the layer that supplies it: the
+// profile's own entry wins over the target's, as in a launch (#2649).
+func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "")
+	for _, tc := range []struct {
+		name            string
+		profile, target map[string]string
+		want            string
+	}{
+		{"the target", nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
+		{"the profile", map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.profile)
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
+			config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.target)}}}
+			session := &core.SessionRecord{LastProfile: "mcode", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+			got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+			if !strings.Contains(got, tc.want) || strings.Contains(got, "s3cret") {
+				t.Fatalf("%s", got)
+			}
+		})
+	}
+}
+
+// A launch gives the harness the target's environment with the profile's over
+// it, so a key the target supplies is a key the profile has: provisioning is
+// refused only when neither names it (#2649).
+func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MINIMAX_API_KEY", "")
+	profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		refused     bool
+	}{
+		{"the target supplies the key", map[string]string{"MINIMAX_API_KEY": "fixture"}, false},
+		{"nothing supplies it", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.environment)}}
+			if err := box.EnsureReady("box"); err != nil {
+				t.Fatal(err)
+			}
+			c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+			c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+			c.Config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
+			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "mcode"}
+			c.State.Sessions.Insert(session.ID, *session)
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			// Later steps need an engine this test does not have; only the
+			// profile's readiness is in question.
+			refusedForKey := err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "MINIMAX_API_KEY")
+			if refusedForKey != tc.refused {
+				t.Fatalf("refused for the key = %v, want %v: %v", refusedForKey, tc.refused, err)
+			}
+		})
+	}
+}
+
 // Claude Code uses a cloud provider the environment selects ahead of any
 // login, and the session's host decides which spelling of the switch counts.
 func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {

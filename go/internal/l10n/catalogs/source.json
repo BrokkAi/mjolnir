@@ -4746,6 +4746,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Amazon Bedrock": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Amazon Bedrock usage billing": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -11113,7 +11118,22 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Make sure the %s credentials work where sessions on %s run.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Make sure the %s credentials work where this profile's sessions run. A Claude login is not used.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make sure the AWS credentials in the environment of target %s work where its sessions run.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the change named above in the profile's `environment`, or in the target's.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -18664,6 +18684,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "The environment of target %s selects %s with an API key. A Claude login is not used.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The environment of target %s selects %s. A Claude login is not used, and Mjolnir neither forwards nor checks credentials for it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "The existing composer draft is kept; copy the unsent text from this notice.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -19460,6 +19490,11 @@
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
       "in": [
         "internal/targets/aws_sdk.go"
+      ]
+    },
+    "This profile uses the AWS credential chain, but the environment of target %s sets its own AWS credentials. Mjolnir forwards none there, and checking the controller's AWS login cannot vouch for them.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "This question was already answered or has ended.": {

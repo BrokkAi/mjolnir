@@ -852,11 +852,17 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if !ok {
 		return nil, errors.New("harness profile disappeared before provisioning")
 	}
-	if err := profile.EnsureReadyForTarget(session.LastProfile, selected.HostOS()); err != nil {
-		return nil, err
-	}
 	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
 	if err != nil {
+		return nil, err
+	}
+	// The target's environment is part of what the harness reads, so it can
+	// supply what the profile needs.
+	site, err := runtime.LaunchSite()
+	if err != nil {
+		return nil, err
+	}
+	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
 		return nil, err
 	}
 	// The placement saved once the target exists records the machine
@@ -1562,13 +1568,32 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	if !typed && !reported {
 		return detail
 	}
-	// The session's host decided which of the profile's variables counted.
-	target := session.HostOS(config)
-	updateKey := func(envKey string) string {
-		return fmt.Sprintf("Update %s in Settings > Agent Profiles > %s > Environment variables", envKey, profileID)
+	// The session's host decided which of the profile's variables counted, and
+	// its target's environment can supply or override them. A target whose
+	// environment no longer resolves is advised as the profile alone, as the
+	// launch has already failed for that reason.
+	var site core.LaunchSite
+	if runtime, err := session.TargetRuntimeSettings(config); err != nil {
+		site = core.ProfileOnlySite(session.HostOS(config))
+	} else {
+		site = core.ProfileOnlySite(runtime.HostOS())
+		if launch, err := runtime.LaunchSite(); err == nil {
+			site = launch
+		}
 	}
+	// Where to change envKey: the layer that supplies it. The profile's own
+	// entry wins when both do.
+	where := func(envKey string) string {
+		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
+			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
+				return "the target's environment in Settings > Runtimes"
+			}
+		}
+		return fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
+	}
+	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
 	var remedy string
-	switch scheme := profile.AuthSchemeForTarget(nil, target).(type) {
+	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
 		remedy = updateKey(scheme.EnvKey)
 	case core.AuthSchemeInlineApiKey:
@@ -1585,7 +1610,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		// environment names here is a token.
 		var claudeToken string
 		if profile.Kind == core.HarnessKindClaude {
-			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(target), target); ok {
+			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site), site.OS); ok {
 				claudeToken = auth.Token
 			}
 		}
@@ -1595,8 +1620,8 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		}
 		switch {
 		case claudeToken != "":
-			remedy = fmt.Sprintf("If the launch uses %s, refresh it in Settings > Agent Profiles > %s > Environment variables. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
-				claudeToken, profileID, storedLogin)
+			remedy = fmt.Sprintf("If the launch uses %s, refresh it in %s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
+				claudeToken, where(claudeToken), storedLogin)
 		case profile.Kind == core.HarnessKindClaude:
 			remedy = fmt.Sprintf("%s. For credentials supplied by the profile or target, update ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN where it is set, or refresh the selected Claude cloud provider's credentials", storedLogin)
 		case profile.Kind == core.HarnessKindCodex:

@@ -2308,7 +2308,7 @@ func codexQuotaSourceResolve(profile HarnessProfile) (CodexQuotaSource, QuotaPro
 	}
 	attribution := quotaProviderFromEndpoint(provider.ID(), endpoint)
 	if provider.Custom() != nil {
-		apiKey, hasKey := profile.codexProviderAPIKeyFrom(*provider, ThisMachineOS())
+		apiKey, hasKey := profile.codexProviderAPIKeyFrom(*provider, ProfileOnlySite(ThisMachineOS()))
 		host, hasHost := provider.Host()
 		if hasKey && hasHost {
 			return CodexQuotaSourceProvider{Value: ProviderCredential{ID: provider.ID(), Host: host, APIKey: apiKey}}, attribution
@@ -2820,22 +2820,22 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 func (h HarnessProfile) AuthScheme() AuthScheme { return h.AuthSchemeWithResolver(nil) }
 
 func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) AuthScheme {
-	return h.AuthSchemeForTarget(resolver, ThisMachineOS())
+	return h.AuthSchemeAt(resolver, ProfileOnlySite(ThisMachineOS()))
 }
 
-// AuthSchemeForTarget is AuthScheme for a harness that runs on target.
-func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, target SshHostOs) AuthScheme {
+// AuthSchemeAt is AuthScheme for a harness that runs at site.
+func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site LaunchSite) AuthScheme {
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
 	if envKey, ok := h.Kind.APIKeyVariable(); ok {
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
-	if envKey, ok := h.optionalTokenKey(target); ok {
+	if envKey, ok := h.optionalTokenKey(site); ok {
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(target), target); ok {
+		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.EnvironmentAt(site), site.OS); ok {
 			switch auth.Kind {
 			case ClaudeEnvironmentAuthBedrock:
 				return AuthSchemeAwsCredentialChain{}
@@ -2848,7 +2848,7 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
-	// (EnsureReadyForTarget, staging, doctor), not silently here.
+	// (EnsureReadyAt, staging, doctor), not silently here.
 	if err != nil || provider == nil {
 		return AuthSchemeNativeLogin{}
 	}
@@ -2880,44 +2880,44 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 // harness accepts one in place of its login
 // (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
 // variable inherited from the environment Mjolnir started with
-// (InheritProviderKey). An entry as written counts, so a secret reference
-// that did not resolve still selects the token scheme and EnsureReadyForTarget
-// reports it.
-func (h HarnessProfile) optionalTokenKey(target SshHostOs) (string, bool) {
+// (InheritProviderKey), or one the site's own environment gives a non-blank
+// value. An entry as written counts, so a secret reference that did not
+// resolve still selects the token scheme and EnsureReadyAt reports it.
+func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
 	envKey, ok := h.Kind.OptionalTokenVariable()
 	if !ok {
 		return "", false
 	}
-	if _, _, named := LookupEnvironmentKeyForTarget(h.Environment.Sources(), envKey, target); !named && !h.SuppliesAPIKey(envKey, target) {
+	if _, _, named := LookupEnvironmentKeyForTarget(h.Environment.Sources(), envKey, site.OS); !named && !h.SuppliesAPIKey(envKey, site) {
 		return "", false
 	}
 	return envKey, true
 }
 
 // CodexProviderAPIKey is the API key this Codex profile's custom provider
-// authenticates with on target, from the environment variable it names
+// authenticates with at site, from the environment variable it names
 // (`env_key`) or the token it writes into its own `config.toml`
 // (`experimental_bearer_token`).
 //
 // False when the profile is not a Codex custom-provider profile, or when it
-// names an `env_key` whose variable has no value. EnsureReadyForTarget reports the
+// names an `env_key` whose variable has no value. EnsureReadyAt reports the
 // missing variable before anything stages the profile.
-func (h HarnessProfile) CodexProviderAPIKey(target SshHostOs) (string, bool) {
+func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	provider, err := h.CodexProvider()
 	if err != nil || provider == nil {
 		return "", false
 	}
-	return h.codexProviderAPIKeyFrom(*provider, target)
+	return h.codexProviderAPIKeyFrom(*provider, site)
 }
 
-func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, target SshHostOs) (string, bool) {
+func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, site LaunchSite) (string, bool) {
 	custom := provider.Custom()
 	if custom == nil {
 		return "", false
 	}
 	switch key := custom.Key().(type) {
 	case CodexProviderKeyEnvKey:
-		return h.Environment.Get(string(key), target)
+		return h.valueAt(string(key), site)
 	case CodexProviderKeyInline:
 		return string(key), true
 	}
@@ -2932,13 +2932,13 @@ func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, target S
 func (h HarnessProfile) AuthenticationMarker() string { return h.AuthenticationMarkerWithResolver(nil) }
 
 func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProviderResolver) string {
-	return h.AuthenticationMarkerForTarget(resolver, ThisMachineOS())
+	return h.AuthenticationMarkerAt(resolver, ProfileOnlySite(ThisMachineOS()))
 }
 
-// AuthenticationMarkerForTarget is AuthenticationMarker for a harness that
-// runs on target.
-func (h HarnessProfile) AuthenticationMarkerForTarget(resolver *CodexProviderResolver, target SshHostOs) string {
-	scheme := h.AuthSchemeForTarget(resolver, target)
+// AuthenticationMarkerAt is AuthenticationMarker for a harness that runs at
+// site.
+func (h HarnessProfile) AuthenticationMarkerAt(resolver *CodexProviderResolver, site LaunchSite) string {
+	scheme := h.AuthSchemeAt(resolver, site)
 	switch scheme.(type) {
 	case AuthSchemeApiKey:
 		// A harness that reads its key from its environment keeps no file
@@ -3031,7 +3031,7 @@ func (h HarnessProfile) validate(id string) error {
 				debugString(id), debugString(GuardianReviewNewestFlash), debugString(GuardianReviewSession))
 		}
 		// Whether a Codex profile names a custom provider is up to its home,
-		// which EnsureReadyForTarget reads; another harness never does.
+		// which EnsureReadyAt reads; another harness never does.
 		if h.Kind != HarnessKindCodex {
 			return l10n.NewError("profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those", debugString(id))
 		}
@@ -3101,12 +3101,12 @@ func (h HarnessProfile) ModelOffer() ModelOffer {
 //
 // For Codex that is the variable its custom provider names (`env_key`), and
 // for a harness without a login its own key variable
-// (HarnessKind.APIKeyVariable); EnsureReadyForTarget reports either when neither
+// (HarnessKind.APIKeyVariable); EnsureReadyAt reports either when neither
 // supplies it. For OpenCode it is every provider key variable OpenCode reads
 // and every variable its configuration substitutes as `{env:NAME}`.
 func (h *HarnessProfile) InheritProviderKey() {
 	// A projection reads no files, and a malformed home is reported by
-	// EnsureReadyForTarget.
+	// EnsureReadyAt.
 	if !resolvesValues() {
 		return
 	}
@@ -3206,31 +3206,32 @@ func (h *HarnessProfile) resolveDshKey() {
 }
 
 // OpencodeEnvironmentLogins is the provider keys this OpenCode profile's
-// environment supplies on target, by variable name. OpenCode signs in
+// environment supplies at site, by variable name. OpenCode signs in
 // to a provider with any of them without a stored login, and prefers a stored
 // login when it has both. Empty for another harness.
-func (h HarnessProfile) OpencodeEnvironmentLogins(target SshHostOs) []string {
+func (h HarnessProfile) OpencodeEnvironmentLogins(site LaunchSite) []string {
 	logins := []string{}
 	if h.Kind != HarnessKindOpenCode {
 		return logins
 	}
 	// OpenCode tests each variable for truth, so an empty one is unset.
 	for _, name := range sortedKeys(openCodeEnvironmentRead(h.Home).keys) {
-		if value, ok := h.Environment.Get(name, target); ok && value != "" {
+		if value, ok := h.valueAt(name, site); ok && value != "" {
 			logins = append(logins, name)
 		}
 	}
 	return logins
 }
 
-// SuppliesAPIKey reports whether this profile's environment gives the API key
-// variable envKey a value on target. A blank value is no key.
-func (h HarnessProfile) SuppliesAPIKey(envKey string, target SshHostOs) bool {
-	value, ok := h.Environment.Get(envKey, target)
+// SuppliesAPIKey reports whether a harness at site gets a value for the API
+// key variable envKey: from this profile's environment or the site's own,
+// the profile's winning. A blank value is no key.
+func (h HarnessProfile) SuppliesAPIKey(envKey string, site LaunchSite) bool {
+	value, ok := h.valueAt(envKey, site)
 	return ok && strings.TrimSpace(value) != ""
 }
 
-// EnsureReadyForTarget reports whether a harness on target can start from
+// EnsureReadyAt reports whether a harness at site can start from
 // this profile: every environment reference resolved, the harness home's own
 // configuration readable, the credential that configuration names supplied,
 // and the home's instruction file one the harness can receive.
@@ -3243,15 +3244,15 @@ func (h HarnessProfile) SuppliesAPIKey(envKey string, target SshHostOs) bool {
 //
 // The failure is a precondition refusal: the person fixes it, so it travels
 // to the client as the reason rather than as an internal error.
-func (h HarnessProfile) EnsureReadyForTarget(id string, target SshHostOs) error {
-	if err := h.ready(id, target); err != nil {
+func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
+	if err := h.ready(id, site); err != nil {
 		return profileRefusal(id, err)
 	}
 	return nil
 }
 
-func (h HarnessProfile) ready(id string, target SshHostOs) error {
-	if err := h.Environment.EnsureResolved(target); err != nil {
+func (h HarnessProfile) ready(id string, site LaunchSite) error {
+	if err := h.Environment.ensureResolved(site.OS, h.EnvironmentAt(site)); err != nil {
 		return err
 	}
 	provider, err := h.CodexProvider()
@@ -3262,14 +3263,14 @@ func (h HarnessProfile) ready(id string, target SshHostOs) error {
 	needsKey := false
 	if key, ok := h.Kind.APIKeyVariable(); ok {
 		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if key, ok := h.optionalTokenKey(target); ok {
+	} else if key, ok := h.optionalTokenKey(site); ok {
 		source, envKey, needsKey = h.Kind.DisplayName(), key, true
 	} else if provider != nil {
 		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
 			source, envKey, needsKey = h.DescribeCodexConfig(), *custom.EnvKey, true
 		}
 	}
-	if needsKey && !h.SuppliesAPIKey(envKey, target) {
+	if needsKey && !h.SuppliesAPIKey(envKey, site) {
 		if h.Kind == HarnessKindVibe {
 			return l10n.NewError("Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id)
 		}
@@ -3738,7 +3739,7 @@ func (h HarnessProfile) MissingNativeLoginReason(id string) (string, bool) {
 	}
 	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
-		if h.SuppliesAPIKey(name, ThisMachineOS()) {
+		if h.SuppliesAPIKey(name, ProfileOnlySite(ThisMachineOS())) {
 			suppliesKey = true
 			break
 		}

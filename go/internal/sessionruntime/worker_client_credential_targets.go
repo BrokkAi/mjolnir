@@ -144,7 +144,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 				continue
 			}
 		} else {
-			skipsLogin = !profile.AuthSchemeForTarget(resolver, hostOS).SyncsLogin()
+			skipsLogin = !profile.AuthSchemeAt(resolver, core.ProfileOnlySite(hostOS)).SyncsLogin()
 		}
 		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		targets = append(targets, core.CredentialSyncTarget{
