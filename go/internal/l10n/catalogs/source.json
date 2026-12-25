@@ -11453,11 +11453,6 @@
         "internal/daemon/daemon_create.go"
       ]
     },
-    "Mjolnir did not find a worker that the session left behind: %s": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
     "Mjolnir disables Mistral Vibe experiments and telemetry": {
       "in": [
         "internal/core/config_harness.go"
@@ -11491,6 +11486,11 @@
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir looked for a worker that the session left behind: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Mjolnir never destroys a harness's own session.": {

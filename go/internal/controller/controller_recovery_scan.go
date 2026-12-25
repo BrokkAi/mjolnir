@@ -1042,7 +1042,8 @@ func closeConfigReadGuard(guard *core.ConfigReadGuard) {
 // refuseTrackedAdoption is the refusal to adopt a session that Mjolnir already
 // has. A leftover worker cannot be adopted while its session ID is taken: the ID
 // would have to name two sessions. It can only be destroyed, and the refusal
-// suggests that for the workers a `recover destroy` would accept and no others.
+// suggests that for the worker that `recover destroy` would choose for the same
+// request, or gives its reason for choosing none.
 func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor) error {
 	unfinished, err := adoptionUnfinished(record, record.TargetTemplateID)
 	if err != nil {
@@ -1054,22 +1055,20 @@ func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *
 			record.ID, record.TargetTemplateID, record.TargetTemplateID)
 	}
 	words := l10n.Msg("Mjolnir already has session %s, in state %s. Nothing was changed.", record.ID, record.State.AsStr())
-	scan, err := c.ScanOrphanWorkersOnTarget(request.TargetID, executor, request.AllInstances)
-	leftover := false
-	for _, candidate := range scan.Candidates {
-		if candidate.SessionID != record.ID || (request.Resource != nil && candidate.Resource() != *request.Resource) {
-			continue
-		}
-		leftover = true
+	scan, err := c.ScanOrphanWorkersOnTarget(request.TargetID, executor, true)
+	var leftover core.RecoveryCandidate
+	if err == nil {
+		leftover, err = c.chooseOrphan(&scan, record.ID, request.TargetID, request.Resource, request.AllInstances)
+	}
+	var none noOrphanError
+	switch {
+	case err == nil:
 		words = l10n.Msg("%s %s", words, l10n.Msg("The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s",
-			request.TargetID, RecoveryDestroyCommand(record.ID, request.TargetID, adviceResource(candidate.Locator), request.AllInstances)))
-	}
-	if err == nil && !leftover && request.Resource != nil &&
-		(record.Target == nil || record.TargetTemplateID != request.TargetID || core.RecoveryResource(record.Target) != *request.Resource) {
-		err = noManagedOrphan(&scan, record.ID, request.TargetID, request.Resource)
-	}
-	if err != nil {
-		words = l10n.Msg("%s %s", words, l10n.Msg("Mjolnir did not find a worker that the session left behind: %s", err.Error()))
+			request.TargetID, RecoveryDestroyCommand(record.ID, request.TargetID, adviceResource(leftover.Locator), request.AllInstances)))
+	case errors.As(err, &none) && (request.Resource == nil || recordNamesWorker(record, request.TargetID, request.Resource)):
+		// Nothing was left behind, and the caller did not ask for another worker.
+	default:
+		words = l10n.Msg("%s %s", words, l10n.Msg("Mjolnir looked for a worker that the session left behind: %s", err))
 	}
 	// The guess is about the session only while its worker is still there.
 	if bare, isBare := record.Target.(core.TargetLocatorSshBare); isBare && record.AdoptedWorkspaceGuess != "" && bare.Workspace == record.AdoptedWorkspaceGuess {
@@ -1327,11 +1326,18 @@ func AdoptionDestroyCommand(sessionID string, target string, resource *string, a
 	if err != nil {
 		return "", err
 	}
-	if record != nil && record.Target != nil && record.TargetTemplateID == target &&
-		optionalStringEqual(adviceResource(record.Target), resource) {
+	if record != nil && recordNamesWorker(record, target, resource) {
 		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
 	}
 	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil
+}
+
+// recordNamesWorker reports whether the worker on target whose adviceResource is
+// resource is the one that the session's record names. A container name alone
+// does not say that: it is local to one machine.
+func recordNamesWorker(record *core.SessionRecord, target string, resource *string) bool {
+	return record.Target != nil && record.TargetTemplateID == target &&
+		optionalStringEqual(adviceResource(record.Target), resource)
 }
 
 // adviceResource is what a suggested command passes as --resource to reach the
@@ -1924,6 +1930,12 @@ func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID stri
 	return marker, workspace, true
 }
 
+// noOrphanError is that a scan did not find the worker, as opposed to finding
+// one that the request may not act on.
+type noOrphanError string
+
+func (e noOrphanError) Error() string { return string(e) }
+
 // noManagedOrphan says that a scan of one target did not find the worker, with
 // the scan's warnings, which can be the reason.
 func noManagedOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string) error {
@@ -1931,7 +1943,7 @@ func noManagedOrphan(scan *core.RecoveryScan, sessionID, targetID string, resour
 	if resource != nil {
 		message = fmt.Sprintf("no managed orphan %s with the resource %q was found on target %q", sessionID, *resource, targetID)
 	}
-	return errors.New(strings.Join(append([]string{message}, scan.Warnings...), "; "))
+	return noOrphanError(strings.Join(append([]string{message}, scan.Warnings...), "; "))
 }
 
 // The backend locator recovery uses to destroy an orphan worker.

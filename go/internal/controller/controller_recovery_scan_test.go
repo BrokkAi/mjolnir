@@ -1068,6 +1068,8 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		"suspended, with a leftover":     {state: core.SessionStateStopped, containers: []container{{own, mine}}, destroys: own, says: "in state stopped"},
 		"failed, with a leftover":        {state: core.SessionStateError, containers: []container{{own, mine}}, destroys: own, says: "in state error"},
 		"another instance's worker":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, says: "in state running"},
+		"another instance's, by name":    {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, resource: left, says: "pass --all-instances"},
+		"two leftovers":                  {state: core.SessionStateError, containers: []container{{own, mine}, {left, mine}}, says: "add --resource with the one you mean"},
 		"another instance's, asked for":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, allInstances: true, destroys: left, says: "in state running"},
 		"a host that does not answer":    {state: core.SessionStateRunning, named: own, unreachable: true, says: "host is down"},
 		"unfinished on another target":   {state: core.SessionStateDisconnected, named: own, unfinished: true, containers: []container{{own, mine}}, target: "second", says: "run the command again with --target local"},
