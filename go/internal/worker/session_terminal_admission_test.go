@@ -3,6 +3,7 @@ package worker
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -174,6 +175,46 @@ func TestAPendingWakeupOrCronJobRefusesAnUnrequestedReplacement(t *testing.T) {
 	cell = asked
 	if reserve("asked-replacement", false) == nil {
 		t.Fatal("a replacement the person asked for was refused for a cron job")
+	}
+}
+
+// A shell whose admission is granted after Close has begun is not started, and
+// Close waits until that is settled (#2650).
+func TestClosingSessionTerminalsWaitsForAShellThatAwaitsItsAdmission(t *testing.T) {
+	// No shell can be found, so an attempt to start one has its own error.
+	t.Setenv("PATH", "")
+	var terminals *SessionTerminals
+	var released atomic.Bool
+	closed := make(chan struct{})
+	terminals = NewSessionTerminals(t.TempDir(), func(core.RelaySessionTerminalOperation) (func(), error) {
+		closeSessionTerminalsDuringAStart(t, terminals, closed)
+		return func() { released.Store(true) }, nil
+	})
+	if _, err := terminals.ensure(80, 24); err == nil || err.Error() != "the session's worker is stopping" {
+		t.Errorf("the start that Close overtook answered %v", err)
+	}
+	acpTestsReceive(t, closed, 10*time.Second, "the terminals do not close")
+	if !released.Load() {
+		t.Error("the shell that did not start kept its admission")
+	}
+}
+
+// closeSessionTerminalsDuringAStart closes the terminals, and reports it when
+// that ends before the caller lets the start go on. closed is closed at the end.
+func closeSessionTerminalsDuringAStart(t *testing.T, terminals *SessionTerminals, closed chan struct{}) {
+	go func() {
+		defer close(closed)
+		terminals.Close()
+	}()
+	for began := false; !began; time.Sleep(time.Millisecond) {
+		terminals.mu.Lock()
+		began = terminals.closed
+		terminals.mu.Unlock()
+	}
+	select {
+	case <-closed:
+		t.Error("the terminals closed while a shell was starting")
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

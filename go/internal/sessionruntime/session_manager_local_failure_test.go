@@ -83,12 +83,10 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 	submit := func(ctx context.Context, target sessiontypes.RelaySessionTarget, connection **StandaloneSession, commandID, text string) (uint64, error) {
 		t.Helper()
 		updates, _ := CoalescedUpdateChannel()
-		viewTx := async.NewWatchCell(client.ManagedSessionView{})
 		reply, response := async.NewOneshot[SubmitReply]()
-		var repairWaiting *core.RefusalCause
-		DeliverSubmit(ctx, &target, connection, DeferredSubmit{
+		_, _ = DeliverSubmit(ctx, &target, connection, DeferredSubmit{
 			QueuedAt: time.Now(), CommandID: commandID, Command: smPrompt(text), Reply: reply,
-		}, viewTx, updates, &repairWaiting)
+		}, updates, smActorSync(updates.SessionGate, &target, connection))
 		return PendingRelaySubmit{Response: response}.Wait(t.Context())
 	}
 	accept := func(connection **StandaloneSession, commandID, text string) uint64 {
@@ -160,6 +158,14 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 			if !slices.Contains(met, table) {
 				t.Errorf("the submission did not need %s, only %q", table, met)
 			}
+		}
+		// The catch-up after the acceptance also met a missing table, which
+		// leaves the connection open.
+		if connection == nil {
+			t.Fatal("a failed catch-up dropped the connection")
+		}
+		if err := connection.Detach(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 	})
 
