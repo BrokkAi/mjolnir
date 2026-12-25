@@ -264,8 +264,9 @@ func TestVertexFindsTheHostsApplicationDefaultCredentialsAndAPIKeyProfilesGetNon
 		t.Fatal("the profile's own CLOUDSDK_CONFIG was overridden")
 	}
 
-	// A Foundry profile gets the Azure variables and none of Google's.
-	foundry := map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "true"}
+	// A Foundry profile gets the Azure variables and none of Google's, also
+	// beside a Vertex switch: Claude Code prefers Foundry (#2705).
+	foundry := map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "true", "CLAUDE_CODE_USE_VERTEX": "1"}
 	inherited = claudeInheritedEnvironment(host, foundry)
 	if inherited["AZURE_TENANT_ID"] != "tenant" {
 		t.Fatalf("AZURE_TENANT_ID %q", inherited["AZURE_TENANT_ID"])

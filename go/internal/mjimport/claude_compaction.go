@@ -441,7 +441,8 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			}
 		}
 	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
-		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_VERTEX") {
+		switch auth.Switch {
+		case "CLAUDE_CODE_USE_VERTEX":
 			for _, name := range claudeVertexVariables {
 				if value, set := host[name]; set {
 					forward(name, value)
@@ -466,8 +467,7 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 					forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
 				}
 			}
-		}
-		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_FOUNDRY") {
+		case "CLAUDE_CODE_USE_FOUNDRY":
 			for _, name := range claudeFoundryVariables {
 				if value, set := host[name]; set {
 					forward(name, value)
