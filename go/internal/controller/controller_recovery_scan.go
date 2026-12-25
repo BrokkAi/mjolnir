@@ -232,8 +232,8 @@ func moveHeldNote(candidate *core.RecoveryCandidate, held *store.MoveHeldEnviron
 		return fmt.Sprintf("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s",
 			candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
 	}
-	return fmt.Sprintf("target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it. To give up the session and everything it keeps, run: %s destroy --session %s",
-		candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
+	return fmt.Sprintf("target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it.",
+		candidate.TargetTemplateID, worker, held.SessionID)
 }
 
 func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool) {
@@ -1281,13 +1281,17 @@ func unsupportedOrphanAdoption(sessionID string, target string, resource *string
 		RecoveryDestroyCommand(sessionID, target, resource, allInstances))
 }
 
-// Choose advice from the current durable owner, including provisional retries.
+// AdoptionDestroyCommand is the command that destroys the worker being adopted,
+// whose adviceResource is resource. It asks the current durable record, so a
+// provisional retry destroys its session. A session that another adoption has
+// since saved with another container does not own this one.
 func AdoptionDestroyCommand(sessionID string, target string, resource *string, allInstances bool) (string, error) {
 	record, err := store.ReadDurableSessionRecord(sessionID)
 	if err != nil {
 		return "", err
 	}
-	if record != nil && record.Target != nil && record.TargetTemplateID == target {
+	if record != nil && record.Target != nil && record.TargetTemplateID == target &&
+		optionalStringEqual(adviceResource(record.Target), resource) {
 		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
 	}
 	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil

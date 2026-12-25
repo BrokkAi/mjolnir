@@ -952,7 +952,7 @@ func TestRecoveryLeavesTheContainersThatAMoveOwns(t *testing.T) {
 	session.State = core.SessionStateError
 	requireNoError(t, store.SaveLifecycleSession(&session))
 	controller.State.Sessions.Insert(sessionID, session)
-	unfinished := []string{source, "unfinished Move", "destroy --session " + sessionID}
+	unfinished := []string{source, "unfinished Move", "Let the Move finish or retry it."}
 	scanned("a failed Move", unfinished, leftover)
 	refused("a failed Move", source, unfinished...)
 	refused("a failed Move", destination)
