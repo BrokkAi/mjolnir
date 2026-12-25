@@ -45,8 +45,9 @@ func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) 
 	runtime.KeepAlive(owner)
 }
 
-func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
+// holdTerminalSpawn holds the next client terminal between its announcement
+// and its spawn.
+func holdTerminalSpawn(t *testing.T) *terminalSpawnTestGate {
 	gate := &terminalSpawnTestGate{reached: make(chan struct{}), release: make(chan struct{})}
 	terminalSpawnTestGateMu.Lock()
 	terminalSpawnGate = gate
@@ -56,6 +57,83 @@ func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
 		terminalSpawnGate = nil
 		terminalSpawnTestGateMu.Unlock()
 	})
+	return gate
+}
+
+// The relay offers to stop a client terminal from the moment that it is
+// announced (#2619).
+func TestATerminalStoppedBeforeItsCommandStartsNeverRunsIt(t *testing.T) {
+	for _, stopped := range []string{"background task", "turn"} {
+		t.Run(stopped, func(t *testing.T) {
+			gate := holdTerminalSpawn(t)
+			root := t.TempDir()
+			marker := filepath.Join(root, "ran")
+			owner := acpTestsRelayCell(t, root, "terminal-stop")
+			weakOwner := weak.Make(owner)
+			runner := startScriptedRuntimeWithOwner(t, &weakOwner)
+			requestID := runner.agent.send("terminal/create", map[string]any{
+				"sessionId": "scripted", "command": "/bin/sh", "args": []any{"-c", "touch " + core.PosixQuote(marker)},
+			})
+			acpTestsReceive(t, gate.reached, answerTimeout, "the terminal is announced")
+			target := RelayWriteValue(owner, func(guard *DurableRelay) core.BackgroundTaskStopTarget {
+				commands := guard.backgroundCommands()
+				if len(commands) != 1 || !commands[0].CanStop {
+					t.Errorf("the relay offers %#v", commands)
+					return nil
+				}
+				target, err := guard.BackgroundTaskStopTarget(commands[0].ID)
+				if err != nil {
+					t.Error(err)
+				}
+				return target
+			})
+			if stopped == "turn" {
+				owner.Write(func(guard *DurableRelay) {
+					submitRelay(guard, "stop-turn", core.RelayCommandCancelTurn{})
+					rtMust(guard.ClaimPendingCommands(true))
+				})
+				sendTestCommand(runner.requests, CommandRequestCancel{RequestID: "stop-turn"})
+				// The answer to a later command shows that the stop is done.
+				target = core.BackgroundTaskStopTargetHostedTerminal{TerminalID: "missing"}
+			}
+			resolved := make(chan error, 1)
+			sendTestCommand(runner.requests, CommandRequestStopBackgroundTask{Target: target, Resolved: resolved})
+			if err := acpTestsReceive(t, resolved, answerTimeout, "the stop is answered"); stopped != "turn" && err != nil {
+				t.Errorf("stop the starting terminal: %v", err)
+			}
+			close(gate.release)
+			answer := runner.agent.answer(t, requestID)
+			if terminal, started := acpTestsString(acpTestsGet(answer, "result", "terminalId")); started {
+				t.Errorf("the stopped terminal started: %v", answer)
+				runner.agent.call(t, "terminal/wait_for_exit", terminalParams(terminal))
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the command of the stopped terminal ran")
+			}
+			runner.stop(t)
+			failed := 0
+			for _, event := range runner.observed.events {
+				if _, ok := event.(core.RuntimeEventTerminalStartFailed); ok {
+					failed++
+				}
+				if warning, ok := event.(core.RuntimeEventWarning); ok {
+					t.Errorf("the requested stop is warned about: %s", warning.Message)
+				}
+			}
+			if failed != 1 {
+				t.Errorf("the terminal's card was settled %d times", failed)
+			}
+			if active := RelayReadValue(owner, func(guard *DurableRelay) int { return len(guard.OperationalState().ActiveAgentTerminals) }); active != 0 {
+				t.Errorf("the relay still lists %d terminals", active)
+			}
+			runtime.KeepAlive(owner)
+		})
+	}
+}
+
+func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
+	skipOnWindows(t, windowsLacksClientTerminals)
+	gate := holdTerminalSpawn(t)
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-cut")
 	weakOwner := weak.Make(owner)

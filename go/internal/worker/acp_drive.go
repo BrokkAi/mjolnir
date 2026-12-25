@@ -1028,7 +1028,7 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 		OutputByteLimit: outputByteLimit,
 	}
 	command := spawn.DisplayCommand()
-	terminalID := d.terminals.allocateID()
+	terminalID := ""
 	var owner *RelayCell
 	var ownerErr error
 	if spec.TerminalOwner != nil {
@@ -1046,6 +1046,36 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 			mutationGuard.release()
 		}
 	}()
+	// announce runs once the terminals own terminalID, so a stop reaches the
+	// terminal from the moment that the relay offers one.
+	announce := func(id string) error {
+		terminalID = id
+		if owner != nil {
+			terminal := core.ActiveAgentTerminal{
+				TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
+			}
+			if err := RelayWriteValue(owner, func(relay *DurableRelay) error {
+				return relay.AgentTerminalStarted(terminal)
+			}); err != nil {
+				return err
+			}
+			registered = true
+		}
+		if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStarted{
+			TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
+		}) != nil {
+			return acpDisplayError{relayEventChannelError()}
+		}
+		announced = true
+		if registered {
+			if gate := takeTerminalSpawnTestGate(); gate != nil {
+				close(gate.reached)
+				<-gate.release
+			}
+			return core.ReachTestHook("adoption_terminal_admitted_before_spawn")
+		}
+		return nil
+	}
 	spawned, err := func() (string, error) {
 		if ownerErr != nil {
 			return "", ownerErr
@@ -1054,32 +1084,8 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 			if mutationGuard = owner.mutationGate.tryEnter(); mutationGuard == nil {
 				return "", errors.New("relay session is quiescing")
 			}
-			terminal := core.ActiveAgentTerminal{
-				TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
-			}
-			if err := RelayWriteValue(owner, func(relay *DurableRelay) error {
-				return relay.AgentTerminalStarted(terminal)
-			}); err != nil {
-				return "", err
-			}
-			registered = true
 		}
-		if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStarted{
-			TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
-		}) != nil {
-			return "", acpDisplayError{relayEventChannelError()}
-		}
-		announced = true
-		if registered {
-			if gate := takeTerminalSpawnTestGate(); gate != nil {
-				close(gate.reached)
-				<-gate.release
-			}
-			if err := core.ReachTestHook("adoption_terminal_admitted_before_spawn"); err != nil {
-				return "", err
-			}
-		}
-		spawnedID, err := d.terminals.createWithID(ctx, terminalID, spawn)
+		spawnedID, err := d.terminals.createAnnounced(ctx, spawn, announce)
 		if err != nil {
 			return "", err
 		}
@@ -1112,6 +1118,11 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 		if cleanup = cmp.Or(closed, cleanup); cleanup != nil {
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}
+	}
+	if err == errTerminalStopped {
+		// Somebody asked for this, so it is no failure to warn about. An
+		// inventory that could not be withdrawn, which wraps it, still is.
+		return nil, acpInternalError(err.Error())
 	}
 	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeWarningOf(
 		l10n.Msg("a client terminal failed to start: %s", err.Error()),

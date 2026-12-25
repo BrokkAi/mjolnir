@@ -164,12 +164,34 @@ func (g *terminalProcessGroup) killIfLive() {
 	}
 }
 
+// terminalEntry is one terminal, from before anybody is told about it until
+// the agent releases it. It is starting until its command has a process group,
+// and TerminalRegistry.mu decides which of the two a stop finds.
 type terminalEntry struct {
-	group      terminalProcessGroup
-	buffer     *sharedTerminalBuffer
-	exit       *async.WatchCell[*TerminalExit]
+	// cancelStart ends the start.
+	cancelStart context.CancelFunc
+	// group is nil while the terminal starts.
+	group  *terminalProcessGroup
+	buffer *sharedTerminalBuffer
+	exit   *async.WatchCell[*TerminalExit]
+	// supervisor ends after the terminal has: once its child is reaped, or
+	// once its start has ended without one.
 	supervisor *core.JoinHandle[struct{}]
 }
+
+// stop ends the terminal, whether it starts or runs. The caller holds
+// TerminalRegistry.mu, possibly on the relay writer, so stop does not wait.
+func (e *terminalEntry) stop() {
+	if e.group == nil {
+		e.cancelStart()
+		return
+	}
+	e.group.killIfLive()
+}
+
+// errTerminalStopped answers the create request of a terminal that was
+// stopped before its command ran.
+var errTerminalStopped = errors.New("the terminal was stopped before its command started")
 
 // TerminalRegistry is the terminals one ACP connection owns.
 //
@@ -181,7 +203,7 @@ type TerminalRegistry struct {
 	reports   *RuntimeEventSender
 	mu        sync.Mutex
 	terminals map[string]*terminalEntry
-	// closed is set by Shutdown. Nobody stops a terminal registered later.
+	// closed is set by Shutdown. No terminal is registered later.
 	closed bool
 	// connection is random per registry. The session transcript outlives
 	// this connection and attaches output by terminal id, so ids must not
@@ -208,7 +230,7 @@ func NewTerminalRegistry(reports *RuntimeEventSender) (*TerminalRegistry, error)
 // Create spawns spawn in its own process group and registers it under a
 // fresh terminal id.
 func (r *TerminalRegistry) Create(ctx context.Context, spawn TerminalSpawn) (string, error) {
-	return r.createWithID(ctx, r.allocateID(), spawn)
+	return r.createAnnounced(ctx, spawn, func(string) error { return nil })
 }
 
 func (r *TerminalRegistry) connectionID() string { return r.connection }
@@ -229,36 +251,66 @@ func (r *TerminalRegistry) allocateID() string {
 	return fmt.Sprintf("term-%s-%d", r.connection, r.nextID.Add(1))
 }
 
-// createWithID spawns and registers under terminalID, which the caller
-// registered with its relay owner before spawn.
-func (r *TerminalRegistry) createWithID(ctx context.Context, terminalID string, spawn TerminalSpawn) (string, error) {
-	line := ShellLine(spawn.Command, spawn.Args)
-	child, stdout, stderr, err := spawnTerminalShell(ctx, line, &spawn)
-	if err != nil {
-		return "", err
+// createAnnounced is Create for a terminal that others learn about before it
+// has started: announce tells them its id. The terminal is registered by then,
+// so whoever knows the id can stop it. The registry's lock is not held during
+// announce, which waits for the relay writer, while the writer stops
+// terminals. A terminal that does not start is forgotten.
+func (r *TerminalRegistry) createAnnounced(ctx context.Context, spawn TerminalSpawn, announce func(terminalID string) error) (string, error) {
+	starting, cancelStart := context.WithCancel(ctx)
+	defer cancelStart()
+	type process struct {
+		child          *exec.Cmd
+		stdout, stderr io.ReadCloser
 	}
+	terminalID := r.allocateID()
 	buffer := newSharedTerminalBuffer(spawn.OutputByteLimit)
 	exit := async.NewWatchCell[*TerminalExit](nil)
-	supervisor := core.Spawn(func() struct{} {
-		superviseTerminal(terminalID, child, stdout, stderr, buffer, exit, r.reports)
+	started := make(chan process, 1)
+	defer close(started)
+	entry := &terminalEntry{cancelStart: cancelStart, buffer: buffer, exit: exit}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return "", errTerminalStopped
+	}
+	entry.supervisor = core.Spawn(func() struct{} {
+		if running, ok := <-started; ok {
+			superviseTerminal(terminalID, running.child, running.stdout, running.stderr, buffer, exit, r.reports)
+		}
 		return struct{}{}
 	})
-	entry := &terminalEntry{
-		group:      terminalProcessGroup{pid: child.Process.Pid, exit: exit},
-		buffer:     buffer,
-		exit:       exit,
-		supervisor: supervisor,
+	r.terminals[terminalID] = entry
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if entry.group == nil {
+			delete(r.terminals, terminalID)
+			// Nobody waits for the exit of a command that never ran.
+			exit.SendReplace(&TerminalExit{})
+		}
+	}()
+
+	if err := announce(terminalID); err != nil {
+		return "", err
+	}
+	child, stdout, stderr, err := spawnTerminalShell(starting, ShellLine(spawn.Command, spawn.Args), &spawn)
+	if err != nil {
+		if starting.Err() != nil && ctx.Err() == nil {
+			return "", errTerminalStopped
+		}
+		return "", err
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.closed {
-		r.terminals[terminalID] = entry
+	entry.group = &terminalProcessGroup{pid: child.Process.Pid, exit: exit}
+	if starting.Err() != nil || r.closed {
+		// It was stopped, or nobody waits for it any more, when its command
+		// could already run. Its supervisor reaps it and reports its end.
+		entry.stop()
 	}
-	if r.closed || ctx.Err() != nil {
-		// Nobody waits for this terminal any more. Its supervisor reaps it and
-		// reports its end.
-		entry.group.killIfLive()
-	}
+	r.mu.Unlock()
+	started <- process{child, stdout, stderr}
 	return terminalID, nil
 }
 
@@ -292,9 +344,9 @@ func (r *TerminalRegistry) ExitReceiver(terminalID string) (*async.WatchCell[*Te
 	return entry.exit, true
 }
 
-// Kill kills a terminal's process group. The terminal stays registered, so
-// `terminal/output` and `terminal/wait_for_exit` keep working after it.
-// False for an unknown id.
+// Kill kills a terminal's process group, or ends its start. A terminal that
+// has started stays registered, so `terminal/output` and
+// `terminal/wait_for_exit` keep working after it. False for an unknown id.
 func (r *TerminalRegistry) Kill(terminalID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -302,40 +354,39 @@ func (r *TerminalRegistry) Kill(terminalID string) bool {
 	if !ok {
 		return false
 	}
-	entry.group.killIfLive()
+	entry.stop()
 	return true
 }
 
 // KillLive signals every live terminal's process group without forgetting
-// it. Cancel uses this so an agent blocked in `terminal/wait_for_exit` can
-// finish a cooperative `session/cancel`.
+// it, and ends every start. Cancel uses this so an agent blocked in
+// `terminal/wait_for_exit` can finish a cooperative `session/cancel`.
 func (r *TerminalRegistry) KillLive() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, entry := range r.terminals {
-		entry.group.killIfLive()
+		entry.stop()
 	}
 }
 
-// Release kills a terminal if it still runs, then forgets it. The supervisor
-// keeps the child until it reaps it, so the close report still arrives
-// exactly once; the returned handle is that supervisor. False for an unknown
-// id.
+// Release kills a terminal if it still starts or runs, then forgets it. The
+// supervisor keeps the child until it reaps it, so the close report still
+// arrives exactly once; the returned handle is that supervisor. False for an
+// unknown id.
 func (r *TerminalRegistry) Release(terminalID string) (*core.JoinHandle[struct{}], bool) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	entry, ok := r.terminals[terminalID]
-	delete(r.terminals, terminalID)
-	r.mu.Unlock()
 	if !ok {
 		return nil, false
 	}
-	// Rust drops what is left of the entry here, which kills the group
-	// before the caller can await the supervisor.
-	entry.group.killIfLive()
+	delete(r.terminals, terminalID)
+	// Before the caller can await the supervisor.
+	entry.stop()
 	return entry.supervisor, true
 }
 
-// Shutdown kills every live terminal and reaps its supervisor. A connection
+// Shutdown stops every terminal and reaps its supervisor. A connection
 // must not leave process groups behind: nothing else in the container would
 // stop them.
 //
@@ -348,6 +399,9 @@ func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 	entries := r.terminals
 	r.terminals = map[string]*terminalEntry{}
 	r.closed = true
+	for _, entry := range entries {
+		entry.stop()
+	}
 	r.mu.Unlock()
 
 	type reaped struct {
@@ -357,7 +411,6 @@ func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 	unreaped := map[string]bool{}
 	results := make(chan reaped, len(entries))
 	for terminalID, entry := range entries {
-		entry.group.killIfLive()
 		unreaped[terminalID] = true
 		go func() {
 			_, err := entry.supervisor.Join(context.Background())
