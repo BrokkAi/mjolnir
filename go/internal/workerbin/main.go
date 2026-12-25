@@ -531,6 +531,11 @@ type workerCommandPushBranch struct {
 	root       string
 	repository string
 	branch     string
+	// sessionGitEnvironment marks a request that needs Git to run with the
+	// session's Git setup. This worker always does, so it changes nothing;
+	// a Windows worker from before #2639 did not, and refuses the unknown
+	// option, so the daemon runs the push on its current build instead.
+	sessionGitEnvironment bool
 }
 
 func (workerCommandInspectRoot) isWorkerCommand()            {}
@@ -673,7 +678,13 @@ func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.W
 	if runtime.GOOS == "windows" {
 		// Windows workers have no login shell to take the environment from.
 		// The commands that start a harness read the account's environment
-		// themselves (initializeWindowsEnvironment).
+		// themselves (initializeWindowsEnvironment). A branch push takes the
+		// session's Git setup in this process (adoptBranchPushEnvironment).
+		if args, ok := parsed.command.(commandWorker); ok {
+			if push, ok := args.command.(workerCommandPushBranch); ok {
+				return adoptBranchPushEnvironment(ctx, push.root)
+			}
+		}
 		return nil
 	}
 	if parsed.loginEnvironmentReady {
@@ -701,6 +712,66 @@ func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.W
 		return nil
 	}
 	return bootstrapLoginEnvironmentReexec(ctx, args.command, needsLogin, owner)
+}
+
+// adoptBranchPushEnvironment makes this process's environment the one a
+// branch push from root runs Git in, as the login re-exec does on Unix: the
+// account's, with the session's target settings and Git setup. Git, and the
+// session's launchers it finds first on PATH, inherit it.
+func adoptBranchPushEnvironment(ctx context.Context, root string) error {
+	environment, err := harnessinstall.Discover(ctx)
+	if err != nil {
+		return err
+	}
+	if err := applyBranchPushSettings(environment, root); err != nil {
+		return err
+	}
+	removePrivateSettings(environment)
+	keepTestHookEnvironment(environment)
+	os.Clearenv()
+	for name, value := range environment {
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("set %s for the branch push: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// applyBranchPushSettings puts the target settings of the session at root and
+// its Git setup (worker.AttachSessionGitEnvironment) onto environment. A
+// session whose settings or setup cannot be read pushes nothing: Git with
+// the account's own settings could push as the account.
+func applyBranchPushSettings(environment harnessinstall.LoginEnvironmentEnvironment, root string) error {
+	launch, err := branchExportSettings(root)
+	if err != nil {
+		return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
+	}
+	core.ApplyEnvironmentForTarget(environment, launch.TargetEnvironment, core.ThisMachineOS())
+	return worker.AttachSessionGitEnvironment(root, environment, launch.NoGithubCredentials)
+}
+
+func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
+	if err := worker.SettleStandaloneRoot(root); err != nil {
+		return core.WorkerLaunchConfig{}, err
+	}
+	path, err := core.CurrentLocalWorkerSettingsPath(root)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, err
+	}
+	return core.WorkerLaunchConfigRead(path)
+}
+
+// keepTestHookEnvironment carries the feature-gated test controls
+// (testHookEnvironment) from this process into environment.
+func keepTestHookEnvironment(environment harnessinstall.LoginEnvironmentEnvironment) {
+	if !testHooksFeature {
+		return
+	}
+	for _, name := range testHookEnvironment {
+		if value, ok := os.LookupEnv(name); ok {
+			environment[name] = value
+		}
+	}
 }
 
 // applyLaunchSettings puts what launch says about its target onto the
@@ -1554,13 +1625,13 @@ func exportError(err error) error {
 }
 
 // pushError turns a checkpoint.PushBranchError into the worker's error: a
-// missing remote and an invalid branch are refusals; a push that ran and
-// failed stays an ordinary error.
+// missing remote, an invalid branch and a folder in no repository are
+// refusals; a push that ran and failed stays an ordinary error.
 func pushError(err checkpoint.PushBranchError) error {
 	switch err := err.(type) {
 	case nil:
 		return nil
-	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch:
+	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch, checkpoint.PushBranchErrorNotInRepository:
 		return exportRefused(err.Error())
 	case checkpoint.PushBranchErrorFailed:
 		return err.Err

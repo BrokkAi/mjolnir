@@ -187,6 +187,13 @@ func (f *Form[K]) SetListActivation(id K, activation ListActivation) {
 	f.core.SetListActivation(id, activation)
 }
 
+// SetActivates says that activating id acts on target, as a Run button or a
+// search field runs the command selected in a list. Enter then works while
+// the last frame showed target, even if it had no room for id.
+func (f *Form[K]) SetActivates(id K, target K) {
+	f.core.SetActivates(id, target)
+}
+
 // SetListKeepsPageKeys gives Page Up and Page Down to a declared list while it
 // has the focus, for a list drawn beside a scrolling body.
 func (f *Form[K]) SetListKeepsPageKeys(id K) {
@@ -212,6 +219,21 @@ func (f *Form[K]) SetListIdentity(id K, identity string) {
 // compares by pointer first, so the one method serves both.
 func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
 	f.core.SetSharedListIdentity(id, identity)
+}
+
+// Shows reports whether the last frame showed id; a control with no frame yet
+// counts as shown. A dialog that acts on a control itself rather than through
+// the form's routing asks this first: unlike the focused control, which the
+// next frame scrolls to, a control such a key acts on stays where it is.
+func (f *Form[K]) Shows(id K) bool {
+	return f.core.Shows(id)
+}
+
+// ShowsRow reports whether a key may act on item of list id: the list is
+// shown and, once a frame has drawn it, item's row is in the window that
+// frame showed. A dialog that picks an item by a shortcut asks this first.
+func (f *Form[K]) ShowsRow(id K, item int) bool {
+	return f.core.ShowsRow(id, item)
 }
 
 // ControlArea returns the last registered hitbox area for id, if present.

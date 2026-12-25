@@ -490,6 +490,34 @@ func TestBranchExportReportsMissingOrInvalidSessionSetup(t *testing.T) {
 	}
 }
 
+// A branch export of a folder in no Git repository is refused like the
+// session's other exports, a .git file naming a repository that is gone
+// still fails, and a bare repository, which has no work tree, still pushes.
+func TestBranchExportOfAFolderOutsideGitIsRefusedButABrokenCheckoutFails(t *testing.T) {
+	fixture := newPushFixture(t)
+	bare := filepath.Join(fixture.directory, "bare.git")
+	fixture.runGit(t, fixture.directory, "clone", "-q", "--bare", fixture.repository, bare)
+	fixture.runGit(t, bare, "remote", "set-url", "origin", fixture.remote)
+	fixture.repository = bare
+	if output := fixture.push(t, "review/bare"); output.Status != 0 {
+		t.Fatalf("bare repository: status %d: %s%s", output.Status, output.Stdout, output.Stderr)
+	}
+	fixture.runGit(t, fixture.remote, "rev-parse", "--verify", "refs/heads/review/bare")
+
+	fixture.repository = t.TempDir()
+	output := fixture.push(t, "review/plain")
+	if output.Status != checkpoint.ExportRefusedExitCode || !strings.Contains(string(output.Stdout), "not in a Git repository") {
+		t.Fatalf("status %d: %s%s", output.Status, output.Stdout, output.Stderr)
+	}
+
+	if err := os.WriteFile(filepath.Join(fixture.repository, ".git"), []byte("gitdir: "+filepath.Join(fixture.directory, "gone")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if output := fixture.push(t, "review/broken"); output.Status == 0 || output.Status == checkpoint.ExportRefusedExitCode {
+		t.Fatalf("status %d, want a failure: %s", output.Status, output.Stdout)
+	}
+}
+
 func TestBranchExportPreservesLocalAndExplicitSSHPushesWithoutAToken(t *testing.T) {
 	fixture := newPushFixture(t)
 	if err := os.Remove(filepath.Join(fixture.repository, ".git", "hooks", "pre-push")); err != nil {

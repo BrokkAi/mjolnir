@@ -713,6 +713,7 @@ type ImportBundleConfirmation struct {
 	dirtyGitRoots         []string
 	omittedNonGitDirs     []string
 	scratchGitRoots       []string
+	leftOutCheckouts      []string
 	form                  chat.Dialog[DialogControl]
 }
 
@@ -1474,7 +1475,7 @@ func (d *DashboardState) UpdateImportProgress(step int, total *int, message stri
 // ShowImportBundleConfirmation asks what an import needs to know, in place of
 // the import's progress. It reports false, asking nothing, when the person has
 // left the import: another screen must not be replaced by its question.
-func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
+func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, leftOutCheckouts []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
 	form := dialogForm(
 		[]DialogControl{DialogControlField, DialogControlImportCancel, DialogControlImportContinue},
 		DialogControlImportContinue,
@@ -1490,6 +1491,7 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 			dirtyGitRoots:         dirtyGitRoots,
 			omittedNonGitDirs:     omittedNonGitDirs,
 			scratchGitRoots:       scratchGitRoots,
+			leftOutCheckouts:      leftOutCheckouts,
 			form:                  form,
 		}}
 	})
@@ -1619,7 +1621,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 		case tea.KeyRight:
 			tabStep = 1
 		}
-		if tabStep != 0 && len(groups) > 1 {
+		if tabStep != 0 && len(groups) > 1 && dialog.form.Shows(DialogControlSessionCpuReportTabs) {
 			current := 0
 			if hasGroup {
 				current = groupIndex
@@ -1648,7 +1650,10 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 		default:
 			hasDelta = false
 		}
-		if hasDelta && hasGroup {
+		// The row keys and Enter act on the session list, so they wait for a
+		// frame with room for it.
+		rows := dialog.form.Shows(DialogControlSessionCpuReportRows)
+		if hasDelta && hasGroup && rows {
 			moveSessionCpuReportSelection(&dialog, &groups[groupIndex], rowDelta)
 			d.recordEventHandled()
 			d.mode = ModeSessionCpuReport{&dialog}
@@ -1666,7 +1671,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 				focused == DialogControlSessionCpuReportHourly ||
 				focused == DialogControlSessionCpuReportRecent):
 			case !isFocused || focused == DialogControlSessionCpuReportRows:
-				if dialog.selectedSessionID != nil {
+				if dialog.selectedSessionID != nil && rows {
 					sessionID := *dialog.selectedSessionID
 					d.recordEventHandled()
 					return d.focusSessionFromCPUReport(sessionID)

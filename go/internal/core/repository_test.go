@@ -242,12 +242,15 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 	}
 }
 
-// gitRootsExecutor answers `rev-parse` with fixed roots and every other Git
-// command with empty success.
+// gitRootsExecutor answers `rev-parse` with fixed roots, says the repository
+// is not bare, and answers every other Git command with empty success.
 func gitRootsExecutor(roots string) fakeGitExecutor {
 	return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 		stdout := ""
-		if slices.Contains(command.Args, "rev-parse") {
+		switch {
+		case slices.Contains(command.Args, "--is-bare-repository"):
+			stdout = "false\n"
+		case slices.Contains(command.Args, "rev-parse"):
 			stdout = roots
 		}
 		return CommandOutput{Status: 0, Stdout: []byte(stdout)}, nil

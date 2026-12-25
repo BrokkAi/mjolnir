@@ -1,0 +1,165 @@
+package workerbin
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// A branch push runs Git with the session's Git setup, not with the
+// credentials of the account or of the process that starts it: the
+// session's own token when it has GitHub credentials, and none at all when it
+// has not, on Windows as on Unix (#2639). The pre-push hook asks Git for
+// github.com credentials the way the push itself would.
+func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hostHelper = "!f() { echo username=host-user; echo password=host-secret; }; f"
+	for _, credentialFree := range []bool{false, true} {
+		name := "with GitHub credentials"
+		if credentialFree {
+			name = "without GitHub credentials"
+		}
+		t.Run(name, func(t *testing.T) {
+			directory := core.ShortTempDir(t)
+			root := filepath.Join(directory, "worker root")
+			home := filepath.Join(directory, "home")
+			fakes := filepath.Join(directory, "fakes")
+			repository := filepath.Join(directory, "repository")
+			remote := filepath.Join(directory, "remote.git")
+			for _, path := range []string{root, home, fakes, repository} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGit := func(directory string, args ...string) string {
+				t.Helper()
+				command := exec.Command(git, args...)
+				command.Dir = directory
+				command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
+				output, err := core.RunWithInput(command, nil)
+				if err != nil || !output.Status.Success() {
+					t.Fatalf("git %q: %v %s", args, err, output.Stderr)
+				}
+				return strings.TrimSpace(string(output.Stdout))
+			}
+			if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\tname = Session User\n\temail = session@example.invalid\n[commit]\n\tgpgsign = false\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runGit(repository, "init", "-q")
+			runGit(directory, "init", "-q", "--bare", remote)
+			runGit(repository, "commit", "-q", "--allow-empty", "-m", "initial")
+			runGit(repository, "remote", "add", "origin", remote)
+			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+[ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
+cat >/dev/null
+if [ "${3-}" = get ]; then
+    printf 'username=x-access-token\npassword=%s\n' "${GH_TOKEN-unset}"
+fi
+`)
+
+			path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+			if err := worker.ConfigureGitSetupGeneration(root, map[string]string{"HOME": home, "PATH": path}, &home, nil, credentialFree); err != nil {
+				t.Fatal(err)
+			}
+			// A credential-free session ignores a token that appears later.
+			if _, err := core.WriteGithubToken(filepath.Join(root, "github-token"), []byte("session-token")); err != nil {
+				t.Fatal(err)
+			}
+			// Git applies GIT_CONFIG_PARAMETERS after the session's
+			// configuration file, so its reset would drop the session's helper.
+			// Windows spells a variable in any case.
+			parameters := "GIT_CONFIG_PARAMETERS"
+			if runtime.GOOS == "windows" {
+				parameters = "Git_Config_Parameters"
+			}
+			hostCredentials := map[string]string{
+				"GH_TOKEN":           "host-secret",
+				"GITHUB_TOKEN":       "host-secret",
+				"GIT_CONFIG_COUNT":   "1",
+				"GIT_CONFIG_KEY_0":   "credential.helper",
+				"GIT_CONFIG_VALUE_0": hostHelper,
+				parameters:           "'credential.helper'='' 'credential.helper'='" + hostHelper + "'",
+			}
+			target := map[string]string{"HOME": home, "PATH": path}
+			for name, value := range hostCredentials {
+				target[name] = value
+			}
+			var config core.WorkerLaunchConfig
+			settings, err := json.Marshal(map[string]any{
+				"session_id": "push-branch", "harness": "codex",
+				"bridge_command": "unused-harness", "bridge_args": []string{}, "environment": map[string]any{},
+				"target_environment": target, "cwd": repository,
+				"execution_policy": "configured_approvals", "no_github_credentials": credentialFree,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(settings, &config); err != nil {
+				t.Fatal(err)
+			}
+			if err := config.Write(filepath.Join(root, core.FencedWorkerSettingsFile)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS == "windows" {
+				// A Windows session's launchers run the worker in its root.
+				if err := os.Link(self, filepath.Join(root, "hel.exe")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			command := exec.Command(self, "worker", "push-branch", "--root", root, "--repository", repository, "--branch", "review/topic", "--session-git-environment")
+			command.Env = os.Environ()
+			for name, value := range hostCredentials {
+				command.Env = append(command.Env, name+"="+value)
+			}
+			command.Env = append(command.Env, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
+			output, err := core.RunWithInput(command, nil)
+			if err != nil || !output.Status.Success() {
+				t.Fatalf("push: %v\nstdout: %s\nstderr: %s", err, output.Stdout, output.Stderr)
+			}
+			var pushed checkpoint.PushedBranch
+			if err := json.Unmarshal(output.Stdout, &pushed); err != nil || pushed.Branch != "review/topic" {
+				t.Fatalf("pushed %+v (%v): %s", pushed, err, output.Stdout)
+			}
+			if got, want := runGit(remote, "rev-parse", "refs/heads/review/topic"), runGit(repository, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("the remote branch is %s, want HEAD %s", got, want)
+			}
+			filled, err := os.ReadFile(filepath.Join(repository, ".git", "filled"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(filled), "host-secret") {
+				t.Fatalf("Git used the host's credentials:\n%s", filled)
+			}
+			if credentialFree {
+				if strings.Contains(string(filled), "password=") {
+					t.Fatalf("Git found credentials for a credential-free session:\n%s", filled)
+				}
+			} else if !strings.Contains(string(filled), "password=session-token\n") {
+				t.Fatalf("Git did not use the session's token:\n%s", filled)
+			}
+		})
+	}
+}

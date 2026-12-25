@@ -317,11 +317,17 @@ func (c *Controller) sessionLayout(sessionID string) (SessionExportLayout, error
 		worktree := *managed.Worktree
 		layout.ManagedWorktree = &worktree
 	}
-	if _, attached := checkout.Effective().(core.CheckoutAttached); attached {
+	switch effective := checkout.Effective().(type) {
+	case core.CheckoutManagedWorktree:
+		worktree := *effective.Worktree
+		layout.BaseWorktree = &worktree
+	case core.CheckoutAttached:
 		layout.LaunchRecordSession = sessionID
 		if owner := checkout.Owner(); owner != nil {
 			layout.LaunchRecordSession = owner.ID
 		}
+	case core.CheckoutManagedWorkspace, core.CheckoutBorrowed:
+		// No managed base or launch record. Effective unwraps borrowers.
 	}
 	return layout, nil
 }

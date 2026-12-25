@@ -34,7 +34,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 		checkouts = append(checkouts, fmt.Sprintf("/work/repo-%02d — 1 tracked change", index+1))
 	}
 	importing.ShowImportProgress("Chosen session")
-	importing.ShowImportBundleConfirmation(checkouts, nil, nil, core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
+	importing.ShowImportBundleConfirmation(checkouts, nil, nil, nil, core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
 	state("import: every checkout fits", importing, 80, 24)
 	state("import: the first checkouts on a short terminal", importing, 60, 12)
 	importing.HandleKey(key(tea.KeyPgDown))
@@ -954,8 +954,8 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	importing := dashboardWithSession(stoppedSession())
 	importing.ShowImportProgress("Chosen session")
 	importing.ShowImportBundleConfirmation([]string{"/work/dirty"}, []string{"/work/omitted"}, []string{"/work/scratch"},
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
-	for _, path := range []string{"/work/dirty", "/work/omitted", "/work/scratch"} {
+		[]string{"/work/left-out — the import uses /work/dirty"}, core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
+	for _, path := range []string{"/work/dirty", "/work/omitted", "/work/scratch", "/work/left-out"} {
 		shows(importing, path, palette.Warning)
 	}
 	importing.ShowImportProgress("Chosen session")
@@ -1147,6 +1147,291 @@ func TestAShortSessionsDialogSwitchesTabsFromAHiddenControl(t *testing.T) {
 	}
 }
 
+// Enter and Space change the search only while the focused control is on
+// screen. The arrows are the dialog's own and switch tabs either way.
+func TestAShortSessionsDialogChangesTheSearchOnlyFromAControlItShows(t *testing.T) {
+	for focus, label := range map[ResumeFocus]string{ResumeFocusSort: "Sort: Best match", ResumeFocusUserOnly: "User messages only"} {
+		seen := map[bool]bool{}
+		for rows := 10; rows <= 20; rows++ {
+			for _, press := range []rune{tea.KeyEnter, ' ', tea.KeyLeft, tea.KeyRight} {
+				dashboard := openedSessions(t)
+				dialog := resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(ResumeFocusSearch)
+				dashboard.HandleKey(key('x'))
+				drawn(dashboard, 100, 40)
+				dialog = resumeOpenDialog(t, dashboard)
+				dialog.form.Focus(focus)
+				shown := strings.Contains(strings.Join(drawn(dashboard, 100, rows), "\n"), label)
+				if dialog.focused() != focus {
+					t.Fatalf("at 100x%d: focus moved from %q to %v", rows, label, dialog.focused())
+				}
+				seen[shown] = true
+				tab, recent, userOnly := dialog.tab, dialog.mostRecent, dialog.userOnly
+				dashboard.HandleKey(key(press))
+				dialog = resumeOpenDialog(t, dashboard)
+				arrow := press == tea.KeyLeft || press == tea.KeyRight
+				if switched := dialog.tab != tab; switched != arrow {
+					t.Fatalf("at 100x%d: %v on %q switched tabs %t, want %t", rows, press, label, switched, arrow)
+				}
+				if changed := dialog.mostRecent != recent || dialog.userOnly != userOnly; changed != (shown && !arrow) {
+					t.Fatalf("at 100x%d: %v on %q changed the search %t, the control was shown %t", rows, press, label, changed, shown)
+				}
+			}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%q was expected on screen at some heights and not at others: %v", label, seen)
+		}
+	}
+}
+
+// At 60x7 the palette shows its list but not its query. The arrows browse the
+// list and Enter runs the selected command, from the query or from Run, while
+// text for the query is dropped.
+func TestAShortPaletteBrowsesTheCommandsItShows(t *testing.T) {
+	for _, focus := range []PaletteControl{PaletteControlQuery, PaletteControlRun} {
+		dashboard := dashboardWithSession(runningSession())
+		dashboard.beginPalette()
+		palette := func() ModePalette { return dashboard.mode.(ModePalette) }
+		before := strings.Join(drawn(dashboard, 60, 7), "\n")
+		palette().form.Focus(focus)
+		selected := palette().selected
+		dashboard.HandleKey(key(tea.KeyDown))
+		after := strings.Join(drawn(dashboard, 60, 7), "\n")
+		if focus == PaletteControlQuery && (palette().selected == selected || after == before) {
+			t.Fatalf("Down did not move the selection from %d:\n%s", selected, after)
+		}
+		if focus == PaletteControlQuery {
+			dashboard.HandleKey(key('x'))
+			dashboard.HandlePaste("y")
+			if query := palette().query.Value(); query != "" {
+				t.Fatalf("the hidden query took %q", query)
+			}
+		}
+		palette().form.Focus(focus)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if _, open := dashboard.mode.(ModePalette); open {
+			t.Fatalf("Enter on %v did not run the command on screen", focus)
+		}
+	}
+}
+
+// A row of buttons scrolls to the focused one, so Enter right after Shift-Tab
+// presses a button that the last frame cut off.
+func TestEnterPressesAButtonTheRowScrollsTo(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dialog := newConfirmDialog(ConfirmationCloseFailed{SessionID: "session-1", Error: "x"})
+	dashboard.mode = ModeConfirm{&dialog}
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyTab))
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyTab))
+	if screen := strings.Join(drawn(dashboard, 60, 8), "\n"); strings.Contains(screen, "Cancel") {
+		t.Fatalf("Cancel was expected out of view:\n%s", screen)
+	}
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if !isDashboardMode(dashboard) {
+		t.Fatalf("Enter did not press Cancel: %T", dashboard.mode)
+	}
+}
+
+// Shortcuts that a dialog handles itself, rather than its form, act only while
+// the last frame showed what they act on: `q` on the Move review toggles the
+// queue checkbox with Move focused, and a digit picks the pane menu entry on
+// that row, which a short menu may have scrolled out of view.
+func TestDialogShortcutsActOnlyOnWhatTheFrameShows(t *testing.T) {
+	type shortcut struct {
+		dashboard *DashboardState
+		press     rune
+		shown     func(screen string) bool
+		acted     func() bool
+	}
+	menu := func(dashboard *DashboardState, press rune, label string) shortcut {
+		return shortcut{dashboard, press,
+			func(screen string) bool { return strings.Contains(screen, label) },
+			func() bool { return dashboard.paneMenu == nil }}
+	}
+	cases := map[string]func() shortcut{
+		"queue": func() shortcut {
+			session := runningSession()
+			session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+			dashboard := dashboardWithSession(session)
+			request := openMoveReview(t, dashboard)
+			preparation := movePreparation()
+			preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}}}
+			dashboard.ApplyMovePreparation(request, preparation)
+			wizard := resumeWizard(dashboard)
+			// With Submit focused, nothing scrolls the body to the checkbox
+			// below it.
+			wizard.form.Focus(WizardControlSubmit)
+			before := wizard.discardQueue
+			return shortcut{dashboard, 'q', func(screen string) bool { return strings.Contains(screen, "1 queued command after move") },
+				func() bool { return resumeWizard(dashboard).discardQueue != before }}
+		},
+		"pane menu": func() shortcut {
+			dashboard := dashboardWithSession(runningSession())
+			dashboard.beginSupportPaneMenu(SupportPaneQuota)
+			return menu(dashboard, '3', dashboard.paneMenu.entries[2].label)
+		},
+		"scrolled pane menu": func() shortcut {
+			dashboard := dashboardWithSession(runningSession())
+			entries := make([]paneMenuEntry, 30)
+			for index := range entries {
+				entries[index] = paneMenuEntry{label: fmt.Sprintf("Entry %d.", index+1), operation: PaneOperationInformation{}}
+			}
+			dashboard.showPaneMenu("Entries", entries)
+			// The list scrolls to its last entry, past the first ones.
+			dashboard.paneMenu.form.SetSelected(0, len(entries)-1)
+			return menu(dashboard, '1', "Entry 1.")
+		},
+	}
+	for name, open := range cases {
+		seen := map[bool]bool{}
+		for rows := 5; rows <= 40; rows++ {
+			test := open()
+			visible := test.shown(strings.Join(drawn(test.dashboard, 60, rows), "\n"))
+			seen[visible] = true
+			test.dashboard.HandleKey(key(test.press))
+			if got := test.acted(); got != visible {
+				t.Fatalf("%s at 60x%d: %q acted %t, its target was shown %t", name, rows, test.press, got, visible)
+			}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%s: the target was expected on screen at some heights and not at others: %v", name, seen)
+		}
+	}
+}
+
+// Tab leaves an open combo box with the highlighted choice, unless the last
+// frame had no room for the box: then it closes the list without the choice.
+func TestTabTakesTheChoiceOfAnOpenComboBoxOnlyWhileItIsShown(t *testing.T) {
+	seen := map[bool]bool{}
+	for rows := 5; rows <= 30; rows++ {
+		dashboard := dashboardWithContainerSession()
+		openContainerEditor(t, dashboard)
+		drawn(dashboard, 60, 30)
+		for containerEditor(t, dashboard).focused() != ContainerEditFocusAccess {
+			dashboard.HandleKey(key(tea.KeyTab))
+		}
+		dashboard.HandleKey(key(tea.KeyEnter))
+		dashboard.HandleKey(key(tea.KeyDown))
+		drawn(dashboard, 60, rows)
+		editor := containerEditor(t, dashboard)
+		shown := editor.form.Shows(ContainerEditFocusAccess)
+		seen[shown] = true
+		before := editor.access
+		dashboard.HandleKey(key(tea.KeyTab))
+		editor = containerEditor(t, dashboard)
+		if took := editor.access != before; took != shown {
+			t.Fatalf("at 60x%d: Tab took the choice %t, the box was shown %t", rows, took, shown)
+		}
+		if editor.accessCombo.IsOpen(ContainerEditFocusAccess) {
+			t.Fatalf("at 60x%d: the list stayed open", rows)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("the box was expected on screen at some heights and not at others: %v", seen)
+	}
+
+	// The wheel scrolls the box out of the body while its list is open, so
+	// the frame draws no choice. Keys do not move or take the highlighted
+	// one, but they bring the box back, and then Enter takes it.
+	for _, leave := range []rune{tea.KeyEnter, tea.KeyTab} {
+		dashboard := dashboardWithContainerSession()
+		openContainerEditor(t, dashboard)
+		for containerEditor(t, dashboard).focused() != ContainerEditFocusAccess {
+			dashboard.HandleKey(key(tea.KeyTab))
+		}
+		drawn(dashboard, 60, 15)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		dashboard.HandleKey(key(tea.KeyDown))
+		drawn(dashboard, 60, 15)
+		editor := containerEditor(t, dashboard)
+		access, highlighted := editor.access, editor.accessCombo.Selection(ContainerEditFocusAccess, -1)
+		for range 20 {
+			dashboard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: 3, Button: tea.MouseWheelUp})
+		}
+		drawn(dashboard, 60, 15)
+		for _, press := range []rune{tea.KeyDown, tea.KeyUp, leave} {
+			dashboard.HandleKey(key(press))
+		}
+		editor = containerEditor(t, dashboard)
+		if editor.access != access {
+			t.Fatalf("%v took a choice the frame did not show", leave)
+		}
+		if open := editor.accessCombo.IsOpen(ContainerEditFocusAccess); open != (leave == tea.KeyEnter) {
+			t.Fatalf("after %v the list is open %t", leave, open)
+		}
+		if leave == tea.KeyTab {
+			continue
+		}
+		if selection := editor.accessCombo.Selection(ContainerEditFocusAccess, -1); selection != highlighted {
+			t.Fatalf("the arrows moved the highlighted choice from %d to %d", highlighted, selection)
+		}
+		drawn(dashboard, 60, 15)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if editor := containerEditor(t, dashboard); editor.access == access || editor.accessCombo.IsOpen(ContainerEditFocusAccess) {
+			t.Fatal("Enter did not take the choice once the frame showed it")
+		}
+	}
+}
+
+// In a short dialog the completions of a path field may get a border with no
+// row for a match. Enter then leaves the field's text alone.
+func TestEnterTakesOnlyACompletionTheFrameShows(t *testing.T) {
+	cases := map[string]int{}
+	for rows := 5; rows <= 16; rows++ {
+		dashboard := dashboardAtMountEditor("/opt")
+		newWizard(dashboard).form.Focus(WizardControlMountSource)
+		drawn(dashboard, 60, 30)
+		dashboard.HandleKey(dialogsControlKey(' '))
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}})
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "/opt/one/")
+		field := newWizard(dashboard).form.Shows(WizardControlMountSource)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		took := wizardMounts(dashboard).source.Value() == "/opt/one/"
+		if took != shown {
+			t.Fatalf("at 60x%d: Enter took the first match %t, it was shown %t", rows, took, shown)
+		}
+		cases[fmt.Sprintf("field %t, match %t", field, shown)]++
+	}
+	if cases["field true, match false"] == 0 || cases["field true, match true"] == 0 {
+		t.Fatalf("a field shown with and without its matches was expected: %v", cases)
+	}
+}
+
+// The prompt that asks about unsaved changes discards them only from a button
+// it shows. Without a row for its buttons, Escape still returns to the editor.
+func TestAShortDiscardPromptDiscardsOnlyFromAButtonItShows(t *testing.T) {
+	seen := map[bool]bool{}
+	for rows := 4; rows <= 10; rows++ {
+		dashboard := dashboardWithContainerSession()
+		dashboard.beginContainerEdit()
+		containerEditor(t, dashboard).form.Focus(ContainerEditFocusSource)
+		dashboard.HandleKey(key('a'))
+		drawn(dashboard, 60, 30)
+		dashboard.HandleKey(key(tea.KeyEscape))
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "  Discard  ")
+		seen[shown] = true
+		dashboard.HandleKey(key(tea.KeyRight))
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if _, editing := dashboard.mode.(ModeEditContainer); editing == shown {
+			t.Fatalf("at 60x%d: Right and Enter discarded %t, Discard was shown %t", rows, !editing, shown)
+		}
+		if shown {
+			continue
+		}
+		dashboard.HandleKey(key(tea.KeyEscape))
+		if editor := containerEditor(t, dashboard); editor.form.ConfirmationOpen() || editor.source.Value() != "a" {
+			t.Fatalf("at 60x%d: Escape did not return to the changed editor", rows)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("Discard was expected on screen at some heights and not at others: %v", seen)
+	}
+}
+
 func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {
 	for rows := 5; rows <= 12; rows++ {
 		dashboard := setupAt(t)
@@ -1243,5 +1528,14 @@ func TestAShortCpuReportSwitchesTheTabsItShows(t *testing.T) {
 	dashboard.HandleKey(key(tea.KeyLeft))
 	if back := screen(); back != first {
 		t.Fatalf("Left did not switch back:\n%s", back)
+	}
+	// The keys of the list do nothing while it has no row.
+	selected := *dashboard.mode.(ModeSessionCpuReport).selectedSessionID
+	for _, press := range []rune{tea.KeyDown, 'j', tea.KeyEnd, tea.KeyEnter} {
+		dashboard.HandleKey(key(press))
+		report, open := dashboard.mode.(ModeSessionCpuReport)
+		if !open || *report.selectedSessionID != selected {
+			t.Fatalf("%v acted on the hidden list: %#v", press, dashboard.mode)
+		}
 	}
 }

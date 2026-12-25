@@ -1073,15 +1073,12 @@ func DecodePreflightResume(data []byte) (PreflightResume, error) {
 //sumtype:decl
 type PreflightFailure interface{ isPreflightFailure() }
 
-type PreflightFailureTerminal struct{ Message string }
+// PreflightFailureTerminal carries the original error only for authenticated
+// loopback requests, so HTTP can word it in the caller's language.
+type PreflightFailureTerminal struct{ Err error }
 type PreflightFailureInvalidMount struct{}
 type PreflightFailureValidation struct{}
-
-// PreflightFailureInvalidRepository: a configured isolated-session
-// repository cannot be used as a network source. The detail is safe for the
-// phone and tells the person how to choose the supported raw-local path
-// instead.
-type PreflightFailureInvalidRepository struct{ Detail string }
+type PreflightFailureInvalidRepository struct{}
 type PreflightFailureController struct{ Message string }
 
 func (PreflightFailureTerminal) isPreflightFailure()          {}

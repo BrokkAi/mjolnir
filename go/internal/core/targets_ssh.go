@@ -96,7 +96,8 @@ func (r *SshSessionRequest) UnmarshalJSON(data []byte) error {
 func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
 	switch ssh.Os {
 	case SshHostOsPosix:
-		return SSHProbeCommand(ssh, []string{"true"}, "verify SSH connectivity")
+		// Bare `true`, so reaching the host needs nothing on it.
+		return sshProbeLineCommand(ssh, JoinRemoteCommand([]string{"true"}), "verify SSH connectivity")
 	case SshHostOsWindows:
 		// `true` does not exist there. `hostname.exe` ships with Windows;
 		// `cmd.exe /c` would not do, because the default shell would hand the
@@ -113,6 +114,9 @@ func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
 // key. A caller that has other read-only questions for the host can ask them
 // in the same round trip as the reachability check.
 func SSHProbeCommand(ssh *SshTarget, remoteArgs []string, purpose string) CommandSpec {
+	if ssh.Os == SshHostOsPosix {
+		remoteArgs = WithoutBashOptions(remoteArgs)
+	}
 	return sshProbeLineCommand(ssh, JoinRemoteCommand(remoteArgs), purpose)
 }
 
@@ -540,11 +544,34 @@ func JoinRemoteCommand(args []string) string {
 }
 
 // RemoteCommandLine is the command line an `ssh` invocation sends for args:
-// each argument quoted, run under WithMacosSystemPath. Every builder of an
-// SSH remote command uses this, so a Mac host finds the same programs
-// whatever the command is.
+// each argument quoted, run under WithMacosSystemPath and WithoutBashOptions.
+// Every builder of an SSH remote command uses this, so a Mac host finds the
+// same programs, and every host runs the same shell, whatever the command is.
 func RemoteCommandLine(args []string) string {
-	return JoinRemoteCommand(WithMacosSystemPath(append([]string{}, args...)))
+	return JoinRemoteCommand(WithoutBashOptions(WithMacosSystemPath(append([]string{}, args...))))
+}
+
+// bashOptionVariables are the variables bash takes shell options from when
+// they are in its environment, also when it runs as `sh`: BASHOPTS (shopt
+// names, such as failglob) and SHELLOPTS (set -o names, such as noglob).
+// Mjolnir's scripts are written for a plain POSIX sh: with failglob or noglob
+// a loop over a pattern fails or silently does nothing (#2698). Only bash
+// reads them, and it makes both readonly once it starts, so they are removed
+// before the shell starts.
+var bashOptionVariables = []string{"BASHOPTS", "SHELLOPTS"}
+
+// WithoutBashOptions is args, a command for a POSIX host, started without
+// bashOptionVariables. It runs `env -u`: not POSIX, but GNU, uutils,
+// BusyBox, toybox and macOS env all have it. The absolute path finds env
+// before macOS's PATH is set up. Put it in front of the shell, not of the
+// program a script runs, so a missing program is still reported by the
+// shell ("not found"), as launchfence expects.
+func WithoutBashOptions(args []string) []string {
+	prefix := []string{"/usr/bin/env"}
+	for _, name := range bashOptionVariables {
+		prefix = append(prefix, "-u", name)
+	}
+	return append(prefix, args...)
 }
 
 // DaemonLoginCommand discovers a daemon using the account's login-shell
@@ -828,10 +855,10 @@ func PosixQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-// ListNames starts an `ls` command whose names are read. GNU ls quotes them as
-// QUOTING_STYLE says, also when it does not write to a terminal (#2613). BSD ls
-// ignores the variable. `env` sets it in every login shell, csh included.
-const ListNames = "env QUOTING_STYLE=literal ls"
+// FindLiteral escapes what `find -name` reads as a pattern. Target probes read
+// names with find, not ls: GNU ls quotes them as QUOTING_STYLE says (#2613),
+// and BusyBox ls prints `?` for each byte outside ASCII in the C locale (#2697).
+var FindLiteral = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 // VerifyLocator refuses a locator that does not belong to sessionID.
 func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {

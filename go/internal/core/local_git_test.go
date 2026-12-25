@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -128,6 +129,91 @@ func TestCanonicalRepositoryMapsALinkedWorktreeToItsMainRepository(t *testing.T)
 		}
 		if comparePaths(canonical, expected) != 0 {
 			t.Fatalf("%s maps to %s, want %s", path, canonical, expected)
+		}
+	}
+}
+
+// A bare repository has no main working tree, so each of its worktrees is its
+// own repository. A bare repository stored in `.git` (`git clone --bare <url>
+// .git`, then `git worktree add`) once mapped its worktrees to the plain
+// directory around it, where every work-tree Git command fails. A worktree of
+// a repository with a main working tree still stands for it, also when
+// `safe.bareRepository=explicit` keeps Git from discovering a repository from
+// inside its Git directory.
+func TestEachWorktreeOfABareRepositoryIsItsOwnRepositoryWhateverItsDirectoryIsCalled(t *testing.T) {
+	source := t.TempDir()
+	runTestGit(t, source, "init", "-q", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(source, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "nested", "tracked"), []byte("clean"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, source, "add", ".")
+	runTestGit(t, source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "-qm", "base")
+
+	type checkout struct{ name, worktree, repository string }
+	checkouts := []checkout{}
+	for _, layout := range []struct {
+		name  string
+		clone []string
+		setup func(repository string)
+	}{
+		{name: "app.git", clone: []string{"--bare"}},
+		{name: ".git", clone: []string{"--bare"}},
+		// `core.bare` moved to the main worktree's own configuration, which a
+		// linked worktree does not read.
+		{name: ".git", clone: []string{"--bare"}, setup: func(repository string) {
+			runTestGit(t, repository, "config", "extensions.worktreeConfig", "true")
+			runTestGit(t, repository, "config", "--unset", "core.bare")
+			runTestGit(t, repository, "config", "--worktree", "core.bare", "true")
+		}},
+		{name: "main"},
+	} {
+		directory := t.TempDir()
+		runTestGit(t, directory, append(append([]string{"clone", "-q"}, layout.clone...), source, layout.name)...)
+		repository := filepath.Join(directory, layout.name)
+		if layout.setup != nil {
+			layout.setup(repository)
+		}
+		runTestGit(t, repository, "worktree", "add", "-q", "-b", "side", filepath.Join(directory, "side"))
+		worktree, err := Canonicalize(filepath.Join(directory, "side"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := worktree
+		if layout.clone == nil {
+			if expected, err = Canonicalize(repository); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkouts = append(checkouts, checkout{name: layout.name, worktree: worktree, repository: expected})
+	}
+
+	for _, explicit := range []bool{false, true} {
+		if explicit {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+			t.Setenv("GIT_CONFIG_VALUE_0", "explicit")
+		}
+		for _, checkout := range checkouts {
+			canonical, err := CanonicalRepository(filepath.Join(checkout.worktree, "nested"))
+			if err != nil {
+				t.Fatalf("%s (explicit %v): %v", checkout.name, explicit, err)
+			}
+			resolved, err := ResolveDirectory(checkout.worktree, nil, &ProcessExecutor{})
+			if err != nil {
+				t.Fatalf("%s (explicit %v): %v", checkout.name, explicit, err)
+			}
+			memory, err := RepositoryMemoryIdentityFromConfigured(&ProjectRepository{ID: "side", Local: &checkout.worktree})
+			if err != nil {
+				t.Fatalf("%s (explicit %v): %v", checkout.name, explicit, err)
+			}
+			if comparePaths(canonical, checkout.repository) != 0 || comparePaths(resolved.RepositoryRoot, checkout.repository) != 0 ||
+				memory != RepositoryMemoryIdentity(RepositoryMemoryIdentityLocal{CanonicalRoot: checkout.repository}) {
+				t.Fatalf("%s (explicit %v): worktree %s has repository %s, resolved %s and memory %#v, want %s",
+					checkout.name, explicit, checkout.worktree, canonical, resolved.RepositoryRoot, memory, checkout.repository)
+			}
 		}
 	}
 }
@@ -358,6 +444,21 @@ func TestResolverHonorsBranchPushRemoteAndMultiplePushURLs(t *testing.T) {
 		!slices.Equal(source.PushURLs, []string{"ssh://git@example.com/one.git", "ssh://git@example.com/two.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
+
+	const private = "../private-publish"
+	runTestGit(t, directory, "config", "--add", "remote.publish.pushurl", private)
+	runTestGit(t, directory, "config", "remote.fetch.pushurl", private)
+	for _, remote := range []string{"publish", "fetch"} {
+		if remote == "fetch" {
+			runTestGit(t, directory, "config", "--unset", "branch.main.pushRemote")
+		}
+		_, err := ResolveLocalRepository(directory, ProcessExecutor{})
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.Kind() != RefusalKindUnusable || !strings.Contains(refusal.Message(), "remote."+remote+".pushurl") ||
+			strings.Contains(refusal.Message(), private) || !strings.Contains(fmt.Sprint(errors.Unwrap(err)), private) {
+			t.Errorf("push remote %s: refusal %v, cause %v", remote, err, errors.Unwrap(err))
+		}
+	}
 }
 
 func TestResolverUsesRemotePushDefaultWhenBranchHasNoPushRemote(t *testing.T) {
@@ -397,17 +498,21 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	if err := os.WriteFile(filepath.Join(directory, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runTestGit(t, directory, "remote", "add", "origin", "../another-repository")
+	const private = "../another-repository"
+	runTestGit(t, directory, "remote", "add", "origin", "https://example.com/repo.git")
+	runTestGit(t, directory, "remote", "add", "upstream", private)
+	runTestGit(t, directory, "config", "branch.main.remote", "upstream")
 	_, err := ResolveLocalRepository(directory, ProcessExecutor{})
-	if err == nil || !strings.Contains(err.Error(), "local repository path") {
-		t.Fatalf("error = %v", err)
-	}
 	refusal, ok := RefusalOf(err)
-	if !ok {
-		t.Fatalf("error is not a reason the caller may see: %v", err)
+	if !ok || refusal.Kind() != RefusalKindUnusable {
+		t.Fatalf("expected an unusable remote refusal, got %v", err)
 	}
-	if !strings.Contains(refusal.Message(), "not a network URL") || strings.Contains(refusal.Message(), "another-repository") {
+	if !strings.Contains(refusal.Message(), "Git remote upstream is not a network URL") ||
+		!strings.Contains(refusal.Message(), "remote.upstream.url") || strings.Contains(refusal.Message(), private) {
 		t.Fatalf("refusal = %q", refusal.Message())
+	}
+	if cause := fmt.Sprint(errors.Unwrap(err)); !strings.Contains(cause, private) || !strings.Contains(cause, "local repository path") {
+		t.Fatalf("private diagnostic = %q", cause)
 	}
 }
 
@@ -428,6 +533,20 @@ func TestResolverReportsMissingAndAmbiguousRemoteSelection(t *testing.T) {
 	_, err = ResolveLocalRepository(ambiguous, ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "multiple Git remotes") {
 		t.Fatalf("error = %v", err)
+	}
+
+	for _, setting := range []string{"branch.main.remote", "branch.main.pushRemote", "remote.pushDefault"} {
+		runTestGit(t, ambiguous, "config", "branch.main.remote", "first")
+		for _, value := range []string{"../private-missing", ".", "bad name", ""} {
+			runTestGit(t, ambiguous, "config", setting, value)
+			_, err := ResolveLocalRepository(ambiguous, ProcessExecutor{})
+			refusal, ok := RefusalOf(err)
+			if !ok || refusal.Kind() != RefusalKindUnusable || !strings.Contains(refusal.Message(), setting) ||
+				strings.Contains(refusal.Message(), "private-missing") || !strings.Contains(fmt.Sprint(errors.Unwrap(err)), debugString(value)) {
+				t.Errorf("%s = %q: refusal %v, cause %v", setting, value, err, errors.Unwrap(err))
+			}
+		}
+		runTestGit(t, ambiguous, "config", "--unset", setting)
 	}
 }
 

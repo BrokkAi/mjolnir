@@ -444,7 +444,8 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 			return backgroundBundleResolution{}, err
 		}
 	}
-	issues, err := mjimport.ImportSafetyIssuesFor(&targets)
+	bundle := config.Bundles[bundleID]
+	issues, err := mjimport.ImportSafetyIssuesFor(&targets, &bundle)
 	if err != nil {
 		return backgroundBundleResolution{}, err
 	}
@@ -455,9 +456,13 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 			dirtyGitRoots:     []string{},
 			omittedNonGitDirs: slices.Clone(issues.OmittedNonGitDirs),
 			scratchGitRoots:   slices.Clone(issues.ScratchGitRoots),
+			leftOutCheckouts:  []string{},
 		}
 		for _, dirty := range issues.DirtyGitRoots {
 			prompt.dirtyGitRoots = append(prompt.dirtyGitRoots, fmt.Sprintf("%s — %s", dirty[0], dirty[1]))
+		}
+		for _, checkout := range issues.LeftOutCheckouts {
+			prompt.leftOutCheckouts = append(prompt.leftOutCheckouts, leftOutCheckoutLine(checkout))
 		}
 		return backgroundBundleResolution{confirmation: &prompt}, nil
 	}

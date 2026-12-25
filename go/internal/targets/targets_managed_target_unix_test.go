@@ -188,33 +188,60 @@ func TestAPathBelowADirectoryThatCannotBeSearchedIsNotMissing(t *testing.T) {
 	}
 }
 
-// GNU ls can be told to quote the names it prints (#2613).
-func TestNamesFromAnSSHHostAreNotQuoted(t *testing.T) {
+// GNU ls can be told to quote the names it prints (#2613), and BusyBox ls
+// prints `?` for each byte outside ASCII in the C locale (#2697). Names from
+// an SSH host are the ones there, and completions the ones this computer finds.
+func TestNamesFromAnSSHHostAreTheOnesThere(t *testing.T) {
 	root := t.TempDir()
-	want := []string{".git", " sp ace ", "it's", `dou"ble`, `back\slash`, "café", "$HOME", "*", "-dash"}
+	want := []string{".git", " sp ace ", "it's", `dou"ble`, `back\slash`, "café", "$HOME", "*", "-dash", "new\nline"}
 	for _, name := range want {
 		if err := os.WriteFile(filepath.Join(root, name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range []string{"répertoire", ".hidden"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, to := range map[string]string{"lien": "répertoire", "dangling": "missing"} {
+		if err := os.Symlink(to, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = append(want, "répertoire", ".hidden", "lien", "dangling")
 	slices.Sort(want)
+	ls, err := exec.LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busybox := t.TempDir()
+	if err := os.WriteFile(filepath.Join(busybox, "ls"), []byte("#!/bin/sh\n"+core.PosixQuote(ls)+` "$@" | LC_ALL=C tr -c '\n -~' '?'`+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	// The other user reads these, whatever this one's umask is.
-	if output, err := exec.Command("chmod", "-R", "a+rX", filepath.Dir(root)).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, output)
+	for _, directory := range []string{filepath.Dir(root), filepath.Dir(busybox)} {
+		if output, err := exec.Command("chmod", "-R", "a+rX", directory).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
 	}
 	host := core.SshTarget{Destination: "host.test"}
-	for _, style := range []string{"literal", "shell-always", "c", "escape"} {
-		t.Setenv("QUOTING_STYLE", style)
-		names, err := ListPathOnManagedTarget(remoteShellExecutor{}, core.ManagedWorktreeTargetSsh{Destination: host.Destination}, root, "list")
-		slices.Sort(names)
-		if err != nil || !slices.Equal(names, want) {
-			t.Errorf("%s: listed %q, %v; want %q", style, names, err, want)
-		}
-		for prefix, kind := range map[string]core.CompletionKind{root + "/caf": core.CompletionKindAny, filepath.Dir(root) + "/0": core.CompletionKindDirectories} {
-			completions, err := core.SSHCompletions(&host, prefix, kind, remoteShellExecutor{})
-			if err != nil || len(completions) != 1 {
-				t.Errorf("%s: completions of %s: %q, %v", style, prefix, completions, err)
+	for _, setting := range [][2]string{{"QUOTING_STYLE", "shell-always"}, {"QUOTING_STYLE", "c"}, {"PATH", busybox + ":" + os.Getenv("PATH")}, {"SHELLOPTS", "noglob"}, {"BASHOPTS", "failglob"}, {"CDPATH", "/"}} {
+		t.Run(setting[0]+"="+setting[1], func(t *testing.T) {
+			t.Setenv(setting[0], setting[1])
+			names, err := ListPathOnManagedTarget(remoteShellExecutor{}, core.ManagedWorktreeTargetSsh{Destination: host.Destination}, root, "list")
+			slices.Sort(names)
+			if err != nil || !slices.Equal(names, want) {
+				t.Errorf("listed %q, %v; want %q", names, err, want)
 			}
-		}
+			for _, prefix := range []string{root + "/", root + "/caf", root + "/r", root + "/.h", root + "/*", root + "/répertoire/", filepath.Dir(root) + "/0"} {
+				for _, kind := range []core.CompletionKind{core.CompletionKindAny, core.CompletionKindDirectories} {
+					completions, err := core.SSHCompletions(&host, prefix, kind, remoteShellExecutor{})
+					if local := core.LocalCompletions(prefix, kind); err != nil || !slices.Equal(completions, local) {
+						t.Errorf("completions of %s (%v): %q, %v; this computer finds %q", prefix, kind, completions, err, local)
+					}
+				}
+			}
+		})
 	}
 }

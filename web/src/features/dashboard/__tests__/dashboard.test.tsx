@@ -388,6 +388,30 @@ describe('Workspaces dashboard', () => {
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
   });
 
+  it('shows a replacement daemon\'s notice whose id matches a dismissed one', () => {
+    hydrate([liveRow('s1', { title: 'A session', workspace_id: 'w1' })], {
+      notices: [{ id: 1, session_id: 's1', text: 'Disk is almost full.' }],
+    });
+    useSessionStore.setState({ snapshotIncarnation: 'first' });
+    mockFetch({});
+    render(<DashboardView workspaceId="w1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+    expect(screen.queryByText('Disk is almost full.')).not.toBeInTheDocument();
+
+    // The replacement daemon numbers its notices from one again.
+    act(() => {
+      useSessionStore.setState(state => ({
+        meta: { ...state.meta!, notices: [{ id: 1, session_id: 's1', text: 'Checkpoint failed.' }] },
+        snapshotIncarnation: 'second',
+      }));
+    });
+    expect(screen.getByText('Checkpoint failed.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+    expect(screen.queryByText('Checkpoint failed.')).not.toBeInTheDocument();
+  });
+
   it('refreshes a stale on-demand parent row so newly linked children appear', async () => {
     hydrate([]);
     useSessionStore.setState({ cursor: cursor(1) });
