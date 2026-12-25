@@ -16,7 +16,7 @@ import (
 func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
 	commands, receiver := async.NewMpsc[ActorCommand](1)
 	receiver.Close()
-	_, view := async.NewWatch(client.ManagedSessionView{})
+	view := async.NewWatchCell(client.ManagedSessionView{}).Reader()
 	handle := &ManagedSessionHandle{
 		SessionID: "session-1",
 		Commands:  commands,
@@ -43,7 +43,7 @@ func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
 func TestRefusedClaimKeepsItsDeferralMarker(t *testing.T) {
 	commands, receiver := async.NewMpsc[ActorCommand](1)
 	receiver.Close()
-	_, view := async.NewWatch(client.ManagedSessionView{})
+	view := async.NewWatchCell(client.ManagedSessionView{}).Reader()
 	handle := &ManagedSessionHandle{
 		SessionID: "session-1",
 		Commands:  commands,

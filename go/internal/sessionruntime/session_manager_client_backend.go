@@ -190,7 +190,6 @@ func (c *ClientSessionControl) Snapshot(ctx context.Context, sessionID string) (
 		return core.MaterializedSession{}, err
 	}
 	if handle != nil {
-		defer handle.View.Close()
 		if err := handle.SyncNow(ctx); err != nil {
 			return core.MaterializedSession{}, err
 		}
