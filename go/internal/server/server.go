@@ -365,6 +365,12 @@ func RunServerOnListener(ctx context.Context, options ServerOptions, listener ne
 		server.Protocols = new(http.Protocols)
 		server.Protocols.SetHTTP1(true)
 		server.Protocols.SetUnencryptedHTTP2(true)
+		// A deadline on one HTTP/2 response cannot end a connection whose peer
+		// takes no bytes at all, because closing it politely needs a write too.
+		// The limit covers requests with a credential as well, but `mj` and
+		// browsers use HTTP/1.1 here. Over TLS, where browsers use HTTP/2, it
+		// would also cut off a phone that sleeps for longer.
+		server.HTTP2 = &http.HTTP2Config{WriteByteTimeout: keepAliveTimeout}
 	}
 	served := make(chan error, 1)
 	go func() {

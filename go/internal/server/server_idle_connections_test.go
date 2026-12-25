@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,9 +49,26 @@ func (*noEventsBackend) Events(context.Context, core.ApiEventFilter, *uint64) (c
 	return core.ApiEventPage{}, nil
 }
 
+// peerConn is the peer's end of a connection. ended is closed when the server
+// closes its own end, which a peer that does not read cannot see.
+type peerConn struct {
+	net.Conn
+	ended <-chan struct{}
+}
+
+type servedConn struct {
+	net.Conn
+	end func()
+}
+
+func (c servedConn) Close() error {
+	c.end()
+	return c.Conn.Close()
+}
+
 // withPipeServer runs the server that both of the daemon's HTTP listeners use,
 // on a synctest clock, and hands test the way to connect to it.
-func withPipeServer(t *testing.T, test func(t *testing.T, connect func() net.Conn)) {
+func withPipeServer(t *testing.T, test func(t *testing.T, connect func() peerConn)) {
 	synctest.Test(t, func(t *testing.T) {
 		options := newTestServer(t, anySnapshot()).options
 		options.SetSubagentBackend(&noEventsBackend{})
@@ -58,10 +77,11 @@ func withPipeServer(t *testing.T, test func(t *testing.T, connect func() net.Con
 		ctx, stop := context.WithCancel(t.Context())
 		served := make(chan error, 1)
 		go func() { served <- RunServerOnListener(ctx, options, listener) }()
-		test(t, func() net.Conn {
+		test(t, func() peerConn {
 			ours, theirs := net.Pipe()
-			listener.connections <- theirs
-			return ours
+			ended := make(chan struct{})
+			listener.connections <- servedConn{Conn: theirs, end: sync.OnceFunc(func() { close(ended) })}
+			return peerConn{Conn: ours, ended: ended}
 		})
 		stop()
 		if err := <-served; err != nil {
@@ -73,7 +93,6 @@ func withPipeServer(t *testing.T, test func(t *testing.T, connect func() net.Con
 // Another container on the daemon's network reaches the HTTP port without a
 // credential. Whatever it leaves unsent, its connection must end (#2606).
 func TestAPeerWithoutACredentialCannotKeepAnIdleConnection(t *testing.T) {
-	const http2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 	for _, test := range []struct {
 		name   string
 		sent   string
@@ -83,7 +102,7 @@ func TestAPeerWithoutACredentialCannotKeepAnIdleConnection(t *testing.T) {
 		{name: "nothing", limit: unauthenticatedTimeout},
 		{name: "half a header", sent: "GET / HTTP/1.1\r\nHost: mj\r\n", limit: unauthenticatedTimeout},
 		{name: "no second request", sent: "GET /icon.svg HTTP/1.1\r\nHost: mj\r\n\r\n", limit: keepAliveTimeout, answer: "200 OK"},
-		{name: "no HTTP/2 request", sent: http2Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00", limit: keepAliveTimeout},
+		{name: "no HTTP/2 request", sent: http2Preface + http2Frame(4, 0, 0, ""), limit: keepAliveTimeout},
 		{name: "refused body", sent: "POST /api/v1/sessions HTTP/1.1\r\nHost: mj\r\nContent-Length: 9\r\n\r\n", limit: unauthenticatedTimeout, answer: "401 Unauthorized"},
 		{name: "refused body, wrong token", sent: "POST /api/v1/sessions HTTP/1.1\r\nHost: mj\r\nAuthorization: Bearer wrong\r\nContent-Length: 9\r\n\r\n", limit: unauthenticatedTimeout, answer: "401 Unauthorized"},
 		{name: "refused chunked body", sent: "POST /api/v1/sessions HTTP/1.1\r\nHost: mj\r\nTransfer-Encoding: chunked\r\n\r\n", limit: unauthenticatedTimeout, answer: "401 Unauthorized"},
@@ -91,7 +110,7 @@ func TestAPeerWithoutACredentialCannotKeepAnIdleConnection(t *testing.T) {
 		{name: "sign-in body", sent: "POST /auth/session HTTP/1.1\r\nHost: mj\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n", limit: unauthenticatedTimeout, answer: "400 Bad Request"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			withPipeServer(t, func(t *testing.T, connect func() net.Conn) {
+			withPipeServer(t, func(t *testing.T, connect func() peerConn) {
 				peer := connect()
 				defer peer.Close()
 				began := time.Now()
@@ -116,13 +135,85 @@ func TestAPeerWithoutACredentialCannotKeepAnIdleConnection(t *testing.T) {
 	}
 }
 
+const http2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+func http2Frame(kind, flags, stream byte, payload string) string {
+	return string([]byte{0, byte(len(payload) >> 8), byte(len(payload)), kind, flags, 0, 0, 0, stream}) + payload
+}
+
+// http2Get is a HEADERS frame with one GET, in HPACK without compression.
+func http2Get(stream byte, path string) string {
+	return http2Frame(1, 5, stream, "\x82\x86\x04"+string([]byte{byte(len(path))})+path+"\x01\x02mj")
+}
+
+// largestAsset is the path and size of the largest file that the viewer serves
+// without a credential.
+func largestAsset(t *testing.T) (path string, size int64) {
+	t.Helper()
+	const directory = "data/web/dist/assets"
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > size {
+			path, size = "/assets/"+entry.Name(), info.Size()
+		}
+	}
+	return path, size
+}
+
+// A peer can also ask for something public and then not take the answer (#2606).
+func TestAPeerWithoutACredentialCannotStallAResponse(t *testing.T) {
+	asset, _ := largestAsset(t)
+	// The windows of one stream and of the connection, opened as far as they go.
+	const wideOpen = "\x7f\xff\x00\x00"
+	for _, test := range []struct {
+		name  string
+		sent  string
+		reads bool
+		// limit is when the server ends the connection. A stalled HTTP/2
+		// response ends its stream, which leaves an idle connection.
+		limit time.Duration
+	}{
+		{name: "HTTP/1.1, nothing read", sent: "GET " + asset + " HTTP/1.1\r\nHost: mj\r\n\r\n", limit: keepAliveTimeout},
+		{name: "HTTP/1.1, nothing read of an answer without a body", sent: "GET /nowhere HTTP/1.1\r\nHost: mj\r\n\r\n", limit: keepAliveTimeout},
+		{name: "HTTP/2, window never opened", sent: http2Preface + http2Frame(4, 0, 0, "") + http2Get(1, asset), reads: true, limit: 2 * keepAliveTimeout},
+		{name: "HTTP/2, nothing read", sent: http2Preface + http2Frame(4, 0, 0, "\x00\x04"+wideOpen) + http2Frame(8, 0, 0, wideOpen) + http2Get(1, asset), limit: 2 * keepAliveTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withPipeServer(t, func(t *testing.T, connect func() peerConn) {
+				peer := connect()
+				defer peer.Close()
+				began := time.Now()
+				go func() { _, _ = io.WriteString(peer, test.sent) }()
+				if test.reads {
+					go func() { _, _ = io.Copy(io.Discard, peer) }()
+				}
+				select {
+				case <-peer.ended:
+				case <-time.After(24 * time.Hour):
+					t.Fatal("the connection was still open after a day")
+				}
+				if held := time.Since(began); held > test.limit+time.Second {
+					t.Errorf("the connection stayed open for %v, want at most %v", held, test.limit)
+				}
+			})
+		})
+	}
+}
+
 // The limits above must not reach a request that has a credential, however
 // long it takes, nor cut off a client that reuses its connection.
 func TestIdleLimitsSpareAuthenticatedRequestsAndReusedConnections(t *testing.T) {
 	const authorized = " HTTP/1.1\r\nHost: mj\r\nAuthorization: Bearer test-api-token\r\n"
 
 	t.Run("event stream", func(t *testing.T) {
-		withPipeServer(t, func(t *testing.T, connect func() net.Conn) {
+		withPipeServer(t, func(t *testing.T, connect func() peerConn) {
 			peer := connect()
 			defer peer.Close()
 			if _, err := io.WriteString(peer, "GET /api/v1/events"+authorized+"\r\n"); err != nil {
@@ -152,7 +243,7 @@ func TestIdleLimitsSpareAuthenticatedRequestsAndReusedConnections(t *testing.T) 
 	})
 
 	t.Run("slow upload", func(t *testing.T) {
-		withPipeServer(t, func(t *testing.T, connect func() net.Conn) {
+		withPipeServer(t, func(t *testing.T, connect func() peerConn) {
 			peer := connect()
 			defer peer.Close()
 			// The answer shows that the server read the body to its end: the
@@ -179,10 +270,101 @@ func TestIdleLimitsSpareAuthenticatedRequestsAndReusedConnections(t *testing.T) 
 		})
 	})
 
+	// 200 bytes a second is slower than any phone, and 28 minutes for the
+	// largest asset, but the download never stops.
+	t.Run("slow download without a credential", func(t *testing.T) {
+		asset, size := largestAsset(t)
+		withPipeServer(t, func(t *testing.T, connect func() peerConn) {
+			peer := connect()
+			defer peer.Close()
+			go func() { _, _ = io.WriteString(peer, "GET "+asset+" HTTP/1.1\r\nHost: mj\r\n\r\n") }()
+			response, err := http.ReadResponse(bufio.NewReaderSize(peer, 1000), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			began := time.Now()
+			var received int64
+			for buffer := make([]byte, 1000); ; time.Sleep(5 * time.Second) {
+				n, err := response.Body.Read(buffer)
+				received += int64(n)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("the download ended after %v and %d of %d bytes: %v", time.Since(began), received, size, err)
+				}
+			}
+			if received != size {
+				t.Errorf("received %d bytes, want %d", received, size)
+			}
+		})
+	})
+
+	// The viewer loads its page, and only then sends a credential, on the same
+	// connection.
+	for name, protocols := range map[string]func(*http.Protocols){
+		"HTTP/1.1": func(p *http.Protocols) { p.SetHTTP1(true) },
+		"HTTP/2.0": func(p *http.Protocols) { p.SetUnencryptedHTTP2(true) },
+	} {
+		t.Run("event stream after requests without a credential, "+name, func(t *testing.T) {
+			withPipeServer(t, func(t *testing.T, connect func() peerConn) {
+				dialled := 0
+				transport := &http.Transport{Protocols: new(http.Protocols), DialContext: func(context.Context, string, string) (net.Conn, error) {
+					dialled++
+					return connect(), nil
+				}}
+				protocols(transport.Protocols)
+				defer transport.CloseIdleConnections()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				do := func(method, path, token, body string) *http.Response {
+					request, err := http.NewRequestWithContext(ctx, method, "http://mj"+path, strings.NewReader(body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if token != "" {
+						request.Header.Set("Authorization", "Bearer "+token)
+					}
+					response, err := transport.RoundTrip(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return response
+				}
+				for _, request := range [][3]string{{http.MethodGet, "/icon.svg"}, {http.MethodPost, "/nowhere", "body"}} {
+					response := do(request[0], request[1], "", request[2])
+					if _, err := io.Copy(io.Discard, response.Body); err != nil {
+						t.Fatal(err)
+					}
+					_ = response.Body.Close()
+				}
+				stream := do(http.MethodGet, "/api/v1/events", "test-api-token", "")
+				if stream.StatusCode != http.StatusOK || stream.Proto != name || dialled != 1 {
+					t.Fatalf("stream: %s over %s on connection %d", stream.Status, stream.Proto, dialled)
+				}
+				ended := make(chan error, 1)
+				go func() {
+					_, err := io.Copy(io.Discard, stream.Body)
+					ended <- err
+				}()
+				began := time.Now()
+				select {
+				case err := <-ended:
+					t.Errorf("the event stream ended after %v: %v", time.Since(began), err)
+				case <-time.After(time.Hour):
+					// Closing the body while it is read would block on a mutex,
+					// which stops the bubble's clock.
+					cancel()
+					<-ended //nolint:errcheck // the test cancelled the stream
+				}
+			})
+		})
+	}
+
 	// net/http's client drops a connection it has not used for 90 seconds, and
 	// must be the one that does.
 	t.Run("reused connection", func(t *testing.T) {
-		withPipeServer(t, func(t *testing.T, connect func() net.Conn) {
+		withPipeServer(t, func(t *testing.T, connect func() peerConn) {
 			dialled := 0
 			transport := http.DefaultTransport.(*http.Transport).Clone()
 			transport.Proxy = nil
