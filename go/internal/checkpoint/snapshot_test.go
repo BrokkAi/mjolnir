@@ -30,8 +30,6 @@ import (
 // fixed test identity.
 type fileGit struct{}
 
-func (fileGit) runsGitHere() bool { return true }
-
 func prepareFileGit(command *GitCommand) *GitCommand {
 	prepared := GitCommand{
 		Arguments: append([]string{"-c", "protocol.file.allow=always"}, command.Arguments...),

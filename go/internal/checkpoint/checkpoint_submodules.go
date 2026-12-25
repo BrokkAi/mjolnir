@@ -139,7 +139,15 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		if err != nil {
 			return err
 		}
-		if len(bytes.TrimLeft(status, " \t\n\f\r")) != 0 {
+		dirty := len(bytes.TrimSpace(status.Stdout)) != 0
+		if len(bytes.TrimSpace(status.Stderr)) != 0 {
+			listed, err := scanUntracked(runner, submodule, nil, nil)
+			if err != nil {
+				return err
+			}
+			dirty = dirty || len(listed.folders) > 0
+		}
+		if dirty {
 			inspection.Dirty = append(inspection.Dirty, named)
 		}
 		if err := inspectCheckout(runner, submodule, named, inspection); err != nil {
@@ -194,9 +202,11 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 // inspecting the files or auditing the Git state of its submodules. A
 // submodule that cannot be listed is logged and left out, so previewing the
 // retained files cannot block a suspend on a stale submodule Git directory.
-func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	if err != nil {
+	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
+		*notices = append(*notices, problem.Error())
+	} else if err != nil {
 		return nil, err
 	}
 	links, err := gitlinks(runner, checkout)
@@ -213,7 +223,7 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 		if !checkpointExists(gitJoin(checkout, gitDir)) {
 			continue
 		}
-		names, err := untrackedPathsWithSubmodules(runner, directory)
+		names, err := untrackedPathsWithSubmodules(runner, directory, notices)
 		if err != nil {
 			slog.Warn("could not list retained untracked files in submodule", "submodule", directory, "error", err)
 			continue
@@ -461,7 +471,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			uninitialized = append(uninitialized, path)
 		}
 	}
-	if err := inventoryUninitializedFiles(runner, checkout, prefix, uninitialized, &inspection.untracked); err != nil && !inspection.recordUnreadable(err) {
+	if err := inventoryUninitializedFiles(runner, checkout, prefix, uninitialized, &inspection.untracked); err != nil {
 		return err
 	}
 	for _, path := range paths {
@@ -563,7 +573,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 				return err
 			}
 			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
-			if len(status) != 0 || delta {
+			if len(status.Stdout) != 0 || delta {
 				inspection.dirty = append(inspection.dirty, named)
 			}
 		}
@@ -640,10 +650,10 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 			continue
 		}
 		entries, err := os.ReadDir(location)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
-		if len(entries) > 0 {
+		if err != nil || len(entries) > 0 {
 			directories = append(directories, path)
 		}
 	}
@@ -678,23 +688,20 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	if err := ensureInspected(&removed); err != nil {
 		return err
 	}
-	files, err := gitScanWorktree(runner, checkout, &GitCommand{
-		Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"},
-		Env:       env,
-	}, "inspect submodules")
+	selected := func(path string) bool {
+		return slices.ContainsFunc(directories, func(dir string) bool { return checkpointPathStartsWith(path, dir) })
+	}
+	listed, err := scanUntracked(runner, checkout, env, selected)
 	if err != nil {
 		return err
 	}
-	for _, raw := range snapshotNonEmptyFields(files, 0) {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return err
-		}
-		for ancestor, ok := path, true; ok; ancestor, ok = checkpointParent(ancestor) {
-			if slices.ContainsFunc(directories, func(directory string) bool { return checkpointPathEqual(directory, ancestor) }) {
-				*untracked = append(*untracked, gitJoin(prefix, path))
-				break
-			}
+	files, err := listed.paths()
+	if err != nil {
+		return err
+	}
+	for _, path := range files {
+		if selected(path) {
+			*untracked = append(*untracked, gitJoin(prefix, path))
 		}
 	}
 	return nil

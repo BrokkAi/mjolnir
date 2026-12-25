@@ -922,8 +922,6 @@ type captureGit struct {
 	sshCommands *repositorySSHCommands
 }
 
-func (g captureGit) runsGitHere() bool { return runsGitHere(g.inner) }
-
 func newCaptureGit(inner GitCommandRunner) captureGit {
 	return captureGit{inner: inner, sshCommands: &repositorySSHCommands{byRepository: map[string]*repositorySSHCommand{}}}
 }
@@ -4257,7 +4255,7 @@ func captureInPlaceMetadata(runner GitCommandRunner, repository RepositoryInput)
 	skipped := inventory.Operation != nil
 	notices := inventory.Notices
 	status, statusErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}}, "inspect tracked state")
-	dirty := len(status) != 0 || statusErr != nil
+	dirty := len(status.Stdout) != 0 || statusErr != nil
 	if statusErr != nil {
 		slog.Warn("could not inspect raw in-place tracked state; checkout is kept", "checkout", checkout, "error", statusErr)
 		notices = append(notices, "tracked state could not be inspected; the raw checkout is kept: "+statusErr.Error())
@@ -4754,7 +4752,7 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 			return nil, err
 		}
 		if inventory.InPlaceOnly {
-			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout)
+			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout, &inventory.Notices)
 			if err != nil {
 				return nil, err
 			}
