@@ -182,7 +182,7 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	for path, reason := range map[string]string{".mj/keep/s1/link/": linked, ".mj/keep/s1/": "", ".mj/": "not in a .mj/keep directory"} {
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		requireNoError(t, err)
-		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, false, checkpoint.FetchMode{List: true, Keep: true}, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, nil, checkpoint.FetchMode{List: true, Keep: true}, payload)
 		if err == nil {
 			requireNoError(t, fetched.Close())
 		}

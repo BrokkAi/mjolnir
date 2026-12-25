@@ -143,13 +143,13 @@ func TestAFetchStaysInsideTheSharedRootsAndArchivesLinksWithoutFollowingThem(t *
 		filepath.Join(workspace, "escape", "secret.txt"),
 		workspace + "/../" + filepath.Base(outside),
 	} {
-		fetched, err := FetchSessionPath(path, roots, false, FetchMode{}, fetchTestFile(t))
+		fetched, err := FetchSessionPath(path, roots, nil, FetchMode{}, fetchTestFile(t))
 		if reason := fetchRefusal(t, fetched, err); !strings.Contains(reason, "outside the directories a session shares") {
 			t.Fatalf("%s: %s", path, reason)
 		}
 	}
 
-	fetched, err := FetchSessionPath(evidence, roots, false, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(evidence, roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 	file := filepath.Join(directory, "noise.bin")
 	archiveWriteFile(t, file, noise)
 	roots := []string{workspace}
-	fetched, err := FetchSessionPath(file, roots, false, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(file, roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	zeros.Close()
-	fetched, err = FetchSessionPath(directory, roots, false, FetchMode{}, fetchTestFile(t))
+	fetched, err = FetchSessionPath(directory, roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 	t.Setenv("MJ_CHAOS_ISOLATED", "1")
 	fetch := func(t *testing.T, path string, roots []string, mode FetchMode) (string, error) {
 		payload := fetchTestFile(t)
-		if _, err := FetchSessionPath(path, roots, false, mode, payload); err != nil {
+		if _, err := FetchSessionPath(path, roots, nil, mode, payload); err != nil {
 			return "", err
 		}
 		content, err := os.ReadFile(payload.Name())
@@ -350,12 +350,12 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 			return fetch(t, filepath.Join(root, keep, "deep"), []string{root}, FetchMode{List: true, Keep: true})
 		}},
 		{"lines", "work", func(t *testing.T, root string) (string, error) {
-			result, err := ReadSessionLines(filepath.Join(root, file), []string{root}, false, nil, nil, 0)
+			result, err := ReadSessionLines(filepath.Join(root, file), []string{root}, nil, nil, nil, 0)
 			return result.Content, err
 		}},
 		{"report", core.ReportRootDir, func(t *testing.T, root string) (string, error) {
 			roots := []string{filepath.Join(root, "work"), filepath.Join(root, core.ReportRootDir)}
-			result, err := ReadSessionLines(filepath.Join(roots[1], "deep", "file.txt"), roots, false, nil, nil, 0)
+			result, err := ReadSessionLines(filepath.Join(roots[1], "deep", "file.txt"), roots, nil, nil, nil, 0)
 			return result.Content, err
 		}},
 		{"export", "work", func(t *testing.T, root string) (string, error) {
@@ -410,31 +410,34 @@ func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
 	reports := filepath.FromSlash(core.ProjectReportRootDir)
 	for _, test := range []struct {
 		name string
-		// roots are the shared directories, the workspace first.
-		roots []string
+		// roots are the workspace and the report root, and temp the temporary
+		// directories.
+		roots, temp []string
 		// link becomes a link to a directory outside.
 		link string
 		// read is the directory to read from, and content what it holds.
 		read, content string
 	}{
-		{"project reports", []string{"app", "app/" + reports}, "app/" + reports, "app/" + reports, ""},
-		{"directory above project reports", []string{"app", "app/" + reports}, "app/.mj", "app/" + reports, ""},
-		{"reports in the workspace", []string{".", core.ReportRootDir}, core.ReportRootDir, core.ReportRootDir, ""},
-		{"reports beside the only repository", []string{"app", core.ReportRootDir}, core.ReportRootDir, core.ReportRootDir, ""},
-		{"temporary directory in the project", []string{"app", "app/tmp"}, "app/tmp", "app/tmp", ""},
-		{"directory above a temporary directory", []string{"app", "app/a/tmp"}, "app/a", "app/a/tmp", ""},
-		{"temporary directory in another", []string{"app", "scratch", "scratch/tmp"}, "scratch/tmp", "scratch/tmp", ""},
-		{"report root as the only root is the workspace", []string{core.ReportRootDir}, core.ReportRootDir, core.ReportRootDir, "private"},
-		{"nothing linked", []string{"app", "app/" + reports, "app/tmp"}, "", "app/tmp", "shared"},
-		{"project is a link", []string{"app", "app/" + reports}, "app", "app/" + reports, "private"},
-		{"project in a temporary directory is a link", []string{"scratch/app", "scratch"}, "scratch/app", "scratch/app", "private"},
-		{"temporary directory is a link", []string{"app", "scratch"}, "scratch", "scratch", "private"},
+		{"project reports", []string{"app", "app/" + reports}, nil, "app/" + reports, "app/" + reports, ""},
+		{"directory above project reports", []string{"app", "app/" + reports}, nil, "app/.mj", "app/" + reports, ""},
+		{"reports in the workspace", []string{".", core.ReportRootDir}, nil, core.ReportRootDir, core.ReportRootDir, ""},
+		{"reports beside the only repository", []string{"app", core.ReportRootDir}, nil, core.ReportRootDir, core.ReportRootDir, ""},
+		{"temporary directory in the project", []string{"app"}, []string{"app/tmp"}, "app/tmp", "app/tmp", ""},
+		{"directory above a temporary directory", []string{"app"}, []string{"app/a/tmp"}, "app/a", "app/a/tmp", ""},
+		{"temporary directory in another", []string{"app"}, []string{"scratch/tmp", "scratch"}, "scratch/tmp", "scratch/tmp", ""},
+		{"temporary directory in another without a workspace", nil, []string{"scratch/tmp", "scratch"}, "scratch/tmp", "scratch/tmp", ""},
+
+		{"nothing linked", []string{"app", "app/" + reports}, []string{"app/tmp"}, "", "app/tmp", "shared"},
+		{"project is a link", []string{"app", "app/" + reports}, nil, "app", "app/" + reports, "private"},
+		{"project named like a report root is a link", []string{core.ReportRootDir}, nil, core.ReportRootDir, core.ReportRootDir, "private"},
+		{"project in a temporary directory is a link", []string{"scratch/app"}, []string{"scratch"}, "scratch/app", "scratch/app", "private"},
+		{"temporary directory is a link", []string{"app"}, []string{"scratch"}, "scratch", "scratch", "private"},
+		{"temporary directory named like a report root is a link", []string{"app"}, []string{core.ReportRootDir}, core.ReportRootDir, core.ReportRootDir, "private"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			base, outside := t.TempDir(), t.TempDir()
-			directories := append([]string{test.read}, test.roots...)
-			for _, directory := range directories {
+			for _, directory := range slices.Concat([]string{test.read}, test.roots, test.temp) {
 				if err := os.MkdirAll(filepath.Join(base, directory), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -452,13 +455,16 @@ func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
 				archiveWriteFile(t, filepath.Join(outside, below, "file.txt"), []byte("private"))
 				replaceWithLinkTo(t, outside, filepath.Join(base, test.link))
 			}
-			var roots []string
+			var roots, temp []string
 			for _, root := range test.roots {
 				roots = append(roots, filepath.Join(base, root))
 			}
+			for _, directory := range test.temp {
+				temp = append(temp, filepath.Join(base, directory))
+			}
 			directory := filepath.Join(base, test.read)
-			result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), roots, false, nil, nil, 0)
-			fetched, fetchErr := FetchSessionPath(directory, roots, false, FetchMode{List: true}, fetchTestFile(t))
+			result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), roots, temp, nil, nil, 0)
+			fetched, fetchErr := FetchSessionPath(directory, roots, temp, FetchMode{List: true}, fetchTestFile(t))
 			if test.content == "" {
 				for _, err := range []error{err, fetchErr} {
 					var refused SessionExportErrorRefused
@@ -475,31 +481,56 @@ func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
 	}
 }
 
-// Without a workspace, the process's own temporary directory comes first. It is
-// judged as a temporary directory all the same.
-func TestATemporaryDirectoryIsNotTakenForTheWorkspace(t *testing.T) {
-	base, outside := t.TempDir(), t.TempDir()
-	scratch := filepath.Join(base, "scratch")
-	nested := filepath.Join(scratch, "tmp")
-	if err := os.MkdirAll(nested, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	replaceWithLinkTo(t, outside, nested)
-	resolve := func(path string) string {
-		resolved, err := core.Canonicalize(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resolved
-	}
-	linked, outer := resolve(outside), resolve(scratch)
-	for hasWorkspace, want := range map[bool][]sharedDirectory{
-		false: {{outer, outer}},
-		true:  {{linked, linked}, {outer, outer}},
+// The name of a temporary directory can lead into the project through links that
+// are outside it. A process in the session can still replace the last part.
+func TestATemporaryDirectoryThatLeadsIntoTheProjectIsPartOfIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// links are the links beside the project, and temp the name of the
+		// temporary directory app/scratch.
+		links map[string]string
+		temp  string
+	}{
+		{"parent of a link", map[string]string{"link": "app/sub"}, "link/../scratch"},
+		{"below a link", map[string]string{"link": "app"}, "link/scratch"},
+		{"link", map[string]string{"link": "app/scratch"}, "link"},
+		{"link to a link", map[string]string{"first": "second", "second": "app/scratch"}, "first"},
 	} {
-		if shared, err := sharedDirectories([]string{nested, scratch}, hasWorkspace); err != nil || !slices.Equal(shared, want) {
-			t.Errorf("workspace %v: shared %v, want %v: %v", hasWorkspace, shared, want, err)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base, outside := t.TempDir(), t.TempDir()
+			scratch := filepath.Join(base, "app", "scratch")
+			for _, directory := range []string{filepath.Join(base, "app", "sub"), scratch} {
+				if err := os.MkdirAll(directory, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archiveWriteFile(t, filepath.Join(scratch, "file.txt"), []byte("shared"))
+			archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
+			for _, link := range []string{"second", "first", "link"} {
+				if target, ok := test.links[link]; ok {
+					if err := core.InstallDirectoryLink(filepath.Join(base, target), filepath.Join(base, link)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			read := func() (string, error) {
+				// Joined as written: cleaning would drop the link before `..`.
+				temp := []string{base + string(filepath.Separator) + filepath.FromSlash(test.temp)}
+				result, err := ReadSessionLines(filepath.Join(scratch, "file.txt"), []string{filepath.Join(base, "app")}, temp, nil, nil, 0)
+				return result.Content, err
+			}
+			if content, err := read(); err != nil || content != "shared" {
+				t.Errorf("read %q: %v", content, err)
+			}
+			replaceWithLinkTo(t, outside, scratch)
+			content, err := read()
+			var refused SessionExportErrorRefused
+			if !errors.As(err, &refused) || !strings.Contains(string(refused), "outside the directories a session shares") {
+				t.Errorf("read %q through a planted link: %v", content, err)
+			}
+		})
 	}
 }
 
@@ -518,14 +549,14 @@ func TestALinkedTemporaryDirectoryDoesNotHideARealOne(t *testing.T) {
 	replaceWithLinkTo(t, outside, planted)
 	archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
 	archiveWriteFile(t, filepath.Join(sub, "file.txt"), []byte("shared"))
-	for _, roots := range [][]string{{project, planted, sub}, {project, sub, planted}} {
-		if result, err := ReadSessionLines(filepath.Join(sub, "file.txt"), roots, false, nil, nil, 0); err != nil || result.Content != "shared" {
-			t.Errorf("%v: read %q: %v", roots, result.Content, err)
+	for _, temp := range [][]string{{planted, sub}, {sub, planted}} {
+		if result, err := ReadSessionLines(filepath.Join(sub, "file.txt"), []string{project}, temp, nil, nil, 0); err != nil || result.Content != "shared" {
+			t.Errorf("%v: read %q: %v", temp, result.Content, err)
 		}
-		_, err := ReadSessionLines(filepath.Join(planted, "file.txt"), roots, false, nil, nil, 0)
+		_, err := ReadSessionLines(filepath.Join(planted, "file.txt"), []string{project}, temp, nil, nil, 0)
 		var refused SessionExportErrorRefused
 		if !errors.As(err, &refused) {
-			t.Errorf("%v: read through the link: %v", roots, err)
+			t.Errorf("%v: read through the link: %v", temp, err)
 		}
 	}
 }
@@ -549,7 +580,7 @@ func TestAZipDoesNotFollowALinkPlantedWhileItIsWritten(t *testing.T) {
 	defer reader.Close()
 	fetched := make(chan error, 1)
 	go func() {
-		result, err := FetchSessionPath(root, []string{root}, false, FetchMode{}, writer)
+		result, err := FetchSessionPath(root, []string{root}, nil, FetchMode{}, writer)
 		if err == nil {
 			err = result.Close()
 		}

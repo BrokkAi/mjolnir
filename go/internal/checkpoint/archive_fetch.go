@@ -431,19 +431,19 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 }
 
 // FetchSessionPath reads a file, zips a directory, or lists either, when it
-// lies inside one of roots or, when temp is set, inside this machine's
-// temporary directory.
+// lies inside one of roots or of the temporary directories temp.
 //
 // Containment is checked after symlinks are resolved, so neither a `..` nor
 // a link can reach the rest of the filesystem. The path is then opened below
 // its root through directory handles, so a link that a session process plants
-// there after the check is not followed either. The first of roots, if
-// there is one, is the session's workspace; see sharedDirectories for links in the names of roots. A
-// root that does not exist is skipped: nothing can lie inside it. Inside a directory, symlinks are stored
-// or listed as links and never followed. A refusal is a SessionExportError
-// refusal; any other failure is a SessionExportError failure. It takes
-// ownership of payload, closing it on failure.
-func FetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+// there after the check is not followed either. The first of roots is the
+// session's workspace; see sharedDirectories for links in the names of roots
+// and temp. One that does not exist is skipped: nothing can lie inside it.
+// Inside a directory, symlinks are stored or listed as links and never
+// followed. A refusal is a SessionExportError refusal; any other failure is a
+// SessionExportError failure. It takes ownership of payload, closing it on
+// failure.
+func FetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
 	fetched, err := fetchSessionPath(path, roots, temp, mode, payload)
 	if err != nil {
 		// The payload file was handed over; a failed fetch releases it, as
@@ -555,36 +555,34 @@ func openRegularFile(dir *os.Root, name string, info fs.FileInfo) (*os.File, fs.
 // it follows no link.
 type sharedDirectory struct{ base, path string }
 
-// temporaryDirectory is a shared temporary directory and the directories its
-// name passes through, resolved.
+// temporaryDirectory is a shared temporary directory and the directories that
+// resolving its name looks a name up in.
 type temporaryDirectory struct {
 	sharedDirectory
-	parents []string
+	lookups []string
 }
 
-// inside reports whether the directory's name passes through other.
+// inside reports whether a process that can write in other can replace a part
+// of the directory's name with a link.
 func (d temporaryDirectory) inside(other sharedDirectory) bool {
-	return slices.ContainsFunc(d.parents, func(parent string) bool { return archivePathStartsWith(parent, other.path) })
+	return slices.ContainsFunc(d.lookups, func(directory string) bool { return archivePathStartsWith(directory, other.path) })
 }
 
-// sharedDirectories resolves the directories that roots names. It leaves out
-// those that do not exist. A process in the session can replace a directory
-// that is inside another shared one, so a link there is not followed:
+// sharedDirectories resolves the directories that roots and temp name. It
+// leaves out those that do not exist. A process in the session can replace a
+// directory that is inside another shared one, so a link there is not followed:
 //
-//   - A report root is opened from the directory that holds it. Mjolnir makes
-//     the names below that, and never as links.
-//   - A temporary directory whose name passes through another shared directory
-//     is left out. That directory covers it, unless it is a link that leads out.
-//
-// With hasWorkspace the first root is the session's workspace. The user chose
-// its name, which may be a link wherever it is.
-func sharedDirectories(roots []string, hasWorkspace bool) ([]sharedDirectory, error) {
+//   - The first of roots is the session's workspace. The user chose its name,
+//     which may be a link wherever it is.
+//   - Another of roots that is a report root is opened from the directory that
+//     holds it. Mjolnir makes the names below that, and never as links.
+//   - One of temp whose name leads through another shared directory is left out.
+//     That directory covers it, unless a link there leads out.
+func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	var shared []sharedDirectory
-	var temporary []temporaryDirectory
 	for index, root := range roots {
-		workspace := hasWorkspace && index == 0
 		anchor, names := root, []string(nil)
-		if !workspace {
+		if index > 0 {
 			anchor, names = core.SubagentReportRootAnchor(root)
 		}
 		base, err := core.Canonicalize(anchor)
@@ -594,16 +592,18 @@ func sharedDirectories(roots []string, hasWorkspace bool) ([]sharedDirectory, er
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", anchor, err)
 		}
-		directory := sharedDirectory{base, filepath.Join(append([]string{base}, names...)...)}
-		if workspace || len(names) > 0 {
-			shared = append(shared, directory)
+		shared = append(shared, sharedDirectory{base, filepath.Join(append([]string{base}, names...)...)})
+	}
+	var temporary []temporaryDirectory
+	for _, directory := range temp {
+		resolved, lookups, err := resolveLookups(directory)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		parents, err := resolvedParents(root)
 		if err != nil {
-			return nil, fmt.Errorf("resolve %s: %w", root, err)
+			return nil, fmt.Errorf("resolve %s: %w", directory, err)
 		}
-		temporary = append(temporary, temporaryDirectory{directory, parents})
+		temporary = append(temporary, temporaryDirectory{sharedDirectory{resolved, resolved}, lookups})
 	}
 	// The outermost temporary directories are settled first. One that is left
 	// out must not cover another by where its link leads.
@@ -624,7 +624,7 @@ func sharedDirectories(roots []string, hasWorkspace bool) ([]sharedDirectory, er
 				outermost = append(outermost, directory.sharedDirectory)
 			}
 		}
-		// Directories that all pass through each other do so by links, and none
+		// Directories that all lead through each other do so by links, and none
 		// of them is shared.
 		if len(outermost) == 0 {
 			return shared, nil
@@ -633,48 +633,80 @@ func sharedDirectories(roots []string, hasWorkspace bool) ([]sharedDirectory, er
 	}
 }
 
-// resolvedParents resolves each directory that the name of directory passes
-// through.
-func resolvedParents(directory string) ([]string, error) {
-	at, err := filepath.Abs(directory)
+// resolveLookups resolves path as core.Canonicalize does, one name at a time.
+// It also returns each directory that a name was looked up in, resolved, those
+// on the way of a link included.
+func resolveLookups(path string) (string, []string, error) {
+	absolute, err := core.AbsolutePath(path)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	var parents []string
-	for at != filepath.Dir(at) {
-		at = filepath.Dir(at)
-		resolved, err := core.Canonicalize(at)
-		if err != nil {
-			return nil, err
+	volume := filepath.VolumeName(absolute)
+	at, err := core.Canonicalize(volume + string(filepath.Separator))
+	if err != nil {
+		return "", nil, err
+	}
+	var lookups []string
+	for _, name := range strings.FieldsFunc(absolute[len(volume):], func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) }) {
+		switch name {
+		case ".":
+			continue
+		case "..":
+			at = filepath.Dir(at)
+			continue
 		}
-		parents = append(parents, resolved)
+		lookups = append(lookups, at)
+		named := core.Join(at, name)
+		info, err := os.Lstat(named)
+		if err != nil {
+			return "", nil, err
+		}
+		// This fails for a chain of links that does not end.
+		resolved, err := core.Canonicalize(named)
+		if err != nil {
+			return "", nil, err
+		}
+		// A volume mounted on a folder resolves to itself.
+		if core.ModeIsLink(info.Mode()) && !core.PathEqual(resolved, named) {
+			target, err := os.Readlink(named)
+			if err != nil && info.Mode()&fs.ModeSymlink == 0 {
+				// A Windows reparse point with no target to read is no link.
+				at = resolved
+				continue
+			}
+			if err != nil {
+				return "", nil, err
+			}
+			if !filepath.IsAbs(target) {
+				target = core.Join(at, target)
+			}
+			var through []string
+			if resolved, through, err = resolveLookups(target); err != nil {
+				return "", nil, err
+			}
+			lookups = append(lookups, through...)
+		}
+		at = resolved
 	}
-	return parents, nil
+	return at, lookups, nil
 }
 
 // openFetchPath resolves path after symlinks and opens it only inside one of
-// roots or, when temp is set, inside this machine's temporary directory. With
-// keep, path must also be in a keep directory without going through a link.
-func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, error) {
-	allowed := slices.Clone(roots)
-	if temp {
-		allowed = append(allowed, os.TempDir())
-		if runtime.GOOS != "windows" {
-			allowed = append(allowed, "/tmp")
-		}
-	}
+// roots or temp. With keep, path must also be in a keep directory without going
+// through a link.
+func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, error) {
 	// The temporary directory is usually `/tmp` itself; a refusal names each
 	// directory once.
 	seen := map[string]struct{}{}
-	allowed = slices.DeleteFunc(allowed, func(root string) bool {
+	repeated := func(root string) bool {
 		key := archivePathKey(root)
-		if _, duplicate := seen[key]; duplicate {
-			return true
-		}
+		_, duplicate := seen[key]
 		seen[key] = struct{}{}
-		return false
-	})
-	shared, err := sharedDirectories(allowed, len(roots) > 0)
+		return duplicate
+	}
+	roots = slices.DeleteFunc(slices.Clone(roots), repeated)
+	temp = slices.DeleteFunc(slices.Clone(temp), repeated)
+	shared, err := sharedDirectories(roots, temp)
 	if err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
@@ -688,7 +720,7 @@ func openFetchPath(path string, roots []string, temp, keep bool) (*fetchTarget, 
 	within := slices.IndexFunc(shared, func(directory sharedDirectory) bool { return archivePathStartsWith(resolved, directory.path) })
 	if within < 0 {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
-			path, strings.Join(allowed, ", ")))
+			path, strings.Join(slices.Concat(roots, temp), ", ")))
 	}
 	opened := resolved
 	linked := SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
@@ -753,7 +785,7 @@ func keepPath(path string) (string, error) {
 	return filepath.Join(canonical, within), nil
 }
 
-func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+func fetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
 	target, err := openFetchPath(path, roots, temp, mode.Keep)
 	if err != nil {
 		return nil, err
@@ -828,7 +860,7 @@ type ReadLinesResult struct {
 // byte-truncated read. Memory stays bounded by the caps while every line
 // is counted for TotalLines. A refusal is a SessionExportErrorRefused; any
 // other failure is a SessionExportErrorFailed.
-func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
+func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
 	start := uint64(1)
 	if startLine != nil {
 		start = *startLine
