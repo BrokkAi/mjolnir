@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -113,6 +114,12 @@ func TestEc2RecordsOwner(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("warning %v missing %q", err, want)
 		}
+	}
+	if worded, ok := err.(l10n.Worded); !ok || worded.Words().IsZero() {
+		t.Fatalf("warning %T did not preserve l10n.Worded message", err)
+	}
+	if spanish := l10n.For("es").Reason(err); spanish == err.Error() || !strings.Contains(spanish, first) || !strings.Contains(spanish, marker) {
+		t.Fatalf("localized warning = %q, want translated text referencing %q and %q", spanish, first, marker)
 	}
 	checkOwner(first)
 	// Creating the second database while the first is still absent must not adopt.

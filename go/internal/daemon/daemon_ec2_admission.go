@@ -259,8 +259,10 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 	// Older builds kept termination evidence only in resources.json.
 	root := core.Ec2RecordsDir()
 	if err := controller.CheckEc2RecordsOwner(root); err != nil {
-		slog.Warn("EC2 records ownership warning", "error", err)
-		r.pushNotice("", err.Error())
+		slog.Warn("EC2 records ownership check returned a warning", "error", err)
+		if worded, ok := err.(l10n.Worded); ok {
+			r.pushNoticeMsg("", worded.Words())
+		}
 	}
 	records, failures, err := controller.Ec2RecordsTolerant(root)
 	if err != nil {

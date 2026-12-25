@@ -524,7 +524,7 @@ func CheckEc2RecordsOwner(root string) error {
 					return nil
 				}
 			}
-			return l10n.Errorf("EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.", root, owner, current, marker)
+			return l10n.NewError("EC2 records in %s belong to store %s. The current store %s keeps separate termination history. Give each store its own MJ_CONFIG_DIR, unset MJ_CONFIG_DIR and use mj --instance, or remove %s if that store was retired.", root, owner, current, marker)
 		}
 	}
 	return core.AtomicWrite(marker, []byte(current))

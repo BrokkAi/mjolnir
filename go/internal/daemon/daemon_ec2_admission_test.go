@@ -650,6 +650,14 @@ func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
 		found := false
 		for _, n := range *notices {
 			if strings.Contains(n.notice.Text, firstDB) && strings.Contains(n.notice.Text, root) && strings.Contains(n.notice.Text, marker) {
+				if n.notice.Words == nil || n.notice.Words.IsZero() {
+					second.notices.Unlock()
+					t.Fatalf("startup ownership notice missing l10n words: %+v", n.notice)
+				}
+				if spanish := n.notice.In(l10n.For("es")).Text; spanish == n.notice.Text || !strings.Contains(spanish, firstDB) {
+					second.notices.Unlock()
+					t.Fatalf("startup ownership notice not localized per client: %q", spanish)
+				}
 				found = true
 				break
 			}

@@ -503,6 +503,6 @@ func ec2CleanupCommand(record *ec2Record) string {
 
 func warnEc2RecordsOwner(root string) {
 	if err := controller.CheckEc2RecordsOwner(root); err != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", err.Error()))
+		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.Current().Reason(err)))
 	}
 }
