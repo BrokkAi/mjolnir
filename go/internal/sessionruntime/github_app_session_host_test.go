@@ -96,6 +96,58 @@ func TestAnSSHBareSessionTokenNeverReadsTheDaemonsCopyOfItsPath(t *testing.T) {
 	}
 }
 
+// Repository source preflight needs a token for every repository the
+// accepted project has on GitHub, including a directory project whose
+// accepted network source is a GitHub origin (#2923), and none for a
+// repository whose origin was repaired away from GitHub.
+func TestRepositoryPreflightTokenCoversTheAcceptedProjectsGithubRepositories(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkout")
+	acme := core.RepositoryIdentityGithub{Owner: "acme", Repository: "widgets"}
+	for _, test := range []struct {
+		name   string
+		source string
+		// want is the repository scope minted; nil means no token.
+		want [][]string
+	}{
+		{name: "GitHub origin", source: "https://github.com/acme/widgets.git", want: [][]string{{"widgets"}}},
+		{name: "origin repaired off GitHub", source: "https://gitlab.example.com/acme/widgets.git"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newFakeGithub(1_800_000_000)
+			base := startFakeGithub(t, fake)
+			app := githubAppTestConfig()
+			app.Installations = map[string]uint64{"acme": 11}
+			config := core.DefaultConfig()
+			config.Github.App = &app
+			installSharedTestProvider(t, &app, seededProvider(t, app, base, fixedClock(1_800_000_000)))
+
+			state := core.NewStateState()
+			state.Sessions.Insert("s", core.SessionRecord{
+				ID:       "s",
+				BundleID: "widgets",
+				Project: &core.ProjectBundleSnapshot{
+					Bundle: core.ProjectBundle{
+						PrimaryRepo:  "widgets",
+						Repositories: []core.ProjectRepository{{ID: "widgets", Local: &path, Destination: "widgets"}},
+					},
+					Identities:     map[string]core.RepositoryIdentity{"widgets": acme},
+					NetworkSources: map[string]core.NetworkGitSource{"widgets": {FetchURL: test.source}},
+				},
+			})
+			token, err := TokenForRepositoryPreflight(context.Background(), &config, &state, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (token != nil) != (test.want != nil) {
+				t.Fatalf("token = %v, want a token: %v", token, test.want != nil)
+			}
+			if got := fake.recordedScopes(); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("minted for %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 // installSharedTestProvider makes provider the shared provider of app for
 // the rest of the test.
 func installSharedTestProvider(t *testing.T, app *core.GithubAppConfig, provider *GithubAppTokenProvider) {

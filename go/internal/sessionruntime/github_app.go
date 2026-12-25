@@ -866,18 +866,23 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 }
 
 // TokenForRepositoryPreflight: repository source preflight only needs a token
-// when the accepted bundle contains a GitHub repository. Preserve the legacy
-// path's lazy lookup so unrelated resumes do not spawn `gh auth token`.
+// when the session has a repository on GitHub. Preserve the legacy path's
+// lazy lookup so unrelated resumes do not spawn `gh auth token`.
 func TokenForRepositoryPreflight(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
 	hasGithubRepository := false
 	if session := state.Sessions.GetShared(sessionID); session != nil {
-		if bundle := session.ProjectBundle(config); bundle != nil {
-			for index := range bundle.Repositories {
-				if bundle.Repositories[index].Github != nil {
-					hasGithubRepository = true
-					break
-				}
-			}
+		if session.Project != nil {
+			// The accepted project says which of its repositories are on
+			// GitHub, including a directory whose accepted network source is
+			// (#2923); the App token is scoped from the same list.
+			hasGithubRepository = len(session.Project.GithubRepositories()) > 0
+		} else if bundle := session.ProjectBundle(config); bundle != nil {
+			// Without an accepted project the preflight fetches a local
+			// repository by its path, so only a configured network source
+			// can use a token.
+			hasGithubRepository = slices.ContainsFunc(bundle.Repositories, func(repository core.ProjectRepository) bool {
+				return repository.Github != nil
+			})
 		}
 	}
 	if !hasGithubRepository {
