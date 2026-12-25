@@ -639,10 +639,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			return err
 		}
 		if !unfinished {
-			// A leftover resource whose session id is still taken cannot be
-			// adopted: the id would have to name two sessions. Destroying it
-			// is the whole of what recovery can offer for such a resource.
-			return fmt.Errorf("session %s is already tracked in state %s; use `recover destroy` to remove a resource it left behind", sessionID, existing.State.AsStr())
+			return c.refuseTrackedAdoption(&existing, request, executor)
 		}
 		for _, check := range []struct {
 			flag      string
@@ -1040,6 +1037,46 @@ func closeConfigReadGuard(guard *core.ConfigReadGuard) {
 	if err := guard.Close(); err != nil {
 		slog.Warn("could not release the configuration lock held by an adoption", "error", err.Error())
 	}
+}
+
+// refuseTrackedAdoption is the refusal to adopt a session that Mjolnir already
+// has. A leftover worker cannot be adopted while its session ID is taken: the ID
+// would have to name two sessions. It can only be destroyed, and the refusal
+// suggests that for the workers a `recover destroy` would accept and no others.
+func (c *Controller) refuseTrackedAdoption(record *core.SessionRecord, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor) error {
+	unfinished, err := adoptionUnfinished(record, record.TargetTemplateID)
+	if err != nil {
+		return err
+	}
+	if unfinished {
+		return core.RefusalPreconditionf(
+			"Session %s is already being adopted on target %s. Nothing was changed. To finish that adoption, run the command again with --target %s.",
+			record.ID, record.TargetTemplateID, record.TargetTemplateID)
+	}
+	words := l10n.Msg("Mjolnir already has session %s, in state %s. Nothing was changed.", record.ID, record.State.AsStr())
+	scan, err := c.ScanOrphanWorkersOnTarget(request.TargetID, executor, request.AllInstances)
+	leftover := false
+	for _, candidate := range scan.Candidates {
+		if candidate.SessionID != record.ID || (request.Resource != nil && candidate.Resource() != *request.Resource) {
+			continue
+		}
+		leftover = true
+		words = l10n.Msg("%s %s", words, l10n.Msg("The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s",
+			request.TargetID, RecoveryDestroyCommand(record.ID, request.TargetID, adviceResource(candidate.Locator), request.AllInstances)))
+	}
+	if err == nil && !leftover && request.Resource != nil &&
+		(record.Target == nil || core.RecoveryResource(record.Target) != *request.Resource) {
+		err = noManagedOrphan(&scan, record.ID, request.TargetID, request.Resource)
+	}
+	if err != nil {
+		words = l10n.Msg("%s %s", words, l10n.Msg("Mjolnir did not find a worker that the session left behind: %s", err.Error()))
+	}
+	// The guess is about the session only while its worker is still there.
+	if bare, isBare := record.Target.(core.TargetLocatorSshBare); isBare && record.AdoptedWorkspaceGuess != "" && bare.Workspace == record.AdoptedWorkspaceGuess {
+		words = l10n.Msg("%s\n%s", words, l10n.Msg("warning: %s", l10n.Msg("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
+			record.ID, record.AdoptedWorkspaceGuess, record.TargetTemplateID)))
+	}
+	return core.RefusalPreconditionMsg(words)
 }
 
 func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared struct {

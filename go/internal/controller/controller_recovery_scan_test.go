@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -173,7 +174,7 @@ func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
 		if !strings.Contains(retry.Error(), "orphan relay") {
 			t.Fatalf("adoption did not retry the handshake: %v", retry)
 		}
-		if strings.Contains(retry.Error(), "already tracked") {
+		if strings.Contains(retry.Error(), "Mjolnir already has") {
 			t.Fatalf("a session adoption never finished blocked its own retry: %v", retry)
 		}
 	})
@@ -1018,6 +1019,121 @@ func TestAdoptionRetryWithAnotherContainerNamesBoth(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "without --resource") {
 		t.Errorf("the refusal gives up the caller's choice: %v", err)
+	}
+}
+
+// Adopting a session that Mjolnir already has suggested destroying what it left
+// behind, also when it left nothing behind (#2587).
+func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	mine, own := identity.String(), resourceName(sessionID)
+	left, err := core.MoveResourceName(sessionID, "a-move")
+	requireNoError(t, err)
+	type container struct{ name, instance string }
+	for name, test := range map[string]struct {
+		state core.SessionState
+		// named is the container that the session's record names, if any.
+		named string
+		// unfinished is an adoption that never attached.
+		unfinished   bool
+		containers   []container
+		target       string
+		resource     string
+		allInstances bool
+		unreachable  bool
+		// destroys is the container that the refusal suggests destroying.
+		destroys string
+		says     string
+	}{
+		"its own worker":                 {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, says: "in state running"},
+		"its own worker, by name":        {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, resource: own, says: "in state running"},
+		"its own disconnected worker":    {state: core.SessionStateDisconnected, named: own, containers: []container{{own, mine}}, says: "in state disconnected"},
+		"a leftover beside its own":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, destroys: left, says: "in state running"},
+		"the leftover, by name":          {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, mine}}, resource: left, destroys: left, says: "in state running"},
+		"a name that no worker has":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, resource: "mj-typo", says: `with the resource "mj-typo" was found`},
+		"provisioning":                   {state: core.SessionStateProvisioning, containers: []container{{own, mine}}, says: "in state provisioning"},
+		"suspending":                     {state: core.SessionStateClosing, containers: []container{{own, mine}}, says: "in state closing"},
+		"checkpointing":                  {state: core.SessionStateCheckpointing, named: own, containers: []container{{own, mine}}, says: "in state checkpointing"},
+		"being destroyed":                {state: core.SessionStateDestroying, containers: []container{{own, mine}}, says: "in state destroying"},
+		"suspended":                      {state: core.SessionStateStopped, says: "in state stopped"},
+		"suspended, with a leftover":     {state: core.SessionStateStopped, containers: []container{{own, mine}}, destroys: own, says: "in state stopped"},
+		"failed, with a leftover":        {state: core.SessionStateError, containers: []container{{own, mine}}, destroys: own, says: "in state error"},
+		"another instance's worker":      {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, says: "in state running"},
+		"another instance's, asked for":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, allInstances: true, destroys: left, says: "in state running"},
+		"a host that does not answer":    {state: core.SessionStateRunning, named: own, unreachable: true, says: "host is down"},
+		"unfinished on another target":   {state: core.SessionStateDisconnected, named: own, unfinished: true, containers: []container{{own, mine}}, target: "second", says: "run the command again with --target local"},
+		"finished, asked of another one": {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, target: "second", says: "in state running"},
+	} {
+		record := erroredPodmanSession(t, sessionID)
+		record.State = test.state
+		// The session has left the bare machine whose workspace was a guess.
+		record.AdoptedWorkspaceGuess = "/srv/" + sessionID
+		if test.named != "" {
+			record.Target = core.TargetLocatorLocalPodman{ContainerID: test.named, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		}
+		if !test.unfinished {
+			native := "native-session"
+			record.NativeSessionID = &native
+		}
+		controller, _ := podmanScanController(record)
+		controller.Config.Targets["second"] = controller.Config.Targets["local"]
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program != "podman" || command.Args[0] != "ps" {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			if test.unreachable {
+				return core.CommandOutput{}, errors.New("host is down")
+			}
+			listing := []any{}
+			for _, container := range test.containers {
+				listed := listedContainer(sessionID, container.name)
+				listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+				listing = append(listing, listed)
+			}
+			output, err := json.Marshal(listing)
+			return core.CommandOutput{Stdout: output}, err
+		}}
+		request := client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: cmp.Or(test.target, "local"), AllInstances: test.allInstances}
+		if test.resource != "" {
+			request.Resource = &test.resource
+		}
+
+		outcome := controller.AdoptOrphanWorkerControlled(context.Background(), &request, engine, AdoptionControl{
+			Cancelled: context.Background(), LifecycleGate: core.NewRecoveryGate(), Chosen: new(atomic.Pointer[string]),
+		})
+		outcome.Admission.Release()
+
+		err := outcome.Result.Err
+		if err == nil || !strings.Contains(err.Error(), test.says) {
+			t.Errorf("%s: the refusal does not say %q: %v", name, test.says, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "workspace_prefix") {
+			t.Errorf("%s: the refusal warns about a workspace that the session left: %v", name, err)
+		}
+		if test.destroys == "" {
+			if strings.Contains(err.Error(), "destroy") && test.state != core.SessionStateDestroying {
+				t.Errorf("%s: the refusal suggests destroying something: %v", name, err)
+			}
+			continue
+		}
+		if command := RecoveryDestroyCommand(sessionID, request.TargetID, &test.destroys, test.allInstances); !strings.HasSuffix(err.Error(), command) || strings.Count(err.Error(), "recover destroy") != 1 {
+			t.Errorf("%s: the refusal does not suggest only %q: %v", name, command, err)
+		}
+		// The suggested command must be one that `recover destroy` acts on.
+		scan, err := controller.ScanOrphanWorkersOnTarget(request.TargetID, engine, true)
+		requireNoError(t, err)
+		if chosen, err := controller.chooseOrphan(&scan, sessionID, request.TargetID, &test.destroys, test.allInstances); err != nil || chosen.Resource() != test.destroys {
+			t.Errorf("%s: recover destroy would act on %q: %v", name, chosen.Resource(), err)
+		}
 	}
 }
 
