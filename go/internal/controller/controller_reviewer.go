@@ -26,7 +26,11 @@ func (c *Controller) ReviewerLaunchConfig(sessionID string, profileID string, ge
 	if err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}
-	if err := profile.EnsureReadyForTarget(profileID, runtime.HostOS()); err != nil {
+	site, err := runtime.LaunchSite()
+	if err != nil {
+		return core.ReviewerLaunchConfig{}, err
+	}
+	if err := profile.EnsureReadyAt(profileID, site); err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}
 	executionPolicy := runtime.ExecutionPolicy

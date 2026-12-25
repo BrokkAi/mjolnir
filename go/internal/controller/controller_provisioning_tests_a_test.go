@@ -1065,6 +1065,100 @@ func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvi
 	return &Controller{Config: config, State: state}, childID
 }
 
+// The advice for a rejected key points at the layer that supplies it: the
+// profile's own entry wins over the target's, as in a launch (#2649).
+func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "")
+	bedrock, vertex := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}
+	// A target entry under this name is a reference to a variable nobody sets.
+	const unresolved = "MJ_TEST_UNSET_REFERENCE"
+	t.Setenv(unresolved, "")
+	if err := os.Unsetenv(unresolved); err != nil {
+		t.Fatal(err)
+	}
+	targetEnvironment := func(values map[string]string) core.Environment {
+		sources := map[string]core.EnvironmentValue{}
+		for name, value := range values {
+			sources[name] = core.EnvironmentValueLiteral{Value: value}
+		}
+		if _, ok := values[unresolved]; ok {
+			sources[unresolved] = core.EnvironmentValueFromEnv{Value: unresolved}
+		}
+		return core.EnvironmentFromSources(sources)
+	}
+	for _, tc := range []struct {
+		name            string
+		kind            core.HarnessKind
+		profile, target map[string]string
+		want            string
+	}{
+		{"the target", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in the target's environment in Settings > Runtimes"},
+		{"the profile", core.HarnessKindMcode, map[string]string{"MINIMAX_API_KEY": "s3cret-profile"}, map[string]string{"MINIMAX_API_KEY": "s3cret-target"}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode"},
+		{"a provider the target selects", core.HarnessKindClaude, nil, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
+		{"a provider the target selects over the profile's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "The target's environment selects Google Vertex AI. Refresh the Google Vertex AI credentials where the session runs"},
+		{"the provider both select", core.HarnessKindClaude, vertex, vertex, "Refresh the Google Vertex AI credentials used by the profile"},
+		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
+		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"},
+		{"a Bedrock key in the target", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-target"}, "Update AWS_BEARER_TOKEN_BEDROCK in the target's environment in Settings > Runtimes"},
+		{"AWS variables in the target", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
+		{"an AWS profile in both", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "work"}, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
+		{"a target whose environment cannot be read", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target", unresolved: ""}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode > Environment variables, or in the target's environment in Settings > Runtimes"},
+		{"Bedrock the profile selects", core.HarnessKindClaude, bedrock, nil, "Refresh the AWS credentials used by the profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.profile)
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
+			config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: targetEnvironment(tc.target)}}}
+			session := &core.SessionRecord{LastProfile: "mcode", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+			got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+			if !strings.Contains(got, tc.want) || strings.Contains(got, "s3cret") {
+				t.Fatalf("%s", got)
+			}
+		})
+	}
+}
+
+// A launch gives the harness the target's environment with the profile's over
+// it, so a key the target supplies is a key the profile has: provisioning is
+// refused only when neither names it (#2649).
+func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MINIMAX_API_KEY", "")
+	profile := core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir())
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		refused     bool
+	}{
+		{"the target supplies the key", map[string]string{"MINIMAX_API_KEY": "fixture"}, false},
+		{"nothing supplies it", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.environment)}}
+			if err := box.EnsureReady("box"); err != nil {
+				t.Fatal(err)
+			}
+			c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+			c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+			c.Config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
+			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "mcode"}
+			c.State.Sessions.Insert(session.ID, *session)
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			// Later steps need an engine this test does not have; only the
+			// profile's readiness is in question.
+			refusedForKey := err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "MINIMAX_API_KEY")
+			if refusedForKey != tc.refused {
+				t.Fatalf("refused for the key = %v, want %v: %v", refusedForKey, tc.refused, err)
+			}
+		})
+	}
+}
+
 // Claude Code uses a cloud provider the environment selects ahead of any
 // login, and the session's host decides which spelling of the switch counts.
 func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {

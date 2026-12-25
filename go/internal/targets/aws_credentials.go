@@ -80,7 +80,8 @@ func SessionHostFromTargetTemplate(template core.TargetTemplate) SessionHost {
 	}
 }
 
-func targetOverrides(targetEnvironment map[string]string, targetOS core.SshHostOs) bool {
+// TargetEnvironmentOverridesAWS reports whether the target provides its own AWS credential source or profile.
+func TargetEnvironmentOverridesAWS(targetEnvironment map[string]string, targetOS core.SshHostOs) bool {
 	_, ownProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_PROFILE", targetOS)
 	_, ownDefaultProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_DEFAULT_PROFILE", targetOS)
 	return hasCredentialSource(targetEnvironment, targetOS) || ownProfile || ownDefaultProfile
@@ -142,7 +143,7 @@ func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host Sessi
 		return CredentialsWithheldEc2, true
 	case SessionHostIsolated:
 	}
-	if targetOverrides(targetEnvironment, targetOS) {
+	if TargetEnvironmentOverridesAWS(targetEnvironment, targetOS) {
 		return CredentialsWithheldTargetEnvironment, true
 	}
 	if hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS) {
@@ -165,8 +166,12 @@ func IsBedrock(profile *core.HarnessProfile) bool {
 // read is unknown, and with a role it is treated as Bedrock (see
 // unreadableProvider). It decides whether credentials are minted, never
 // whether a configured role withdraws the ones a session holds.
+//
+// The profile's own environment decides, not the target's: a target that only
+// selects Bedrock (CLAUDE_CODE_USE_BEDROCK) is not a request for credentials,
+// and the target's own AWS source withholds them in CredentialsWithheldFor.
 func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver, targetOS core.SshHostOs) bool {
-	if _, chain := profile.AuthSchemeForTarget(resolver, targetOS).(core.AuthSchemeAwsCredentialChain); chain {
+	if _, chain := profile.AuthSchemeAt(resolver, core.ProfileOnlySite(targetOS)).(core.AuthSchemeAwsCredentialChain); chain {
 		return true
 	}
 	_, unreadable := unreadableProviderWithResolver(profile, resolver)
@@ -271,7 +276,7 @@ func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]str
 	return core.AwsCredentialSource{
 		Environment: awsHelperEnvironment(profile, pinned, controllerOS),
 		Role:        awsCloneRole(profile.AWS),
-		Mints:       !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS),
+		Mints:       !TargetEnvironmentOverridesAWS(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS),
 	}
 }
 

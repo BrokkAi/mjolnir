@@ -13,7 +13,9 @@ import (
 // the harness, so a missing local command must not hide the profile.
 func TestProfilePresenceDoesNotRequireTheControllerCommand(t *testing.T) {
 	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(t.TempDir(), "missing-home"))
-	if check := CheckProfile("agy", profile); len(check.Missing) != 0 {
-		t.Fatalf("profile presence = %+v, want none missing", check.Missing)
+	for _, site := range CheckProfile("agy", profile, nil).Sites {
+		if site.Failure != nil {
+			t.Fatalf("profile presence at %v = %+v, want none missing", site.Site.OS, site.Failure)
+		}
 	}
 }

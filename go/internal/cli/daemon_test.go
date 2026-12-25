@@ -1307,11 +1307,11 @@ func TestAProfileThatCannotStartDoesNotRefuseTheReplacement(t *testing.T) {
 	check(t, ensureConfigLoads(path, configChangeReplace))
 	config, err := core.ConfigLoadFrom(path)
 	check(t, err)
-	err = config.Profiles["codex"].EnsureReadyForTarget("codex", core.ThisMachineOS())
+	err = config.Profiles["codex"].EnsureReadyAt("codex", core.ProfileOnlySite(core.ThisMachineOS()))
 	if err == nil || !strings.Contains(err.Error(), `MJ_TEST_UNSET_PROVIDER_KEY = { from_secret = "MJ_TEST_UNSET_PROVIDER_KEY" }`) {
 		t.Fatalf("%v", err)
 	}
-	err = config.Profiles["other"].EnsureReadyForTarget("other", core.ThisMachineOS())
+	err = config.Profiles["other"].EnsureReadyAt("other", core.ProfileOnlySite(core.ThisMachineOS()))
 	if err == nil || !strings.Contains(err.Error(), "FAKE_TOKEN = { from_secret") || !strings.Contains(err.Error(), "secrets.toml") {
 		t.Fatalf("%v", err)
 	}

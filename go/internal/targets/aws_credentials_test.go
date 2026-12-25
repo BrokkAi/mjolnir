@@ -502,6 +502,10 @@ func TestAwsCredentialsAreWithheldByTheSessionHostsNameRules(t *testing.T) {
 		{"target profile", bedrock, map[string]string{"Aws_Profile": "team"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
 		{"target metadata", bedrock, map[string]string{"aws_ec2_metadata_disabled": "false"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
 		{"Bedrock switch", map[string]string{"Claude_Code_Use_Bedrock": "1"}, nil, "receives", CredentialsWithheldNotBedrock.WhyARoleCannotApply()},
+		// A target that only selects Bedrock is no request for credentials:
+		// the profile decides, and the target's environment is not read for it
+		// (#2649).
+		{"target Bedrock switch", nil, bedrock, CredentialsWithheldNotBedrock.WhyARoleCannotApply(), CredentialsWithheldNotBedrock.WhyARoleCannotApply()},
 	} {
 		if got := withheld(test.profile, test.target, core.SshHostOsWindows); got != test.windows {
 			t.Errorf("%s on Windows: %s, want %s", test.name, got, test.windows)

@@ -360,8 +360,8 @@ type CommandSpec struct {
 	// supplied environment.
 	ClearEnv bool
 	// SensitiveOutput: output carries credentials and must not be inspected
-	// by diagnostic observers. Executor-local, never persisted in command
-	// plans.
+	// by diagnostic observers. A full disk it reports is still recorded, with
+	// none of its words. Executor-local, never persisted in command plans.
 	SensitiveOutput bool
 	// WarnOnStderr logs non-empty stderr at WARN even when the command exits
 	// 0. Executor-local, never persisted in command plans.
@@ -2126,9 +2126,7 @@ func FinishedCommand(command *CommandSpec, started time.Time, status int, stdout
 		"elapsed_ms", uint64(time.Since(started).Milliseconds()),
 	)
 	output := CommandOutput{Status: status, Stdout: stdout, Stderr: stderr}
-	if !command.SensitiveOutput {
-		observeCommandOutput(command, &output)
-	}
+	observeCommandOutput(command, &output)
 	return output
 }
 

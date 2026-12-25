@@ -204,15 +204,18 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if !ok {
 		return fail(errors.New("session profile is missing"))
 	}
-	if err := profile.EnsureReadyForTarget(session.LastProfile, backend.HostOS()); err != nil {
-		return fail(err)
-	}
 	runtime, err := session.TargetRuntimeSettings(config)
 	if err != nil {
 		return fail(err)
 	}
 	targetEnvironment, err := runtime.LaunchEnvironment()
 	if err != nil {
+		return fail(err)
+	}
+	// The launch's own site: the target's environment is part of what the
+	// harness reads, so it can supply what the profile needs.
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment}
+	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
 		return fail(err)
 	}
 	awsSource, err := targets.Source(&profile, backend, targetEnvironment)
@@ -340,7 +343,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		&profile,
 		core.CanonicalSkillSources(profile.Kind),
 		profileStage,
-		backend.HostOS(),
+		site,
 		workerstaging.FetchCatalogOverHTTPS,
 		workerstaging.SharedCatalogCache{},
 	)
@@ -558,7 +561,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if refresh {
 		// A shared symlink stays live across boot. Only a copied login
 		// identifies the credentials staged for this specific launch.
-		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, backend.HostOS()))).HoldsPullableCopy() &&
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS())))).HoldsPullableCopy() &&
 			sharedLogin == nil {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,
