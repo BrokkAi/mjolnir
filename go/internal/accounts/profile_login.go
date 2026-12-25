@@ -18,11 +18,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // ProfileLoginStatuses is the status of every profile in config, keyed by
-// profile id, at the sites its sessions can use (targets.SignInSites). Each
+// profile id, at the sites its sessions can use (Config.SessionSites). Each
 // profile is probed concurrently under its own 10 s deadline (Rust:
 // `profile_login::statuses`).
 func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[string]core.LoginStatus {
@@ -38,7 +37,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 			defer group.Done()
 			executor := core.NewCancellableProcessExecutor(cancelled).
 				WithDeadline(10 * time.Second)
-			result := ProfileLoginStatus(id, &profile, targets.SignInSites(*config, profile.Kind), executor)
+			result := ProfileLoginStatus(id, &profile, config.SessionSites(profile.Kind), executor)
 			if executor.IsCancelled() {
 				result = core.LoginStatusUnknown{Detail: fmt.Sprintf(
 					"profile %s login probe cancelled or exceeded its 10 s deadline", id)}

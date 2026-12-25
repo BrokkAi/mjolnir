@@ -357,9 +357,7 @@ var managedSetupHarnesses = client.ManagedSetupHarnesses
 // obviouslyNoInteractiveLogin: a profile of config whose authentication
 // obviously needs no interactive login, using only configuration already in
 // memory. Codex custom providers are decided by the background status read
-// because their provider file is I/O, and so are the standard runtimes whose
-// engine is not installed: counting them can only leave Sign in offered
-// until that read lands.
+// because their provider file is I/O.
 func obviouslyNoInteractiveLogin(config *core.Config, profile *core.HarnessProfile) bool {
 	return client.ObviousNoInteractiveLogin(profile, config.SessionSites(profile.Kind))
 }

@@ -42,7 +42,7 @@ type LoginOptions struct {
 // Login runs login with the caller's terminal standard streams. Call it in
 // a terminal-owning process, never directly on the daemon event loop. It
 // returns the login command's exit code. sites is where the profile's
-// sessions can run (targets.SignInSites).
+// sessions can run (Config.SessionSites).
 func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, sites []core.SessionSite, options LoginOptions) (int, error) {
 	// A profile that no session signs in to has no login to run, so none of
 	// its files are read. Vibe's sign-in is Mjolnir's own.

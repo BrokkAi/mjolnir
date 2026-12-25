@@ -717,22 +717,6 @@ func RuntimeMissingOnHost(template core.TargetTemplate, path string, pathOK bool
 	return ok && !ProgramOnPath(engine, path, pathOK)
 }
 
-// SignInSites is the launch sites (Config.SessionSites) at which sessions of
-// harness can use a profile, as Settings' login status, its Sign in and
-// `mj login` judge whether signing in helps (#2647): without the standard
-// local container runtimes whose engine is not installed on this host
-// (RuntimeMissingOnHost), which no session can use.
-func SignInSites(config core.Config, harness core.HarnessKind) []core.SessionSite {
-	path, pathOK := os.LookupEnv("PATH")
-	config.Targets = maps.Clone(config.Targets)
-	for id, target := range config.Targets {
-		if config.IsDefaultTarget(id) && RuntimeMissingOnHost(target, path, pathOK) {
-			delete(config.Targets, id)
-		}
-	}
-	return config.SessionSites(harness)
-}
-
 // ProgramOnPath reports whether program is found in one of the directories
 // of path, a PATH value, under the platform's executable extensions
 // (`docker.exe` on Windows). A missing PATH (pathOK false) finds nothing.

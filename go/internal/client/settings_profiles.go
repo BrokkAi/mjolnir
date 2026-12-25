@@ -200,9 +200,8 @@ func availableProfileID(profiles jsonvalue.Object, base string) string {
 }
 
 // ObviousNoInteractiveLogin reports whether profile's authentication
-// obviously needs no interactive login at any of sites (targets.SignInSites,
-// or Config.SessionSites where nothing may be read), from configuration
-// already in memory.
+// obviously needs no interactive login at any of sites (Config.SessionSites),
+// from configuration already in memory.
 func ObviousNoInteractiveLogin(profile *core.HarnessProfile, sites []core.SessionSite) bool {
 	if _, ok := profile.Kind.APIKeyVariable(); ok {
 		return true
