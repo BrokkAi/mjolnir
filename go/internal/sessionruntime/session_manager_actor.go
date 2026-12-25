@@ -498,19 +498,20 @@ type sessionActor struct {
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
-	memory              syncTask
-	memoryPending       bool
-	livePending         *string
-	lastKeepS3Error     string
-	liveFailures        uint32
-	liveRetryAt         time.Time
-	finalPending        []pendingFinalSync
-	finalActive         *async.OneshotSender[async.Result[FinalSyncReceipt]]
-	finalCoversLive     bool
-	finalCoveredPending *string
-	liveResult          *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
-	projection          *async.Unbounded[ProjectionRequest]
-	liveLastError       *lastSyncError
+	memory                  syncTask
+	memoryPending           bool
+	livePending             *string
+	lastKeepS3Error         string
+	lastHarnessFailureError string // Error last warned for the harness failure write.
+	liveFailures            uint32
+	liveRetryAt             time.Time
+	finalPending            []pendingFinalSync
+	finalActive             *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	finalCoversLive         bool
+	finalCoveredPending     *string
+	liveResult              *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
+	projection              *async.Unbounded[ProjectionRequest]
+	liveLastError           *lastSyncError
 	// late holds events a blocking wait consumed from its source while the
 	// loop chose another event: they still have to be handled.
 	late []actorEvent
@@ -1580,14 +1581,40 @@ func (a *sessionActor) recordHarnessFailure(cause string) {
 		return handler(a.ctx, id, *failure)
 	}()
 	switch {
-	case err != nil:
+	case err == nil:
+		a.lastHarnessFailureError = ""
+		if applied {
+			a.harnessReadiness.Applied()
+		} else {
+			// Another owner has the record, or it moved on: that is expected.
+			slog.Debug("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
+		}
+	case harnessFailureWriteStopped(err):
+		// Shutdown or a daemon handoff stopped the write; a later sync or the
+		// next daemon retries it. A real error afterwards still warns.
+		a.lastHarnessFailureError = ""
+		slog.Debug("harness failure write stopped by shutdown or handoff; retrying after a later successful sync", "session_id", id, "error", err.Error())
+	case err.Error() != a.lastHarnessFailureError:
+		// One WARN per error until the write succeeds or the error changes.
+		a.lastHarnessFailureError = err.Error()
 		slog.Warn("could not record harness failure; retrying after a later successful sync", "session_id", id, "error", err.Error())
-	case applied:
-		a.harnessReadiness.Applied()
 	default:
-		// Another owner has the record, or it moved on: that is expected.
-		slog.Debug("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
+		slog.Debug("harness failure write still fails; retrying after a later successful sync", "session_id", id, "error", err.Error())
 	}
+}
+
+// harnessFailureWriteStopped is whether the harness failure write failed
+// because this daemon is shutting down or handing off, which is expected.
+func harnessFailureWriteStopped(err error) bool {
+	if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) {
+		return true
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return false
+	}
+	code, ok := refusal.Code()
+	return ok && code == core.HandoffRefusalCode
 }
 
 // syncConnection connects the actor's session or syncs it completely, for a
@@ -1769,7 +1796,13 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	host, problem, storageFull := a.storageProblem(deterministic)
 	switch {
 	case storageFull:
-		slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host)
+		// One WARN per wait: the wait ends when the disk has room, a sync
+		// succeeds or the recovery plan changes, and any of those clears it.
+		if a.storageWait == nil || *a.storageWait != host {
+			slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host)
+		} else {
+			slog.Debug("relay worker is still unreachable on a full disk", "session_id", id, "host", host)
+		}
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case recoveryDue:

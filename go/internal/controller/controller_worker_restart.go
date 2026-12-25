@@ -1047,7 +1047,11 @@ func RefuseRestartOfState(session *core.SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil || session.HasResumeSource())
+	owner, err := store.SessionEnvironmentOwner(session.ID)
+	if err != nil {
+		return err
+	}
+	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil || session.HasResumeSource(owner))
 }
 
 // Replace the worker in its existing environment and retain its journal.

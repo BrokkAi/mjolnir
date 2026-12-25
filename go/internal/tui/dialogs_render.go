@@ -1743,6 +1743,8 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 				chat.RawLine(l10n.T("Recover repairs the existing environment, or restores its recovery copy if absent.")),
 				chat.RawLine(l10n.T("Its transcript is readable either way; opening it changes nothing.")),
 			)
+		case c.Refusal != "":
+			lines = append(lines, dialogsMessageLines(c.Refusal, chat.Style{})...)
 		default:
 			lines = append(lines,
 				chat.RawLine(l10n.T("There is no retained environment or verified recovery copy to resume.")),

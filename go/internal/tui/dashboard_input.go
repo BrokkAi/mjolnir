@@ -881,12 +881,16 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		return DashboardActionNone{}
 	}
 	recoverFailed := func(recoverable, retryLaunch bool) DashboardAction {
-		dialog := newConfirmDialog(ConfirmationRecoverFailed{
+		confirmation := ConfirmationRecoverFailed{
 			SessionID:   session.ID,
 			Error:       session.LastError,
 			Recoverable: recoverable,
 			RetryLaunch: retryLaunch,
-		}).namingSession(sessionName(session))
+		}
+		if !recoverable {
+			confirmation.Refusal, _ = d.borrowedRecoveryRefusal(session)
+		}
+		dialog := newConfirmDialog(confirmation).namingSession(sessionName(session))
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}

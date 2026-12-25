@@ -105,10 +105,10 @@ func runUpdate(ctx context.Context, args updateArgs) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(updateSummary(outcome, current))
+	printReportLine(updateSummary(outcome, current))
 	if updated, ok := outcome.(controller.UpdateOutcomeUpdated); ok {
 		if host, remote := controller.SSHDaemonHost(); remote {
-			fmt.Println(l10n.F("Your daemon runs over SSH on %s, which must also be updated to %s to connect.", host, updated.Latest))
+			printReportLine(l10n.F("Your daemon runs over SSH on %s, which must also be updated to %s to connect.", host, updated.Latest))
 		}
 	}
 	return nil

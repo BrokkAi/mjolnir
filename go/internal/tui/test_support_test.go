@@ -626,7 +626,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 			moveRetry = operation.CanRetry(record.LifecycleGenerationPinned)
 		}
 		verdict := wiretypes.SessionVerdict{
-			RecoveryAvailable:   record.HasResumeSource(),
+			RecoveryAvailable:   record.HasResumeSource(dashboard.state.Get().EnvironmentOwners.GetShared(id)),
 			PublishedMirrorAtMs: record.PublishedMirrorAtMs,
 			MoveRetry:           moveRetry,
 			LiveDashboard:       active,

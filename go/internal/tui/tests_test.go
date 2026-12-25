@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1831,6 +1832,50 @@ func TestAFailedSessionWithoutARecoveryCopyIsNotOfferedRecovery(t *testing.T) {
 		Error:       optionalText("worker bootstrap failed"),
 		Recoverable: false,
 		RetryLaunch: false,
+	})
+}
+
+// A sub-agent that works in its parent's checkout can hold a recovery copy
+// Resume never restores, so the daemon withholds Resume from it. Enter on it,
+// stopped or failed, says so in Resume's own refusal, in the terminal's
+// language, rather than claiming it has no recovery copy.
+func TestEnterOnABorrowedSubagentWithARecoveryCopyShowsResumesRefusal(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	l10n.Configure(string(l10n.Pseudo))
+	refusal := core.BorrowedRecoveryRefusal().MessageIn(l10n.Current())
+	if refusal == core.BorrowedRecoveryRefusal().Message() {
+		t.Fatalf("the pseudo-language refusal is English: %s", refusal)
+	}
+	borrowed := func(state core.SessionState) *DashboardState {
+		session := stoppedSession()
+		session.State = state
+		session.Target = nil
+		session.Checkpoint = &core.CheckpointMetadata{}
+		session.LastError = optionalText("worker bootstrap failed")
+		dashboard := dashboardWithSession(session)
+		dashboard.state.Mut().EnvironmentOwners.Insert(session.ID, "parent")
+		publishFixtureVerdicts(dashboard)
+		// The fixture offers Resume to every stopped row; the daemon does not.
+		verdict := dashboard.verdict(session.ID)
+		verdict.Resume = wiretypes.SessionOfferNoRecoveryCopy
+		dashboard.setSessionVerdict(session.ID, verdict)
+		return dashboard
+	}
+
+	stopped := borrowed(core.SessionStateStopped)
+	requireDashboardAction(t, stopped.BeginResumeFor("session-1"), DashboardActionNone{})
+	if notice, _ := stopped.Notice(); notice != refusal {
+		t.Fatalf("notice = %q, want %q", notice, refusal)
+	}
+
+	failed := borrowed(core.SessionStateError)
+	failed.HandleKey(key(tea.KeyEnter))
+	requireRecoverFailed(t, failed, ConfirmationRecoverFailed{
+		SessionID:   "session-1",
+		Error:       optionalText("worker bootstrap failed"),
+		Recoverable: false,
+		RetryLaunch: false,
+		Refusal:     refusal,
 	})
 }
 

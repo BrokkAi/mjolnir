@@ -373,16 +373,16 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	// the wrong session is seen before it is imported.
 	sourceFile := mjimport.NativeSourceFile(harness, located.SourcePath)
 	if source.profileID != nil {
-		fmt.Println(l10n.F("Selected %s session %s at %s (profile %s)",
+		printReportLine(l10n.F("Selected %s session %s at %s (profile %s)",
 			importLabel(harness), located.NativeSessionID, sourceFile, *source.profileID))
 	} else {
-		fmt.Println(l10n.F("Selected %s session %s at %s", importLabel(harness), located.NativeSessionID, sourceFile))
+		printReportLine(l10n.F("Selected %s session %s at %s", importLabel(harness), located.NativeSessionID, sourceFile))
 	}
 	transcript, err := mjimport.ReadNativeTranscript(harness, located.SourcePath)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Println(l10n.F("Original cwd: %s", transcript.Cwd))
+	printReportLine(l10n.F("Original cwd: %s", transcript.Cwd))
 
 	// Import only adds its session; the daemon persists it. The store is the
 	// daemon's alone.
@@ -454,7 +454,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	if err := persistImportedSession(session, importedBundle); err != nil {
 		return nil, err
 	}
-	fmt.Println(importSuccessMessage(&imported))
+	printReportLine(importSuccessMessage(&imported))
 	if len(imported.UnverifiedSources) > 0 {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(importWarning(imported.UnverifiedSources)))
 	}

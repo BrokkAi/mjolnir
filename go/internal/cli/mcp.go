@@ -169,7 +169,7 @@ func mcpAdd(args mcpCommandAdd) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Println(l10n.F("added MCP server %s", name))
+	printReportLine(l10n.F("added MCP server %s", name))
 	fmt.Println(l10n.T("New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
 	return nil
 }
@@ -245,7 +245,7 @@ func mcpList(args mcpCommandList) error {
 			line.WriteString("\tenv ")
 			line.WriteString(strings.Join(keys, ","))
 		}
-		fmt.Println(line.String())
+		printReportLine(line.String())
 	}
 	return nil
 }
@@ -270,7 +270,7 @@ func mcpRemove(args mcpCommandRemove) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Println(l10n.F("removed MCP server %s", name))
+	printReportLine(l10n.F("removed MCP server %s", name))
 	fmt.Println(l10n.T("Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`."))
 	return nil
 }
