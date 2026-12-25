@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -180,36 +183,61 @@ pull_policy = "never"
 	}
 }
 
-// serveRepositories serves the repositories under directory with git daemon
-// until the test ends, and returns the URL they are under.
+// serveRepositories serves the repositories under directory until the test
+// ends, and returns the URL they are under. The test keeps the listener and
+// hands each connection to a git daemon, so no other process can take the port.
 func serveRepositories(t *testing.T, directory string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := listener.Addr().(*net.TCPAddr)
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	serving.Go(func() {
+		for {
+			connection, err := listener.Accept()
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if err != nil {
+				t.Errorf("accept a Git connection: %v", err)
+				return
+			}
+			serving.Go(func() {
+				if err := serveGitConnection(ctx, directory, connection.(*net.TCPConn)); err != nil && ctx.Err() == nil {
+					t.Errorf("serve a Git connection: %v", err)
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		cancel()
+		serving.Wait()
+	})
+	return "git://" + listener.Addr().String()
+}
+
+// serveGitConnection answers one connection with a git daemon of its own,
+// until the client leaves or ctx ends. Only that daemon keeps the socket.
+func serveGitConnection(ctx context.Context, directory string, connection *net.TCPConn) error {
+	socket, err := connection.File()
+	_ = connection.Close()
+	if err != nil {
+		return err
 	}
-	command := newCommand("git", "daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1",
-		fmt.Sprintf("--port=%d", address.Port), "--base-path="+directory)
+	ambient := newCommand("git", "daemon", "--inetd", "--export-all", "--base-path="+directory)
+	command := exec.CommandContext(ctx, ambient.Path, ambient.Args[1:]...)
+	command.Env = ambient.Env
+	command.Stdin, command.Stdout = socket, socket
 	// git runs the daemon as a child of its own, so both are stopped as a group.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	err = command.Start()
+	_ = socket.Close()
+	if err != nil {
+		return err
 	}
-	t.Cleanup(func() {
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		_ = command.Wait()
-	})
-	waitForManualDaemonReady(t, func() bool {
-		connection, err := net.Dial("tcp", address.String())
-		if err != nil {
-			return false
-		}
-		_ = connection.Close()
-		return true
-	}, "git daemon did not start")
-	return "git://" + address.String()
+	return command.Wait()
 }
