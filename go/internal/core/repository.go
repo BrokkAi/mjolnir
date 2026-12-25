@@ -495,7 +495,11 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	// Files whose repository is gone can still be used as a plain directory.
 	var absence GitRepositoryAbsence
 	if host == nil {
-		absence, err = ReadLocalGitRepositoryAbsence(context.Background(), directory, output.Status, output.Stderr)
+		err = RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
+			var err error
+			absence, err = ReadLocalGitRepositoryAbsence(ctx, directory, output.Status, output.Stderr)
+			return err
+		})
 		if err != nil {
 			return directoryRoots{}, err
 		}

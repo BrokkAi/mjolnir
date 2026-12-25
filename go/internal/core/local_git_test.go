@@ -851,3 +851,56 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
 	}
 }
+
+// The file system can stop answering after Git did. The caller then stops
+// waiting for the search when its context ends, and starts no Git command to
+// check the entry the search finds late.
+func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
+	stderr := []byte("fatal: not a git repository (or any of the parent directories): .git\n")
+	damaged := filepath.Join(t.TempDir(), ".git")
+	if err := os.Mkdir(damaged, 0755); err != nil {
+		t.Fatal(err)
+	}
+	original := nearestGitEntry
+	t.Cleanup(func() { nearestGitEntry = original })
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	nearestGitEntry = func(string, string) (string, error) {
+		started <- struct{}{}
+		<-release
+		defer close(finished)
+		return damaged, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		absence GitRepositoryAbsence
+		err     error
+	}
+	returned := make(chan result, 1)
+	go func() {
+		absence, err := ReadLocalGitRepositoryAbsence(ctx, filepath.Dir(damaged), 128, stderr)
+		returned <- result{absence, err}
+	}()
+	<-started
+	cancel()
+	got := <-returned
+	var unusable *UnusableGitDirectoryError
+	if got.absence != GitRepositoryNotAbsent || !errors.Is(got.err, context.Canceled) || errors.As(got.err, &unusable) {
+		t.Fatalf("canceled during the search: got %v, %v, want the cancellation", got.absence, got.err)
+	}
+	close(release)
+	<-finished
+
+	// A caller already canceled starts no search.
+	absence, err := ReadLocalGitRepositoryAbsence(ctx, filepath.Dir(damaged), 128, stderr)
+	if absence != GitRepositoryNotAbsent || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled before the search: got %v, %v, want the cancellation", absence, err)
+	}
+	select {
+	case <-started:
+		t.Fatal("a canceled caller started the search")
+	default:
+	}
+}

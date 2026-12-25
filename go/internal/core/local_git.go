@@ -356,61 +356,85 @@ func (e *UnusableGitDirectoryError) Error() string {
 // the directory is in no repository. So GitRepositoryNone holds only when the
 // nearest .git entry at or above directory, within the file system Git
 // searched, is missing or is a repository Git accepts; one it rejects is an
-// UnusableGitDirectoryError. Ending ctx stops the Git command that checks an
-// entry.
+// UnusableGitDirectoryError.
+//
+// The file system may stop answering after Git did, so the search runs off
+// the caller (#2356), and ending ctx ends the wait for it and for the Git
+// command that checks an entry.
 func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status int, stderr []byte) (GitRepositoryAbsence, error) {
 	if absence := ReadGitRepositoryAbsence(status, stderr); absence != GitRepositoryNone {
 		return absence, nil
 	}
-	dir, err := Canonicalize(directory)
+	mountPoint := gitMountPoint(stderr)
+	entry, err := FileReadOffRuntime(ctx, "look for a .git Git skipped", func() (string, error) {
+		return nearestGitEntry(directory, mountPoint)
+	})
 	if err != nil {
-		// Callers interpret a wrapped ErrNotExist as a missing Git executable.
-		return GitRepositoryNotAbsent, fmt.Errorf("resolve %s: %v", directory, err)
+		return GitRepositoryNotAbsent, err
 	}
-	// Git names the first directory on another file system, which it did
-	// not search.
-	var mountPoint string
+	if entry == "" {
+		return GitRepositoryNone, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return GitRepositoryNotAbsent, err
+	}
+	// A valid entry can lie where Git did not look, such as a directory
+	// reached through a symbolic link.
+	probe, err := sessionKeepGit(ctx, filepath.Dir(entry), []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
+	if err != nil {
+		return GitRepositoryNotAbsent, err
+	}
+	if probe.Status.Success() {
+		return GitRepositoryNone, nil
+	}
+	if ReadGitRepositoryAbsence(probe.Status.ExitCode(), probe.Stderr) == GitRepositoryGone {
+		return GitRepositoryNotAbsent, &UnusableGitDirectoryError{Path: entry}
+	}
+	return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
+}
+
+// gitMountPoint is the directory Git names when it stops at another file
+// system: the first one it did not search. It is empty when Git names none.
+func gitMountPoint(stderr []byte) string {
 	for line := range bytes.Lines(stderr) {
 		line = bytes.TrimRight(line, "\r\n")
 		if rest, ok := bytes.CutPrefix(line, []byte("fatal: not a git repository (or any parent up to mount point ")); ok {
 			if named, ok := bytes.CutSuffix(rest, []byte(")")); ok {
-				mountPoint = filepath.Clean(filepath.FromSlash(string(named)))
+				return filepath.Clean(filepath.FromSlash(string(named)))
 			}
 		}
 	}
+	return ""
+}
+
+// nearestGitEntry is the nearest .git entry at or above directory that Git
+// searched, or "" when there is none. It reads the file system only, and a
+// test replaces it to hold the search.
+var nearestGitEntry = func(directory, mountPoint string) (string, error) {
+	dir, err := Canonicalize(directory)
+	if err != nil {
+		// Callers interpret a wrapped ErrNotExist as a missing Git executable.
+		return "", fmt.Errorf("resolve %s: %v", directory, err)
+	}
 	ceilings := gitCeilingDirectories()
-	for {
-		if dir == mountPoint {
-			return GitRepositoryNone, nil
-		}
+	for dir != mountPoint {
 		entry := filepath.Join(dir, ".git")
 		_, err := os.Stat(entry)
 		if err == nil {
-			// A valid entry can lie where Git did not look, such as a
-			// directory reached through a symbolic link.
-			probe, err := sessionKeepGit(ctx, dir, []string{"--git-dir=" + entry, "rev-parse", "--git-dir"}, "check repository")
-			if err != nil {
-				return GitRepositoryNotAbsent, err
-			}
-			if probe.Status.Success() {
-				return GitRepositoryNone, nil
-			}
-			if ReadGitRepositoryAbsence(probe.Status.ExitCode(), probe.Stderr) == GitRepositoryGone {
-				return GitRepositoryNotAbsent, &UnusableGitDirectoryError{Path: entry}
-			}
-			return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
+			return entry, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return GitRepositoryNotAbsent, err
+			return "", err
 		}
 		parent := filepath.Dir(dir)
 		// Git checks the directory it starts in even when that is a ceiling,
 		// and stops before each parent that is one.
 		if parent == dir || slices.Contains(ceilings, parent) {
-			return GitRepositoryNone, nil
+			return "", nil
 		}
 		dir = parent
 	}
+	return "", nil
 }
 
 // gitCeilingDirectories is GIT_CEILING_DIRECTORIES as Git on this computer
