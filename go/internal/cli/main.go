@@ -2283,7 +2283,7 @@ func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPrefl
 	var out strings.Builder
 	for _, skipped := range sizes {
 		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
-		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+		fmt.Fprintf(&out, "  %s (%s)\n", core.VisiblePath(skipped.Path), core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
 	}
 	return out.String()
 }
@@ -2296,9 +2296,9 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 		blocker := &blockers[index]
 		fmt.Fprintf(&out, "  %s\n", blocker.DisplayTitle())
 		for _, path := range blocker.Paths {
-			fmt.Fprintf(&out, "    - %s\n", core.SanitizeTerminalLine(path))
+			fmt.Fprintf(&out, "    - %s\n", core.VisiblePath(path))
 		}
-		out.WriteString(l10n.F("    fix: %s", core.SanitizeTerminalText(blocker.Remedy)) + "\n")
+		out.WriteString(l10n.F("    fix: %s", core.VisibleText(blocker.Remedy)) + "\n")
 	}
 	return out.String()
 }
@@ -3155,7 +3155,7 @@ func loginInner(ctx context.Context, args loginArgs) error {
 	if !ok {
 		return l10n.Errorf("unknown profile %s; configured profiles: %s", core.RustDebugString(profileID), profileIDs(&config))
 	}
-	status, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
+	status, err := accounts.Login(ctx, profileID, &profile, config.SessionSites(profile.Kind), accounts.LoginOptions{
 		SetupToken: args.setupToken,
 		CLI:        args.cli,
 		Method:     args.method,

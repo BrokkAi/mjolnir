@@ -504,6 +504,12 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				return core.MaterializedSession{}, err
 			}
 			if !available {
+				// Recovery stops this worker instead of swapping it, so a
+				// reserved swap ends here. Give it up before waiting for
+				// admission: a handoff waits for the swap, and the recovery
+				// copy that follows must not hold it.
+				swapAdmission.Release()
+				swapAdmission = nil
 				if err := executor.EndResumableWork("recover missing parent native history"); err != nil {
 					return core.MaterializedSession{}, err
 				}

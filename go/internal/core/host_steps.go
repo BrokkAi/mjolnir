@@ -182,8 +182,9 @@ func encodeHostSteps(steps []HostStep) string {
 		entries[index] = wire{Op: step.hostOp(), Args: step}
 	}
 	data, err := json.Marshal(struct {
-		Steps []wire `json:"steps"`
-	}{entries})
+		Steps       []wire   `json:"steps"`
+		ContainerSh []string `json:"containerSh"`
+	}{entries, InContainerArgs([]string{"sh", "-c"})})
 	if err != nil {
 		// Steps hold only strings, numbers and lists of them.
 		panic(fmt.Sprintf("encode host steps: %v", err))

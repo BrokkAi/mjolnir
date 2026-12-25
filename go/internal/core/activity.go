@@ -832,6 +832,9 @@ type IdleContext struct {
 	MonitorDescription *string
 	ReviewerWork       string
 	BusyMailboxEvents  int
+	// UnfinishedToolRequests is the session's accepted tool requests with an
+	// effect that the daemon has not finished. The worker's root holds them.
+	UnfinishedToolRequests int
 
 	// Suspend also protects queued work held by steering and operations
 	// that would be abandoned when the environment is released.
@@ -907,6 +910,15 @@ func (c IdleContext) WithWorkerAdmissions(monitors, reviewers int) IdleContext {
 // without asking again whether the session is idle.
 func (c IdleContext) WorkerAdmissionsBlock() bool {
 	return c.ActiveMonitors > 0 || c.ReviewerAdmissions > 0
+}
+
+// waitsForToolRequests is whether the stop c asks about would leave the
+// session's unfinished tool requests unseen: a Suspend retires the worker root
+// that holds them, and a parked worker reads them only at its next wake. A
+// replacement on the same root goes on with them, and a Move drains the ones
+// it must keep itself.
+func (c *IdleContext) waitsForToolRequests() bool {
+	return c.Replacement == WorkerReplacementIdlePark || c.Suspend && c.movePurpose == ""
 }
 
 // IdleVerdict holds the ordered reasons a worker cannot be stopped.
@@ -1000,6 +1012,9 @@ func IdleFor(facts *ActivityFacts, context *IdleContext) IdleVerdict {
 	}
 	if context.nativeAgents > 0 && facts.Execution != RelayExecutionStateClosed {
 		background(fmt.Sprintf("%d native agent(s)", context.nativeAgents))
+	}
+	if context.UnfinishedToolRequests > 0 && context.waitsForToolRequests() {
+		turn(fmt.Sprintf("%d tool request(s) of the session are not finished", context.UnfinishedToolRequests))
 	}
 	if context.BusyMailboxEvents > 0 {
 		count := context.BusyMailboxEvents

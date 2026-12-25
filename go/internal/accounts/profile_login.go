@@ -12,6 +12,7 @@ package accounts
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,8 +21,9 @@ import (
 )
 
 // ProfileLoginStatuses is the status of every profile in config, keyed by
-// profile id. Each profile is probed concurrently under its own 10 s
-// deadline (Rust: `profile_login::statuses`).
+// profile id, at the sites its sessions can use (Config.SessionSites). Each
+// profile is probed concurrently under its own 10 s deadline (Rust:
+// `profile_login::statuses`).
 func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[string]core.LoginStatus {
 	type probed struct {
 		id     string
@@ -35,7 +37,7 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 			defer group.Done()
 			executor := core.NewCancellableProcessExecutor(cancelled).
 				WithDeadline(10 * time.Second)
-			result := ProfileLoginStatus(id, &profile, executor)
+			result := ProfileLoginStatus(id, &profile, config.SessionSites(profile.Kind), executor)
 			if executor.IsCancelled() {
 				result = core.LoginStatusUnknown{Detail: fmt.Sprintf(
 					"profile %s login probe cancelled or exceeded its 10 s deadline", id)}
@@ -53,12 +55,17 @@ func ProfileLoginStatuses(config *core.Config, cancelled *atomic.Bool) map[strin
 }
 
 // ProfileLoginStatus is whether profile has a usable harness login or needs
-// no interactive login (Rust: `profile_login::status`). It is judged by this
-// machine's rules, as the sign-in it offers or withholds is (#2647).
-func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
-	switch scheme := profile.AuthScheme().(type) {
+// no interactive login at sites (Rust: `profile_login::status`). Settings
+// offers Sign in unless it is NotRequired, so it is NotRequired only when no
+// site uses the harness's own login (HarnessProfile.SignInScheme). A login
+// some sessions read from their environment counts only when every site that
+// uses the login has one.
+func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []core.SessionSite, executor core.CommandExecutor) core.LoginStatus {
+	scheme, loginSites := profile.SignInScheme(sites)
+	readsLogin := slices.ContainsFunc(loginSites, func(site core.LaunchSite) bool { return UsesStoredLogin(profileID, profile, site) })
+	switch scheme := scheme.(type) {
 	case core.AuthSchemeApiKey:
-		if profile.SuppliesAPIKey(scheme.EnvKey, core.ProfileOnlySite(core.ThisMachineOS())) {
+		if slices.ContainsFunc(sites, func(site core.SessionSite) bool { return profile.SuppliesAPIKey(scheme.EnvKey, site.LaunchSite) }) {
 			return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " API key"}
 		}
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
@@ -77,22 +84,41 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 			return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read OpenCode logins: %v", err)}
 		case logins != nil:
 			return core.LoginStatusSignedIn{}
-		case len(profile.OpencodeEnvironmentLogins(core.ProfileOnlySite(core.ThisMachineOS()))) > 0:
+		case !readsLogin:
 			return core.LoginStatusSignedIn{}
 		default:
 			return core.LoginStatusSignedOut{}
 		}
 	case core.AuthSchemeNativeLogin:
-		if ClaudeTokenSupplied(profileID, profile, core.ProfileOnlySite(core.ThisMachineOS())) {
+		if !readsLogin {
 			return core.LoginStatusSignedIn{}
 		}
-		return nativeLoginStatus(profile, executor)
+		return nativeLoginStatus(profile, loginSites[0], executor)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
+}
+
+// UsesStoredLogin is whether a session at site authenticates with the
+// profile's stored login: its scheme there is the harness's own login
+// (AuthScheme.SyncsLogin), and neither a Claude token nor an OpenCode provider
+// key in the launch environment stands in for it. The stored login is the
+// same for every such site.
+func UsesStoredLogin(profileID string, profile *core.HarnessProfile, site core.LaunchSite) bool {
+	switch profile.AuthSchemeAt(nil, site).(type) {
+	case core.AuthSchemeNativeLogin:
+		return !ClaudeTokenSupplied(profileID, profile, site)
+	case core.AuthSchemeNativeLoginStore:
+		return len(profile.OpencodeEnvironmentLogins(site)) == 0
+	case core.AuthSchemeApiKey, core.AuthSchemeInlineApiKey, core.AuthSchemeAwsCredentialChain,
+		core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+		return false
+	}
+	panic("unclassified auth scheme")
 }
 
 // nativeLoginStatus is the AuthScheme::NativeLogin arm of ProfileLoginStatus.
-func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecutor) core.LoginStatus {
+// site is one that uses the login.
+func nativeLoginStatus(profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor) core.LoginStatus {
 	//
 	// On a Mac the Keychain item is the only Claude login; a
 	// `.credentials.json` there (a profile home's, or Claude Code's
@@ -114,12 +140,12 @@ func nativeLoginStatus(profile *core.HarnessProfile, executor core.CommandExecut
 			return core.LoginStatusSignedIn{}
 		}
 	}
-	if !HarnessIsAuthenticatedWithExecutor(profile, core.ProfileOnlySite(core.ThisMachineOS()), executor) {
+	if !HarnessIsAuthenticatedWithExecutor(profile, site, executor) {
 		return core.LoginStatusSignedOut{}
 	}
 	// Authenticated, but a recorded access-token expiry is worth calling
 	// out. Harnesses with no expiry record simply stay "signed in".
-	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarker())
+	snapshot, bytes, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarkerAt(nil, site))
 	if err != nil {
 		return core.LoginStatusUnknown{Detail: fmt.Sprintf("could not read credentials: %v", err)}
 	}

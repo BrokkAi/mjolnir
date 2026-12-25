@@ -102,6 +102,10 @@ func (c *dashboardContext) cancelBackgroundWork() {
 	c.usageReport.cancel()
 	c.cancelChatOpen()
 	c.criticalOperations.CancelAll()
+	// CancelAll stopped any path completion and project discovery in flight;
+	// without their handles, their cancelled answers are dropped.
+	c.completionJob = nil
+	c.discoveryJob = nil
 	c.cancelSessionPreflight()
 	if active := c.activeImport; active != nil {
 		active.cancelled.Store(true)

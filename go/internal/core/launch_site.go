@@ -85,3 +85,36 @@ func (h HarnessProfile) RefusalAt(id string, site LaunchSite) (string, bool) {
 	}
 	return h.MissingNativeLoginReason(id, site)
 }
+
+// SignInScheme is how this profile authenticates at sites
+// (Config.SessionSites), as far as signing in goes. A sign-in runs on this
+// machine and every session receives it, so it helps when at least one site
+// uses the harness's own login (AuthScheme.SyncsLogin): the scheme is then
+// that login, and loginSites names the sites that use it. Otherwise
+// loginSites is empty and the scheme is the first site's. Settings' login
+// status and its Sign in, `mj login` and doctor's advice all ask this, so
+// they agree (#2647). No sites means this machine, as Config.SessionSites
+// answers when no runtime would take a session.
+func (h HarnessProfile) SignInScheme(sites []SessionSite) (scheme AuthScheme, loginSites []LaunchSite) {
+	if len(sites) == 0 {
+		sites = []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}}
+	}
+	var first AuthScheme
+	resolver := NewCodexProviderResolver()
+	for _, site := range sites {
+		at := h.AuthSchemeAt(resolver, site.LaunchSite)
+		if first == nil {
+			first = at
+		}
+		if at.SyncsLogin() {
+			if scheme == nil {
+				scheme = at
+			}
+			loginSites = append(loginSites, site.LaunchSite)
+		}
+	}
+	if scheme == nil {
+		scheme = first
+	}
+	return scheme, loginSites
+}

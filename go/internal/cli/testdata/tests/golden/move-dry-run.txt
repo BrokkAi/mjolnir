@@ -4,7 +4,11 @@ Keep directory contents to discard (8 B):
 Blockers:
   External worktrees & Git state
     - /workspace/outside
-    fix: unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending
+    fix: unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C '/workspace/clone' worktree remove --force '/workspace/outside'` or move it inside the clone
+  Hidden tracked edits
+    - "a\x1b[2Jb\r\n\t\u009b\u202e"
+    - notes  draft.txt
+    fix: Clear index flags for a\x1b[2Jb\r\n\t\u009b\u202e
 
 === part of the keep directory unreadable ===
 Route: direct host-to-host (or daemon stream fallback)
@@ -39,8 +43,8 @@ In-progress Git operation (rebase, linked: merge) stays in the raw checkout and 
 Route: direct host-to-host (or daemon stream fallback)
 2 working sub-agents will be stopped; the session is told which when it resumes.
 would be lost (ignored files are never kept):
-  - scratch.txt
-  - evil name.txt
+  - notes  draft.txt
+  - "a\x1b[2Jb\r\n\t\u009b\u202e"
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)
 
@@ -51,7 +55,7 @@ This Move stops the session's sub-agents, but how many of them are working could
 === untracked items in a raw checkout ===
 Route: direct host-to-host (or daemon stream fallback)
 untracked items staying in the raw checkout:
-  - scratch.txt
-  - evil name.txt
+  - notes  draft.txt
+  - "a\x1b[2Jb\r\n\t\u009b\u202e"
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)

@@ -1341,18 +1341,19 @@ func hostSideReadCommand(locator *core.TargetsTargetLocator, path string) string
 
 func hostSideWriteVerifyCommand(locator *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string) string {
 	inner := archiveWriteScript("; ", destinationPath, expectedSHA256)
+	bash := core.ContainerShellWords("bash")
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare,
 		core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
 		return "bash -c " + shellQuote(inner)
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorSshPodman:
-		return "podman exec -i " + shellQuote(locator.ContainerID) + " bash -c " + shellQuote(inner)
+		return "podman exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
 	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
-		return "docker exec -i " + shellQuote(locator.ContainerID) + " bash -c " + shellQuote(inner)
+		return "docker exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
 	case core.TargetsTargetLocatorAppleContainer, core.TargetsTargetLocatorSshAppleContainer:
-		return "container exec -i " + shellQuote(locator.ContainerID) + " bash -c " + shellQuote(inner)
+		return "container exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
 	case core.TargetsTargetLocatorSshNitro:
-		return core.EngineShellWords(core.MicrovmEngine) + " exec -i " + shellQuote(locator.ContainerID) + " bash -c " + shellQuote(inner)
+		return core.EngineShellWords(core.MicrovmEngine) + " exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
 	}
 	panic(fmt.Sprintf("unknown target locator kind %q", locator.Kind))
 }

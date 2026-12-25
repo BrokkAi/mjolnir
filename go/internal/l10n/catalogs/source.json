@@ -2465,6 +2465,7 @@
         "internal/controller/controller_resume_restore.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
+        "internal/core/transcript.go",
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
@@ -2488,8 +2489,10 @@
     },
     "%s\n%s": {
       "in": [
+        "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
-        "internal/core/elicitation.go"
+        "internal/core/elicitation.go",
+        "internal/core/transcript.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -3555,6 +3558,11 @@
     "%s · nothing to reclaim": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "%s · output truncated": {
+      "in": [
+        "internal/transcript/transcript.go"
       ]
     },
     "%s · sidebar %s": {
@@ -5649,6 +5657,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -7394,6 +7407,11 @@
     "Could not use the daemon on %s: %s": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "Could not verify %s. The import used local remote-tracking refs. Resuming in a workspace may fail if a branch was deleted or rewritten on the server.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Coverage": {
@@ -10163,7 +10181,7 @@
     },
     "Imported %s session %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -15347,7 +15365,7 @@
         "internal/worker/acp_goal.go"
       ]
     },
-    "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session.": {
+    "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session.": {
       "in": [
         "internal/sessiontypes/lib.go"
       ]
@@ -15395,6 +15413,11 @@
     "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
       "in": [
         "internal/controller/controller.go"
+      ]
+    },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
@@ -16754,6 +16777,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -17980,11 +18008,6 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept.": {
-      "in": [
-        "internal/sessiontypes/lib.go"
-      ]
-    },
     "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -19051,6 +19074,11 @@
         "internal/core/local_git.go"
       ]
     },
+    "The recovery checkpoint could not be saved; the existing environment was kept. Try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
     "The recovery copy did not restore these repositories: %s.": {
       "in": [
         "internal/controller/controller_resume_in_place.go",
@@ -19342,7 +19370,7 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
-    "The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
+    "The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -21186,6 +21214,7 @@
     },
     "[invalid tool call]": {
       "in": [
+        "internal/transcript/transcript.go",
         "internal/tui/ingest.go"
       ]
     },
@@ -23116,6 +23145,16 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "exit status unavailable": {
+      "in": [
+        "internal/transcript/transcript.go"
+      ]
+    },
+    "exited %d": {
+      "in": [
+        "internal/transcript/transcript.go"
+      ]
+    },
     "expand/collapse": {
       "in": [
         "internal/tui/actions.go"
@@ -23397,6 +23436,11 @@
     "in container %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "in-progress %s requires `--abort-operation` consent before moving": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "in-progress %s requires `--abort-operation` consent before suspending": {
@@ -23737,6 +23781,11 @@
     "keys.%s = \"%s\": %s": {
       "in": [
         "internal/core/config_keys.go"
+      ]
+    },
+    "killed by %s": {
+      "in": [
+        "internal/transcript/transcript.go"
       ]
     },
     "last 24 clock hours": {
@@ -24929,6 +24978,11 @@
     "output %d": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "output truncated": {
+      "in": [
+        "internal/transcript/transcript.go"
       ]
     },
     "over pace": {
@@ -27082,6 +27136,11 @@
     "task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "terminal %s": {
+      "in": [
+        "internal/transcript/transcript.go"
       ]
     },
     "terminal authentication is required": {

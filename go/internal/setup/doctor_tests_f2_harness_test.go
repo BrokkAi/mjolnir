@@ -12,8 +12,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -336,31 +339,31 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	mixedHosts := core.DefaultConfig()
 	mixedHosts.Targets = hosts
 	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
-	checks = append(checks, harnessProfileChecks("mcode", &mcode, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("mcode", &mcode, mixedHosts.SessionSites(mcode.Kind), mixedHosts.SessionSites(mcode.Kind), alwaysFailingExecutor())...)
 	mcode.Enabled = false
-	checks = append(checks, harnessProfileChecks("mcode-disabled", &mcode, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("mcode-disabled", &mcode, mixedHosts.SessionSites(mcode.Kind), mixedHosts.SessionSites(mcode.Kind), alwaysFailingExecutor())...)
 	// A runtime that cannot launch the harness at all is not one of them.
 	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
 	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})
-	checks = append(checks, harnessProfileChecks("dsh", &dsh, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("dsh", &dsh, mixedHosts.SessionSites(dsh.Kind), mixedHosts.SessionSites(dsh.Kind), alwaysFailingExecutor())...)
 	// Claude Code uses Vertex AI or Foundry ahead of a Claude login, so doctor
 	// neither asks for a login nor takes a leftover one as proof.
 	vertex := core.NewHarnessProfile(core.HarnessKindClaude, home)
 	vertex.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"})
-	checks = append(checks, harnessProfileChecks("vertex", &vertex, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("vertex", &vertex, mixedHosts.SessionSites(vertex.Kind), mixedHosts.SessionSites(vertex.Kind), alwaysFailingExecutor())...)
 	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"leftover"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	foundry := core.NewHarnessProfile(core.HarnessKindClaude, home)
 	foundry.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"})
-	checks = append(checks, harnessProfileChecks("foundry", &foundry, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("foundry", &foundry, mixedHosts.SessionSites(foundry.Kind), mixedHosts.SessionSites(foundry.Kind), alwaysFailingExecutor())...)
 
 	// The identity probe runs here and must still get the AWS profile that only
 	// a Windows harness reads.
 	mixedCase := profile(nil)
 	mixedCase.Environment = core.EnvironmentFromMap(map[string]string{"claude_code_use_bedrock": "1", "aws_profile": "mixed"})
 	identity := newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
-	if check := harnessProfileCheck("mixed-case", mixedCase, core.SessionSite{LaunchSite: core.ProfileOnlySite(core.SshHostOsWindows)}, identity); check.Status != CheckStatusReady {
+	if check := harnessProfileCheck("mixed-case", mixedCase, core.SessionSite{LaunchSite: core.ProfileOnlySite(core.SshHostOsWindows)}, nil, identity); check.Status != CheckStatusReady {
 		t.Fatalf("%+v", check)
 	}
 	if got := identity.seen()[0].Env["AWS_PROFILE"]; got != "mixed" {
@@ -399,7 +402,8 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.claude"}},
 		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
-		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude"}},
+		// POSIX sessions do not read the token, so they need the login (#2743).
+		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets.podman"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
@@ -421,7 +425,7 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 			}
 			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}, tc.off: {}}
 			var got []string
-			for _, check := range harnessProfileChecks("claude", &profile, &config, tc.executor) {
+			for _, check := range harnessProfileChecks("claude", &profile, config.SessionSites(profile.Kind), config.SessionSites(profile.Kind), tc.executor) {
 				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
 			}
 			if !slices.Equal(got, tc.want) {
@@ -437,12 +441,34 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 // of its own that Mjolnir neither forwards nor can check (#2649).
 func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
-	t.Setenv("MINIMAX_API_KEY", "")
+	for _, name := range []string{"MINIMAX_API_KEY", "COPILOT_GITHUB_TOKEN", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Setenv(name, "")
+	}
 	claude := func(environment map[string]string) core.HarnessProfile {
 		profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 		profile.Environment = core.EnvironmentFromMap(environment)
 		return profile
 	}
+	// A profile of kind, signed in when login is the harness's login file.
+	signedIn := func(kind core.HarnessKind, login string) core.HarnessProfile {
+		profile := core.NewHarnessProfile(kind, t.TempDir())
+		if login != "" {
+			if err := os.WriteFile(core.HarnessAuthenticationMarker(kind, profile.Home), []byte(login), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return profile
+	}
+	const copilotLogin = `{"authTokens":{"https://github.com:octocat":"gho_fixture"}}`
+	// Claude Code's status on the CLI and in the macOS Keychain: either reads
+	// it as a login.
+	claudeStatus := func(stdout string) func() core.CommandExecutor {
+		return func() core.CommandExecutor { return newFakeExecutor(respond(output(stdout))) }
+	}
+	// One answer only: the stored login is asked about once however many
+	// sites use it.
+	claudeSignedOut := func() core.CommandExecutor { return newFakeExecutor(respond(failed(""))) }
+	const claudeLoggedIn = `{"loggedIn":true,"claudeAiOauth":{"accessToken":"fixture"}}`
 	box := func(environment map[string]string) core.TargetTemplate {
 		template := container("example.test/dev:1")
 		template.Environment = core.EnvironmentFromMap(environment)
@@ -471,18 +497,54 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			map[string]core.TargetTemplate{"box": box(bedrock)}, awsWorks,
 			[]string{"warning harness.agent"}, "selects Amazon Bedrock"},
 		{"another target does not", claude(token), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock where another needs a login", claude(nil), map[string]core.TargetTemplate{"box": box(bedrock), "plain": plain}, alwaysFailingExecutor,
-			[]string{"fixable harness.agent", "warning harness.agent.targets.environment"}, "environment of target box selects Amazon Bedrock"},
+			[]string{"fixable harness.agent", "warning harness.agent.targets.box"}, "environment of target box selects Amazon Bedrock"},
 		{"a target supplies the key", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "authentication is available"},
 		{"another target does not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on plain cannot use this profile"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
 		{"a target that spells the key differently", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.agent", "warning harness.agent.targets"}, "Sessions on other cannot use this profile"},
+			[]string{"ready harness.agent", "warning harness.agent.targets.other"}, "Sessions on other cannot use this profile"},
+		// Each target's own warning has an ID of its own (#2772), even for a
+		// target named like the old environment check.
+		{"two targets do not supply it", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"MINIMAX_API_KEY": "key"}), "other": box(map[string]string{"Minimax_Api_Key": "key"}), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.other", "warning harness.agent.targets.plain"}, "Sessions on plain cannot use this profile"},
+		{"two targets select cloud providers", claude(token),
+			map[string]core.TargetTemplate{"environment": box(bedrock), "plain": plain, "vertex": box(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"})}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.environment", "warning harness.agent.targets.vertex"}, "environment of target vertex selects"},
+		// A target that supplies a credential does not vouch for targets whose
+		// sessions use the stored login (#2743).
+		{"a target supplies a Copilot token", signedIn(core.HarnessKindCopilot, ""),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"COPILOT_GITHUB_TOKEN": "token"}), "plain": plain, "plain2": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain, plain2 need the profile's stored login"},
+		{"a target supplies a Copilot token beside a login", signedIn(core.HarnessKindCopilot, copilotLogin),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"COPILOT_GITHUB_TOKEN": "token"}), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent"}, "authentication is available"},
+		{"a target supplies a Claude token", claude(nil), map[string]core.TargetTemplate{"box": box(token), "plain": plain}, claudeSignedOut,
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+		{"a target supplies an Anthropic API key", claude(nil), map[string]core.TargetTemplate{"box": box(map[string]string{"ANTHROPIC_API_KEY": "key"}), "plain": plain}, claudeSignedOut,
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+		{"a target supplies an Anthropic API key beside a login", claude(nil), map[string]core.TargetTemplate{"box": box(map[string]string{"ANTHROPIC_API_KEY": "key"}), "plain": plain}, claudeStatus(claudeLoggedIn),
+			[]string{"ready harness.agent"}, "authentication is available"},
+		{"a target selects Bedrock with an API key where another needs a login", claude(nil),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "key"}), "plain": plain}, claudeSignedOut,
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+		{"sites around a token share one login check", claude(nil),
+			map[string]core.TargetTemplate{"a-plain": plain, "b-token": box(token), "c-plain": box(map[string]string{"TZ": "UTC"})}, claudeSignedOut,
+			[]string{"ready harness.agent", "warning harness.agent.targets.a-plain", "warning harness.agent.targets.c-plain"}, "Sessions on c-plain need the profile's stored login"},
+		{"sites after a token share one login check", claude(nil),
+			map[string]core.TargetTemplate{"a-token": box(token), "b-plain": plain, "c-plain": box(map[string]string{"TZ": "UTC"})}, claudeSignedOut,
+			[]string{"ready harness.agent", "warning harness.agent.targets.b-plain", "warning harness.agent.targets.c-plain"}, "Sessions on b-plain need the profile's stored login"},
+		{"a target supplies an OpenCode provider key", signedIn(core.HarnessKindOpenCode, ""),
+			map[string]core.TargetTemplate{"box": box(map[string]string{"DEEPSEEK_API_KEY": "key"}), "plain": plain}, alwaysFailingExecutor,
+			[]string{"ready harness.agent", "warning harness.agent.targets.plain"}, "Sessions on plain need the profile's stored login"},
+		{"no runtime takes sessions", core.NewHarnessProfile(core.HarnessKindMcode, t.TempDir()), nil, alwaysFailingExecutor,
+			[]string{"fixable harness.agent"}, "MINIMAX_API_KEY"},
 		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
 			[]string{"ready harness.agent"}, "An Amazon Bedrock API key is available"},
@@ -498,11 +560,16 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			config.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
 			config.Targets = tc.targets
 			var got, details []string
-			for _, check := range harnessProfileChecks("agent", &tc.profile, &config, tc.executor()) {
+			ids := map[string]bool{}
+			for _, check := range harnessProfileChecks("agent", &tc.profile, config.SessionSites(tc.profile.Kind), config.SessionSites(tc.profile.Kind), tc.executor()) {
+				if ids[check.ID] {
+					t.Errorf("check ID %s repeats", check.ID)
+				}
+				ids[check.ID] = true
 				got = append(got, fmt.Sprintf("%s %s", check.Status, check.ID))
 				details = append(details, check.Detail)
 				// A refusal names both tables a launch reads, never one alone.
-				if check.ID == "harness.agent.targets" && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
+				if strings.Contains(check.Detail, "cannot use this profile") && (check.Remediation == nil || !strings.Contains(*check.Remediation, "in the profile's `environment` and, for a container target, in the target's")) {
 					t.Fatalf("refusal remediation %v", check.Remediation)
 				}
 			}
@@ -638,5 +705,150 @@ func TestDoctorReportsAlternateSpellingsOfReservedSkills(t *testing.T) {
 	got := profileSkillChecks("work", profile)
 	if len(got) != 1 || !strings.Contains(got[0].Detail, variant) || strings.Contains(got[0].Detail, builtin) {
 		t.Fatalf("expected only a reserved name warning for %s: %+v", variant, got)
+	}
+}
+
+// A sign-in runs on this machine and every session receives it, so Settings'
+// status and Sign in, `mj login` and doctor's advice ask the same question of
+// the same runtimes, those the saved configuration would give a session: does
+// one of them use the harness's own login? Each reads the profile's variables
+// by its own system's rules, whatever system this machine runs (#2647).
+func TestSettingsMjLoginAndDoctorAgreeWhetherASignInHelps(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	// No container engine answers, so doctor checks only the runtimes the
+	// configuration names; the sign-in question does not depend on that.
+	t.Setenv("PATH", t.TempDir())
+	windowsTarget := core.TargetTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}})
+	posixTarget := core.TargetTemplate(core.TargetTemplateLocalBare{})
+	if core.ThisMachineOS().IsWindows() {
+		windowsTarget, posixTarget = core.TargetTemplateLocalBare{}, core.TargetTemplateLocalPodman{}
+	}
+	// A container runtime whose own environment selects Bedrock: a
+	// configured runtime, so doctor keeps it when its engine check fails.
+	bedrockBox := core.TargetTemplate(core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{
+		Image: core.DefaultSessionImage, Environment: core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}),
+	}})
+	const windows, posix, box = "windows", "posix", "box"
+	copilotWindowsOnly := map[string]string{"Copilot_GitHub_Token": "token"}
+	bedrockWindowsOnly := map[string]string{"claude_code_use_bedrock": "1"}
+	// Windows reads the greatest of the spellings it treats as one name.
+	bedrockPosixOnly := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "claude_code_use_bedrock": "0"}
+	for _, tc := range []struct {
+		name        string
+		kind        core.HarnessKind
+		environment map[string]string
+		targets     []string
+		// standard leaves the standard container runtimes turned on.
+		standard bool
+		helps    bool
+		// doctorAdvises: doctor finds no login and recommends `mj login`.
+		doctorAdvises bool
+	}{
+		{"a token only the Windows target reads", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows}, false, false, false},
+		{"a token the Windows target reads beside a POSIX one", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows, posix}, false, true, false},
+		{"a token only Windows reads on a POSIX target", core.HarnessKindCopilot, copilotWindowsOnly, []string{posix}, false, true, true},
+		{"a token the Windows target reads beside the standard containers", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows}, true, true, false},
+		{"Bedrock only the Windows target reads", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows}, false, false, false},
+		{"Bedrock only Windows reads on a POSIX target", core.HarnessKindClaude, bedrockWindowsOnly, []string{posix}, false, true, true},
+		{"Bedrock the Windows target reads beside a POSIX one", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows, posix}, false, true, true},
+		{"Bedrock only POSIX reads on a Windows target", core.HarnessKindClaude, bedrockPosixOnly, []string{windows}, false, true, true},
+		{"Bedrock only the POSIX target reads", core.HarnessKindClaude, bedrockPosixOnly, []string{posix}, false, false, false},
+		// Every runtime fails its check: the standard containers' engine is
+		// stopped, and localhost is off (#2796).
+		{"Bedrock only POSIX reads on the standard containers", core.HarnessKindClaude, bedrockPosixOnly, nil, true, false, false},
+		{"a container runtime selects Bedrock", core.HarnessKindClaude, nil, []string{box}, false, false, false},
+		{"Bedrock with no runtime at all", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, nil, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
+			profile.Environment = core.EnvironmentFromMap(tc.environment)
+			saved := core.DefaultConfig()
+			saved.Profiles = map[string]core.HarnessProfile{"agent": profile}
+			saved.Targets = map[string]core.TargetTemplate{}
+			for _, id := range tc.targets {
+				saved.Targets[id] = map[string]core.TargetTemplate{windows: windowsTarget, posix: posixTarget, box: bedrockBox}[id]
+			}
+			saved.DisabledTargets = map[string]struct{}{"localhost": {}}
+			if !tc.standard {
+				for _, id := range []string{"podman", "docker", "apple-container"} {
+					saved.DisabledTargets[id] = struct{}{}
+				}
+			}
+			// What core.ConfigLoad gives Settings and `mj login`.
+			loaded := saved.WithLocalTargets()
+			sites := loaded.SessionSites(tc.kind)
+
+			status := accounts.ProfileLoginStatuses(&loaded, &atomic.Bool{})["agent"]
+			if _, notRequired := status.(core.LoginStatusNotRequired); notRequired == tc.helps {
+				t.Errorf("Settings status %#v", status)
+			}
+			if obvious := client.ObviousNoInteractiveLogin(&profile, sites); obvious && tc.helps {
+				t.Errorf("Settings refuses Sign in")
+			}
+			if _, _, err := core.LoginCommand(&profile, sites); (err == nil) != tc.helps {
+				t.Errorf("mj login: %v", err)
+			}
+			offered := offeredTargets(&saved, nil)
+			var main *DoctorCheck
+			for _, check := range harnessChecks(configStatus{Value: &saved}, &offered, alwaysFailingExecutor()) {
+				if check.ID == "harness.agent" {
+					main = &check
+				}
+			}
+			if main == nil {
+				t.Fatal("doctor did not check the profile")
+			}
+			advises := main.Status == CheckStatusFixable && main.Remediation != nil && strings.Contains(*main.Remediation, "mj login --profile agent")
+			if advises != tc.doctorAdvises {
+				t.Errorf("doctor %s: %s; %v", main.Status, main.Detail, main.Remediation)
+			}
+			// Doctor finds a login missing only where a sign-in would help.
+			if strings.Contains(main.Detail, "No usable authentication") && !tc.helps {
+				t.Errorf("doctor reports a missing login that mj login refuses: %s; %v", main.Detail, main.Remediation)
+			}
+		})
+	}
+}
+
+// With no runtime able to take a session, doctor judges the profile where
+// sessions start once one can, as `mj login` does, not on this machine with
+// no runtime environment (#2796). The runtime it cannot use runs another
+// system than this machine, so the two places read the profile differently.
+func TestDoctorJudgesAProfileWhereSessionsStartWhenNoRuntimeIsUsable(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	target := core.TargetTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox.test", Os: core.SshHostOsWindows}})
+	// Only Windows reads this spelling as Bedrock.
+	environment := map[string]string{"claude_code_use_bedrock": "1"}
+	if core.ThisMachineOS().IsWindows() {
+		target = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posixbox.test", Os: core.SshHostOsPosix}}
+		// Only POSIX reads this one as Bedrock: Windows reads the greatest
+		// of the spellings it treats as one name.
+		environment = map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "claude_code_use_bedrock": "0"}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(environment)
+	saved := core.DefaultConfig()
+	saved.Profiles = map[string]core.HarnessProfile{"agent": profile}
+	saved.Targets = map[string]core.TargetTemplate{"box": target}
+	saved.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "docker": {}, "apple-container": {}}
+	// The runtime failed its check, so none is offered.
+	offered := saved.WithLocalTargets()
+	delete(offered.Targets, "box")
+	if _, _, err := core.LoginCommand(&profile, saved.WithLocalTargets().SessionSites(profile.Kind)); err == nil {
+		t.Fatal("mj login would sign in; the profile should authenticate with the AWS credential chain on box")
+	}
+	checked := false
+	for _, check := range harnessChecks(configStatus{Value: &saved}, &offered, alwaysFailingExecutor()) {
+		if check.ID != "harness.agent" {
+			continue
+		}
+		checked = true
+		if !strings.Contains(check.Detail, "AWS credential chain") {
+			t.Fatalf("doctor %s: %s; %v", check.Status, check.Detail, check.Remediation)
+		}
+	}
+	if !checked {
+		t.Fatal("doctor did not check the profile")
 	}
 }

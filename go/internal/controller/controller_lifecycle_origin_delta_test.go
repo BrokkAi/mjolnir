@@ -679,6 +679,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			false,
 			SuspendSettlementSuspend,
 			false,
+			true,
 			core.MovePurposeQuotaRetry,
 			&sealed,
 		)

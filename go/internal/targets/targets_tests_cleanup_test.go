@@ -495,7 +495,7 @@ func TestNativeTemporaryStorageIsInitializedAndCleanupIsRepeatable(t *testing.T)
 		if !strings.Contains(invocations, "chown 0:0 /tmp; chmod 1777 /tmp") {
 			t.Fatalf("%s: %s", engine, invocations)
 		}
-		usesRecordedPodmanUser := engine == "podman" && strings.Contains(invocations, fmt.Sprintf("exec %s sh -c", name))
+		usesRecordedPodmanUser := engine == "podman" && strings.Contains(invocations, "exec "+name+" "+strings.Join(core.InContainerArgs([]string{"sh", "-c"}), " "))
 		usesExplicitDockerUser := engine == "docker" && strings.Contains(invocations, "exec --user 0")
 		if !usesRecordedPodmanUser && !usesExplicitDockerUser {
 			t.Fatalf("%s: %s", engine, invocations)

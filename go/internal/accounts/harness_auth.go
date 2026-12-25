@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,10 +127,15 @@ func harnessAuthIsFile(path string) bool {
 // ClaudeCLIReportsAuthenticated asks Claude Code about a scoped profile.
 // Setting `CLAUDE_CONFIG_DIR` for the default home changes Claude's profile
 // selection, so the default home is never asked.
+//
+// Claude Code reports a login for a token or a cloud provider switch in its
+// environment, and a session that uses Claude's own login gets none of
+// them, so the command runs without any this process has (#2805).
 func ClaudeCLIReportsAuthenticated(home string, executor core.CommandExecutor) bool {
 	command := core.NewCommandSpec("claude", []string{"auth", "status", "--json"}).
 		WithPurpose("check Claude Code authentication")
 	command.Env[core.HarnessKindClaude.HomeEnv()] = home
+	command.EnvRemove = slices.Clone(core.ClaudeEnvironmentLoginVariables)
 	output, err := executor.Execute(&command)
 	if err != nil || output.Status != 0 {
 		return false

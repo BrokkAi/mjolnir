@@ -50,7 +50,19 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 	var checks []DoctorCheck
 	for _, id := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 		profile := cfg.Profiles[id]
-		checks = append(checks, harnessProfileChecks(id, &profile, offered, executor)...)
+		// Advice to sign in asks what `mj login` asks: every runtime the saved
+		// configuration would give a session, not only those offered here.
+		loginSites := cfg.WithLocalTargets().SessionSites(profile.Kind)
+		// The profile is judged where a new session can start now. When no
+		// runtime can take one, it is judged where sessions start once one
+		// can, as `mj login` judges it, not on this machine with no runtime
+		// (#2796).
+		sites := loginSites
+		for range offered.SessionTargets(profile.Kind) {
+			sites = offered.SessionSites(profile.Kind)
+			break
+		}
+		checks = append(checks, harnessProfileChecks(id, &profile, sites, loginSites, executor)...)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
 		if profile.Enabled {
 			checks = append(checks, profileSkillChecks(id, profile)...)
@@ -59,25 +71,29 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 	return checks
 }
 
-// harnessProfileChecks checks one profile at each launch site its sessions can
-// have among the targets cfg offers: a system and a target environment. One
+// harnessProfileChecks checks one profile at each of sites, the launch sites
+// its sessions can have: a system and a target environment. One
 // that passes at any of them is ready. Otherwise a site it fails at comes
 // before one whose credentials nothing here can check. The targets whose launch
-// would refuse the profile, or whose environment changes how it authenticates,
-// are then named in warnings of their own.
-func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
-	sites := cfg.SessionSites(profile.Kind)
-	checkAt := func(site core.SessionSite) DoctorCheck {
-		return harnessProfileCheck(id, profile, site, executor)
-	}
-	main, mainSite := checkAt(sites[0]), sites[0]
-	for _, site := range sites[1:] {
-		if main.Status == CheckStatusReady {
-			break
+// would refuse the profile, whose environment changes how it authenticates, or
+// whose sessions need a stored login the profile lacks, are then named in
+// warnings of their own.
+func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginSites []core.SessionSite, executor core.CommandExecutor) []DoctorCheck {
+	// Each site is checked once at most, so a probe the search ran is not
+	// run again below.
+	checked := make([]*DoctorCheck, len(sites))
+	checkAt := func(index int) DoctorCheck {
+		if checked[index] == nil {
+			check := harnessProfileCheck(id, profile, sites[index], loginSites, executor)
+			checked[index] = &check
 		}
-		check := checkAt(site)
+		return *checked[index]
+	}
+	main, mainIndex := checkAt(0), 0
+	for index := 1; index < len(sites) && main.Status != CheckStatusReady; index++ {
+		check := checkAt(index)
 		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
-			main, mainSite = check, site
+			main, mainIndex = check, index
 		}
 	}
 	main.Detail = profileSummary(profile) + " " + main.Detail
@@ -88,8 +104,23 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 	// A failure comes first (#2656), but it must not hide a target whose own
 	// environment lets its sessions start some other way.
 	failed := main.Status == CheckStatusFixable
-	for _, site := range sites {
+	// The stored login is the same at every site that uses it
+	// (accounts.UsesStoredLogin), so the check at one of them answers for
+	// all: the main site's when it uses it, else the first one below (#2743).
+	loginAt := -1
+	if accounts.UsesStoredLogin(id, profile, sites[mainIndex].LaunchSite) {
+		loginAt = mainIndex
+	}
+	for index, site := range sites {
+		// The main check covers its own site, refused or not. Every other site
+		// has a target.
+		if index == mainIndex {
+			continue
+		}
 		names := strings.Join(site.TargetIDs, ", ")
+		// A site gets one check at most, and a target is at one site, so its
+		// first target names the check (#2772).
+		checkID := fmt.Sprintf("harness.%s.targets.%s", id, site.TargetIDs[0])
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -98,21 +129,37 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 			// The main site passed. A launch reads the profile's environment over
 			// the target's, by its system's name rules.
 			checks = append(checks, doctorCheckWarning(
-				fmt.Sprintf("harness.%s.targets", id),
+				checkID,
 				l10n.F("Harness profile %s on target %s", id, names),
 				l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, strings.Join(core.ErrorChain(err), ": ")),
 				l10n.T("Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once."),
 			))
 			continue
 		}
-		if site.Same(mainSite.LaunchSite) {
-			continue
-		}
 		if check, ok := targetEnvironmentCheck(
-			fmt.Sprintf("harness.%s.targets.environment", id),
+			checkID,
 			l10n.F("Harness profile %s on target %s", id, names),
 			profile, site); ok {
 			checks = append(checks, check)
+			continue
+		}
+		if failed || !accounts.UsesStoredLogin(id, profile, site.LaunchSite) {
+			continue
+		}
+		if loginAt < 0 {
+			loginAt = index
+		}
+		if login := checkAt(loginAt); login.Status != CheckStatusReady {
+			remediation := ""
+			if login.Remediation != nil {
+				remediation = *login.Remediation
+			}
+			checks = append(checks, doctorCheckWarning(
+				checkID,
+				l10n.F("Harness profile %s on target %s", id, names),
+				l10n.F("Sessions on %s need the profile's stored login, although other targets can start without it: %s", names, login.Detail),
+				remediation,
+			))
 		}
 	}
 	return checks
@@ -393,7 +440,9 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 
 // The readiness of one profile for sessions at site: its home, and whether it
 // can authenticate.
-func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, executor core.CommandExecutor) DoctorCheck {
+// loginSites are the sites `mj login` judges a sign-in by (Config.SessionSites
+// of the saved configuration).
+func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.SessionSite, loginSites []core.SessionSite, executor core.CommandExecutor) DoctorCheck {
 	title := l10n.F("Harness profile %s", id)
 	checkID := fmt.Sprintf("harness.%s", id)
 	if !profile.Enabled {
@@ -408,7 +457,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		// A harness without a login never creates its home itself.
 		var remediation string
 		if profile.Kind == core.HarnessKindVibe {
-			remediation = harnessLoginRemediation(id, profile)
+			remediation = harnessLoginRemediation(id, profile, loginSites)
 		} else if _, ok := profile.Kind.APIKeyVariable(); ok {
 			remediation = l10n.F(
 				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
@@ -417,7 +466,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		} else {
 			remediation = l10n.F(
 				"%s If this profile should use an existing installation, select its home in Setup.",
-				harnessLoginRemediation(id, profile),
+				harnessLoginRemediation(id, profile, loginSites),
 			)
 		}
 		return DoctorCheckFixable(
@@ -468,7 +517,7 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 			checkID,
 			title,
 			l10n.F("No usable authentication was detected for %s", profile.Home),
-			harnessLoginRemediation(id, profile),
+			harnessLoginRemediation(id, profile, loginSites),
 		)
 	}
 	environmentLogins := profile.OpencodeEnvironmentLogins(site.LaunchSite)
@@ -703,11 +752,14 @@ func subagentPolicyCheck(config *core.Config) DoctorCheck {
 // The program and arguments below are named only for the reader's benefit;
 // the actual `mj login` path prefers ACP and uses this CLI command as its
 // fallback, so this text should mention both rather than claim only one.
-func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
+//
+// It asks LoginCommand about loginSites, the sites `mj login` asks about, so
+// it recommends a sign-in exactly when `mj login` would run one.
+func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites []core.SessionSite) string {
 	if profile.Kind == core.HarnessKindVibe {
 		return l10n.F("Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.", id)
 	}
-	program, arguments, err := core.LoginCommand(profile)
+	program, arguments, err := core.LoginCommand(profile, loginSites)
 	if err != nil {
 		// An API-key profile has no login to recommend; say what is missing
 		// instead. The authentication gate normally passes such a profile, so

@@ -115,6 +115,30 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 	return ClaudeEnvironmentAuthFromForTarget(environment, target)
 }
 
+// ClaudeCloudProviderVariables are Claude Code's cloud provider switches, as
+// Claude Code 2.1.354 reads them: any one turned on makes it use that
+// provider instead of its own login. ClaudeEnvironmentAuthFromForTarget
+// recognizes Amazon Bedrock, Vertex AI and Foundry among them.
+var ClaudeCloudProviderVariables = []string{
+	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+}
+
+// ClaudeTokenVariables are the variables ClaudeEnvironmentAuthFromForTarget
+// reads a token from in place of Claude Code's login, in the order it
+// prefers them.
+var ClaudeTokenVariables = []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+
+// ClaudeEnvironmentLoginVariables are every variable through which Claude
+// Code 2.1.354 authenticates without its own login: ClaudeTokenVariables,
+// the file descriptors it reads an API key or an OAuth token from, and
+// ClaudeCloudProviderVariables.
+var ClaudeEnvironmentLoginVariables = slices.Concat(
+	ClaudeTokenVariables,
+	[]string{"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"},
+	ClaudeCloudProviderVariables,
+)
+
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
 	enabled := func(name string) bool {
 		value, ok := LookupEnvironmentForTarget(environment, name, target)
@@ -136,7 +160,7 @@ func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target Ss
 	if enabled("CLAUDE_CODE_USE_FOUNDRY") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthExternalProvider, Provider: "Microsoft Foundry"}, true
 	}
-	for _, name := range []string{ClaudeOauthTokenEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+	for _, name := range ClaudeTokenVariables {
 		if value, ok := LookupEnvironmentForTarget(environment, name, target); ok && strings.TrimSpace(value) != "" {
 			return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Token: name}, true
 		}
@@ -1243,15 +1267,17 @@ func EventsReportAuthFailure(kind HarnessKind, events []RelayEvent) bool {
 }
 
 // LoginCommand builds the harness's own interactive login command for a
-// profile.
+// profile whose sessions run at sites (Config.SessionSites), or says why
+// signing in helps none of them (HarnessProfile.SignInScheme).
 //
 // Verified against the locally installed CLIs with `--help`: `codex login`,
 // `claude auth login` (there is no bare `claude login`), `kimi login`,
 // `grok login`, and `muse login`.
-func LoginCommand(profile *HarnessProfile) (string, []string, error) {
-	switch scheme := profile.AuthScheme().(type) {
+func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []string, error) {
+	scheme, _ := profile.SignInScheme(sites)
+	switch scheme := scheme.(type) {
 	case AuthSchemeApiKey:
-		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
+		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry, a runtime's environment or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
 	case AuthSchemeInlineApiKey:
 		return "", nil, errors.New("this profile inlines its provider API key in its Codex `config.toml`, so it has no interactive login")
 	case AuthSchemeAwsCredentialChain:
@@ -1264,7 +1290,7 @@ func LoginCommand(profile *HarnessProfile) (string, []string, error) {
 		command, arguments := NativeLoginCommand(profile)
 		return command, arguments, nil
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", profile.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
 }
 
 // NativeLoginCommand is the harness CLI's own login command, ignoring how

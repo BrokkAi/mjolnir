@@ -136,7 +136,8 @@ func TestInheritedGitConfigParametersKeepTheirMeaningInTheSessionFile(t *testing
 // A session with GitHub credentials keeps the account's Git configuration
 // variables out of its harness: the supervisor merges the account's login
 // environment again when it starts the harness, and Git would apply them
-// after the session's configuration file.
+// after the session's configuration files. The harness gets the session's
+// own GIT_CONFIG_PARAMETERS instead.
 func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariables(t *testing.T) {
 	parameters := "GIT_CONFIG_PARAMETERS"
 	if runtime.GOOS == "windows" {
@@ -159,20 +160,31 @@ func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariable
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	config := &core.WorkerLaunchConfig{
-		Environment:   map[string]string{"GIT_CONFIG_GLOBAL": filepath.Join(root, "gitconfig")},
-		BridgeCommand: git,
-		Cwd:           root,
-	}
-	launch, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, AcpSupervisorSpecFrom(config))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer launch.Release()
-	for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
-		if _, found := core.LookupEnvironment(launch.environment, name); found {
-			t.Errorf("the harness environment kept %s", name)
+	for _, configured := range []bool{true, false} {
+		root := t.TempDir()
+		home := t.TempDir()
+		environment := map[string]string{"HOME": home, "PATH": os.Getenv("PATH")}
+		want := ""
+		if configured {
+			if err := ConfigureGithubCLI(root, environment, &home, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			want = sessionGitConfigParameters(root)
+		}
+		// Without Git setup, as when only the harness is installed, the
+		// launch has no GIT_CONFIG_PARAMETERS of its own and the account's
+		// stays out.
+		config := &core.WorkerLaunchConfig{Environment: environment, BridgeCommand: git, Cwd: root}
+		launch, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, AcpSupervisorSpecFrom(config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch.Release()
+		if _, found := core.LookupEnvironment(launch.environment, "GIT_CONFIG_COUNT"); found {
+			t.Errorf("configured %v: the harness environment kept GIT_CONFIG_COUNT", configured)
+		}
+		if got, _ := core.LookupEnvironment(launch.environment, "GIT_CONFIG_PARAMETERS"); got != want {
+			t.Errorf("configured %v: the harness environment has GIT_CONFIG_PARAMETERS %q, want %q", configured, got, want)
 		}
 	}
 }

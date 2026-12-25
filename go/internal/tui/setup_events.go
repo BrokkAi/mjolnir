@@ -242,8 +242,9 @@ func (d *DashboardState) invalidateProfileLoginStatuses() {
 	d.profileLoginStatuses = map[string]core.LoginStatus{}
 	d.profileLoginRefresh = true
 	statuses := map[string]core.LoginStatus{}
-	for id, profile := range d.config.Get().Profiles {
-		if obviouslyNoInteractiveLogin(&profile) {
+	config := d.config.Get()
+	for id, profile := range config.Profiles {
+		if obviouslyNoInteractiveLogin(config, &profile) {
 			statuses[id] = core.LoginStatusNotRequired{Detail: "no interactive login"}
 		}
 	}

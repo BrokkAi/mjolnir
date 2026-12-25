@@ -1,7 +1,7 @@
 === untracked, accepted, and another file appears ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -11,8 +11,8 @@ submitted: discard true, abort false
 
 === untracked, declined ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -24,8 +24,8 @@ refused: move cancelled before interruption
 In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -37,8 +37,8 @@ submitted: discard true, abort true
 In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -48,8 +48,8 @@ refused: move cancelled before interruption
 
 === a rebase starts after the first answer ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -67,8 +67,8 @@ refused: cannot move until these blockers are resolved:
 
 === a blocker appears after the answer ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -81,8 +81,8 @@ refused: cannot move until these blockers are resolved:
 
 === preparing again fails ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -92,8 +92,8 @@ failed: the destination is gone
 
 === the source is lost after the answer ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -106,8 +106,8 @@ submitted: discard true, abort false
 
 === --abort-operation ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -119,16 +119,16 @@ submitted: discard true, abort true
 2 working sub-agents will be stopped; the session is told which when it resumes.
 In-progress Git operation (rebase) stays in the raw checkout and does not travel with the session.
 untracked items staying in the raw checkout:
-  - scratch.txt
-  - evil name.txt
+  - notes  draft.txt
+  - "a\x1b[2Jb\r\n\t\u009b\u202e"
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)
 submitted: discard false, abort false
 
 === a managed checkout moves into a container ===
 4 untracked items will not be kept
-  scratch.txt
-  evil name.txt
+  notes  draft.txt
+  "a\x1b[2Jb\r\n\t\u009b\u202e"
   vendor/tool (nested repository)
   stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
@@ -142,8 +142,8 @@ submitted: discard true, abort false
 === a raw checkout moves into a container; the sub-agents' verdict cannot be read ===
 This Move stops the session's sub-agents, but how many of them are working could not be read: connection refused
 untracked items staying in the raw checkout:
-  - scratch.txt
-  - evil name.txt
+  - notes  draft.txt
+  - "a\x1b[2Jb\r\n\t\u009b\u202e"
   - vendor/tool (nested repository)
   - stash 01234567 (WIP)
 Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.

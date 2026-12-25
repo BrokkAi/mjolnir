@@ -209,7 +209,7 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 // runs after the source has stopped and ends at the first such path, so the
 // Move must not start.
 func moveKeepBlockers(keep core.MoveKeep) []core.SuspendBlocker {
-	exclude := "leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to " + keep.Directory()
+	exclude := "leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to " + core.VisiblePath(keep.Directory())
 	// An exclusion names something inside the session's directory, so it cannot
 	// help with that directory or the ones above it.
 	root := core.SuspendBlocker{

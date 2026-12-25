@@ -973,7 +973,7 @@ func TestPriorityActivityReadUsesUnifiedRuntimeIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.initActivity(saved); err != nil {
+	if err := state.initActivity("", saved); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{
@@ -1144,7 +1144,7 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := state.initActivity(rows); err != nil {
+		if err := state.initActivity("", rows); err != nil {
 			t.Fatal(err)
 		}
 		return state
