@@ -29,10 +29,11 @@ type SessionExportLayout struct {
 	// sub-agents, as the target resolves it from the login directory. It
 	// need not exist yet.
 	ReportRoot string
-	// Set when the session works in a Hel-owned worktree of the user's own
-	// checkout, which is what records the branch and base commit an export
-	// compares against.
+	// The managed worktree or clone this session owns. Nil for borrowers.
 	ManagedWorktree *core.ManagedWorktree
+	// The managed worktree or clone this session works in, its own or its
+	// workspace owner's. It records the branch and base commit for exports.
+	BaseWorktree *core.ManagedWorktree
 	// Set when the session works in the user's own checkout: the session whose
 	// launch record there names the base an export compares against. For a
 	// sub-agent that is the session that owns its workspace.

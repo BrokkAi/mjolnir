@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
 func TestGoldenViewerListenerResolution(t *testing.T) {
@@ -73,6 +74,13 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "project directory does not exist or is not a directory") {
 		t.Fatalf("error = %q, want one naming the missing project directory", err)
+	}
+	wrapped := fmt.Errorf("host diagnostic: %w", core.RefusalUnusable("cannot use /private/project on host").Wrap(err))
+	if terminal, ok := newPreflightFailure(wrapped, true, true).(server.PreflightFailureTerminal); !ok || terminal.Err != wrapped {
+		t.Fatalf("expected original project refusal, got %#v", terminal)
+	}
+	if failure := newPreflightFailure(wrapped, false, true); failure != (server.PreflightFailureValidation{}) {
+		t.Fatalf("browser received private project details: %#v", failure)
 	}
 }
 

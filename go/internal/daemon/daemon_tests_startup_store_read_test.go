@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,6 +424,29 @@ func TestAStoreOutageEndsTheWaitToConfigureASession(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			t.Fatal("the configuration still waits for the worker's answer")
 		}
+	})
+	// The queue words the outage once, around the store's own failure.
+	t.Run("queued configuration", func(t *testing.T) {
+		state.startupRetryBackoff = time.Millisecond
+		live := readyStartupView()
+		operational := *live.Snapshot.Operational.Get()
+		operational.ConfigOptions = []acpschema.SessionConfigOption{startupStoreChoice("model", "model-b", "model-a")}
+		live.Snapshot.Operational = core.NewSharedSnapshot(operational)
+		startupTestPublish(t, manager, "session-1", live)
+		startupStoreQueue(t, state, "session-1", "queued", store.StartupStepConfigure{Key: "model", Value: "model-a"})
+		startupTestAccept(startupTestRecvSubmit(t, manager, 30*time.Second, "the queued setting").Reply, 8)
+		startupTestPublish(t, manager, "session-1", attached)
+		const tail = "failed: disk I/O error. Startup work remains saved for this session and continues when the database works again."
+		reported := func(text string) bool { return strings.Contains(text, "continues when the database works again") }
+		startupTestWaitUntil(t, 30*time.Second, "the queue to report the outage", func() bool {
+			return slices.ContainsFunc(noticeTexts(state), reported)
+		})
+		for _, text := range noticeTexts(state) {
+			if reported(text) && (!strings.HasPrefix(text, "Mjolnir cannot use its database: startup configuration model=model-a ") || !strings.HasSuffix(text, tail) || strings.Count(text, "Mjolnir cannot use its database") != 1) {
+				t.Fatalf("notice = %q", text)
+			}
+		}
+		startupTestCancelAndJoin(t, state)
 	})
 }
 

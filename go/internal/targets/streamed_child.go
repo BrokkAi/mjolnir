@@ -292,7 +292,9 @@ func SpawnSessionProxy(ctx context.Context, spec *core.CommandSpec, lease *core.
 	// writing to the shared stderr corrupts the display outside the
 	// renderer's buffer. Drain it into the log instead.
 	command.Stderr = stderrWrite
-	err := core.SpawnChild(command)
+	// A helper process enters the working directory, so one on a file system
+	// that does not answer cannot stop this process (#2617).
+	err := core.SpawnChildInDirectory(ctx, command)
 	closeAll(stdinRead, stdoutWrite, stderrWrite)
 	if err != nil {
 		closeAll(stdinWrite, stdoutRead, stderrRead)

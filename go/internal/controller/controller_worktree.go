@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -230,12 +231,23 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 	projectGit := workerstaging.NewProjectGit(executor, &ssh)
 	if err := projectGit.Validate(directory); err != nil {
 		var withoutHead core.ProjectWithoutGitHeadError
-		if !unbornAllowed || !errors.As(err, &withoutHead) {
+		if !errors.As(err, &withoutHead) {
 			return err
 		}
 		// The executor carries the Git commands to the host.
-		if _, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true); positionErr != nil {
+		position, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true)
+		var absent core.RepositoryUnavailableNotRepository
+		if !unbornAllowed && errors.As(positionErr, &absent) {
+			return core.RefusalUnusablef("This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.").Wrap(err)
+		}
+		if positionErr != nil {
 			return errors.Join(err, positionErr)
+		}
+		if !unbornAllowed {
+			if position.headCommit == "" {
+				return core.RefusalUnusablef("The current branch on the SSH host has no commit yet. Make the first commit and configure a network remote before retrying.").Wrap(err)
+			}
+			return err
 		}
 	}
 	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
@@ -251,8 +263,12 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 	}
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
-		if info, err := os.Stat(directory); err != nil || !info.IsDir() {
-			return false, errors.New("project directory does not exist or is not a directory")
+		info, err := os.Stat(directory)
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false, err
+		}
+		if err != nil || !info.IsDir() {
+			return false, core.RefusalUnusablef("The project directory does not exist or is not a directory. Choose an existing directory.")
 		}
 		// This also accepts a plain folder, a repository without its
 		// first commit, and a host where Git is not installed.
@@ -1113,11 +1129,11 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	if err != nil {
 		return "", false, err
 	}
-	repository := root
-	if mainRoot, ok := core.HostPathParent(common); ok {
-		if name, ok := core.HostPathFileName(common); ok && name == ".git" {
-			repository = mainRoot
-		}
+	repository, err := core.MainWorkingTree(root, common, func(directory string, args []string) (string, error) {
+		return managedGitStdout(executor, target, directory, args, "check whether the project repository is bare")
+	})
+	if err != nil {
+		return "", false, err
 	}
 	repository, err = gitOutputPath(target, repository)
 	if err != nil {
@@ -2141,11 +2157,15 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return targets.OperationsFor(locator, workerstaging.ControlWorker{}).WindowsCheckoutGit(executor, append([]string{"-C", directory}, args...), purpose)
 		}
 		command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+		command.Env["LC_ALL"] = "C"
 		return executor.Execute(&command)
 	}
 	headOutput, err := run([]string{"rev-parse", "--verify", "--quiet", "HEAD"}, "resolve checkout head commit")
 	if err != nil {
 		return checkoutPosition{}, err
+	}
+	if core.ReadGitRepositoryAbsence(headOutput.Status, headOutput.Stderr) == core.GitRepositoryNone {
+		return checkoutPosition{}, core.RepositoryUnavailableNotRepository{Path: directory}
 	}
 	var headCommit string
 	if headOutput.Status != 1 {

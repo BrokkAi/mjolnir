@@ -391,13 +391,10 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 func entriesNamed(directory string, names ...string) string {
 	tests := make([]string, len(names))
 	for i, name := range names {
-		tests[i] = "-name " + core.PosixQuote(findLiteral.Replace(name))
+		tests[i] = "-name " + core.PosixQuote(core.FindLiteral.Replace(name))
 	}
 	return "CDPATH= cd -P -- " + directory + " && LC_ALL=C find . -mindepth 1 -maxdepth 1 \\( " + strings.Join(tests, " -o ") + " \\) -print"
 }
-
-// findLiteral escapes what `find -name` reads as a pattern.
-var findLiteral = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 // provePathAbsent: a failed file test is not absence. Climb to a readable
 // ancestor directory: if it holds the next component, the failed lookup is

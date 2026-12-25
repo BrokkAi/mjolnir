@@ -493,7 +493,9 @@ type manualQuotaRequest struct {
 	// asked is the finished-cycle count published last before the request.
 	asked daemonfeed.QuotaCycles
 	// accepted is whether the daemon accepted the request. Until then the
-	// request can still fail, whatever cycles end meanwhile.
+	// request can still fail, whatever cycles end meanwhile. A request no
+	// daemon answered stays unaccepted: only a daemon that takes over can
+	// serve it (advanceQuotaRefresh).
 	accepted bool
 }
 
@@ -501,7 +503,8 @@ type manualQuotaRequest struct {
 // earlier request. The daemon is the only process that asks a provider; the
 // reports and the refreshing marks come back through the runtime feed, and a
 // refusal or a missing daemon comes back as a notice. Returns nothing to wait
-// for: advanceQuotaRefresh completes the notice.
+// for: advanceQuotaRefresh completes the notice. A request is asked again
+// without a notice, so it never covers a later one.
 func (c *dashboardContext) requestQuotaRefresh() {
 	c.manualQuotaRefresh = &manualQuotaRequest{asked: c.quota.Latest().Cycles()}
 	spawnQuotaRefreshRequest(c.manualQuotaRefresh, c.dashboardIoTx)
@@ -518,10 +521,12 @@ func (c *dashboardContext) advanceQuotaRefresh() {
 	cycles := c.quota.Latest().Cycles()
 	switch {
 	case cycles.Incarnation != request.asked.Incarnation:
-		// The refresh ended with the daemon that was asked. Its replacement
-		// finishes no cycle of its own while the stored reports are fresh, so
-		// ask it too: a requested refresh always is a cycle, which then ends
-		// the notice. A refresh only reads, so asking twice does no harm.
+		// The refresh ended with the daemon that was asked, whether it
+		// answered or not. Its replacement finishes no cycle of its own while
+		// the stored reports are fresh, so ask it too: a requested refresh
+		// always is a cycle, which then ends the notice. A refresh only reads,
+		// so asking twice does no harm. Capacity needs no such request: every
+		// daemon probes all targets when it starts (runCapacityPoller).
 		c.requestQuotaRefresh()
 	case request.accepted && cycles.Finished > request.asked.Finished:
 		// A cycle that began before the request can end first and complete the

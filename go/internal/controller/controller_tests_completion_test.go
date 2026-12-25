@@ -70,7 +70,7 @@ func unusedExecutor() *ctlTestExecutor {
 
 func TestRemoteCompletionPreservesHomeShorthandAndTrailingSeparator(t *testing.T) {
 	controller := completionController(t, "remote", `{"kind":"ssh-podman","host":"builder-shorthand","image":"test"}`)
-	executor := newCompletionExecutor(t, "/remote", "/remote/cache/alpha/\n/remote/cache/alpine/\n")
+	executor := newCompletionExecutor(t, "/remote", "alpha/\x00alpine/\x00")
 
 	completion, err := controller.CompletePath(core.CompletionHostTarget{ID: "remote"}, "~/cache/", core.CompletionKindDirectories, executor)
 	requireNoError(t, err)
@@ -92,7 +92,7 @@ func TestRemoteCompletionPreservesHomeShorthandAndTrailingSeparator(t *testing.T
 
 func TestBareSSHTargetCompletesOverSSH(t *testing.T) {
 	controller := completionController(t, "remote", `{"kind":"ssh-bare","host":"builder-bare","permissions":"guardian"}`)
-	executor := newCompletionExecutor(t, "/remote", "/srv/projects/\n")
+	executor := newCompletionExecutor(t, "/remote", "projects/\x00prompts.txt\x00")
 
 	completion, err := controller.CompletePath(core.CompletionHostTarget{ID: "remote"}, "/srv/pr", core.CompletionKindDirectories, executor)
 	requireNoError(t, err)
@@ -104,7 +104,7 @@ func TestBareSSHTargetCompletesOverSSH(t *testing.T) {
 	if len(scripts) != 1 {
 		t.Fatalf("an absolute path needs no home probe: %q", scripts)
 	}
-	if !strings.Contains(scripts[0], "ls -d --") {
+	if !strings.Contains(scripts[0], "'/srv/' 'pr*'") {
 		t.Fatalf("%q", scripts)
 	}
 }
@@ -140,7 +140,7 @@ func TestMachineHostCompletesFilesForAnyKind(t *testing.T) {
 	machine, err := core.UnmarshalMachineJSON([]byte(`{"kind":"ssh","host":"builder-machine"}`))
 	requireNoError(t, err)
 	controller := &Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
-	executor := newCompletionExecutor(t, "/remote", "/srv/keys/\n/srv/key.pub\n")
+	executor := newCompletionExecutor(t, "/remote", "keys/\x00key.pub\x00")
 
 	completion, err := controller.CompletePath(core.CompletionHostMachine{Machine: machine}, "/srv/key", core.CompletionKindAny, executor)
 	requireNoError(t, err)
@@ -149,14 +149,14 @@ func TestMachineHostCompletesFilesForAnyKind(t *testing.T) {
 		t.Fatalf("candidates = %v", completion.Candidates)
 	}
 	scripts := executor.scripts()
-	if len(scripts) == 0 || !strings.Contains(scripts[0], "ls -dp --") {
+	if len(scripts) == 0 || !strings.Contains(scripts[0], "'/srv/' 'key*'") {
 		t.Fatalf("%q", scripts)
 	}
 }
 
 func TestRemoteHomeIsProbedOncePerHost(t *testing.T) {
 	controller := completionController(t, "remote", `{"kind":"ssh-bare","host":"builder-home-once","permissions":"guardian"}`)
-	executor := newCompletionExecutor(t, "/remote", "/remote/cache/alpha/\n")
+	executor := newCompletionExecutor(t, "/remote", "alpha/\x00")
 
 	for range 2 {
 		_, err := controller.CompletePath(core.CompletionHostTarget{ID: "remote"}, "~/cache/", core.CompletionKindDirectories, executor)

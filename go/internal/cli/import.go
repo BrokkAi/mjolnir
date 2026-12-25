@@ -35,6 +35,15 @@ const importCancelledMessage l10n.Text = "Import cancelled; no Mjolnir files wer
 
 const dirtyImportWarning l10n.Text = "These Git checkouts have uncommitted changes:"
 
+// leftOutCheckoutsWarning heads the edited checkouts an import leaves out.
+const leftOutCheckoutsWarning l10n.Text = "Only one checkout of each repository is imported. These other checkouts the session changed stay outside the import:"
+
+// leftOutCheckoutLine names a left-out checkout and the checkout of its
+// repository the import reads instead.
+func leftOutCheckoutLine(checkout [2]string) string {
+	return l10n.F("%s — the import uses %s", checkout[0], checkout[1])
+}
+
 // A history-only scan has no harness subcommand or workspace.
 type importArgs struct {
 	historyOnly bool
@@ -154,7 +163,7 @@ func (args *nativeImportArgs) bind(cmd *cobra.Command) {
 	meta.option("path", "Project directory on the daemon host (defaults to the recorded directory)", storeOptional(&args.path), pathValue())
 	meta.option("title", "Title displayed in Mjolnir's dashboard", storeOptional(&args.title))
 	meta.flag(&args.allowDirtyLocal, "allow_dirty_local", "Proceed after acknowledging dirty detected Git roots", withLong("allow-dirty"), visibleAlias("allow-dirty-local"))
-	meta.flag(&args.allowOmittedNonGit, "allow_omitted_non_git", "Proceed after acknowledging edited non-Git or scratch directories will be omitted")
+	meta.flag(&args.allowOmittedNonGit, "allow_omitted_non_git", "Proceed after acknowledging edited non-Git directories, scratch repositories and other checkouts of an imported repository will be omitted")
 	meta.option("reviewers", "Reviewer model and optional effort; final colon suffix is effort only for known efforts (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times", appendString(&args.reviewers),
 		withLong("reviewer"), withValueName("[HARNESS:]MODEL[:EFFORT]"), multiple())
 	meta.option("review", "Whether the imported session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured", storeOptional(&args.review), withValueName("off|push"))
@@ -382,20 +391,22 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	if err != nil {
 		return nil, err
 	}
-	proceed, err := confirmImportSafety(&targets, args.allowDirtyLocal, args.allowOmittedNonGit)
+	// Resolve the bundle against the daemon's configuration. The daemon
+	// writes a synthesized one with the session, so the client never edits
+	// the configuration file. The bundle decides which checkouts the import
+	// reads, so it is resolved before the safety warnings name them.
+	bundleID, bundle, err := resolveImportBundle(&importConfig, &transcript, &targets, args.bundle)
+	if err != nil {
+		return nil, err
+	}
+	resolvedBundle := importConfig.Bundles[bundleID]
+	proceed, err := confirmImportSafety(&targets, &resolvedBundle, args.allowDirtyLocal, args.allowOmittedNonGit)
 	if err != nil {
 		return nil, err
 	}
 	if !proceed {
 		fmt.Println(importCancelledMessage.T())
 		return nil, nil
-	}
-	// Resolve the bundle against the daemon's configuration. The daemon
-	// writes a synthesized one with the session, so the client never edits
-	// the configuration file.
-	bundleID, bundle, err := resolveImportBundle(&importConfig, &transcript, &targets, args.bundle)
-	if err != nil {
-		return nil, err
 	}
 	archiveDirectory, err := os.MkdirTemp("", "")
 	if err != nil {
@@ -484,15 +495,16 @@ func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscr
 	panic(fmt.Sprintf("unknown bundle resolution %T", resolution))
 }
 
-func confirmImportSafety(targets *mjimport.SessionEditTargets, allowDirty bool, allowOmittedNonGit bool) (bool, error) {
-	issues, err := mjimport.ImportSafetyIssuesFor(targets)
+func confirmImportSafety(targets *mjimport.SessionEditTargets, bundle *core.ProjectBundle, allowDirty bool, allowOmittedNonGit bool) (bool, error) {
+	issues, err := mjimport.ImportSafetyIssuesFor(targets, bundle)
 	if err != nil {
 		return false, err
 	}
 	needsDirty := len(issues.DirtyGitRoots) > 0 && !allowDirty
 	needsOmitted := len(issues.OmittedNonGitDirs) > 0 && !allowOmittedNonGit
 	needsScratch := len(issues.ScratchGitRoots) > 0 && !allowOmittedNonGit
-	if !needsDirty && !needsOmitted && !needsScratch {
+	needsLeftOut := len(issues.LeftOutCheckouts) > 0 && !allowOmittedNonGit
+	if !needsDirty && !needsOmitted && !needsScratch && !needsLeftOut {
 		return true, nil
 	}
 	if needsDirty {
@@ -513,13 +525,20 @@ func confirmImportSafety(targets *mjimport.SessionEditTargets, allowDirty bool, 
 			fmt.Fprintf(os.Stderr, "  %s\n", root)
 		}
 	}
+	if needsLeftOut {
+		fmt.Fprintln(os.Stderr, leftOutCheckoutsWarning.T())
+		for _, checkout := range issues.LeftOutCheckouts {
+			fmt.Fprintln(os.Stderr, "  "+leftOutCheckoutLine(checkout))
+		}
+	}
+	needsOmittedAny := needsOmitted || needsScratch || needsLeftOut
 	if !term.IsTerminal(os.Stdin.Fd()) {
 		switch {
-		case needsDirty && (needsOmitted || needsScratch):
+		case needsDirty && needsOmittedAny:
 			return false, l10n.Errorf("pass --allow-dirty and --allow-omitted-non-git to acknowledge import safety warnings")
 		case needsDirty:
 			return false, l10n.Errorf("pass --allow-dirty to acknowledge import safety warnings")
-		case needsOmitted || needsScratch:
+		case needsOmittedAny:
 			return false, l10n.Errorf("pass --allow-omitted-non-git to acknowledge import safety warnings")
 		}
 		panic("unreachable: a safety warning needs a flag")
@@ -568,6 +587,9 @@ type importBundlePrompt struct {
 	dirtyGitRoots     []string
 	omittedNonGitDirs []string
 	scratchGitRoots   []string
+	// leftOutCheckouts are drawn lines, each a left-out checkout and the
+	// checkout the import uses instead.
+	leftOutCheckouts []string
 }
 
 // dashboardImportSuccess is a finished import.

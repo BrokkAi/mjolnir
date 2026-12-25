@@ -168,8 +168,13 @@ type SessionEditTargets struct {
 }
 
 type ImportSafetyIssues struct {
-	// DirtyGitRoots are (root, description) pairs.
-	DirtyGitRoots     [][2]string
+	// DirtyGitRoots are (root, description) pairs for the imported
+	// checkouts.
+	DirtyGitRoots [][2]string
+	// LeftOutCheckouts are (left-out checkout, imported checkout) pairs:
+	// edited checkouts of a repository the import reads from another
+	// checkout. Their changes are not imported.
+	LeftOutCheckouts  [][2]string
 	OmittedNonGitDirs []string
 	ScratchGitRoots   []string
 	HasUntrackedFiles bool

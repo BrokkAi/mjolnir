@@ -123,8 +123,7 @@ fi
 
 // ListPathOnManagedTarget is the names in the directory at path, the path
 // itself when something else is there, such as a file or a link, or nothing when
-// nothing is there. It fails when that cannot be read. A name that holds a
-// newline comes back in parts from an SSH host.
+// nothing is there. It fails when that cannot be read.
 func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
 	var names []string
 	if isLocalManagedTarget(target) {
@@ -151,18 +150,23 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.Lines(string(output.Stdout)) {
-		names = append(names, strings.TrimSuffix(name, "\n"))
+	for name := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
+		if name, ended := strings.CutSuffix(name, "\x00"); ended {
+			names = append(names, name)
+		}
 	}
 	return names, nil
 }
 
+// A name can hold a newline, so each one ends with a NUL. find reads the names
+// as they are, whatever ls would print (#2613, #2697).
 const listPathScript = failWhenHiddenScript + `if [ -L "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 elif [ -d "$1" ]; then
-	exec ` + core.ListNames + ` -A -- "$1"
+	CDPATH= cd -P -- "$1" || exit
+	exec find . -mindepth 1 -maxdepth 1 -exec sh -c 'for path do printf "%s\0" "${path#./}"; done' sh {} +
 elif [ -e "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 fi`
 
 // GitDirsOnManagedTarget is every Git directory at or below root, relative to
@@ -172,11 +176,20 @@ fi`
 func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string, purpose string) ([]string, error) {
 	var found []string
 	if isLocalManagedTarget(target) {
-		root = filepath.Clean(root)
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if path == root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
+		// The system resolves root as the shell's `cd -P` does: a link before a
+		// `..` is followed first, and so is a link that a separator ends. Lexical
+		// cleaning would name a different directory (#2699).
+		info, err := os.Lstat(root)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			return nil, nil
+		}
+		if err == nil {
+			root, err = core.Canonicalize(root)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}

@@ -10,7 +10,9 @@
 // two viewers that open the terminal at once are given the same one. A live
 // shell holds an admission on the relay writer: an automatic worker upgrade
 // is refused until it has exited, and none starts while the worker is
-// reserved for a checkpoint or a replacement.
+// reserved for a checkpoint or a replacement. So does a write in progress,
+// until it ends or its shell is reaped, whichever is first: a write blocked
+// on a terminal that nobody reads may never end (#2663).
 
 package worker
 
@@ -61,12 +63,12 @@ type SessionTerminals struct {
 	cwd   string
 	admit sessionTerminalAdmit
 
-	// starting admits one ensure at a time, for its whole decision. It is
-	// apart from mu because starting a shell asks the relay writer for an
-	// admission, and the relay writer asks this registry about its shells
-	// (ForegroundJobs): a lock held across the first would stop the second.
-	// Close takes it too, so it never misses a shell that is starting.
-	starting sync.Mutex
+	// admitting admits one shell or write at a time, for its whole decision.
+	// It is apart from mu because an admission asks the relay writer, and the
+	// relay writer asks this registry about its shells (ForegroundJobs): a
+	// lock held across the first would stop the second. Close takes it too,
+	// so it never misses an admission in progress.
+	admitting sync.Mutex
 
 	mu        sync.Mutex
 	terminals map[string]*sessionTerminal
@@ -158,6 +160,10 @@ type sessionTerminal struct {
 	start  uint64
 	exited bool
 	code   uint32
+	// writeAdmission is the admission of the write in progress, nil when
+	// there is none (writing allows one at a time). The write returns it when
+	// it ends, or run when the shell is reaped, whichever takes it first.
+	writeAdmission func()
 	// settled is set, under mu, when run reads killRest: the one decision of
 	// whether the terminal was told to end. An end before it is always
 	// followed by killRest; one after it does nothing, because the shell has
@@ -279,8 +285,29 @@ func (t *sessionTerminal) run(release func(), done func()) {
 
 	t.mu.Lock()
 	t.exited, t.code = true, code
+	write := t.writeAdmission
+	t.writeAdmission = nil
 	t.notify()
 	t.mu.Unlock()
+	// A write still in progress is blocked on a terminal that nobody reads
+	// and that no descriptor wakes, closed or not, so it may never end. The
+	// shell is gone; so is the work the write counted as.
+	if write != nil {
+		write()
+	}
+}
+
+// endWrite returns the admission of the write that has ended, unless run
+// returned it when the shell was reaped. It returns it under mu: run would
+// otherwise find no admission, let Close return and the relay writer close,
+// before the return was queued. Returning one only queues it on the writer.
+func (t *sessionTerminal) endWrite() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.writeAdmission != nil {
+		t.writeAdmission()
+		t.writeAdmission = nil
+	}
 }
 
 // Serve answers one session terminal request. ctx ends a read that is
@@ -325,11 +352,10 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		// Hold the admission for the actual write, even if the viewer
 		// disconnects. A blocked write makes Suspend busy without
 		// blocking the relay writer or waiting for the shell to read.
-		release, err := s.admit(request.Operation)
-		if err != nil {
+		if err := s.admitWrite(terminal); err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, err
 		}
-		defer release()
+		defer terminal.endWrite()
 		if _, err := terminal.pty.Write(data); err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("write to the terminal: %w", err)
 		}
@@ -383,8 +409,8 @@ func (s *SessionTerminals) find(id string) (*sessionTerminal, error) {
 // ensure answers the session's live shell, starting one when there is none.
 // One ensure decides at a time, so concurrent callers agree.
 func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
-	s.starting.Lock()
-	defer s.starting.Unlock()
+	s.admitting.Lock()
+	defer s.admitting.Unlock()
 	if live, err := s.live(); live != nil || err != nil {
 		return live, err
 	}
@@ -431,9 +457,47 @@ func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
 	go terminal.run(release, s.lifetimes.Done)
 	if closed {
 		// Close waits for this ensure, and then ends the shell.
-		return nil, errors.New("the session's worker is stopping")
+		return nil, errSessionTerminalsClosed
 	}
 	return terminal, nil
+}
+
+// errSessionTerminalsClosed answers a start or a write after Close has begun.
+var errSessionTerminalsClosed = errors.New("the session's worker is stopping")
+
+// admitWrite takes the admission of a write to terminal, which holds it
+// until endWrite or until its shell is reaped. None is taken once Close has
+// begun: Close waits for the shells, not for their writes.
+func (s *SessionTerminals) admitWrite(terminal *sessionTerminal) error {
+	s.admitting.Lock()
+	defer s.admitting.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return errSessionTerminalsClosed
+	}
+	release, err := s.admit(core.RelaySessionTerminalWrite)
+	if err != nil {
+		return err
+	}
+	// Close may have begun during the admission, and waits for it; the
+	// shell may have been reaped.
+	s.mu.Lock()
+	refusal := errSessionTerminalsClosed
+	if !s.closed {
+		terminal.mu.Lock()
+		refusal = errSessionTerminalGone
+		if !terminal.exited {
+			terminal.writeAdmission, refusal = release, nil
+		}
+		terminal.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if refusal != nil {
+		release()
+	}
+	return refusal
 }
 
 // live is the shell that has not exited, when there is one. Shells that
@@ -442,7 +506,7 @@ func (s *SessionTerminals) live() (*sessionTerminal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, errors.New("the session's worker is stopping")
+		return nil, errSessionTerminalsClosed
 	}
 	for id, terminal := range s.terminals {
 		if !terminal.hasExited() {
@@ -534,20 +598,23 @@ func (s *SessionTerminals) Live() int {
 
 // Close ends every shell, including one that is starting, and waits until each
 // is reaped: the worker is stopping, or its session is suspended. No shell
-// starts afterwards. It must not be called on the relay writer, which an
-// ensure in progress may be waiting for.
+// starts and no write is admitted afterwards. A write still in progress is
+// not waited for, since it may never end, but its admission is returned with
+// its shell, so when Close returns nothing here holds or asks the relay
+// writer for one, and the writer may close. It must not be called on the
+// relay writer, which an admission in progress may be waiting for.
 func (s *SessionTerminals) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	// Once an ensure in progress lets go of starting, its shell is registered
-	// or was never started. Every later ensure finds closed set.
-	s.starting.Lock()
+	// Once an admission in progress lets go of admitting, its shell or write
+	// is registered or was refused. Every later one finds closed set.
+	s.admitting.Lock()
 	s.mu.Lock()
 	terminals := s.terminals
 	s.terminals = map[string]*sessionTerminal{}
 	s.mu.Unlock()
-	s.starting.Unlock()
+	s.admitting.Unlock()
 	for _, terminal := range terminals {
 		terminal.end()
 	}

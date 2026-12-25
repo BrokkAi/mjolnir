@@ -45,23 +45,3 @@ func TestLooksLikePathAcceptsSlashTildeDotAndWindowsDrives(t *testing.T) {
 		}
 	}
 }
-
-func TestRemoteLinesAreKeptOnlyWhenTheyExtendThePrefixByOneComponent(t *testing.T) {
-	for _, row := range []struct {
-		line string
-		kind CompletionKind
-		kept bool
-	}{
-		{"/srv/projects/", CompletionKindDirectories, true},
-		{"/srv/projects/nested/", CompletionKindDirectories, false},
-		{"/srv/prompts.txt", CompletionKindDirectories, false},
-		{"/srv/prompts.txt", CompletionKindAny, true},
-		{"/srv/pr\uFFFDx/", CompletionKindAny, false},
-		{"/srv/pr", CompletionKindAny, false},
-		{"/other/pr", CompletionKindAny, false},
-	} {
-		if got := extendsPrefixByOneComponent(row.line, "/srv/pr", row.kind); got != row.kept {
-			t.Errorf("%s %v kept = %v", row.line, row.kind, got)
-		}
-	}
-}

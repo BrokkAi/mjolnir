@@ -297,8 +297,7 @@ func DirtyLocalRepositories(bundle *ProjectBundle) ([]DirtyLocalRepository, erro
 // runGit runs `git args...` in `directory` on this machine, capturing its
 // output as Rust's `Command::output` does.
 func runGit(directory string, args ...string) (ProcessOutput, error) {
-	command := exec.Command("git", args...)
-	command.Dir = directory
+	command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 	return Capture(context.Background(), command)
 }
 
@@ -407,8 +406,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve Git working directory %s: %w", root, err)
 	}
-	command := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-	command.Dir = directory
+	command := exec.Command("git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	output, err := RunWithInput(command, nil)
 	if err != nil {
 		return "", fmt.Errorf("start git in %s: %w", root, err)
@@ -424,25 +422,71 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A bare or otherwise unusual layout has no `.git` parent to fall back to.
-	if name, ok := pathFileName(common); !ok || name != ".git" {
-		return root, nil
-	}
-	parent, ok := pathParent(common)
-	if !ok {
-		return root, nil
-	}
-	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
-		return root, nil
-	}
-	canonicalParent, err := Canonicalize(parent)
+	// Spelled like directory, so MainWorkingTree recognizes a main working
+	// tree without asking Git again.
+	canonicalCommon, err := Canonicalize(common)
 	if err != nil {
-		return "", fmt.Errorf("canonicalize main worktree %s: %w", parent, err)
+		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	if comparePaths(canonicalParent, root) == 0 {
+	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+		output, err := RunWithInput(command, nil)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if err != nil {
+		return "", err
+	}
+	if main == directory {
 		return root, nil
 	}
-	return canonicalParent, nil
+	return main, nil
+}
+
+// MainWorkingTree is the top level of the main working tree of the repository
+// checked out at checkoutRoot, whose common Git directory is common. Both are
+// spelled as Git printed them on the machine that holds the repository.
+//
+// A repository with a main working tree keeps its Git directory in `.git` at
+// that tree's top level, so a linked worktree stands for the parent of a
+// common directory named `.git`. A bare repository has no main working tree,
+// whatever its directory is called (`git clone --bare <url> .git` is a common
+// layout for keeping worktrees side by side), so each of its worktrees stands
+// for itself, as with a bare `app.git`. Any other common directory, such as a
+// submodule's, leaves checkoutRoot as it is.
+//
+// git runs Git with args in directory on that machine and returns its
+// standard output; it is called only for a linked worktree of a `.git`
+// directory, with that worktree as directory.
+func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
+	if name, ok := ProjectFileName(common); !ok || name != ".git" {
+		return checkoutRoot, nil
+	}
+	parent, ok := ProjectParent(common)
+	if !ok || parent == checkoutRoot {
+		return checkoutRoot, nil
+	}
+	// The repository is named explicitly: inside a linked worktree Git
+	// reports that worktree, `core.bare` may sit in the main
+	// `config.worktree`, which a linked worktree does not read, and
+	// `safe.bareRepository=explicit` refuses to discover a repository from
+	// inside its Git directory.
+	output, err := git(checkoutRoot, []string{"--git-dir=" + common, "rev-parse", "--is-bare-repository"})
+	if err != nil {
+		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
+	}
+	switch strings.TrimSpace(output) {
+	case "true":
+		return checkoutRoot, nil
+	case "false":
+		return parent, nil
+	}
+	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
@@ -634,7 +678,8 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	default:
 		return nil, fmt.Errorf("could not read project default branch (status %d)", head.Status)
 	}
-	configured, err := gitConfig(path, fmt.Sprintf("branch.%s.remote", defaultBranch), executor)
+	setting := fmt.Sprintf("branch.%s.remote", defaultBranch)
+	configured, err := gitConfig(path, setting, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -642,7 +687,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	if configured != nil {
 		remote = *configured
 	}
-	if err := ensureRemoteName(remote, "default branch"); err != nil {
+	if err := ensureRemoteName(remote, setting); err != nil {
 		return nil, err
 	}
 	if !containsString(remotes, remote) {
@@ -779,10 +824,6 @@ func ApplyRepositoryRemoteRepairs(bundle *ProjectBundle, repairs []LocalRemoteRe
 // no path or host, so it may travel to any client.
 const noNetworkRemote = "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`"
 
-// localRemoteURL is the same, for a remote whose URL is a local path or
-// another transport a target cannot reach.
-const localRemoteURL = "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote"
-
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
 // push routing. stripped reports that HTTP credentials were removed from the
@@ -824,7 +865,7 @@ func defaultFetchRemote(remotes []string) (string, error) {
 	case containsString(remotes, "origin"):
 		return "origin", nil
 	}
-	return "", errors.New("repository has multiple Git remotes but no current-branch remote or `origin` to select")
+	return "", RefusalUnusablef("The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.")
 }
 
 func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, replacement *string) (NetworkGitSource, error) {
@@ -846,8 +887,10 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		return NetworkGitSource{}, err
 	}
 	var branchRemote *string
+	var fetchSetting string
 	if branch != nil {
-		branchRemote, err = gitConfig(path, fmt.Sprintf("branch.%s.remote", *branch), executor)
+		fetchSetting = fmt.Sprintf("branch.%s.remote", *branch)
+		branchRemote, err = gitConfig(path, fetchSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
@@ -860,7 +903,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	var fetchRemote string
 	if selected != nil {
 		remote := *selected
-		if err := ensureRemoteName(remote, "current branch"); err != nil {
+		if err := ensureRemoteName(remote, fetchSetting); err != nil {
 			return NetworkGitSource{}, err
 		}
 		if !containsString(remotes, remote) {
@@ -881,7 +924,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 					PushURLs:          DisplayNetworkURLs(source.PushURLs),
 				}
 			}
-			return NetworkGitSource{}, fmt.Errorf("current branch names Git remote %s, but that remote is not configured", debugString(remote))
+			return NetworkGitSource{}, missingRemote(fetchSetting, remote)
 		}
 		fetchRemote = remote
 	} else {
@@ -891,29 +934,31 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		}
 	}
 
-	var pushRemote string
+	var pushSetting string
 	var configured *string
 	if branch != nil {
-		configured, err = gitConfig(path, fmt.Sprintf("branch.%s.pushRemote", *branch), executor)
+		pushSetting = fmt.Sprintf("branch.%s.pushRemote", *branch)
+		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
 	}
 	if configured == nil {
-		configured, err = gitConfig(path, "remote.pushDefault", executor)
+		pushSetting = "remote.pushDefault"
+		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
 	}
-	pushRemote = fetchRemote
+	pushRemote := fetchRemote
 	if configured != nil {
 		pushRemote = *configured
-	}
-	if err := ensureRemoteName(pushRemote, "push"); err != nil {
-		return NetworkGitSource{}, err
-	}
-	if !containsString(remotes, pushRemote) {
-		return NetworkGitSource{}, fmt.Errorf("push configuration names Git remote %s, but that remote is not configured", debugString(pushRemote))
+		if err := ensureRemoteName(pushRemote, pushSetting); err != nil {
+			return NetworkGitSource{}, err
+		}
+		if !containsString(remotes, pushRemote) {
+			return NetworkGitSource{}, missingRemote(pushSetting, pushRemote)
+		}
 	}
 
 	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
@@ -926,11 +971,12 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	}
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, fmt.Errorf("%w: %w", RefusalUnusablef(localRemoteURL), detail)
+		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", fetchRemote, fetchRemote).Wrap(detail)
 	}
 	for _, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
-			return NetworkGitSource{}, fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
+			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
+			return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", pushRemote, pushRemote).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
@@ -1092,9 +1138,15 @@ func parseLines(output []byte, kind string) ([]string, error) {
 	return lines, nil
 }
 
-func ensureRemoteName(name string, role string) error {
+func missingRemote(setting, name string) error {
+	return RefusalUnusablef("Git setting %s names a remote that is not configured. Choose an existing network remote or unset this setting.", setting).
+		Wrap(fmt.Errorf("%s names unconfigured Git remote %s", setting, debugString(name)))
+}
+
+func ensureRemoteName(name, setting string) error {
 	if name == "" || name == "." || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
-		return fmt.Errorf("%s Git remote selection is empty or refers to the local repository", role)
+		return RefusalUnusablef("Git setting %s must name a network remote. Choose an existing remote or unset this setting.", setting).
+			Wrap(fmt.Errorf("%s has invalid Git remote name %s", setting, debugString(name)))
 	}
 	return nil
 }

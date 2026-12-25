@@ -626,6 +626,20 @@ func TestABarePreflightValidationFailureIsActionableWithoutItsDetails(t *testing
 	if strings.Contains(response.Body.String(), "/private/project") {
 		t.Fatalf("the answer names the project: %s", response.Body)
 	}
+
+	for path, message := range map[string]string{
+		"relative":            "Saisissez un chemin absolu ou un chemin commençant par ~/.",
+		"/private/../project": "Le chemin ne doit pas contenir '..'.",
+	} {
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/new",
+			map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": "fr"},
+			fmt.Sprintf(`{"profile_id":"codex-1","bundle_id":"hel","target_id":"raw","project_directory":%q}`, path))
+		response := awaitResponse(t, done)
+		want := map[string]any{"error": message}
+		if response.Code != http.StatusBadRequest || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
+			t.Fatalf("%s: localized refusal = %d %s", path, response.Code, response.Body)
+		}
+	}
 }
 
 func TestABundlePreflightControllerFailureKeepsTheGenericServiceError(t *testing.T) {

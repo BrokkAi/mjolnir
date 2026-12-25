@@ -1,0 +1,178 @@
+package worker
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+)
+
+// Inherited GIT_CONFIG_PARAMETERS keep the meaning Git gives them when the
+// session's Git setup moves them into its configuration file, and a value Git
+// refuses leaves nothing behind. Real Git reads both forms and the outputs
+// are compared.
+func TestInheritedGitConfigParametersKeepTheirMeaningInTheSessionFile(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	empty := filepath.Join(directory, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(directory, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	list := func(environment map[string]string) (string, bool) {
+		t.Helper()
+		command := exec.Command(git, "config", "--list")
+		command.Dir = outside
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
+				command.Env = append(command.Env, entry)
+			}
+		}
+		command.Env = append(command.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES="+directory)
+		for name, value := range environment {
+			command.Env = append(command.Env, name+"="+value)
+		}
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(output.Stdout), output.Status.Success()
+	}
+	session := func(environment map[string]string) (string, map[string]string) {
+		t.Helper()
+		taken := map[string]string{}
+		for name, value := range environment {
+			taken[name] = value
+		}
+		rendered, err := renderGitConfig(takeEnvironmentGitConfig(taken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(directory, "gitconfig")
+		if err := os.WriteFile(file, []byte(rendered), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		listed, ok := list(map[string]string{"GIT_CONFIG_GLOBAL": file})
+		if !ok {
+			t.Fatalf("Git refused the session file for %q:\n%s", environment, rendered)
+		}
+		return listed, taken
+	}
+
+	for _, parameters := range []string{
+		// The form Git wrote before 2.31.
+		`'user.name=Alice' 'core.autocrlf=false'`,
+		// Escapes outside the quotes; the three valueless forms beside an
+		// empty value, which a boolean reads as false and a helper as a reset.
+		`'user.name'='Al'\''ice' 'x.y'='a'\!'b' 'core.bare' 'x.z'= 'x.w=' 'x.v'=''`,
+		// `=` and spaces in a subsection; the old form trims its key.
+		`'url.https://a=b c.insteadOf'='v=w' ' a.b =c'`,
+		// Git's separators, a multi-line value, a mixed-case subsection, and
+		// characters the file must escape.
+		"'a.b'='multi\nline'\t'Sec.Sub.Key'='v'\r'c.d'='\\x\"y' ",
+		`'credential.helper'='' 'credential.helper'='!f() { echo password=x; }; f'`,
+	} {
+		environment := map[string]string{
+			"GIT_CONFIG_GLOBAL":     empty,
+			"GIT_CONFIG_PARAMETERS": parameters,
+			"GIT_CONFIG_COUNT":      "1",
+			"GIT_CONFIG_KEY_0":      "user.name",
+			"GIT_CONFIG_VALUE_0":    "Counted",
+		}
+		want, ok := list(environment)
+		if !ok {
+			t.Fatalf("Git refused %q", parameters)
+		}
+		got, left := session(environment)
+		if got != want {
+			t.Errorf("parameters %q\nsession file lists:\n%s\nGit lists:\n%s", parameters, got, want)
+		}
+		if _, found := core.LookupEnvironment(left, "GIT_CONFIG_PARAMETERS"); found {
+			t.Errorf("parameters %q stayed in the environment", parameters)
+		}
+	}
+
+	for _, parameters := range []string{
+		`'a.b`, `a.b=c`, ` 'a.b=c'`, `'a.b'x`, `'a.b'='c'x`, `'a.b'=c`, `'=c'`,
+		`'a.b=c''d.e=f'`, "'a.b=c'\v'd.e=f'", `'a.b'= 'c.d`,
+	} {
+		environment := map[string]string{"GIT_CONFIG_GLOBAL": empty, "GIT_CONFIG_PARAMETERS": parameters}
+		if listed, ok := list(environment); ok {
+			t.Fatalf("Git accepted %q:\n%s", parameters, listed)
+		}
+		got, left := session(environment)
+		if got != "" || len(left) != 1 {
+			t.Errorf("parameters %q left %q in the file and %v in the environment", parameters, got, left)
+		}
+	}
+
+	// A file cannot hold a carriage return in a value, which Git takes from
+	// the environment: only that setting is lost.
+	got, _ := session(map[string]string{"GIT_CONFIG_PARAMETERS": "'a.b'='x\ry' 'c.d'='e'"})
+	if got != "c.d=e\n" {
+		t.Errorf("session file lists %q", got)
+	}
+	if runtime.GOOS == "windows" {
+		environment := map[string]string{"Git_Config_Parameters": "'user.name'='Example'"}
+		entries := takeEnvironmentGitConfig(environment)
+		if len(entries) != 1 || entries[0].key != "user.name" || entries[0].value != "Example" || len(environment) != 0 {
+			t.Fatalf("entries %+v, environment %v", entries, environment)
+		}
+	}
+}
+
+// A session with GitHub credentials keeps the account's Git configuration
+// variables out of its harness: the supervisor merges the account's login
+// environment again when it starts the harness, and Git would apply them
+// after the session's configuration file.
+func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariables(t *testing.T) {
+	parameters := "GIT_CONFIG_PARAMETERS"
+	if runtime.GOOS == "windows" {
+		parameters = "Git_Config_Parameters"
+	}
+	previous := loginEnvironmentResolve
+	loginEnvironmentResolve = func(ctx context.Context) (harnessinstall.LoginEnvironmentEnvironment, error) {
+		environment, err := previous(ctx)
+		if err != nil {
+			return nil, err
+		}
+		environment[parameters] = "'credential.helper'='' 'credential.helper'='host-helper'"
+		environment["GIT_CONFIG_COUNT"] = "1"
+		environment["GIT_CONFIG_KEY_0"] = "credential.helper"
+		environment["GIT_CONFIG_VALUE_0"] = "host-helper"
+		return environment, nil
+	}
+	t.Cleanup(func() { loginEnvironmentResolve = previous })
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	config := &core.WorkerLaunchConfig{
+		Environment:   map[string]string{"GIT_CONFIG_GLOBAL": filepath.Join(root, "gitconfig")},
+		BridgeCommand: git,
+		Cwd:           root,
+	}
+	launch, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, AcpSupervisorSpecFrom(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launch.Release()
+	for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
+		if _, found := core.LookupEnvironment(launch.environment, name); found {
+			t.Errorf("the harness environment kept %s", name)
+		}
+	}
+}
