@@ -1467,14 +1467,13 @@ Codex, Kimi Code, and Muse Code logins are refreshed ahead of expiry when
 possible. For Claude, prefer the long-lived setup token above. A
 reconciliation failure is surfaced rather than silently discarded.
 
-GitHub authentication is separate from harness authentication. Mjolnir reads
-`GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`.
-Unless `[github] session_token_path` or `[github.app]` supplies session tokens
-instead, it pushes the active token to every live session, including raw SSH
-and raw sessions on this machine, so HTTPS Git and `gh` work without copying
-SSH keys.
-A session created without GitHub credentials receives no token.
-The GitHub token is also excluded from checkpoints and archives.
+GitHub authentication is separate from harness authentication. Mjolnir syncs
+a GitHub token into live sessions on every target, including raw SSH and raw
+sessions on this machine, so HTTPS Git and `gh` work without copying SSH keys.
+See [Credential synchronization and
+exclusion](/security/#credential-synchronization-and-exclusion) for where the
+token comes from and which sessions receive one. The GitHub token is excluded
+from checkpoints and archives.
 
 ## Skills synchronization
 
