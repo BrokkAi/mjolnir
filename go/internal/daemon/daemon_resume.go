@@ -995,7 +995,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
-		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainText(err))
+		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
 	}
 	if kept {
