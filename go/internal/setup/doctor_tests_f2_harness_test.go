@@ -308,6 +308,26 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 		checks = append(checks, awsScopeCheck("mixed-case", mixedCase, hosts, probes)...)
 	}
 
+	// A target's credentials may come from a reference. One that does not
+	// resolve keeps sessions off the target, so nothing is said about them.
+	referring := func(secrets map[string]string) core.TargetTemplate {
+		template := container("ghcr.io/example/dev:1")
+		template.Environment = core.WithSecretResolver(core.SecretResolverFixed(nil, secrets), func() core.Environment {
+			return core.EnvironmentFromSources(map[string]core.EnvironmentValue{
+				"AWS_ACCESS_KEY_ID": core.EnvironmentValueFromSecret{Value: "TEAM_KEY"},
+			})
+		})
+		return core.TargetTemplateLocalDocker{ContainerTemplate: template}
+	}
+	references := map[string]core.TargetTemplate{
+		"resolved":   referring(map[string]string{"TEAM_KEY": "key"}),
+		"unresolved": referring(nil),
+	}
+	if got := awsScopeCheck("bedrock", profile(nil), references, alwaysFailingExecutor()); len(got) != 0 {
+		t.Fatalf("a target with its own credentials receives the host's: %+v", got)
+	}
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), references, alwaysFailingExecutor())...)
+
 	var rendered strings.Builder
 	if err := RenderHuman(checks, &rendered); err != nil {
 		t.Fatalf("render doctor checks: %v", err)

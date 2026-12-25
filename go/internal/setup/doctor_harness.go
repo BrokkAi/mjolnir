@@ -129,9 +129,19 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	var withheld []withheldTarget
 	for _, targetID := range slices.Sorted(maps.Keys(targetsArg)) {
 		template := targetsArg[targetID]
-		environment := core.TargetRuntimeSettingsFromTemplate(template).Environment
+		// References resolved as the configuration was read, as a launch
+		// resolves them.
+		var environment map[string]string
+		if container := template.Container(); container != nil {
+			environment = container.Environment.Resolved(template.HostOS())
+		}
 		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), template.HostOS(), environment)
 		bedrock = bedrock || !refused || reason != targets.CredentialsWithheldNotBedrock
+		if template.EnsureReady(targetID) != nil {
+			// No session starts here until the reference that did not resolve
+			// does, and it may name credentials. The target's own check reports it.
+			continue
+		}
 		if !refused {
 			receiving = append(receiving, targetID)
 		} else {
