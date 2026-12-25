@@ -1343,7 +1343,11 @@ func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
 	for _, part := range []string{"directory", ".git", "damaged"} {
 		t.Run(part, func(t *testing.T) {
 			path, _, _ := CheckoutWithNetworkRemote(t)
-			session := acceptedRawSession(t, path)
+			accepted := acceptedRawSession(t, path)
+			// An older record has no accepted project and reads its bundle
+			// from configuration.
+			older := core.SessionRecord{BundleID: "bundle", ProjectDirectory: &path}
+			config := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": accepted.Project.Bundle}}
 			removed := path
 			if part != "directory" {
 				removed = filepath.Join(path, ".git")
@@ -1354,10 +1358,19 @@ func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
 			if part == "damaged" {
 				requireNoError(t, os.Mkdir(removed, 0700))
 			}
-			attached := session.RecordCheckout()
-			for name, checkout := range map[string]core.Checkout{"attached": attached, "borrowed": core.CheckoutBorrowed{OwnerRecord: &session, Checkout: attached}} {
+			cases := map[string]struct {
+				session  *core.SessionRecord
+				checkout func(*core.SessionRecord) core.Checkout
+			}{
+				"attached": {&accepted, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+				"borrowed": {&accepted, func(s *core.SessionRecord) core.Checkout {
+					return core.CheckoutBorrowed{OwnerRecord: s, Checkout: s.RecordCheckout()}
+				}},
+				"older attached": {&older, func(s *core.SessionRecord) core.Checkout { return s.RecordCheckout() }},
+			}
+			for name, c := range cases {
 				t.Run(name, func(t *testing.T) {
-					_, err := planRawToWorkspaceForSession(&session, checkout, &core.Config{}, core.ProcessExecutor{})
+					_, err := planRawToWorkspaceForSession(c.session, c.checkout(c.session), &config, core.ProcessExecutor{})
 					refusal, ok := core.RefusalOf(err)
 					if part == "damaged" {
 						if err == nil || ok {
@@ -1393,6 +1406,26 @@ func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
 	}
 	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
 		t.Fatal("planning modified the recorded push URLs")
+	}
+}
+
+// A configured GitHub source replaces the archived origin it names, so its
+// credentials are dropped as well.
+func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
+	const configured = "ssh://git:secret@github.com/owner/repo.git"
+	repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+	identity := core.RepositoryIdentityFromRemote(configured)
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{
+		Identities:     map[string]core.RepositoryIdentity{"project": identity},
+		Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}}
+	metadata := core.RepositoryMetadata{ID: "project", Origin: "ssh://git@github.com/owner/repo.git", ReviewRefsMetadataOnly: true}
+	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
+	requireNoError(t, err)
+	want := "ssh://git@github.com/owner/repo.git"
+	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+		t.Fatalf("unexpected planned source %+v", source)
 	}
 }
 
