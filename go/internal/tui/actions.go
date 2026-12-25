@@ -2224,31 +2224,25 @@ func nativeAgentSessionCommand(id CommandId) bool {
 }
 
 // CommandAllowedNow is whether a bound command still answers with the current
-// dialog open.
+// dialog open, or with only "Terminal too small" on screen.
 //
 // Detach always answers from every surface, and the pane preset only changes
-// the layout underneath, so both survive a modal.
+// the layout underneath, which can also make the dashboard fit again.
+// Refreshing is harmless: it asks the daemon for fresh capacity and quota
+// figures and changes nothing on screen a dialog owns. Any other command would
+// act on a surface the user cannot see.
 func (d *DashboardState) CommandAllowedNow(id CommandId) bool {
 	switch id {
-	// Refreshing is harmless over a modal: it asks the daemon for fresh
-	// capacity and quota figures and changes nothing on screen the dialog
-	// owns.
 	case CommandIdQuitDetach, CommandIdTogglePanePreset, CommandIdRefresh:
 		return true
+	default:
+	}
+	if d.OnlyTooSmallShown() {
+		return false
+	}
 	// Cancel is allowed through exactly one modal: the target-actions
 	// dialog, where it cancels the test that dialog is running.
-	case CommandIdCancelOperation:
-		return d.targetTestRunning() || !d.ModalOpen()
-	case CommandIdCycleFocusedPaneSize:
-		return !d.ModalOpen()
-	// Moving the keyboard or the workspace out from under an open dialog
-	// would act on a surface the user cannot see.
-	case CommandIdCycleFocus, CommandIdCycleFocusReverse, CommandIdFocusWorkspaces,
-		CommandIdSelectWorkspacePrevious, CommandIdSelectWorkspaceNext, CommandIdSwitchWorkspace:
-		return !d.ModalOpen()
-	default:
-		return !d.ModalOpen()
-	}
+	return !d.ModalOpen() || (id == CommandIdCancelOperation && d.targetTestRunning())
 }
 
 // DispatchCommand runs one registry command. Every arm calls the same entry

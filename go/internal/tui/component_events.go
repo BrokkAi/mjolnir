@@ -317,6 +317,9 @@ func (d *DashboardState) resetComponentGeometry() {
 	d.quotaPoolAreas = d.quotaPoolAreas[:0]
 	d.notifications.formArea = nil
 	d.surfaceForm.ResetGeometry()
+	if d.paneMenu != nil {
+		d.paneMenu.form.ResetGeometry()
+	}
 	if modal := d.activeModalMut(); modal != nil {
 		modal.resetGeometry()
 	}
