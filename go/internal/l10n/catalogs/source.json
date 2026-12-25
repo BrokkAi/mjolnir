@@ -2587,6 +2587,16 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "%s (target %s)": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "%s (target unknown)": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "%s (timed out)": {
       "in": [
         "internal/tui/review_settings.go"
@@ -3563,6 +3573,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
@@ -3962,6 +3973,11 @@
     "--repo values must use OWNER/NAME form": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort": {
@@ -12454,6 +12470,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -16355,6 +16376,11 @@
         "internal/core/state.go"
       ]
     },
+    "Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Session %s has no recorded target access settings. Restore target %s in config.toml once, then retry.": {
       "in": [
         "internal/core/state.go"
@@ -16363,6 +16389,11 @@
     "Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Session %s is already being adopted with %s, so it cannot be adopted with %s too. Nothing was changed. To finish that adoption, run the command again with --resource %s. To delete %s and its files instead, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Session %s is reachable again.": {
@@ -18518,6 +18549,11 @@
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {

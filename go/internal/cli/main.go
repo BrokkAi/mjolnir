@@ -489,6 +489,7 @@ func (args *recoverArgs) bind(cmd *cobra.Command, run func() error) {
 	adoptClap := clapOf(adoptCmd)
 	adoptClap.option("session", "Session id of the worker, as `mj recover scan` lists it", storeString(&adopt.session), required())
 	adoptClap.option("target", "Target the worker runs on, as `mj recover scan` lists it", storeString(&adopt.target), required())
+	adoptClap.option("resource", "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target", storeOptional(&adopt.resource))
 	adoptClap.option("profile", "Required only for current-v1 workers created before ownership markers", storeOptional(&adopt.profile))
 	adoptClap.option("bundle", "Required only for current-v1 workers created before ownership markers", storeOptional(&adopt.bundle))
 	adoptClap.flag(&adopt.allInstances, "all_instances", "Allow adopting a worker another instance created, or one with no instance stamp")
@@ -503,6 +504,7 @@ func (args *recoverArgs) bind(cmd *cobra.Command, run func() error) {
 	destroyClap := clapOf(destroyCmd)
 	destroyClap.option("session", "Session id of the worker, as `mj recover scan` lists it", storeString(&destroy.session), required())
 	destroyClap.option("target", "Target the worker runs on, as `mj recover scan` lists it", storeString(&destroy.target), required())
+	destroyClap.option("resource", "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target", storeOptional(&destroy.resource))
 	destroyClap.option("confirm", "The session id again, to confirm the destruction", storeString(&destroy.confirm), required())
 	destroyClap.flag(&destroy.allInstances, "all_instances", "Allow destroying a worker another instance created, or one with no instance stamp")
 	leaf(destroyCmd, func() error {
@@ -536,6 +538,9 @@ type recoverCommandAdopt struct {
 	// target is the target the worker runs on, as `mj recover scan` lists
 	// it.
 	target string
+	// resource is the container or EC2 instance of the worker, nil when the
+	// session has only one on the target.
+	resource *string
 	// profile is required only for current-v1 workers created before
 	// ownership markers.
 	profile *string
@@ -556,6 +561,9 @@ type recoverCommandDestroy struct {
 	// target is the target the worker runs on, as `mj recover scan` lists
 	// it.
 	target string
+	// resource is the container or EC2 instance of the worker, nil when the
+	// session has only one on the target.
+	resource *string
 	// confirm is the session id again, to confirm the destruction.
 	confirm string
 	// allInstances allows destroying a worker another instance created, or
@@ -3180,7 +3188,11 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			if candidate.TrackedSession != nil {
 				metadata = l10n.F("left by tracked session in state %s; destroy only", candidate.TrackedSession.AsStr())
 			}
-			fmt.Printf("%s\t%s\t%s\t%s\n", candidate.SessionID, candidate.TargetTemplateID, instance, metadata)
+			row := []string{candidate.SessionID, candidate.TargetTemplateID, instance, metadata}
+			if resource := candidate.Resource(); resource != "" {
+				row = append(row, resource)
+			}
+			fmt.Println(strings.Join(row, "\t"))
 		}
 		guessed := false
 		for _, candidate := range scan.Candidates {
@@ -3217,6 +3229,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		err := daemon.AdoptRecovery(interrupted, client.RecoveryAdoptionRequest{
 			SessionID:    command.session,
 			TargetID:     command.target,
+			Resource:     command.resource,
 			Profile:      command.profile,
 			Bundle:       command.bundle,
 			AllInstances: command.allInstances,
@@ -3255,7 +3268,7 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		fmt.Println(l10n.F("adopted worker %s", command.session))
 		return nil
 	case recoverCommandDestroy:
-		if err := daemon.DestroyRecovery(ctx, command.session, command.target, command.confirm, command.allInstances); err != nil {
+		if err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances); err != nil {
 			return err
 		}
 		fmt.Println(l10n.F("destroyed orphan worker resource %s", command.session))
