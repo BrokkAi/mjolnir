@@ -513,7 +513,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		if selection == nil {
 			return inPlaceRestorePlan{}, errors.New("selected mirror was not verified")
 		}
-		prepared, err := c.prepareMirrorArchive(previous, selection, false, nil, syncExclusion)
+		prepared, err := c.prepareMirrorArchive(previous, selection, false, nil, syncExclusion, false)
 		if err != nil {
 			return inPlaceRestorePlan{}, err
 		}

@@ -622,3 +622,58 @@ func TestSetupNoticeScrollsWhenItOutgrowsTheDialog(t *testing.T) {
 		t.Fatalf("Home did not return to the first blocker:\n%s", after)
 	}
 }
+
+// A step must not pass lines that were never shown, and a cut notice must say
+// so, however few rows the terminal leaves it.
+func TestSetupNoticeShowsEveryLineInAShortTerminal(t *testing.T) {
+	var lines []string
+	for i := 1; i <= 15; i++ {
+		// As wide as the notice, so that a mark over the text would hide it.
+		lines = append(lines, fmt.Sprintf("/tmp/%047d", i))
+	}
+	notice := strings.Join(lines, "\n")
+	page := func(code rune) func(*DashboardState) {
+		return func(dashboard *DashboardState) { dashboard.HandleKey(key(code)) }
+	}
+	wheel := func(down bool) func(*DashboardState) {
+		return func(dashboard *DashboardState) {
+			dashboard.HandleMouse(setupWheel(down, setupDialog(t, dashboard).noticeArea.Min))
+		}
+	}
+	for name, steps := range map[string][2]func(*DashboardState){
+		"Page Down and Page Up": {page(tea.KeyPgDown), page(tea.KeyPgUp)},
+		"the wheel":             {wheel(true), wheel(false)},
+	} {
+		for rows := 9; rows <= 24; rows++ {
+			dashboard := setupAt(t)
+			setupDialog(t, dashboard).notice = &notice
+			for direction, step := range steps {
+				seen := map[string]bool{}
+				for {
+					screen := strings.Join(drawn(dashboard, 60, rows), "\n")
+					for _, line := range lines {
+						seen[line] = seen[line] || strings.Contains(screen, line)
+					}
+					dialog := setupDialog(t, dashboard)
+					below := dialog.noticeScroll < dialog.noticeMaxScroll
+					if dialog.noticeMaxScroll > 0 && !strings.Contains(screen, "above") && !strings.Contains(screen, "below") && !strings.Contains(screen, "…│") {
+						t.Fatalf("at 60x%d nothing says that lines are hidden:\n%s", rows, screen)
+					}
+					if direction == 0 && !below || direction == 1 && dialog.noticeScroll == 0 {
+						break
+					}
+					before := dialog.noticeScroll
+					step(dashboard)
+					if after := setupDialog(t, dashboard).noticeScroll; after == before || (after > before) != (direction == 0) {
+						t.Fatalf("at 60x%d %s moved the notice from line %d to %d", rows, name, before, after)
+					}
+				}
+				for _, line := range lines {
+					if !seen[line] {
+						t.Fatalf("at 60x%d %s passed %s without showing it", rows, name, line)
+					}
+				}
+			}
+		}
+	}
+}

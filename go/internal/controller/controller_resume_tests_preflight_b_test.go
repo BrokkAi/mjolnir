@@ -265,7 +265,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				guard, err := slot.Checkpoint(ctx)
 				requireNoError(t, err)
 				defer guard.Release()
-				archive, err := controller.prepareMirrorArchive(current, &selected, true, &conversionSource, guard)
+				archive, err := controller.prepareMirrorArchive(current, &selected, true, &conversionSource, guard, false)
 				return preflightPrepared{archive: archive, err: err}
 			}).unpack()
 			requireNoError(t, err)
@@ -380,7 +380,7 @@ func TestHistoryOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T) {
 		guard, err := gate.ProjectMemorySyncSlot(id).Checkpoint(ctx)
 		requireNoError(t, err)
 		defer guard.Release()
-		archive, err := controller.prepareMirrorArchive(current, &selected, false, nil, guard)
+		archive, err := controller.prepareMirrorArchive(current, &selected, false, nil, guard, false)
 		return preflightPrepared{archive: archive, err: err}
 	}).unpack()
 	requireNoError(t, err)

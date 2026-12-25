@@ -1116,6 +1116,99 @@ func TestOnlyADaemonAnEngineRunsServesNonLoopbackPeersAndStillRequiresTheToken(t
 	}
 }
 
+// Another container on the daemon's network can connect without the token. Its
+// connection must end on its own, while a client that has sent the token stays
+// connected however long it is idle (#2606).
+func TestDaemonGivesAPeerLimitedTimeToSendTheToken(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
+		return
+	}
+	state := testRuntimeState(t)
+	metadata := testMetadata(netip.MustParseAddrPort("127.0.0.1:1"))
+	metadata.Token = "right-token"
+	proof := client.DaemonActionProveIdentity{Nonce: strings.Repeat("ab", 32)}
+	exchange := func(t *testing.T, stream net.Conn, token string, action client.DaemonAction) client.ResponseEnvelope {
+		t.Helper()
+		if err := client.WriteFrame(stream, client.RequestEnvelope{
+			ProtocolVersion: client.ProtocolVersion,
+			RequestID:       1,
+			Token:           token,
+			Action:          action,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	for _, test := range []struct {
+		name string
+		// before runs for less than the time limit.
+		before func(t *testing.T, stream net.Conn)
+		stays  bool
+	}{
+		{name: "silent", before: func(*testing.T, net.Conn) {}},
+		{name: "part of a request", before: func(t *testing.T, stream net.Conn) {
+			if _, err := stream.Write([]byte{0, 0, 0, 100, '{'}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "wrong token", before: func(t *testing.T, stream net.Conn) {
+			if response := exchange(t, stream, "wrong", client.DaemonActionPing{}); response.Result.Err == nil {
+				t.Fatal("the daemon accepted a wrong token")
+			}
+		}},
+		{name: "one identity proof after another", before: func(t *testing.T, stream net.Conn) {
+			for range 4 {
+				exchange(t, stream, "", proof)
+				time.Sleep(time.Second)
+			}
+		}},
+		{name: "token", stays: true, before: func(t *testing.T, stream net.Conn) {
+			exchange(t, stream, "right-token", client.DaemonActionPing{})
+		}},
+		// What a client behind an SSH tunnel does, over a slow link.
+		{name: "identity proof and then the token", stays: true, before: func(t *testing.T, stream net.Conn) {
+			time.Sleep(2 * time.Second)
+			exchange(t, stream, "", proof)
+			time.Sleep(2 * time.Second)
+			exchange(t, stream, "right-token", client.DaemonActionPing{})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stream, theirs := net.Pipe()
+				defer stream.Close()
+				served := make(chan error, 1)
+				began := time.Now()
+				go func() {
+					served <- serveClient(context.Background(), theirs, metadata, state, newCancellationToken(context.Background()))
+				}()
+				test.before(t, stream)
+				if test.stays {
+					time.Sleep(24 * time.Hour)
+					if _, pong := exchange(t, stream, "right-token", client.DaemonActionPing{}).Result.Ok.(client.DaemonReplyPong); !pong {
+						t.Error("the daemon did not answer after a day without requests")
+					}
+					_ = stream.Close()
+					if err := <-served; err != nil {
+						t.Errorf("serving ended with %v", err)
+					}
+					return
+				}
+				if err := <-served; !errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Errorf("serving ended with %v, want a passed deadline", err)
+				}
+				if held := time.Since(began); held != core.AuthHandshakeTimeout {
+					t.Errorf("the daemon closed the connection after %v, want %v", held, core.AuthHandshakeTimeout)
+				}
+			})
+		})
+	}
+}
+
 // The body of a request is buffered before its token is checked, so a peer
 // without the token must not decide how much memory that takes. The token
 // itself can be of any length: a person writes it for the Kubernetes manifest.

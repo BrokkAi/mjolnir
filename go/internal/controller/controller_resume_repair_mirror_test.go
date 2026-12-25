@@ -363,7 +363,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 	slot := &core.ProjectMemorySyncSlot{}
 	guard, err := slot.Checkpoint(context.Background())
 	requireNoError(t, err)
-	prepared, err := controller.prepareMirrorArchive(&session, &selection, false, nil, guard)
+	prepared, err := controller.prepareMirrorArchive(&session, &selection, false, nil, guard, false)
 	requireNoError(t, err)
 	workspace := filepath.Join(temp, "partial-workspace")
 	requireNoError(t, os.Mkdir(workspace, 0o777))
