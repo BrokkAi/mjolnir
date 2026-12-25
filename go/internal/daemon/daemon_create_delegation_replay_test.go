@@ -170,11 +170,13 @@ func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	}
 }
 
-// A profile drawn before the destination was chosen is checked again there,
-// for a new session and for a Move alike: a Codex profile without auth.json
-// whose key is spelled `OpenAI_Api_Key` stays chosen for a Windows runtime and
-// gives way to another OpenAI profile for a POSIX one.
-func TestPreDrawnProviderProfileIsRecheckedAtTheChosenTarget(t *testing.T) {
+// A profile drawn before the destination was chosen is checked again there.
+// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key`, or
+// a custom provider whose `env_key = "MY_KEY"` is supplied as `my_key`, is
+// usable on a Windows runtime only. A new session's draw is provisional, so
+// another OpenAI profile is drawn for a POSIX target; a Move names its profile,
+// so it is refused there with the reason.
+func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
 	}
@@ -185,7 +187,9 @@ func TestPreDrawnProviderProfileIsRecheckedAtTheChosenTarget(t *testing.T) {
 	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
 	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
 	signedIn := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-signed-in"))
-	for _, home := range []string{windowsOnly.Home, signedIn.Home} {
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-proxy"))
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"my_key": "key"})
+	for _, home := range []string{windowsOnly.Home, signedIn.Home, proxy.Home} {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -193,8 +197,12 @@ func TestPreDrawnProviderProfileIsRecheckedAtTheChosenTarget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(signedIn.Home, "auth.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MY_KEY", "")
 	config := core.DefaultConfig()
-	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn}
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn, "codex-proxy": proxy}
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	if err := config.Save(); err != nil {
@@ -223,13 +231,24 @@ func TestPreDrawnProviderProfileIsRecheckedAtTheChosenTarget(t *testing.T) {
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
-	drawn := "codex-windows"
+	selectAt := func(profile, target string, move *string) (string, error) {
+		provider := config.Profiles[profile].QuotaProvider()
+		return runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: provider, ProfileID: &profile, TargetTemplateID: &target, MoveSessionID: move})
+	}
 	for _, move := range []*string{nil, &moved.ID} {
-		for target, want := range map[string]string{"win": "codex-windows", "pos": "codex-signed-in"} {
-			request := client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &drawn, TargetTemplateID: &target, MoveSessionID: move}
-			if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != want {
-				t.Errorf("move %v to %s: selected %q, %v; want %s", move != nil, target, got, err, want)
+		for _, profile := range []string{"codex-windows", "codex-proxy"} {
+			if got, err := selectAt(profile, "win", move); err != nil || got != profile {
+				t.Errorf("move %v of %s to win: selected %q, %v", move != nil, profile, got, err)
 			}
+		}
+	}
+	if got, err := selectAt("codex-windows", "pos", nil); err != nil || got != "codex-signed-in" {
+		t.Errorf("new session to pos: selected %q, %v; want codex-signed-in", got, err)
+	}
+	for profile, reason := range map[string]string{"codex-windows": "auth.json is missing", "codex-proxy": "rename my_key to MY_KEY"} {
+		got, err := selectAt(profile, "pos", &moved.ID)
+		if err == nil || !strings.Contains(err.Error(), "cannot launch on target pos") || !strings.Contains(err.Error(), reason) {
+			t.Errorf("move of %s to pos: selected %q, %v; want a refusal naming %q", profile, got, err, reason)
 		}
 	}
 }

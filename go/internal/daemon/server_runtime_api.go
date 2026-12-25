@@ -184,9 +184,9 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
-	// CandidateSite is where a profile chosen for host, which is not the zero
-	// value, will run, by the configuration that places the launch.
-	CandidateSite(host server.CandidateHost) (*core.LaunchSite, error)
+	// CandidatePlacement is the configuration that places launches and, when
+	// host names a session, that session's record, read together.
+	CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool)
 	// (Rust provides a default body.)
 	RuntimeProjection() (wiretypes.RuntimeProjection, bool, error)
 	// Whether a close the daemon admitted is still running for this session.
@@ -847,15 +847,19 @@ func (q *quotaWait) wait(ctx context.Context) error {
 	return nil
 }
 
-// candidateSite is the launch site host names, or nil when the target is not
-// chosen yet. The runtime that will place the launch answers it
-// (ExportRuntime.CandidateSite), not the profile catalogue's adopted copy of
-// the configuration, which can lag behind a runtime just added or edited.
-func (a *ApiBackend) candidateSite(host server.CandidateHost) (*core.LaunchSite, error) {
+// candidatePlacement is what a candidate check for host reads: the
+// configuration that places launches, and the launch site host names (nil
+// when the target is not chosen yet). The runtime that places the launch
+// answers it (ExportRuntime.CandidatePlacement), not the profile catalogue's
+// adopted copy of the configuration, which can lag behind a runtime just
+// added or edited; the catalogue answers only for capabilities.
+func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, *core.LaunchSite, error) {
+	config, record, found := a.exports.CandidatePlacement(host)
 	if host == (server.CandidateHost{}) {
-		return nil, nil
+		return config, nil, nil
 	}
-	return a.exports.CandidateSite(host)
+	site, err := resolveCandidateSite(host, record, found, &config)
+	return config, site, err
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -887,28 +891,30 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 	return &site, nil
 }
 
-// CandidateSite reads the session and the configuration in one owner
-// snapshot, then resolves outside the lock: a target's secret references may
-// need reading.
-func (r *RuntimeState) CandidateSite(host server.CandidateHost) (*core.LaunchSite, error) {
+// CandidatePlacement reads the configuration and the session host names in
+// one owner snapshot. Resolving the site happens outside the lock, as a
+// target's secret references may need reading.
+func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
 	type snapshot struct {
+		config core.Config
 		record core.SessionRecord
 		found  bool
-		config core.Config
 	}
 	held := withOwner(r, func(owner *runtimeStateOwner) snapshot {
 		ctl := owner.controller()
 		record, found := ctl.State.Sessions.Get(host.SessionID)
-		return snapshot{record, found, ctl.Config}
+		return snapshot{ctl.Config, record, found}
 	})
-	return resolveCandidateSite(host, held.record, held.found, &held.config)
+	return held.config, held.record, held.found
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
 // unavailable because their login was refused, the provider refuses the
-// account until its owner verifies it, or their required native login file is
-// missing and no key at host's launch site stands in for it. The file checks
-// run on a blocking goroutine so they never hold up the caller's context.
+// account until its owner verifies it, or a launch where host places it would
+// refuse the profile itself (core.Config.ProfileRefusal): a key or reference
+// that runtime's system does not read, or a missing login file. The file
+// checks run on a blocking goroutine so they never hold up the caller's
+// context.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
@@ -919,7 +925,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	V0 string
 	V1 string
 }, error) {
-	site, siteErr := a.candidateSite(host)
+	placing, site, siteErr := a.candidatePlacement(host)
 	if siteErr != nil {
 		return nil, nil, siteErr
 	}
@@ -979,7 +985,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		for _, pending := range toCheck {
 			var missing *string
 			if pending.profile != nil {
-				if reason, found := config.MissingNativeLogin(pending.profileID, *pending.profile, site); found {
+				if reason, found := placing.ProfileRefusal(pending.profileID, *pending.profile, site); found {
 					missing = &reason
 				}
 			}

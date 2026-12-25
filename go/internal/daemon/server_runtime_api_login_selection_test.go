@@ -205,39 +205,50 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}
 }
 
-// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key` is
+// A Codex profile without auth.json whose key is spelled `OpenAI_Api_Key`, and
+// a custom provider whose `env_key = "MY_KEY"` is supplied as `my_key`, are
 // offered for a Windows runtime and refused for a POSIX one. The runtime that
-// places the launch decides what a target is: the catalogue still holds a
+// places the launch decides what the runtimes are: the catalogue still holds a
 // configuration from before "win" was added and "pos" was moved to a POSIX
-// host.
+// host, for a chosen target and for one not chosen yet alike.
 func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
-	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
 		t.Setenv(k, "")
 	}
-	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	profile.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	native := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	native.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"my_key": "key"})
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "windows", Os: core.SshHostOsWindows}}
+	posix := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix", Os: core.SshHostOsPosix}}
 	adopted := core.DefaultConfig()
-	adopted.Profiles = map[string]core.HarnessProfile{"agent": profile}
-	adopted.Targets = map[string]core.TargetTemplate{
-		"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsWindows}},
-	}
-	placing := adopted
-	placing.Targets = map[string]core.TargetTemplate{
-		"win": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}},
-		"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}},
-	}
-	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"agent": {"luna"}}))
+	adopted.Profiles = map[string]core.HarnessProfile{"native": native, "proxy": proxy}
+	adopted.Targets = map[string]core.TargetTemplate{"pos": windows}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"native": {"luna"}, "proxy": {"luna"}}))
 	catalog.SyncNow(t.Context(), &adopted)
-	_, feed := async.NewWatch(accounts.QuotaReportMap{})
-	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{config: placing})
-	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaPublications(feed)
-	backend = backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
+	placedBy := func(targets map[string]core.TargetTemplate) ApiBackend {
+		placing := adopted
+		placing.Targets = targets
+		_, feed := async.NewWatch(accounts.QuotaReportMap{})
+		backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{config: placing})
+		backend = backend.WithProfileCatalog(catalog)
+		backend = backend.withQuotaPublications(feed)
+		return backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
+	}
+	backend := placedBy(map[string]core.TargetTemplate{"win": windows, "pos": posix})
 	candidates, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "win"}, nil)
-	if err != nil || len(candidates.Offered) != 1 {
+	if err != nil || len(candidates.Offered) != 2 {
 		t.Fatalf("Windows candidates = %+v, %v", candidates, err)
 	}
-	if _, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil); err == nil || !strings.Contains(err.Error(), "auth.json") {
+	_, err = backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "auth.json") || !strings.Contains(err.Error(), "rename my_key to MY_KEY") {
 		t.Errorf("POSIX refusal = %v", err)
+	}
+	posixOnly := placedBy(map[string]core.TargetTemplate{"pos": posix})
+	if _, err := posixOnly.SubagentCandidates(t.Context(), server.CandidateHost{}, nil); err == nil {
+		t.Error("offered with only a POSIX runtime configured")
 	}
 }

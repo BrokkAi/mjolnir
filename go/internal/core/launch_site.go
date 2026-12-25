@@ -74,18 +74,32 @@ func TemplateSite(template TargetTemplate) LaunchSite {
 	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
 }
 
-// MissingNativeLogin is MissingNativeLoginReason at site, or, when site is nil
-// because the target is not chosen yet, at every one of SessionSites: the
-// profile is missing its login only when no runtime for new sessions can use
-// it, and the reason is the first site's.
-func (c Config) MissingNativeLogin(id string, profile HarnessProfile, site *LaunchSite) (string, bool) {
+// refusalAt is why a launch at site would refuse this profile itself: it is
+// not ready there (EnsureReadyAt), or it signs in with a login file it does not
+// have and no key the site reads stands in for it (MissingNativeLoginReason).
+// Refusals that belong to the runtime, such as TargetLaunchRefusal, are not
+// part of it.
+func (h HarnessProfile) refusalAt(id string, site LaunchSite) (string, bool) {
+	if err := h.ready(id, site); err != nil {
+		return err.Error(), true
+	}
+	return h.MissingNativeLoginReason(id, site)
+}
+
+// ProfileRefusal is why a launch would refuse profile itself at site, or,
+// when site is nil because the target is not chosen yet, at every one of
+// SessionSites: the profile is refused only when no runtime for new sessions
+// can use it, with the first site's reason. Each site is asked as a whole, so
+// a profile ready at one site and signed in at another is refused. Candidate
+// selection and a profile drawn before its target was chosen both ask this.
+func (c Config) ProfileRefusal(id string, profile HarnessProfile, site *LaunchSite) (string, bool) {
 	if site != nil {
-		return profile.MissingNativeLoginReason(id, *site)
+		return profile.refusalAt(id, *site)
 	}
 	var first string
 	for i, s := range c.SessionSites(profile.Kind) {
-		reason, missing := profile.MissingNativeLoginReason(id, s.LaunchSite)
-		if !missing {
+		reason, refused := profile.refusalAt(id, s.LaunchSite)
+		if !refused {
 			return "", false
 		}
 		if i == 0 {

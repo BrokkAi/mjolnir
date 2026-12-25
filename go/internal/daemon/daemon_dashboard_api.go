@@ -69,26 +69,27 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		destination = target
 		destinationID = id
 	}
-	// loginReadableAtTarget: a profile drawn before the destination was chosen
-	// may hold its key in a spelling only another system reads, so it is
-	// checked again where the session will run. It reads the profile's home.
-	loginReadableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
+	// refusalAtTarget is why a launch at the destination would refuse a
+	// profile drawn before it was chosen: its harness cannot launch there, or
+	// the profile itself is not usable there, for example a key spelled in a
+	// way only another system reads. It reads the profile's home.
+	refusalAtTarget := func(id string, profile core.HarnessProfile) (string, bool, error) {
 		if destination == nil {
-			return true, nil
+			return "", false, nil
+		}
+		if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
+			return refusal, true, nil
 		}
 		site := core.TemplateSite(destination)
-		return blocking(ctx, func() (bool, error) {
-			_, missing := config.MissingNativeLogin(id, profile, &site)
-			return !missing, nil
-		})
-	}
-	profileCompatibleWithTarget := func(id string, profile core.HarnessProfile) (bool, error) {
-		if destination != nil {
-			if _, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
-				return false, nil
-			}
+		type answer struct {
+			reason  string
+			refused bool
 		}
-		return loginReadableAtTarget(id, profile)
+		got, err := blocking(ctx, func() (answer, error) {
+			reason, refused := config.ProfileRefusal(id, profile, &site)
+			return answer{reason, refused}, nil
+		})
+		return got.reason, got.refused, err
 	}
 	if request.MoveSessionID != nil {
 		profiles := make(map[string]core.HarnessProfile)
@@ -112,23 +113,17 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
-			if destination != nil {
-				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
-					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
-				}
-			}
-			readable, err := loginReadableAtTarget(*request.ProfileID, profile)
+			refusal, refused, err := refusalAtTarget(*request.ProfileID, profile)
 			if err != nil {
 				return "", err
 			}
-			if readable {
-				return *request.ProfileID, nil
+			if refused {
+				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
 			}
-			// Another of the provider's profiles may work there; the draw
-			// below refuses with the reason when none does.
+			return *request.ProfileID, nil
 		}
 	}
-	if request.ProfileID != nil && request.MoveSessionID == nil {
+	if request.ProfileID != nil {
 		if profile, enabled := config.EnabledProfile(*request.ProfileID); enabled {
 			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
 				return profile.QuotaProvider(), nil
@@ -139,11 +134,13 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
-			compatible, err := profileCompatibleWithTarget(*request.ProfileID, profile)
+			// A new session's profile drawn before its target is provisional:
+			// when the target refuses it, the draw below chooses again there.
+			_, refused, err := refusalAtTarget(*request.ProfileID, profile)
 			if err != nil {
 				return "", err
 			}
-			if compatible {
+			if !refused {
 				return *request.ProfileID, nil
 			}
 		}
