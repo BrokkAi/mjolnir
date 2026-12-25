@@ -297,8 +297,7 @@ func DirtyLocalRepositories(bundle *ProjectBundle) ([]DirtyLocalRepository, erro
 // runGit runs `git args...` in `directory` on this machine, capturing its
 // output as Rust's `Command::output` does.
 func runGit(directory string, args ...string) (ProcessOutput, error) {
-	command := exec.Command("git", args...)
-	command.Dir = directory
+	command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 	return Capture(context.Background(), command)
 }
 
@@ -407,8 +406,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve Git working directory %s: %w", root, err)
 	}
-	command := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-	command.Dir = directory
+	command := exec.Command("git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	output, err := RunWithInput(command, nil)
 	if err != nil {
 		return "", fmt.Errorf("start git in %s: %w", root, err)
