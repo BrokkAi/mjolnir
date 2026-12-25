@@ -827,6 +827,13 @@ shows `�` in the name and, after it, the options that fetch the entry, such as
 copy's path, a digest that starts with `mj-fetch-` stands for such a name, and
 for a name that itself starts with `mj-fetch-`.
 
+In a directory's zip archive a digest stands only for a name that is not valid
+UTF-8. The entry's comment, which `unzip -l` shows, is then the exact name,
+percent-encoded; files inside a renamed directory do not repeat its name. The
+digest also stands for such a name in a symlink's target, so that links between
+the archive's files keep working. The link's comment is then its exact name,
+` -> `, and its exact target.
+
 `mj transcript` pages by `--after-seq`; use the response's `next_after_seq` for
 the next page.
 The selected roles are filtered before the page limit. The cursor advances
