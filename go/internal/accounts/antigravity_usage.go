@@ -111,6 +111,12 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		"XDG_CACHE_HOME":  filepath.Join(staged, "cache"),
 		"XDG_DATA_HOME":   filepath.Join(staged, "data"),
 	}, host)
+	// The profile's saved login is measured, so neither this process's
+	// environment nor the profile's may replace it, switch agy to a gateway
+	// or send the quota request elsewhere (#2843).
+	for _, name := range core.AntigravityLoginEnvironment {
+		core.RemoveEnvironmentForTarget(runEnvironment, name, host)
+	}
 	command.Env = loginEnvironmentList(runEnvironment)
 	command.Dir = staged
 	// agy does not notice that the daemon died (#2272). Its updater runs in a
