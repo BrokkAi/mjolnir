@@ -1784,7 +1784,10 @@ func waitForStartedWorker(ctx context.Context, sessions client.SessionControl, s
 			return &wakeNotReady{value: fmt.Sprintf("the restarted session did not reattach: %s", errorChainText(err))}
 		}
 		view := handle.View()
-		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+		// A retired actor's last view stays readable. The actor stops before its
+		// view closes and never starts again, so an actor that still runs after
+		// the view was read was running when it was read.
+		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() && !handle.IsStopped() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
