@@ -59,7 +59,7 @@ func sshdCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) Do
 	if output, err := executor.Execute(&command); err == nil && output.Status == 0 {
 		values = parseEffectiveSSHDLimits(core.LossyUTF8(output.Stdout))
 	}
-	checkID := "sshd." + id
+	checkID := doctorCheckID("sshd", id)
 	title := l10n.F("SSH server limits for target %s", id)
 	if values == nil {
 		return doctorCheckWarning(

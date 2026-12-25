@@ -461,6 +461,9 @@ type DoctorHostMbx struct {
 	Host    string
 	Targets []string
 	Status  DoctorHostMbxStatus
+	// Unresolved says the target's host could not be resolved, so Host is
+	// that one target's ID rather than a host key.
+	Unresolved bool
 }
 
 // DoctorHostMbxStatus is one host's native mbx as `mj doctor` reports it: a
@@ -568,9 +571,10 @@ func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []D
 		host, err := CacheHostForPathTarget(target)
 		if err != nil {
 			checks = append(checks, DoctorHostMbx{
-				Host:    id,
-				Targets: []string{id},
-				Status:  DoctorHostMbxStatusUnknown{Value: alternate(err)},
+				Unresolved: true,
+				Host:       id,
+				Targets:    []string{id},
+				Status:     DoctorHostMbxStatusUnknown{Value: alternate(err)},
 			})
 			continue
 		}
