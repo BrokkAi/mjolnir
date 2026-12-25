@@ -545,28 +545,10 @@ type sshHostProbe struct {
 // container hosts, a host worker binary that runs here and knows
 // `authorized-keys`. `None` when any of them is missing.
 func probeSSHHostIdentity(hostLocator *core.TargetsTargetLocator, hostWorker hostWorker, executor core.CommandExecutor) (sshHostProbe, bool) {
-	findWorker := func(candidates string) string {
-		return "{ " + candidates + core.ListNames + " -t -- \"$HOME\"/.local/share/hel/workers/worker-binaries/*/hel 2>/dev/null; } | " +
-			"while IFS= read -r cand; do " +
-			"if [ -x \"$cand\" ] && \"$cand\" worker authorized-keys --help >/dev/null 2>&1; then " +
-			"printf '%s\\n' \"$cand\"; break; fi; done"
-	}
-	var workerLine string
-	switch hostWorker.(type) {
-	case hostWorkerKnown:
-		workerLine = ""
-	case hostWorkerFindOnPodmanHost:
-		workerLine = findWorker("")
-	case hostWorkerFindOnNitroHost:
-		workerLine = findWorker("printf '%s\\n' \"$HOME/.local/share/hel/microvm/hel\"; ")
-	}
 	script := "printf '%s\\n' \"$HOME\"\n" +
 		"key=$( (cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null || cat /etc/ssh/ssh_host_rsa_key.pub 2>/dev/null) | head -n 1)\n" +
-		"printf '%s\\n' \"$key\"\n"
-	if workerLine != "" {
-		script += workerLine
-		script += "\n"
-	}
+		"printf '%s\\n' \"$key\"\n" +
+		hostWorkerScript(hostWorker)
 	spec := core.LocatorCommand(
 		core.SshTrafficClassControl,
 		hostLocator,
@@ -627,4 +609,26 @@ func probeSSHHostIdentity(hostLocator *core.TargetsTargetLocator, hostWorker hos
 		hostKey:       keyType + " " + keyB64,
 		hostWorkerBin: hostWorkerBin,
 	}, true
+}
+
+// hostWorkerScript prints, on a container host, the host worker that knows
+// `authorized-keys`: a Nitro host's own, or else the newest in the worker
+// store. It reads the store with find and compares times with `-nt`, not with
+// ls, which can print other names than the ones there (#2613, #2697). Builds
+// being staged or retired have names that start with a dot.
+func hostWorkerScript(hostWorker hostWorker) string {
+	const knows = `[ -x "$cand" ] && "$cand" worker authorized-keys --help >/dev/null 2>&1`
+	newest := `(store=$HOME/.local/share/hel/workers/worker-binaries; CDPATH= cd -P -- "$store" 2>/dev/null || exit 0; ` +
+		`find . -mindepth 2 -maxdepth 2 -path './[!.]*/hel' 2>/dev/null | { best=; while IFS= read -r cand; do ` +
+		`if { [ -z "$best" ] || [ "$cand" -nt "$best" ]; } && ` + knows + `; then best=$cand; fi; done; ` +
+		`[ -z "$best" ] || printf '%s\n' "$store/${best#./}"; })`
+	switch hostWorker.(type) {
+	case hostWorkerKnown:
+		return ""
+	case hostWorkerFindOnPodmanHost:
+		return newest + "\n"
+	case hostWorkerFindOnNitroHost:
+		return `cand=$HOME/.local/share/hel/microvm/hel; if ` + knows + `; then printf '%s\n' "$cand"; else ` + newest + "; fi\n"
+	}
+	return ""
 }
