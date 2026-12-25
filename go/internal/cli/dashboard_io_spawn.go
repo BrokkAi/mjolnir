@@ -1458,39 +1458,54 @@ func spawnConfigRename(
 	)
 }
 
-// spawnQuotaRefreshRequest asks the daemon, the only process that probes
-// quota, to probe now. The request returns once the daemon has accepted it;
-// the reports arrive through the runtime feed. The answer names request.
-func spawnQuotaRefreshRequest(request *manualQuotaRequest, updates *async.Unbounded[dashboardIoUpdate]) {
+// spawnRefreshRequest asks the daemon, the only process that probes quota
+// and reads target capacity, to refresh both now. Each request returns once
+// the daemon has accepted it; the reports arrive through the runtime feed.
+// The answer names request.
+//
+// Both requests go over one connection, so one verdict says whether a daemon
+// answered. The answers are values, not the task's error: a daemon that could
+// not be reached is not a failed save, and the dashboard decides what follows.
+func spawnRefreshRequest(request *refreshRequest, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
-		"asking the daemon to refresh quota",
+		"asking the daemon to refresh quota and capacity",
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.RefreshQuota(ctx))
-			})
+		func(ctx context.Context) (dashboardIoUpdateRefreshRequested, error) {
+			answer := dashboardIoUpdateRefreshRequested{request: request}
+			daemonClient, err := client.ConnectExisting(ctx)
+			if err != nil {
+				answer.quota = err
+				return answer, nil
+			}
+			defer daemonClient.Close()
+			answer.quota = daemonClient.RefreshQuota(ctx)
+			if !daemonAnswered(answer.quota) {
+				return answer, nil
+			}
+			answer.capacity = daemonClient.RefreshCapacity(ctx)
+			answer.answered = daemonAnswered(answer.capacity)
+			return answer, nil
 		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaRefreshRequested{request: request, err: err}
+		func(answer dashboardIoUpdateRefreshRequested, err error) dashboardIoUpdate {
+			if err != nil {
+				// No acknowledgement within the deadline. That includes a
+				// handoff whose replacement had not answered yet.
+				return dashboardIoUpdateRefreshRequested{request: request, quota: err}
+			}
+			return answer
 		},
 	)
 }
 
-func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
-		"asking the daemon to refresh capacity",
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
-				return unit(daemonClient.RefreshCapacity(ctx))
-			})
-		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateCapacityRefreshRequested{err: err}
-		},
-	)
+// daemonAnswered is whether err is a daemon's answer to a request: none, or
+// a refusal it sent. Anything else means no daemon answered: it could not be
+// reached, the connection dropped, it was shutting down, or it refused with
+// 503 while it was being replaced. Treating an unknown failure as unanswered
+// costs at most one more read-only request to the next daemon.
+func daemonAnswered(err error) bool {
+	var refusal *client.HttpApiError
+	return err == nil || errors.As(err, &refusal) && refusal.Status != http.StatusServiceUnavailable
 }
 
 // spawnQuotaProbeRequest asks the daemon to probe one profile's quota now,

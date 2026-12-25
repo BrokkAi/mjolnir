@@ -473,9 +473,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// change.
 		c.checkpointArchiveRecords.Clear()
 		c.controllerChanged = true
-		c.requestQuotaRefresh()
-		spawnCapacityRefreshRequest(c.dashboardIoTx)
-		c.quotaRefresh = c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
+		c.requestRefresh()
 	case tui.DashboardActionLoadWebAccess, tui.DashboardActionRecoverWebViewer, tui.DashboardActionInspectWebListener:
 		spawnWebRequest(c, action)
 	case tui.DashboardActionRestartDaemon:

@@ -376,14 +376,17 @@ type dashboardIoUpdateConfigRename struct {
 	err      error
 }
 
-// dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
-// Refresh: it accepted the request, or it could not be reached.
-type dashboardIoUpdateQuotaRefreshRequested struct {
-	request *manualQuotaRequest
-	err     error
+// dashboardIoUpdateRefreshRequested is the daemon's answer to a Refresh,
+// which asks it to refresh quota and then target capacity.
+type dashboardIoUpdateRefreshRequested struct {
+	request *refreshRequest
+	// quota and capacity are each request's failure, nil when the daemon
+	// accepted it or it was not sent.
+	quota, capacity error
+	// answered is whether a daemon answered every request sent. A request
+	// no daemon answered ends the sending, so the one after it was not sent.
+	answered bool
 }
-
-type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 
 // dashboardIoUpdateQuotaProbeRequested is the daemon's answer to a single
 // profile's Refresh: it accepted the probe, or it could not be reached.
@@ -827,8 +830,7 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
-func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
+func (dashboardIoUpdateRefreshRequested) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateGitIdentityChecked) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateGitIdentitySaved) isDashboardIoUpdate()              {}
@@ -1629,23 +1631,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
 		c.dashboard.ApplyGitIdentitySave(update.identity, update.err)
-	case dashboardIoUpdateCapacityRefreshRequested:
-		if update.err != nil {
-			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.err.Error()))
-		}
-	case dashboardIoUpdateQuotaRefreshRequested:
-		switch {
-		case update.request != c.manualQuotaRefresh:
-			// A request ends only after its own answer, so a later request
-			// replaced this one. The answer to that one decides.
-			slog.Debug("ignored the answer to a replaced quota refresh request", "error", update.err)
-		case update.err != nil:
-			c.manualQuotaRefresh = nil
-			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
-		default:
-			c.manualQuotaRefresh.accepted = true
-			c.advanceQuotaRefresh()
-		}
+	case dashboardIoUpdateRefreshRequested:
+		c.applyRefreshAnswer(update)
 	case dashboardIoUpdateQuotaProbeRequested:
 		if update.err != nil {
 			c.dashboard.SetNotice(l10n.F("Could not refresh %s's quota: %s", update.profileID, update.err.Error()))
