@@ -175,6 +175,7 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return err
 	}
+	warnEc2RecordsOwner(root)
 	// One owner serializes the entire request, including refusal cleanup.
 	lock, err := ec2LockTargetContext(ctx, root, target)
 	if err != nil {
@@ -498,4 +499,10 @@ func ec2CleanupCommand(record *ec2Record) string {
 		command += " --aws-profile " + core.PosixQuote(*record.AwsProfile)
 	}
 	return command
+}
+
+func warnEc2RecordsOwner(root string) {
+	if err := controller.CheckEc2RecordsOwner(root); err != nil {
+		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", err.Error()))
+	}
 }

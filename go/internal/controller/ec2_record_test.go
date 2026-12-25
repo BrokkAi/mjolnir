@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func TestEc2LockTargetContextHonorsCancellation(t *testing.T) {
@@ -61,4 +62,61 @@ func TestEc2RecordsTolerantCorruptSibling(t *testing.T) {
 	if err != nil || !ok || got.Operation != good.Operation {
 		t.Fatalf("selected %+v %v %v", got, ok, err)
 	}
+}
+
+func TestEc2RecordsOwner(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "ec2")
+	marker := filepath.Join(root, ".owner")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOwner := func(want string) {
+		t.Helper()
+		body, err := os.ReadFile(marker)
+		must(err)
+		if string(body) != want {
+			t.Fatalf("owner = %q, want %q", body, want)
+		}
+	}
+	useStore := func() string {
+		t.Helper()
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		db := store.DatabasePath()
+		must(os.MkdirAll(filepath.Dir(db), 0700))
+		must(os.WriteFile(db, nil, 0600))
+		path, err := core.Canonicalize(db)
+		must(err)
+		return path
+	}
+	first := useStore()
+	must(CheckEc2RecordsOwner(root))
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("unexpected EC2 directory: %v", err)
+	}
+	must(os.Mkdir(root, 0700))
+	must(CheckEc2RecordsOwner(root))
+	checkOwner(first)
+	must(CheckEc2RecordsOwner(root))
+	records, err := Ec2Records(root)
+	must(err)
+	if len(records) != 0 {
+		t.Fatalf("unexpected records: %v", records)
+	}
+	if _, ok := core.Ec2IdentityOperation(marker, root); ok {
+		t.Fatal("owner interpreted as operation")
+	}
+	second := useStore()
+	err = CheckEc2RecordsOwner(root)
+	for _, want := range []string{first, second, root, "MJ_CONFIG_DIR", "mj --instance"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("warning %v missing %q", err, want)
+		}
+	}
+	checkOwner(first)
+	must(os.Remove(first))
+	must(CheckEc2RecordsOwner(root))
+	checkOwner(second)
 }
