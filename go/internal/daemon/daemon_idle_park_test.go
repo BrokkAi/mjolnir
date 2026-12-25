@@ -101,6 +101,16 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	id := record.ID
 	state := testRuntimeStateLoadingTheStore(t)
 	watch, finish := heldUnpark(t, state, record)
+	// A person's Restart that waited behind another operation is still queued
+	// when the start begins, and joins it on its next pass. Input and Resume
+	// that find it queued join the start too.
+	// Hard-won: #2678: input was refused while a person's Restart was queued.
+	waiting := lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginPerson, wakesParked: true}}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycleIntents[id] = append(owner.lifecycleIntents[id], waiting.ticket)
+		return struct{}{}
+	})
+	defer waiting.Drop()
 	phone := func(ctx context.Context, action server.ControllerAction) error {
 		return applyPhoneAction(ctx, nil, phoneActionServices{sessions: &state.sessionManager, daemonRuntime: state}, action, 0, nil, nil)
 	}
