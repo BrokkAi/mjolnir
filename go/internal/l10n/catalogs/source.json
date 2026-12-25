@@ -2518,6 +2518,7 @@
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -2748,6 +2749,11 @@
         "internal/cli/main.go"
       ]
     },
+    "%s Restart the user Docker service after changing delegation.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -2809,6 +2815,7 @@
         "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/setup/doctor.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -6360,6 +6367,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -8651,6 +8663,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Enable cgroup v2, then configure delegation. %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Enable orchestrators (requires Mjolnir delegation)": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9867,6 +9884,11 @@
     "Has a reply for you": {
       "in": [
         "internal/store/web_push.go"
+      ]
+    },
+    "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Hidden tracked edits": {
@@ -12749,9 +12771,19 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "On %s, run: %s. mbx also removes this output once it reaches its target.max_age.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "On %s: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "On %s: %s See %s.": {
@@ -14769,6 +14801,16 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Remove": {
       "in": [
         "internal/tui/review_settings.go",
@@ -15742,6 +15784,11 @@
     "Role changes on timeline": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Rootless Podman": {
@@ -21397,6 +21444,21 @@
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "`loginctl` exited with status %d: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` returned an unrecognized Linger value %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` was not found; this host may not use systemd": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "`memory` %s must be positive": {
@@ -27503,6 +27565,11 @@
     "the prefix must use ctrl, alt or super, or be a function key": {
       "in": [
         "internal/core/config_keys.go"
+      ]
+    },
+    "the probe could not run: the preflight output did not include it": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {

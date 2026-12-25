@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -51,7 +52,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 		return 0, fmt.Errorf("profile %q: %w", profileID, err)
 	}
 	if options.SetupToken {
-		if err := storeClaudeSetupToken(ctx, profileID, profile); err != nil {
+		if err := storeClaudeSetupToken(ctx, os.Stdout, profileID, profile, sites); err != nil {
 			return 0, err
 		}
 		return 0, nil
@@ -268,13 +269,13 @@ func loginSpawnError(err error, program string, kind core.HarnessKind, profileID
 // container's turn dies. `claude setup-token` mints a one-year token that
 // never rotates, and Claude Code reads it from `CLAUDE_CODE_OAUTH_TOKEN`
 // ahead of the credentials file, so there is nothing left to race.
-func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.HarnessProfile) error {
+func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string, profile *core.HarnessProfile, sites []core.SessionSite) error {
 	if profile.Kind != core.HarnessKindClaude {
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
-	fmt.Printf("Running `claude setup-token` against %s.\n", profile.Home)
+	_, _ = fmt.Fprintf(out, "Running `claude setup-token` against %s.\n", profile.Home)
 	program, environment, release := setupTokenProgram(ctx, profile)
 	defer release()
 	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(core.HarnessKindClaude, environment, nil))
@@ -301,9 +302,16 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 		return err
 	}
 
+	// Claude Code 2.1.354 prefers ANTHROPIC_API_KEY, its file descriptor and
+	// ANTHROPIC_AUTH_TOKEN to CLAUDE_CODE_OAUTH_TOKEN, and reports
+	// ANTHROPIC_AUTH_TOKEN as "oauth_token" as well, so the check runs with
+	// the minted token as the only credential in the environment (#2844).
 	verifyEnvironment := maps.Clone(environment)
 	core.SetEnvironmentForTarget(verifyEnvironment, core.ClaudeOauthTokenEnv, token, core.ThisMachineOS())
-	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(core.HarnessKindClaude, verifyEnvironment, nil))
+	competing := slices.DeleteFunc(slices.Clone(core.ClaudeEnvironmentLoginVariables), func(name string) bool {
+		return name == core.ClaudeOauthTokenEnv
+	})
+	command = loginCommand(program, []string{"auth", "status", "--json"}, loginInheritedEnvironment(core.HarnessKindClaude, verifyEnvironment, competing))
 	verified, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
 		return fmt.Errorf("run `claude auth status`: %w", err)
@@ -314,33 +322,79 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 			loginExitStatus(verified.Status), tokenPath,
 		)
 	}
-	if method, ok := reportedAuthMethod(verified.Stdout); ok && method != "oauth_token" {
+	switch method := reportedAuthMethod(verified.Stdout); method {
+	case "oauth_token":
+	case "":
+		return fmt.Errorf(
+			"`claude auth status` did not say which credential it used, so the stored token is unconfirmed. The token is at %s; remove it to go back to the synced credentials file.",
+			tokenPath,
+		)
+	default:
 		return fmt.Errorf(
 			"Claude Code authenticated with %q rather than the stored token. The token is at %s; remove it to go back to the synced credentials file.",
 			method, tokenPath,
 		)
 	}
 
-	fmt.Printf("Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
-	fmt.Printf("New and resumed sessions of this profile run with %s set, so they no longer race the host over a rotating login.\n", core.ClaudeOauthTokenEnv)
+	_, _ = fmt.Fprintf(out, "Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
+	for _, line := range setupTokenReach(profile, sites) {
+		_, _ = fmt.Fprintln(out, line)
+	}
 	return nil
 }
 
-// reportedAuthMethod is how `claude auth status` says it authenticated, when
-// it says so.
+// setupTokenReach says where new and resumed sessions of profile use the
+// stored setup token, and where a credential of their launch environment
+// goes ahead of it: a token variable or a cloud provider switch that
+// core.ClaudeEnvironmentAuthFromForTarget finds at the site, as the launch
+// does. The login leaves those settings as they are (#2844).
+func setupTokenReach(profile *core.HarnessProfile, sites []core.SessionSite) []string {
+	if len(sites) == 0 {
+		sites = []core.SessionSite{{LaunchSite: core.ProfileOnlySite(core.ThisMachineOS())}}
+	}
+	var lines, unaffected []string
+	for _, site := range sites {
+		auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site.LaunchSite), site.OS)
+		if !ok {
+			unaffected = append(unaffected, site.TargetIDs...)
+			continue
+		}
+		// Only the site that stands for this machine when no runtime takes
+		// a session names no target, and it is then the only site.
+		where := "of this profile"
+		if len(site.TargetIDs) > 0 {
+			where = "on " + strings.Join(site.TargetIDs, ", ")
+		}
+		credential := auth.Token
+		if auth.Kind != core.ClaudeEnvironmentAuthToken {
+			credential = auth.Switch
+		}
+		lines = append(lines, fmt.Sprintf("Sessions %s have %s set, which goes ahead of the stored token; this login left it unchanged.", where, credential))
+	}
+	switch {
+	case len(lines) == 0:
+		lines = append(lines, fmt.Sprintf("New and resumed sessions of this profile run with %s set, so they no longer race the host over a rotating login.", core.ClaudeOauthTokenEnv))
+	case len(unaffected) > 0:
+		lines = append(lines, fmt.Sprintf("New and resumed sessions on %s run with %s set, so they no longer race the host over a rotating login.", strings.Join(unaffected, ", "), core.ClaudeOauthTokenEnv))
+	}
+	return lines
+}
+
+// reportedAuthMethod is how `claude auth status --json` says it
+// authenticated; empty when it does not say.
 //
 // Exit code alone proves little: `claude auth status` reports success for
 // any value of `CLAUDE_CODE_OAUTH_TOKEN`. What is worth confirming is that
 // Claude Code read the variable and gave it precedence, which the reported
-// method says. A build whose output carries no method is not a failure to
-// report.
-func reportedAuthMethod(stdout []byte) (string, bool) {
+// method says. Claude Code 2.1.354 always reports one, "none" included, so
+// output without it confirms nothing.
+func reportedAuthMethod(stdout []byte) string {
 	var payload map[string]any
 	if json.Unmarshal(stdout, &payload) != nil {
-		return "", false
+		return ""
 	}
-	method, ok := payload["authMethod"].(string)
-	return method, ok
+	method, _ := payload["authMethod"].(string)
+	return method
 }
 
 // extractSetupToken is the token in `claude setup-token` output.
