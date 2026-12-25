@@ -1690,7 +1690,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 				}
 			}
 		}
-	case !checkpointExists(launchPath):
+	case errors.Is(launchErr, fs.ErrNotExist):
 	default:
 		return nil, CheckpointReportOmissions{}, fmt.Errorf("read project memory checkpoint endpoint: %w", launchErr)
 	}

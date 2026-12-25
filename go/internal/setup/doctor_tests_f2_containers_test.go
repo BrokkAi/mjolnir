@@ -46,8 +46,11 @@ func f2CheckIDs(checks []DoctorCheck) []string {
 // f2LoadConfig loads a config.toml holding targetBlocks, as the daemon reads
 // one, so `enabled = false` arrives the way a user writes it.
 func f2LoadConfig(t *testing.T, targetBlocks string) core.Config {
+	return f2ConfigAt(t, targetBlocks, filepath.Join(t.TempDir(), "config.toml"))
+}
+
+func f2ConfigAt(t *testing.T, targetBlocks, path string) core.Config {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.toml")
 	body := fmt.Sprintf("version = %d\n\n%s", core.ConfigVersion, targetBlocks)
 	if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
 		t.Fatal(err)
@@ -95,7 +98,7 @@ func TestDockerChecksCoverTheBuiltInDockerTargetTheDashboardLists(t *testing.T) 
 	checks := dockerChecks(f2StatusOf(core.DefaultConfig()), executor, false)
 	want := []f2CheckStatus{
 		{"runtime.docker", CheckStatusWarning},
-		{"runtime.docker.image.docker", CheckStatusReady},
+		{"runtime.docker.image:docker", CheckStatusReady},
 	}
 	if got := f2CheckStatuses(checks); !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
@@ -232,7 +235,7 @@ func TestASwitchedOffRuntimeDoesNotMakeItsEngineAFaultToFix(t *testing.T) {
 		respond(output("image metadata\n")),
 	)
 	checks := dockerChecks(f2StatusOf(switchedOff), running, false)
-	if got, want := f2CheckIDs(checks), []string{"runtime.docker", "runtime.docker.image.docker"}; !slices.Equal(got, want) || !AllReady(checks) {
+	if got, want := f2CheckIDs(checks), []string{"runtime.docker", "runtime.docker.image:docker"}; !slices.Equal(got, want) || !AllReady(checks) {
 		t.Fatalf("%q, want %q: %+v", got, want, checks)
 	}
 
@@ -321,7 +324,7 @@ func TestDockerDesktopSmokeVerifiesTheReadOnlyAttachment(t *testing.T) {
 // Hard-won: 3921dfb5: a failed requested Docker smoke test on the built-in target incorrectly left doctor exit status successful.
 func TestFailedSmokeTestOfABuiltinTargetStaysFixable(t *testing.T) {
 	failedCheck := DoctorCheckFixable(
-		"runtime.docker.image.docker",
+		"runtime.docker.image:docker",
 		"Docker image for target docker",
 		"Disposable run/exec/remove smoke test failed",
 		"Fix the configured image or Docker runtime",
@@ -382,9 +385,9 @@ func TestImageChecksAreSkippedWhenTheHostPodmanPreflightFails(t *testing.T) {
 	}
 	want := []string{
 		"runtime.podman",
-		"runtime.podman.image.alpha",
-		"runtime.podman.image.beta",
-		"runtime.podman.image.podman",
+		"runtime.podman.image:alpha",
+		"runtime.podman.image:beta",
+		"runtime.podman.image:podman",
 	}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("%q, want %q", ids, want)
@@ -516,5 +519,142 @@ func TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes(t *testing.T) {
 				t.Fatalf("docker counted %v, want %v; sites %+v; engine checks %v", counted, tc.counted, sites, f2CheckStatuses(checks))
 			}
 		})
+	}
+}
+
+func TestDoctorSkipsSwitchedOffRuntimes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	cfg := f2ConfigAt(t, fmt.Sprintf(`
+[profiles.bedrock]
+kind = "claude"
+home = %q
+environment.CLAUDE_CODE_USE_BEDROCK = "1"
+aws.role_arn = "arn:aws:iam::123456789012:role/mj-bedrock"
+
+[machines.idle]
+kind = "ssh"
+host = "idle.invalid"
+build_cache.remote = "s3://example"
+[machines.shared]
+kind = "ssh"
+host = "shared.invalid"
+[targets.active]
+machine = "shared"
+kind = "docker"
+image = "example.invalid/active"
+environment.AWS_PROFILE = "own"
+[targets.offshared]
+machine = "shared"
+kind = "bare"
+enabled = false
+[targets.offbare]
+machine = "idle"
+kind = "bare"
+enabled = false
+[targets.offdocker]
+machine = "idle"
+kind = "docker"
+image = "example.invalid/docker"
+enabled = false
+environment.TEST_TOKEN = "literal"
+environment.TEST_VALUE = { from_env = "MJ_DOCTOR_TEST_MISSING_2907" }
+[targets.offpodman]
+machine = "idle"
+kind = "podman"
+image = "example.invalid/podman"
+enabled = false
+[targets.offapple]
+machine = "idle"
+kind = "apple-container"
+image = "example.invalid/apple"
+enabled = false
+[targets.offnitro]
+machine = "idle"
+kind = "nitro"
+enabled = false
+[targets.localhost]
+kind = "bare"
+enabled = false
+[targets.apple-container]
+kind = "apple-container"
+image = "example.invalid/local"
+enabled = false
+[machines.fleet]
+kind = "aws-ec2"
+region = "us-east-1"
+launch_template = "lt-0123"
+ssh_user = "ubuntu"
+[targets.docker]
+machine = "fleet"
+kind = "bare"
+`, dir), path)
+	executor := &executorFunc{run: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if strings.Contains(strings.Join(cmd.Args, " "), "idle.invalid") || slices.Contains(cmd.Args, targets.AWSHelperArg) || cmd.Program == "container" || cmd.Program == "docker" {
+			t.Errorf("unexpected probe %s %s", cmd.Program, cmd.Purpose)
+		}
+		return core.CommandOutput{}, errors.New("offline")
+	}}
+	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformMacos, Architecture: "aarch64", MajorVersion: 26}, DoctorOptions{})
+	ids := f2CheckIDs(checks)
+	for _, check := range checks {
+		if check.ID == "targets.secrets:offdocker" {
+			continue
+		}
+		if strings.Contains(check.ID, ":off") || check.ID == "github.local-bare:localhost" || check.ID == "machine:idle" || (check.ID == "runtime.apple-container" || check.ID == "runtime.docker") && check.Status != CheckStatusUnsupported {
+			t.Errorf("unexpected %s: %s", check.ID, check.Detail)
+		}
+	}
+	if !slices.Contains(ids, "targets.secrets:offdocker") || !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "storage:") && strings.Contains(id, "shared") }) {
+		t.Errorf("missing warning or shared host measurement: %v", ids)
+	}
+	// A legacy EC2 target named `docker` keeps its name from the built-in
+	// Docker runtime, even with a working engine.
+	offered := cfg.OfferedTargets(func(string) bool { return false })
+	doctorOffered := offeredTargets(enabledRuntimes(f2StatusOf(cfg)).Value, []*DoctorCheck{{ID: "runtime.docker", Status: CheckStatusReady}})
+	for _, set := range []core.Config{offered, doctorOffered} {
+		for id := range set.Targets {
+			if _, off := cfg.DisabledTargets[id]; off || id == "docker" {
+				t.Errorf("offered %s", id)
+			}
+		}
+	}
+}
+
+// The local Apple container smoke test runs a switched-on local runtime's
+// image, never one only a remote host has.
+func TestTheLocalAppleSmokeTestRunsALocalRuntimesImage(t *testing.T) {
+	blocks := "[targets.a-local]\nkind = \"apple-container\"\nimage = \"example.invalid/off\"\nenabled = false\n\n" +
+		"[machines.mac]\nkind = \"ssh\"\nhost = \"mac.invalid\"\n\n[targets.b-ssh]\nmachine = \"mac\"\nkind = \"apple-container\"\nimage = \"example.invalid/remote\"\n\n"
+	local := "[targets.z-local]\nkind = \"apple-container\"\nimage = \"example.invalid/local\"\n"
+	if got := appleContainerImage(enabledRuntimes(f2StatusOf(f2LoadConfig(t, blocks+local)))); got != "example.invalid/local" {
+		t.Fatalf("with a local runtime on: %s", got)
+	}
+	if got := appleContainerImage(enabledRuntimes(f2StatusOf(f2LoadConfig(t, blocks)))); got != smokeTestImage {
+		t.Fatalf("with no local runtime on: %s", got)
+	}
+}
+
+// This machine's free space is checked while a runtime on it can take a new
+// session: the built-in `localhost` keeps the check when the only saved
+// local runtime is switched off, and it stops once every local runtime is
+// off.
+func TestThisMachinesFreeSpaceIsCheckedWhileALocalRuntimeIsOn(t *testing.T) {
+	off := "[targets.docker]\nkind = \"docker\"\nimage = \"example.invalid/off\"\nenabled = false\n"
+	for _, c := range []struct {
+		blocks string
+		want   bool
+	}{
+		{off, true},
+		{off + "[targets.localhost]\nkind = \"bare\"\nenabled = false\n" +
+			"[targets.podman]\nkind = \"podman\"\nimage = \"example.invalid/off\"\nenabled = false\n" +
+			"[targets.apple-container]\nkind = \"apple-container\"\nimage = \"example.invalid/off\"\nenabled = false\n", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		f2ConfigAt(t, c.blocks, path)
+		checks := RunWithConfigPath(path, alwaysFailingExecutor(), targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
+		if got := slices.Contains(f2CheckIDs(checks), "storage:"+core.LocalCapacityHostID); got != c.want {
+			t.Errorf("storage:local checked = %v, want %v: %v", got, c.want, f2CheckIDs(checks))
+		}
 	}
 }

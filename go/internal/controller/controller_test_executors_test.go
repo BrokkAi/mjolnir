@@ -22,7 +22,10 @@ type ctlTestExecutor struct {
 	core.CommandExecutorDefaults
 	execute   func(command *core.CommandSpec) (core.CommandOutput, error)
 	cancelled func() bool
-	notice    func(notice string)
+	// expired reports that the executor's deadline passed, which stops it
+	// without a cancel.
+	expired func() bool
+	notice  func(notice string)
 }
 
 func (e *ctlTestExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -38,11 +41,11 @@ func (e *ctlTestExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _
 }
 
 func (e *ctlTestExecutor) CancellationRequested() bool {
-	return e.cancelled != nil && e.cancelled()
+	return e.CancellationRequestedWithoutDeadline() || e.expired != nil && e.expired()
 }
 
 func (e *ctlTestExecutor) CancellationRequestedWithoutDeadline() bool {
-	return e.CancellationRequested()
+	return e.cancelled != nil && e.cancelled()
 }
 
 func (e *ctlTestExecutor) NotifyNotice(notice string) {

@@ -4717,6 +4717,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "All local Apple container runtimes are switched off.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "All off": {
       "in": [
         "internal/client/settings_schema.go"
@@ -12724,11 +12729,6 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
     "No workspaces.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -19237,7 +19237,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
+    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -21736,6 +21736,11 @@
       ]
     },
     "`branch` must not be empty; name a branch, or omit `branch`": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.": {
       "in": [
         "internal/controller/controller.go"
       ]

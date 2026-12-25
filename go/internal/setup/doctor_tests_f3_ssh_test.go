@@ -125,7 +125,7 @@ func TestSSHPodmanChecksSkipHostLimitsWhenTheHostIsUnreachable(t *testing.T) {
 	if len(checks) != 1 {
 		t.Fatalf("%+v", checks)
 	}
-	if checks[0].ID != "runtime.ssh-podman.remote" {
+	if checks[0].ID != "runtime.ssh-podman:remote" {
 		t.Fatal(checks[0].ID)
 	}
 	if checks[0].Status != CheckStatusFixable {
@@ -143,7 +143,7 @@ func TestSSHPodmanCheckExplainsWhenDurabilityCannotBeVerified(t *testing.T) {
 
 	readyExecutor := sshPodmanProbeExecutor(t, lingerProbe{0, "yes\n", ""})
 	ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", readyExecutor, false)
-	if ready.ID != "runtime.ssh-podman.remote" {
+	if ready.ID != "runtime.ssh-podman:remote" {
 		t.Fatal(ready.ID)
 	}
 	if ready.Title != "Remote Podman for target remote" {
@@ -251,7 +251,7 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	if len(checks) != 1 {
 		t.Fatalf("%+v", checks)
 	}
-	if checks[0].ID != "storage.ssh:example.test" {
+	if checks[0].ID != "storage:ssh:example.test" {
 		t.Fatal(checks[0].ID)
 	}
 	if checks[0].Status != CheckStatusFixable {
@@ -394,7 +394,7 @@ func TestRemoteAppleContainerCheckReportsAStoppedDaemonAndAPresentImage(t *testi
 	if check.Status != CheckStatusReady {
 		t.Fatalf("%+v", check)
 	}
-	if check.ID != "runtime.ssh-apple-container.mac-apple" {
+	if check.ID != "runtime.ssh-apple-container:mac-apple" {
 		t.Fatal(check.ID)
 	}
 	if !strings.Contains(check.Detail, "1.2.3") {
@@ -442,7 +442,7 @@ func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
 	config := sshBareConfig()
 	unreachable := newFakeExecutor(respond(failed("ssh: connect to host example.test port 22: Connection timed out")))
 	checks := sshBareChecks(configStatus{Value: &config}, unreachable)
-	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"runtime.ssh-bare.builder"}) {
+	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"runtime.ssh-bare:builder"}) {
 		t.Fatal(got)
 	}
 
@@ -457,7 +457,7 @@ func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
 	if len(checks) < 2 {
 		t.Fatalf("%+v", checks)
 	}
-	if checks[1].ID != "github.ssh-bare.builder" {
+	if checks[1].ID != "github.ssh-bare:builder" {
 		t.Fatal(checks[1].ID)
 	}
 	if checks[1].Status != CheckStatusReady {
@@ -479,7 +479,7 @@ func TestTheDefaultLocalTargetGetsAGithubCheck(t *testing.T) {
 	}
 	config := core.DefaultConfig()
 	checks := localBareGithubChecks(configStatus{Value: &config}, alwaysFailingExecutor())
-	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"github.local-bare.localhost"}) {
+	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"github.local-bare:localhost"}) {
 		t.Fatal(got)
 	}
 }
@@ -496,7 +496,7 @@ func TestLocalGithubSSHProbeRunsThroughGuard(t *testing.T) {
 	t.Setenv("MJ_TEST_DOCTOR_SSH_MARKER", marker)
 	config := core.DefaultConfig()
 	checks := localBareGithubChecks(configStatus{Value: &config}, core.ProcessExecutor{})
-	if len(checks) != 1 || checks[0].ID != "github.local-bare.localhost" || checks[0].Status != CheckStatusReady {
+	if len(checks) != 1 || checks[0].ID != "github.local-bare:localhost" || checks[0].Status != CheckStatusReady {
 		t.Fatalf("checks=%+v", checks)
 	}
 	if _, err := os.Stat(marker); err != nil {

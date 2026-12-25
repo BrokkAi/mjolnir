@@ -346,3 +346,40 @@ func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
 		l.succeed("daemon", "stop")
 	}
 }
+
+// Hard-won: #2412: Suspend from Error refused a managed clone of a project without a remote.
+func TestSuspendErrorWithNoRemote(t *testing.T) {
+	t.Parallel()
+	l := newLocalSession(t, nil)
+	l.succeed("daemon", "stop")
+	if err := l.storage.stopLocalWorkers(); err != nil {
+		t.Fatal(err)
+	}
+	// Write after the worker exits so only the final checkpoint can capture the changes.
+	clone := filepath.Join(l.project, ".mj", "clones", l.session)
+	file := filepath.Join(clone, "tracked")
+	mustWrite(t, file, []byte("committed\n"), 0o644)
+	resumeCheckoutGit(t, clone, "add", "tracked")
+	resumeCheckoutGit(t, clone, "commit", "-qm", "unpushed")
+	mustWrite(t, file, []byte("edited\n"), 0o644)
+
+	db := openSQLite(t, filepath.Join(l.data, "mj.sqlite3"))
+	if _, err := db.Exec("UPDATE sessions SET state='error' WHERE session_id=?", l.session); err != nil {
+		t.Fatal(err)
+	}
+	l.succeed("suspend", "--session", l.session)
+	l.wait("suspended", "after suspend from Error")
+	var generation int64
+	if err := db.QueryRow("SELECT generation FROM session_mirrors JOIN session_mirror_seals USING(session_id, generation) WHERE session_id=?", l.session).Scan(&generation); err != nil {
+		t.Fatalf("expected a sealed checkpoint: %v", err)
+	}
+
+	l.succeed("resume", "--session", l.session)
+	l.waitUntilRunning("after resume")
+	if data, err := newCommand("git", "-C", clone, "show", "HEAD:tracked").Output(); err != nil || string(data) != "committed\n" {
+		t.Fatalf("resumed commit: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "edited\n" {
+		t.Fatalf("resumed worktree: %q, %v", data, err)
+	}
+}

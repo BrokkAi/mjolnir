@@ -1407,6 +1407,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "At least %v.": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
@@ -1565,6 +1570,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Branch and Diff base apply only with an isolated managed checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Branch name": {

@@ -400,6 +400,47 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 	}
 
+	// A configuration change the projection saw start but not settle is the
+	// head of the captured queue. Restore keeps it, under its own ID and
+	// ahead of the prompt, and settles no turn.
+	{
+		id := "config-at-cut"
+		state := core.NewStateState()
+		state.Sessions.Insert(id, store.CheckpointTestSession(id))
+		requireNoError(t, store.SaveState(&state))
+		projection := core.MaterializedSessionEmpty(id)
+		config, later := "config-model", "prompt-after"
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: config, CreatedAtMs: 100, Command: core.RelayCommandSetConfig{Key: "model", Value: "opus"},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID: later, CreatedAtMs: 101,
+			Command: core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: config, StartedAtMs: 102})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		content, err := transcript.QueuedCommandContent(config, core.RelayCommandSetConfig{Key: "model", Value: "opus"})
+		requireNoError(t, err)
+		queue := []core.CanonicalQueuedPrompt{{
+			CommandID: config, QueuedAtMs: 103, Content: content,
+			Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: "model", Value: "opus"},
+		}, {
+			CommandID: later, QueuedAtMs: 101, Content: []json.RawMessage{rawBlock("work")},
+			Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		}}
+		fields := core.SyncWorkerFields{Ordinal: projection.AppliedEventOrdinal, QueuedPrompts: &queue}
+		data, err := json.Marshal(fields)
+		requireNoError(t, err)
+		var decoded core.SyncWorkerFields
+		requireNoError(t, json.Unmarshal(data, &decoded))
+		result, err := prepareMirrorCanonicalWithFields(id, decoded, false)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		if result.SettledInterruptedTurn || result.ContinuationID != "" || !reflect.DeepEqual(result.Canonical.QueuedPrompts, queue) {
+			t.Fatalf("%s: settled=%v continuation=%q queue=%+v", id, result.SettledInterruptedTurn, result.ContinuationID, result.Canonical.QueuedPrompts)
+		}
+	}
+
 	// Case 1: exact #2133 active-turn prompt_contexts + all four maps across
 	// active, still-queued, completed/stale, and set_config entries, plus retry.
 	{

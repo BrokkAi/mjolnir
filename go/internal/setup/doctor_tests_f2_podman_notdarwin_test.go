@@ -25,7 +25,7 @@ func TestASwitchedOffPodmanRuntimeHasNoImageCheck(t *testing.T) {
 
 	checks := podmanChecks(f2StatusOf(config), running, false, &linux)
 
-	if got, want := f2CheckIDs(checks), []string{"runtime.podman", "runtime.podman.image.podman"}; !slices.Equal(got, want) || !AllReady(checks) {
+	if got, want := f2CheckIDs(checks), []string{"runtime.podman", "runtime.podman.image:podman"}; !slices.Equal(got, want) || !AllReady(checks) {
 		t.Fatalf("%q, want %q: %+v", got, want, checks)
 	}
 }

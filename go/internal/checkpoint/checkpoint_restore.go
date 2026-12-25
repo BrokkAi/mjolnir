@@ -411,10 +411,10 @@ func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !checkpointExists(launchPath) {
+		launch, err = readProjectMemoryCheckpointEndpoint(launchPath)
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
-		launch, err = readProjectMemoryCheckpointEndpoint(launchPath)
 		if err != nil {
 			return nil, err
 		}

@@ -407,6 +407,9 @@ type snapshotSubmoduleInspection struct {
 	remoteRefsStale       bool
 	uninitializedOrigins  []uninitializedOrigin
 	untrackedRegistration []string
+	// submoduleUninspected is whether a folder that cannot be searched hid a
+	// registered submodule, so its Git directory is unknown.
+	submoduleUninspected bool
 }
 
 // Keep walking initialized modules so the structure audit recognizes their
@@ -512,6 +515,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			if !inspection.recordUnreadable(err) {
 				return err
 			}
+			inspection.submoduleUninspected = true
 			continue
 		}
 		checkedOut[path] = present
@@ -783,6 +787,13 @@ type structuralInspection struct {
 	directories   []string
 	worktrees     []UnrepresentedWorktree
 	checkout      string
+	// Only a submodule's .git file names its Git directory, and only a
+	// linked worktree's folder shows whether it is still there. While a
+	// folder that cannot be searched hides either, any unclaimed Git
+	// directory or worktree registration may be that repository's, so none
+	// is reported; the unreadable folder already blocks, and the next
+	// inventory after it is fixed reports the rest.
+	unclaimedUnknown bool
 }
 
 func snapshotPathSetContains(set []string, path string) bool {
@@ -847,6 +858,8 @@ func (s *structuralInspection) modules(path string) error {
 			if err := s.modules(entryPath); err != nil {
 				return err
 			}
+		case s.unclaimedUnknown:
+			// It may be the hidden submodule's; see unclaimedUnknown.
 		default:
 			// Presence alone blocks deletion; never inspect refs/index/operations.
 			snapshotPathSetInsert(&s.directories, entryPath)
@@ -892,6 +905,10 @@ func (s *structuralInspection) admin(path string, root bool) error {
 			}
 			continue
 		}
+		if s.unclaimedUnknown {
+			// It may be the hidden worktree's; see unclaimedUnknown.
+			continue
+		}
 		raw, err := os.ReadFile(gitJoin(admin, "gitdir"))
 		switch {
 		case err == nil:
@@ -929,7 +946,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	return nil
 }
 
-func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string) (snapshotGitStructure, error) {
+func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string, unclaimedUnknown bool) (snapshotGitStructure, error) {
 	checkout, err := core.Canonicalize(checkout)
 	if err != nil {
 		return snapshotGitStructure{}, err
@@ -944,7 +961,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	if common, err = core.Canonicalize(common); err != nil {
 		return snapshotGitStructure{}, err
 	}
-	inspection := structuralInspection{runner: runner, checkout: checkout}
+	inspection := structuralInspection{runner: runner, checkout: checkout, unclaimedUnknown: unclaimedUnknown}
 	for _, path := range roots {
 		privateDir, _, err := gitDirectories(runner, path)
 		if err != nil {

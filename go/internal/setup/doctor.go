@@ -113,6 +113,16 @@ type DoctorCheck struct {
 	Remediation *string     `json:"remediation"`
 }
 
+// doctorCheckID names a check about configured objects: kind, a fixed dotted
+// name for the kind of check, then each subject after ':'. core.ValidateID
+// keeps ':' out of every configuration ID, and each kind takes a fixed number
+// of subjects, with any subject that is not a configuration ID (a host key,
+// an image platform, an architecture) last, so distinct (kind, subjects)
+// never give the same ID (#2818).
+func doctorCheckID(kind string, subjects ...string) string {
+	return kind + ":" + strings.Join(subjects, ":")
+}
+
 // Rust: `DoctorCheck::ready`.
 func doctorCheckReady(id string, title string, detail string) DoctorCheck {
 	return DoctorCheck{ID: id, Title: title, Status: CheckStatusReady, Detail: detail}
@@ -187,7 +197,8 @@ func RunWith(executor core.CommandExecutor, applePlatform targets.ApplePlatform,
 // would print.
 func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePlatform targets.ApplePlatform, options DoctorOptions) []DoctorCheck {
 	config, results := configurationChecks(configPath)
-	results = append(results, gitChecks(config, executor)...)
+	runtimes := enabledRuntimes(config)
+	results = append(results, gitChecks(runtimes, executor)...)
 	results = append(results, harnessDiscoveryCheck(config, executor))
 	if check, ok := sessionEnvironmentCheck(); ok {
 		results = append(results, check)
@@ -197,9 +208,9 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	}
 	// The engines are checked before the profiles, which are judged by the
 	// runtimes that can be used, and reported after them.
-	podman := podmanChecks(config, executor, options.Smoke, &applePlatform)
-	docker := dockerChecks(config, executor, options.Smoke)
-	appleContainer := AppleContainerCheck(&applePlatform, executor, options.Smoke, appleContainerImage(config))
+	podman := podmanChecks(runtimes, executor, options.Smoke, &applePlatform)
+	docker := dockerChecks(runtimes, executor, options.Smoke)
+	appleContainer := doctorAppleContainerCheck(config, runtimes, &applePlatform, executor, options.Smoke)
 	offered := configStatus{Err: config.Err}
 	if config.Err == nil {
 		engines := make([]*DoctorCheck, 0, len(podman)+len(docker)+1)
@@ -210,37 +221,84 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 			engines = append(engines, &docker[index])
 		}
 		engines = append(engines, &appleContainer)
-		targetsOffered := offeredTargets(config.Value, engines)
+		targetsOffered := offeredTargets(runtimes.Value, engines)
 		offered.Value = &targetsOffered
 	}
-	results = append(results, harnessChecks(config, offered.Value, executor)...)
+	results = append(results, harnessChecks(runtimes, offered.Value, executor)...)
 	results = append(results, internalInferenceCheck(config)...)
 	results = append(results, subagentPolicyChecks(config)...)
-	results = append(results, secretChecks(config, configPath)...)
+	results = append(results, secretChecks(config, runtimes, configPath)...)
 	results = append(results, podman...)
 	results = append(results, docker...)
-	results = append(results, localBareGithubChecks(config, executor)...)
-	results = append(results, sshdChecks(config, executor)...)
-	results = append(results, sshBareChecks(config, executor)...)
-	results = append(results, sshPodmanChecks(config, executor, options.Smoke)...)
-	results = append(results, sshDockerChecks(config, executor, options.Smoke)...)
-	results = append(results, sshAppleContainerChecks(config, executor, options.Smoke)...)
-	results = append(results, sshNitroChecks(config, executor, options.Smoke)...)
-	results = append(results, remoteBuildCacheChecks(config, executor)...)
+	results = append(results, localBareGithubChecks(runtimes, executor)...)
+	results = append(results, sshdChecks(runtimes, executor)...)
+	results = append(results, sshBareChecks(runtimes, executor)...)
+	results = append(results, sshPodmanChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshDockerChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshAppleContainerChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, sshNitroChecks(runtimes, executor, options.Smoke)...)
+	results = append(results, remoteBuildCacheChecks(runtimes, executor)...)
 	results = append(results, machineRuntimeChecks(config, executor)...)
-	results = append(results, storageChecks(config, executor)...)
+	results = append(results, storageChecks(offered, executor)...)
 	results = append(results, buildCacheChecks(offered, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)
 	}
 	results = append(results, workerBinaryChecks(offered)...)
-	results = append(results, sshBareWorkerChecks(config, executor)...)
+	results = append(results, sshBareWorkerChecks(runtimes, executor)...)
 	results = append(results, daemonBuildCheck())
 	results = append(results, workerFreshnessChecks(offered)...)
 	results = append(results, reviewResidueChecks(config)...)
 	// Reported last, where it has always been.
 	results = append(results, appleContainer)
 	return results
+}
+
+// enabledRuntimes is the configuration doctor judges readiness by: the
+// runtimes available for new work (core.Config.EnabledTargets). Checks that
+// must still see a switched-off runtime read the loaded configuration.
+func enabledRuntimes(config configStatus) configStatus {
+	raw, ok := readableConfig(config)
+	if !ok {
+		return config
+	}
+	cfg := *raw
+	cfg.Targets = maps.Collect(raw.EnabledTargets())
+	cfg.DefaultTargets = maps.Clone(raw.DefaultTargets)
+	maps.DeleteFunc(cfg.DefaultTargets, func(id string, _ struct{}) bool { _, ok := cfg.Targets[id]; return !ok })
+	// Every configured id the copy omits, switched off or refused at launch
+	// (a legacy EC2 target), stays occupied and off: otherwise a later
+	// WithLocalTargets would supply a standard runtime under that name.
+	cfg.DisabledTargets = maps.Clone(raw.DisabledTargets)
+	if cfg.DisabledTargets == nil {
+		cfg.DisabledTargets = map[string]struct{}{}
+	}
+	for id := range raw.Targets {
+		if _, kept := cfg.Targets[id]; !kept {
+			cfg.DisabledTargets[id] = struct{}{}
+		}
+	}
+	return configStatus{Value: &cfg}
+}
+
+// The local Apple container check. When every local Apple container runtime
+// is switched off, `container` is not asked about; with none configured, the
+// platform is still observed as before.
+func doctorAppleContainerCheck(config, runtimes configStatus, platform *targets.ApplePlatform, executor core.CommandExecutor, smoke bool) DoctorCheck {
+	if raw, ok := readableConfig(config); ok {
+		configured, enabled := false, false
+		local := raw.WithLocalTargets()
+		for id, target := range local.Targets {
+			if _, apple := target.(core.TargetTemplateAppleContainer); apple {
+				_, on := local.EnabledTarget(id)
+				configured, enabled = true, enabled || on
+			}
+		}
+		if configured && !enabled {
+			return doctorCheckUnsupported("runtime.apple-container", l10n.T("Apple container runtime"), l10n.T("All local Apple container runtimes are switched off."))
+		}
+	}
+	return AppleContainerCheck(platform, executor, smoke, appleContainerImage(runtimes))
 }
 
 func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
@@ -260,7 +318,7 @@ func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck
 			} else {
 				command = strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
 			}
-			results = append(results, gitVersionCheck("git.ssh-bare."+id, ssh.Destination, command, executor))
+			results = append(results, gitVersionCheck(doctorCheckID("git.ssh-bare", id), ssh.Destination, command, executor))
 		}
 	}
 	return results
@@ -306,7 +364,10 @@ func buildCacheChecks(config configStatus, executor core.CommandExecutor) []Doct
 	}
 	results := []DoctorCheck{}
 	for _, host := range buildcache.DoctorHostMbxChecks(config.Value, executor) {
-		id := "build-cache." + host.Host
+		id := doctorCheckID("build-cache.host", host.Host)
+		if host.Unresolved {
+			id = doctorCheckID("build-cache.target", host.Host)
+		}
 		title := l10n.F("Build cache on %s", host.Host)
 		hostTargets := strings.Join(host.Targets, ", ")
 		switch status := host.Status.(type) {
@@ -343,7 +404,7 @@ func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) 
 		}
 		cache := container.BuildCache
 		remote := *cache.Remote
-		checkID := "build-cache.remote." + id
+		checkID := doctorCheckID("build-cache.remote", id)
 		title := l10n.F("Remote build cache for target %s", id)
 		nitro, ok := target.(core.TargetTemplateSshNitro)
 		if !ok {
@@ -1098,22 +1159,20 @@ func workerFreshnessChecks(config configStatus) []DoctorCheck {
 	}
 	pinned := pinnedWorkerDigests()
 	type source struct {
-		// label is what the check's id is made from, so it never changes
-		// with the language; name is the same words for a reader.
-		label        string
+		id           string
 		name         string
 		availability workerstaging.WorkerBinaryAvailability
 		err          error
 	}
 	sources := []source{}
 	availability, err := workerstaging.NativeWorkerBinaryPrerequisite()
-	sources = append(sources, source{"this host", l10n.T("this host"), availability, err})
+	sources = append(sources, source{"worker.freshness.this-host", l10n.T("this host"), availability, err})
 	for _, arch := range containerWorkerArchitectures(config) {
 		availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
-		sources = append(sources, source{arch + " Linux targets", l10n.F("%s Linux targets", arch), availability, err})
+		sources = append(sources, source{doctorCheckID("worker.freshness.linux", arch), l10n.F("%s Linux targets", arch), availability, err})
 	}
 	for _, source := range sources {
-		id := "worker.freshness." + strings.ReplaceAll(source.label, " ", "-")
+		id := source.id
 		title := l10n.F("Worker binary for %s", source.name)
 		if source.err != nil {
 			results = append(results, doctorCheckUnsupported(id, title,
@@ -1267,8 +1326,8 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 	return info.ModTime().After(started), nil
 }
 
-// The targets the profile, build-cache and worker-binary checks cover
-// (core.Config.OfferedTargets): every target the user configured, plus each
+// The targets the profile, storage, build-cache and worker-binary checks cover
+// (core.Config.OfferedTargets): every enabled target the user configured, plus each
 // standard local target whose engine check in `engine_checks` passed (the
 // rule RuntimeProbe.Usable states). That is the set a new session can use.
 // With no target blocks in config.toml, the built-in `podman` target on a
@@ -1361,13 +1420,13 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 	for _, entry := range containers {
 		if entry.remoteKind != nil && entry.container.Platform == nil {
 			results = append(results, doctorCheckUnsupported(
-				"worker."+entry.id,
+				doctorCheckID("worker.target", entry.id),
 				l10n.F("Container worker binary for target %s", entry.id),
 				l10n.F("Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.", *entry.remoteKind),
 			))
 			continue
 		}
-		results = append(results, workerBinaryCheckOn(entry.id, entry.container, entry.knownArch))
+		results = append(results, workerBinaryCheckOn(doctorCheckID("worker.target", entry.id), entry.id, entry.container, entry.knownArch))
 		var architecture string
 		if entry.knownArch != nil {
 			architecture = *entry.knownArch
@@ -1394,7 +1453,8 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 			}
 			effective.Image = image
 			effective.Platform = &platform
-			results = append(results, workerBinaryCheckOn(fmt.Sprintf("%s.%s.%s", entry.id, bundleID, platform), &effective, entry.knownArch))
+			results = append(results, workerBinaryCheckOn(doctorCheckID("worker.bundle", entry.id, bundleID, platform),
+				fmt.Sprintf("%s.%s.%s", entry.id, bundleID, platform), &effective, entry.knownArch))
 		}
 	}
 	return results
@@ -1413,12 +1473,12 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 		if _, ok := target.(core.TargetTemplateSshBare); !ok {
 			continue
 		}
-		checkID := "worker." + id
+		checkID := doctorCheckID("worker.target", id)
 		title := l10n.F("Worker binary for SSH target %s", id)
 		prerequisite := workerstaging.SSHWorkerBinaryPrerequisite(target, executor)
 		if prerequisite == nil {
 			results = append(results, doctorCheckUnsupported(checkID, title, l10n.F(
-				"The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.", id)))
+				"The platform of this host could not be read over SSH, so its worker binary is not checked; see `%s`.", doctorCheckID("runtime.ssh-bare", id))))
 			continue
 		}
 		results = append(results, workerSourceCheck(checkID, title, prerequisite.Triple,
@@ -1430,14 +1490,14 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 // One worker-binary check. `known_arch` is the architecture the target kind
 // itself fixes, such as Apple container's Apple-silicon-only images; `None`
 // takes it from the container's `platform`, else this machine's.
-func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch *string) DoctorCheck {
+func workerBinaryCheckOn(checkID, id string, container *core.ContainerTemplate, knownArch *string) DoctorCheck {
 	title := l10n.F("Container worker binary for target %s", id)
 	image := container.Image
 	releaseImage := image == core.ReleaseContainerImage
 	carriesWorker := core.ReleaseImageCarriesWorker()
 	if releaseImage && carriesWorker {
 		return doctorCheckReady(
-			"worker."+id,
+			checkID,
 			title,
 			l10n.F("Sessions run the worker baked into %s, this release's own image, so no host worker is needed.", image),
 		)
@@ -1449,12 +1509,12 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 		var err error
 		arch, err = containerArchitecture(container.Platform)
 		if err != nil {
-			return doctorCheckUnsupported("worker."+id, title, err.Error())
+			return doctorCheckUnsupported(checkID, title, err.Error())
 		}
 	}
 	triple := arch + "-unknown-linux-musl"
 	availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
-	check := workerSourceCheck("worker."+id, title, triple,
+	check := workerSourceCheck(checkID, title, triple,
 		async.Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
 	build := core.WorkerBuildID()
 	switch {
@@ -1508,15 +1568,14 @@ func containerArchitecture(platform *string) (string, error) {
 	return normalized, nil
 }
 
+// The image the local Apple container smoke test runs: the first local Apple
+// container runtime's. An SSH Apple container runtime's image may exist only
+// on its own host, where its own check runs it.
 func appleContainerImage(config configStatus) string {
 	if config.Err == nil {
 		for _, id := range slices.Sorted(maps.Keys(config.Value.Targets)) {
-			switch target := config.Value.Targets[id].(type) {
-			case core.TargetTemplateAppleContainer:
+			if target, ok := config.Value.Targets[id].(core.TargetTemplateAppleContainer); ok {
 				return target.ContainerTemplate.Image
-			case core.TargetTemplateSshAppleContainer:
-				return target.ContainerTemplate.Image
-			default:
 			}
 		}
 	}
