@@ -493,6 +493,39 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 	}
 }
 
+// Git fetches from the first of origin's URLs, while `git config --get`
+// answers the last. The clone keeps the URL as configured, because the
+// local rewrites it copies give it both the fetch and the push destination.
+func TestManagedCloneOriginIsTheURLGitFetchesFromAsConfigured(t *testing.T) {
+	source := CommittedRepository(t)
+	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	fetch, push, other := t.TempDir(), t.TempDir(), t.TempDir()
+	store.TestGit(source, []string{"remote", "add", "origin", "team:project.git"})
+	store.TestGit(source, []string{"config", "--add", "remote.origin.url", other})
+	store.TestGit(source, []string{"config", "url." + fetch + "/.insteadOf", "team:"})
+	store.TestGit(source, []string{"config", "url." + push + "/.pushInsteadOf", "team:"})
+	checkout := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/clones/several-urls"),
+		Branch:                 "master",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             &base,
+	}
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+
+	clone := checkout.WorktreeRoot
+	if got := store.TestGit(clone, []string{"config", "--get-all", "remote.origin.url"}); got != "team:project.git" {
+		t.Fatalf("clone origin = %q, want the URL as the source configures it", got)
+	}
+	for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
+		if got, want := store.TestGit(clone, args), store.TestGit(source, args); got != want {
+			t.Fatalf("git %s = %q in the clone, %q in the source", strings.Join(args, " "), got, want)
+		}
+	}
+}
+
 func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_CHOICE_CHILD") {
@@ -1079,11 +1112,20 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
 	executor := &ctlTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		want := []string{"-C", "/home/dev/project", "-c", core.GitRefLockWaitConfig, "config", "--get", "remote.origin.url"}
-		if !slices.Equal(command.Args, want) {
-			t.Errorf("args = %q, want %q", command.Args, want)
+		prefix := []string{"-C", "/home/dev/project", "-c", core.GitRefLockWaitConfig}
+		if !slices.Equal(command.Args[:len(prefix)], prefix) {
+			t.Errorf("args = %q, want the source repository", command.Args)
 		}
-		return core.CommandOutput{Status: 0, Stdout: []byte("git@github.com:example/project.git\n"), Stderr: []byte{}}, nil
+		// Git fetches from the first of origin's URLs.
+		switch args := command.Args[len(prefix):]; {
+		case slices.Equal(args, []string{"config", "--null", "--get-all", "remote.origin.url"}):
+			return core.CommandOutput{Stdout: []byte("git@github.com:example/project.git\x00git@github.com:example/mirror.git\x00")}, nil
+		case slices.Equal(args, []string{"remote", "get-url", "--all", "origin"}):
+			return core.CommandOutput{Stdout: []byte("git@github.com:example/project.git\ngit@github.com:example/mirror.git\n")}, nil
+		default:
+			t.Errorf("unexpected Git command %q", args)
+			return core.CommandOutput{Status: 1}, nil
+		}
 	}
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	sessionID := session.ID
@@ -1094,6 +1136,39 @@ func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *test
 
 	if source.Key != "github:example/project" {
 		t.Fatalf("key = %q", source.Key)
+	}
+}
+
+// Git 2.46 and newer start origin's URL list again after an empty value, so
+// Git's URLs are the last configured values. The Git these tests run may be
+// older, so these cases replay what newer Git prints.
+func TestConfiguredOriginURLFollowsGitsURLListResets(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		getURL     core.CommandOutput
+		want       string
+		wantOrigin bool
+	}{
+		{"reset before the last URL", "first\x00\x00second\x00third\x00", core.CommandOutput{Stdout: []byte("second\nthird\n")}, "second", true},
+		{"older Git keeps an empty URL", "first\x00\x00second\x00", core.CommandOutput{Stdout: []byte("first\n\nsecond\n")}, "first", true},
+		{"final reset leaves no URL", "first\x00\x00", core.CommandOutput{Status: 128, Stderr: []byte("fatal: no URLs configured for remote 'origin'\n")}, "", false},
+		{"Git prints no URL", "first\x00", core.CommandOutput{}, "", false},
+		{"configuration prints nothing", "", core.CommandOutput{Stdout: []byte("first\n")}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if slices.Contains(command.Args, "get-url") {
+					return tc.getURL, nil
+				}
+				return core.CommandOutput{Stdout: []byte(tc.configured)}, nil
+			}}
+			got, origin, err := configuredOriginURL(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/project")
+			requireNoError(t, err)
+			if got != tc.want || origin != tc.wantOrigin {
+				t.Fatalf("origin = %q, %t; want %q, %t", got, origin, tc.want, tc.wantOrigin)
+			}
+		})
 	}
 }
 

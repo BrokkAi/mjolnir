@@ -327,30 +327,14 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 	case core.CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		originDirectory,
-		[]string{"config", "--get", "remote.origin.url"},
-		"resolve project Git origin",
-	)
-	output, err := executor.Execute(&command)
+	origin, hasOrigin, err := configuredOriginURL(executor, target, originDirectory)
 	if err != nil {
 		return core.ProjectSourceIdentity{}, err
 	}
-	switch output.Status {
-	case 0:
-		origin, err := stringFromUTF8(output.Stdout)
-		if err != nil {
-			return core.ProjectSourceIdentity{}, fmt.Errorf("project Git origin was not UTF-8: %w", err)
-		}
+	if hasOrigin {
 		if identity := core.ProjectSourceIdentityGitRemote(strings.TrimSpace(origin), core.ShorthandRejected); identity != nil {
 			return *identity, nil
 		}
-	// Git uses 1 when no origin is configured.
-	case 1:
-	default:
-		return core.ProjectSourceIdentity{}, fmt.Errorf("resolve project Git origin failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
 	root, found, err := resolveGitRoot(target, originDirectory, executor)
 	if err != nil {
@@ -3224,14 +3208,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
-			originCommand := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.SourceRepository,
-				[]string{"config", "--get", "remote.origin.url"},
-				"read source origin URL",
-			)
-			origin, err := executor.Execute(&originCommand)
+			originURL, hasOrigin, err := configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
 			if err != nil {
 				return nil, err
 			}
@@ -3245,17 +3222,12 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
 				return nil, err
 			}
-			switch origin.Status {
-			case 0:
-				url, err := stringFromUTF8(origin.Stdout)
-				if err != nil {
-					return nil, err
-				}
+			if hasOrigin {
 				addOrigin := managedGitCommand(
 					core.SshTrafficClassControl,
 					checkout.Target,
 					staging,
-					[]string{"remote", "add", "origin", strings.TrimSpace(url)},
+					[]string{"remote", "add", "origin", originURL},
 					"set clone fetch and push remote",
 				)
 				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
@@ -3267,9 +3239,6 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if err := copySourceOriginRefs(executor, checkout, staging); err != nil {
 					return nil, err
 				}
-			case 1:
-			default:
-				return nil, fmt.Errorf("read source origin URL failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
 			}
 			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 				return nil, err
@@ -3295,7 +3264,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 					return nil, err
 				}
-				if origin.Status == 0 {
+				if hasOrigin {
 					remote := managedGitCommand(
 						core.SshTrafficClassControl,
 						checkout.Target,
@@ -3374,6 +3343,72 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		return nil, createErr
 	}
 	return notices, nil
+}
+
+// configuredOriginURL is the URL `repository` fetches origin from, as
+// configured rather than rewritten. A clone copies the source's local `url.*`
+// rewrites, which then give it the same fetch and push destinations, and a
+// project's identity does not depend on this machine's rewrites. Git fetches
+// from the first URL in origin's list, but `git config --get` answers the last
+// value, and Git 2.46 and newer start the list again after an empty value.
+// Git's list is therefore the last configured values, as many as
+// `git remote get-url --all` prints.
+func configuredOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (string, bool, error) {
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"config", "--null", "--get-all", "remote.origin.url"},
+		"read origin URLs",
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", false, err
+	}
+	switch output.Status {
+	case 0:
+	// Git uses 1 when no origin URL is configured.
+	case 1:
+		return "", false, nil
+	default:
+		return "", false, fmt.Errorf("read origin URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	if len(output.Stdout) == 0 {
+		return "", false, nil
+	}
+	configured := bytes.Split(bytes.TrimSuffix(output.Stdout, []byte{0}), []byte{0})
+	command = managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		repository,
+		[]string{"remote", "get-url", "--all", "origin"},
+		"read origin fetch URLs",
+	)
+	output, err = executor.Execute(&command)
+	if err != nil {
+		return "", false, err
+	}
+	if output.Status != 0 {
+		// Git 2.46 and newer: a final empty value leaves origin without
+		// URLs, and `remote get-url` refuses it.
+		if len(configured[len(configured)-1]) == 0 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("read origin fetch URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	effective := len(rustLines(lossyText(output.Stdout)))
+	if effective == 0 {
+		return "", false, nil
+	}
+	first := len(configured) - effective
+	if first < 0 {
+		return "", false, errors.New("Git lists more URLs for origin than its configuration holds")
+	}
+	url, err := stringFromUTF8(configured[first])
+	if err != nil {
+		return "", false, fmt.Errorf("origin URL was not UTF-8: %w", err)
+	}
+	return url, true, nil
 }
 
 func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
