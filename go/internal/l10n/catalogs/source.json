@@ -18865,7 +18865,7 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
-    "The container of this session still exists, but Restart cannot continue in it. Resume the session to start its worker in that container again.": {
+    "The container of this session still exists, but Restart cannot continue in it. Resume the session to continue.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
       ]

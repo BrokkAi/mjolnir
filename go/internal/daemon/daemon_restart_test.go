@@ -281,11 +281,14 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 }
 
 // Older daemons persisted the Fallback phase for restart recovery at startup.
-// Its refusal offers Resume only where Resume can go on: from a recovery copy,
-// or in a failed session's container that is still there. An engine that
+// Its refusal offers Resume only where Resume can go on: from a recovery copy
+// of the session's own environment, or in a failed session's container that is
+// still there. An engine that
 // cannot answer gets no advice, because the container may or may not exist.
 func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
-	isolateTestStore(t)
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
 	cfg := core.DefaultConfig()
 	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
 	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
@@ -296,36 +299,74 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 	}
 	recoveryCopy := &core.CheckpointMetadata{ArchivePath: "session.tar"}
 	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
+	// "subagent-1" is a sub-agent that works in the container of "session-1".
+	// Resume cannot restore it from a recovery copy of its own.
+	parent := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("subagent-1", core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSubagentSession(&child, &core.SubagentRecord{
+		Kind:             core.SubagentKindWorker,
+		ChildSessionID:   child.ID,
+		ParentSessionID:  id,
+		TaskName:         "inspect",
+		ProfileID:        child.LastProfile,
+		WorkingDirectory: ".",
+		InitialPrompt:    "inspect",
+		RequestKey:       "inspect",
+		CreatedAt:        child.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := store.SessionEnvironmentOwner(child.ID); err != nil || owner == nil || *owner != id {
+		t.Fatalf("environment owner of the sub-agent = %v (%v), want %s", owner, err, id)
+	}
+	borrowedAdvice := core.BorrowedRecoveryRefusal().Message()
 	for _, tc := range []struct {
 		name       string
+		borrowed   bool
 		state      core.SessionState
 		status     int
 		stdout     []byte
 		checkpoint *core.CheckpointMetadata
 		want       string
 	}{
-		{"missing with copy", core.SessionStateClosing, 1, nil, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
-		{"missing without copy", core.SessionStateClosing, 1, nil, nil, "Start a new session"},
-		{"unreachable", core.SessionStateClosing, 125, nil, recoveryCopy, "check the session's container"},
-		{"still there", core.SessionStateClosing, 0, stopped, nil, "Resume the session to start its worker in that container again"},
-		{"still there after a failure", core.SessionStateError, 0, stopped, nil, "Resume the session to start its worker in that container again"},
-		{"still there suspended with copy", core.SessionStateStopped, 0, stopped, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
-		{"still there suspended without copy", core.SessionStateStopped, 0, stopped, nil, "Start a new session"},
-		{"removal interrupted with copy", core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
-		{"removal interrupted without copy", core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
+		{"borrowed missing with copy", true, core.SessionStateStopped, 1, nil, recoveryCopy, borrowedAdvice},
+		{"borrowed still there suspended with copy", true, core.SessionStateStopped, 0, stopped, recoveryCopy, borrowedAdvice},
+		{"missing with copy", false, core.SessionStateClosing, 1, nil, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
+		{"missing without copy", false, core.SessionStateClosing, 1, nil, nil, "Start a new session"},
+		{"unreachable", false, core.SessionStateClosing, 125, nil, recoveryCopy, "check the session's container"},
+		{"still there", false, core.SessionStateClosing, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
+		{"still there after a failure", false, core.SessionStateError, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
+		{"still there suspended with copy", false, core.SessionStateStopped, 0, stopped, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
+		{"still there suspended without copy", false, core.SessionStateStopped, 0, stopped, nil, "Start a new session"},
+		{"removal interrupted with copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			projection := state.controllerProjection()
 			session := runtimeTestSession(id, "workspace", tc.state)
 			session.TargetTemplateID = "podman"
-			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			target := core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			if tc.borrowed {
+				session.ID = child.ID
+				target.BorrowedFrom = &parent.ID
+			}
+			session.Target = target
 			session.Checkpoint = tc.checkpoint
-			projection.State.Sessions.Insert(id, session)
-			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status, stdout: tc.stdout}, new(atomic.Bool))
+			projection.State.Sessions.Insert(session.ID, session)
+			err := state.restartFallback(t.Context(), new(core.SessionAdmission), session.ID, "restart-1", &projection, statusExecutor{status: tc.status, stdout: tc.stdout}, new(atomic.Bool))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("fallback error = %v, want %q", err, tc.want)
 			}
 			message := err.Error()
+			if tc.borrowed {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || strings.Contains(message, "Resume") {
+					t.Fatalf("a sub-agent in its parent's container was told to resume: %v", err)
+				}
+				return
+			}
 			if tc.status == 125 {
 				if _, refused := core.RefusalOf(err); refused || strings.Contains(message, "Resume") {
 					t.Fatalf("a container that may still exist was refused with advice: %v", err)
@@ -359,7 +400,7 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 // that fails without such a refusal is kept for the next start, and so is one
 // whose daemon shut down before it saved the refusal.
 func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
-	const thereAdvice = "Resume the session to start its worker in that container again"
+	const thereAdvice = "Restart cannot continue in it. Resume the session to continue."
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
