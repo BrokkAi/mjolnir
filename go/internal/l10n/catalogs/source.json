@@ -9777,6 +9777,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Harness profile %s on target %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Harness profiles": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -12649,6 +12654,11 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -16576,6 +16586,11 @@
     "Sessions here share the build cache (%s).": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Sessions on %s cannot use this profile, although other targets can: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {

@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -29,10 +30,12 @@ type CatalogFetch func(url string, apiKey string) ([]byte, error)
 // the staged copy works unchanged on any target.
 const StagedCatalogFile = "models.json"
 
-// CatalogCacheKey is the key one provider's fetched catalog is remembered
-// under. Every provider has its own, named after its base URL.
-func CatalogCacheKey(baseURL string) string {
-	return "catalog:" + baseURL
+// CatalogCacheKey is the key a catalog fetched from baseURL with apiKey is
+// remembered under. A provider can list different models for each account, so
+// a catalog stands in only for a fetch with the same key. The API key itself
+// is not kept.
+func CatalogCacheKey(baseURL, apiKey string) string {
+	return fmt.Sprintf("catalog:%x:%s", sha256.Sum256([]byte(apiKey)), baseURL)
 }
 
 // CatalogCache is where a fetched catalog is remembered so a provider outage
@@ -80,8 +83,8 @@ func (SharedCatalogCache) Store(profileID string, key string, body string) {
 // configuration at it.
 //
 // Profiles with no custom provider are left alone. A failed fetch falls back
-// to the last catalog stored for this profile, so a provider outage does not
-// block a launch; with neither, the launch fails naming the profile and the
+// to the last catalog this profile fetched with the same API key, so a
+// provider outage does not block a launch; with neither, the launch fails naming the profile and the
 // URL.
 func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destination string, target core.SshHostOs, fetch CatalogFetch, cache CatalogCache) error {
 	provider, err := profile.CodexProvider()
@@ -109,7 +112,7 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 		return fmt.Errorf("profile %s has no %s value to read its model catalog with", core.RustDebugString(profileID), envKey)
 	}
 	url := strings.TrimRight(custom.BaseURL, "/") + "/models"
-	key := CatalogCacheKey(custom.BaseURL)
+	key := CatalogCacheKey(custom.BaseURL, apiKey)
 	body, fetchErr := fetch(url, apiKey)
 	if fetchErr == nil {
 		if utf8.Valid(body) {

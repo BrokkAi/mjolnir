@@ -699,7 +699,9 @@ func DiscoveryIsUnsupported(err error) bool {
 }
 
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
-	if err := profile.EnsureReady(profileID); err != nil {
+	// The probe starts the harness here, so this machine's rules decide what it
+	// reads, whatever system the profile's sessions run on.
+	if err := profile.EnsureReadyForTarget(profileID, core.ThisMachineOS()); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	root, err := core.CreateSecretStaging()
