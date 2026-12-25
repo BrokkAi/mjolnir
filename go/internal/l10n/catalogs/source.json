@@ -4234,16 +4234,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "A url.<base>.insteadOf rule rewrites remote.%s.pushurl to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or choose another push remote.": {
-      "in": [
-        "internal/core/local_git.go"
-      ]
-    },
-    "A url.<base>.insteadOf rule rewrites remote.%s.url to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or set remote.%s.url to a network URL that no rule rewrites.": {
-      "in": [
-        "internal/core/local_git.go"
-      ]
-    },
     "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
       "in": [
         "internal/cli/main.go"
@@ -9607,22 +9597,22 @@
         "internal/core/suspend_consent.go"
       ]
     },
-    "Git remote %s has no push URL setting, and a url.<base>.pushInsteadOf rule rewrites remote.%s.url to a push URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.pushinsteadof$'` lists the rules), or choose another push remote.": {
+    "Git remote %s pushes to %s, and a url.<base>.insteadOf or url.<base>.pushInsteadOf rule rewrites it to a URL that is not a network URL. Change the rule where it is set: `git config --show-origin --get-regexp insteadof` lists the rules and the files that set them.": {
       "in": [
         "internal/core/local_git.go"
       ]
     },
-    "Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.": {
+    "Git remote %s uses %s, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Change the rule where it is set, or use a URL that it does not rewrite: `git config --show-origin --get-regexp insteadof` lists the rules and the files that set them.": {
       "in": [
         "internal/core/local_git.go"
       ]
     },
-    "Git remote %s has no push URL setting, so Git pushes to remote.%s.url, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules), or choose another push remote.": {
+    "Git remote %s uses %s, which is not a network URL. Replace it with a network URL where it is set: `git config --show-origin --get-all %s` shows the file that sets it.": {
       "in": [
         "internal/core/local_git.go"
       ]
     },
-    "Git remote %s has no push URL setting, so Git pushes to remote.%s.url, which is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+    "Git remote %s uses value %d of the %d values of %s, which is not a network URL. Replace that value with a network URL where it is set: `git config --show-origin --get-all %s` lists each value and the file that sets it.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -20450,16 +20440,6 @@
     "Utility model": {
       "in": [
         "internal/client/settings_schema.go"
-      ]
-    },
-    "Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git config --fixed-value remote.%s.pushurl <network-url> <old-url>` or choose another push remote.": {
-      "in": [
-        "internal/core/local_git.go"
-      ]
-    },
-    "Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git config --fixed-value remote.%s.url <network-url> <old-url>`.": {
-      "in": [
-        "internal/core/local_git.go"
       ]
     },
     "Value to set: one of the choices the setting lists": {
