@@ -918,6 +918,146 @@ func TestALinkedWorktreeInAFolderThatCannotBeSearchedIsUnreadable(t *testing.T) 
 	}
 }
 
+// A linked worktree registered below a folder that was later replaced by a
+// symbolic link lives where the link leads, and Git, looking at the checkout,
+// does not follow the link. When a folder on the way there cannot be searched,
+// it blocks capture as unreadable only when it is in the checkout; a folder
+// outside is never named as the checkout's. The worktree is then outside the
+// checkout in effect and, like an external worktree that cannot be read, is
+// unrepresented. The other worktrees are still inventoried either way.
+func TestALinkedWorktreeBehindALinkToAFolderThatCannotBeSearched(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name                             string
+		mode                             os.FileMode
+		external, link, inside, dangling bool
+		// hidden is the folder named unreadable when the refusal is in the
+		// checkout; empty when it is outside.
+		hidden string
+		// lockWorktree makes the worktree itself, not the folder holding
+		// it, unsearchable.
+		lockWorktree bool
+	}{
+		{name: "link to a folder outside", mode: 0o600, link: true},
+		{name: "link to an unlistable folder outside", mode: 0, link: true},
+		{name: "link to a folder in the checkout", mode: 0o600, link: true, inside: true, hidden: "moved"},
+		{name: "link to a folder in the checkout holding an unsearchable worktree", mode: 0o600, link: true, inside: true, hidden: "moved/wt", lockWorktree: true},
+		{name: "dangling link", link: true, dangling: true},
+		{name: "external worktree below a link", mode: 0o600, external: true, link: true},
+		{name: "external worktree below a folder", mode: 0o600, external: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			outside := t.TempDir()
+			base := r.checkout
+			if tc.external {
+				base = outside
+			}
+			parent := filepath.Join(base, "lanes")
+			snapMustDo(os.Mkdir(parent, 0o755))
+			worktree := filepath.Join(parent, "wt")
+			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
+			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
+			locked := parent
+			if tc.link {
+				locked = filepath.Join(outside, "moved")
+				if tc.inside {
+					locked = filepath.Join(r.checkout, "moved")
+				}
+				snapMustDo(os.Rename(parent, locked))
+				// Export refuses a link with an absolute target.
+				snapMustDo(os.Symlink(snapMust(filepath.Rel(filepath.Dir(parent), locked)), parent))
+				if tc.lockWorktree {
+					locked = filepath.Join(locked, "wt")
+				}
+			}
+			if tc.dangling {
+				snapMustDo(os.RemoveAll(locked))
+			} else {
+				t.Cleanup(func() { snapMustDo(os.Chmod(locked, 0o755)) })
+				snapMustDo(os.Chmod(locked, tc.mode))
+			}
+			root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
+			inventory := func() WorkspaceInventory {
+				inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+				if err != nil {
+					t.Fatalf("inventory: %v", err)
+				}
+				return inv
+			}
+			report := func(inv WorkspaceInventory) (blockers []string, worktrees []string) {
+				for _, blocker := range inv.Blockers {
+					for _, path := range blocker.Paths {
+						blockers = append(blockers, fmt.Sprintf("%s %s", blocker.Kind.refusedKind(), strings.TrimPrefix(path.Value, root)))
+					}
+				}
+				for _, nested := range inv.Worktrees {
+					worktrees = append(worktrees, nested.Path)
+				}
+				return blockers, worktrees
+			}
+			live := func() error {
+				_, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				return err
+			}
+			export := func() error {
+				_, err := CollectGitSnapshot(fileGit{}, r.checkout, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{}})
+				return err
+			}
+			blockers, worktrees := report(inventory())
+			if tc.hidden != "" {
+				if want := []string{"unreadable_checkout " + tc.hidden}; !slices.Equal(blockers, want) {
+					t.Errorf("blockers %q, want %q", blockers, want)
+				}
+				for name, capture := range map[string]func() error{"live capture": live, "export": export} {
+					if problem, ok := errors.AsType[*unreadableCheckoutError](capture()); !ok || !slices.Equal(problem.Folders, []string{tc.hidden}) {
+						t.Errorf("%s error = %v, want folder %s unreadable", name, problem, tc.hidden)
+					}
+				}
+			} else {
+				if want := []string{"unrepresented_git_state " + strings.TrimPrefix(worktree, root)}; !slices.Equal(blockers, want) {
+					t.Errorf("blockers %q, want %q", blockers, want)
+				}
+				// Export takes only the worktrees in the checkout, and this one
+				// is not; it refuses no more than the link out of the checkout.
+				want := "<nil>"
+				if !tc.external {
+					want = "symlink 'lanes' escapes the repository"
+				}
+				if got := fmt.Sprint(export()); got != want {
+					t.Errorf("export error %s, want %s", got, want)
+				}
+				snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				if err != nil {
+					t.Fatalf("live capture: %v", err)
+				}
+				omitted := fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", worktree)
+				if slices.Contains(snapshot.Metadata.Notices, omitted) == tc.dangling {
+					t.Errorf("live capture notices %q, want omitted worktree noted unless it is gone", snapshot.Metadata.Notices)
+				}
+			}
+			if !slices.Contains(worktrees, "ok") {
+				t.Errorf("worktrees %q, want ok inventoried", worktrees)
+			}
+			if tc.dangling {
+				return
+			}
+			snapMustDo(os.Chmod(locked, 0o755))
+			blockers, worktrees = report(inventory())
+			want := "moved/wt"
+			if !tc.inside {
+				want = ".mj/worktrees/external-"
+			}
+			if len(blockers) != 0 || len(worktrees) != 2 || !strings.HasPrefix(worktrees[0], want) || worktrees[1] != "ok" {
+				t.Fatalf("once searchable: blockers %q, worktrees %q", blockers, worktrees)
+			}
+		})
+	}
+}
+
 // Launch settings that cannot be looked up are not missing settings:
 // capture and restore must report the failure rather than pass over the
 // session's project memory.

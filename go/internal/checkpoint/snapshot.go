@@ -4036,10 +4036,14 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	for _, path := range worktreePaths {
 		resolved, err := core.Canonicalize(path)
-		if err != nil {
+		// Only a path that could not be resolved is placed by its spelling.
+		spelled := err != nil
+		if lookup, ok := refusedLookup(err); ok {
+			resolved, spelled = lookup.Path, false
+		} else if err != nil {
 			resolved = path
 		}
-		if !checkpointPathStartsWith(path, checkout) && !checkpointPathStartsWith(resolved, root) &&
+		if !(spelled && checkpointPathStartsWith(path, checkout)) && !checkpointPathStartsWith(resolved, root) &&
 			!slices.ContainsFunc(cut.Worktrees, func(tree PinnedWorktree) bool {
 				return checkpointPathEqual(tree.sourceDirectory, resolved)
 			}) {

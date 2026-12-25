@@ -66,6 +66,31 @@ func GithubReferences(text string) []GithubReference {
 	return references
 }
 
+// ParseGithubSubscribeTarget parses one GitHub issue or pull request reference
+// accepted by `gh_subscribe`: a bare positive number, `#number`,
+// `owner/repo#number`, or an `https://github.com/...` /
+// `https://api.github.com/repos/...` URL with an optional non-whitespace
+// path, query, or fragment suffix.
+func ParseGithubSubscribeTarget(target string) (GithubReference, bool) {
+	target = strings.TrimSpace(target)
+	normalized := target
+	if target != "" && !strings.ContainsFunc(target, func(r rune) bool { return r < '0' || r > '9' }) {
+		normalized = "#" + target
+	}
+	references := GithubReferences(normalized)
+	if len(references) != 1 || references[0].Start != 0 || references[0].Number == 0 {
+		return GithubReference{}, false
+	}
+	suffix := normalized[len(references[0].Text):]
+	if suffix != "" &&
+		(!strings.HasPrefix(ASCIILowercase(references[0].Text), "https://") ||
+			(suffix[0] != '/' && suffix[0] != '?' && suffix[0] != '#') ||
+			strings.ContainsFunc(suffix, unicode.IsSpace)) {
+		return GithubReference{}, false
+	}
+	return references[0], true
+}
+
 // GithubURLAnchor is the comment or review a GitHub URL's fragment names.
 //
 //sumtype:decl

@@ -47,7 +47,7 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 	temporary := os.TempDir()
 	session.ProjectDirectory = &temporary
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(temporary, id)}
-	blocker := fmt.Sprintf("deferred target cleanup failed: session %s retained a non-Podman target after stopping", id)
+	blocker := "deferred target cleanup failed: deferred target cleanup kept the checkout: no verified recovery copy exists"
 	session.SetLastFailure(core.SessionFailureDeferredCleanup, blocker)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
@@ -73,6 +73,13 @@ func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
 		_, _ = runtimeStateArchiveSelection(new(controller.Controller), time.Time{}, 0)
 		ctx := t.Context()
 		state := testRuntimeStateLoadingTheStore(t)
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !loaded.DeferredCleanupFailureUnchanged(id) {
+			t.Fatal("expected unchanged recovery copy blocker")
+		}
 		older := uint32(1)
 		request := client.ArchiveSpacePreviewRequest{OlderThanDays: &older}
 		blocked, err := state.ArchiveSpacePreview(ctx, request)

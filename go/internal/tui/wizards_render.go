@@ -382,8 +382,9 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				projectNote = "  " + l10n.T("(the repository mj was started in)")
 			}
 		}
+		conflicts := dashboard.museWorkspaceConflicts(wizard)
 		submitLabel := l10n.T("Create")
-		if wizard.remotePreflightError != nil {
+		if wizard.remotePreflightError != nil && len(conflicts) == 0 {
 			submitLabel = l10n.T("Retry")
 		}
 		_, subagentError := wizard.subagents.error()
@@ -411,8 +412,9 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				mounts:         &wizard.mounts,
 				title:          title,
 				submitLabel:    submitLabel,
+				conflicts:      conflicts,
 				submitEnabled: (!rawProject || hasOptions || wizard.remotePreflightError != nil) &&
-					!subagentError,
+					!subagentError && len(conflicts) == 0,
 				subagents:               wizard.subagents,
 				remoteRepositories:      wizard.remoteRepositories,
 				remotePreflightInFlight: wizard.remotePreflightInFlight,
@@ -898,6 +900,9 @@ type ReviewWizardView struct {
 	remotePreflightInFlight bool
 	remotePreflightError    *string
 	localChangesExcluded    bool
+	// conflicts is why registration would refuse the launch; while there are
+	// any, they replace the prerequisite check and Create stays disabled.
+	conflicts []string
 	// reviewNotice is why creating this session turns its review off, when
 	// it will.
 	reviewNotice *string
@@ -1059,6 +1064,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 	}
 	switch {
+	case len(view.conflicts) != 0:
+		for _, conflict := range view.conflicts {
+			lines = append(lines, blank)
+			lines = append(lines, dialogsMessageLines(conflict, errorStyle)...)
+		}
 	case view.remotePreflightInFlight:
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:

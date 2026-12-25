@@ -258,7 +258,10 @@ func RelayCommandIsRelayLocal(command RelayCommand) bool {
 }
 
 // RelayCommandNeedsRetryFinish reports whether a non-terminal duplicate
-// submit must still reach the worker so it can resume relay-local completion.
+// submit must still reach the worker. A current worker accepts and finishes
+// a relay-local command in one commit and answers the duplicate from its
+// journal; an older worker still running under this daemon may have
+// accepted it without finishing it, and finishes it on the duplicate.
 func RelayCommandNeedsRetryFinish(command RelayCommand) bool {
 	if RelayCommandIsRelayLocal(command) {
 		return true

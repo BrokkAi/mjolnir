@@ -352,7 +352,7 @@ func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusi
 		return core.SessionRecord{}, nil, err
 	}
 	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) > 0 {
-		return core.SessionRecord{}, nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return core.SessionRecord{}, nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	switch source := selection.Source.(type) {
 	case restoreSourceMirror:

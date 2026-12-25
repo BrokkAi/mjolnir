@@ -6722,6 +6722,36 @@ PRAGMA user_version=%[1]d;`, archiveRecoveryFailureRevision))
 		}
 	}
 
+	// Compatible: a nullable column. An older daemon never reads it, and the
+	// only rows that have it are refused prompts, which are settled: no
+	// writer of an older build changes their error. Their English error stays
+	// as it was. O(1): no existing row is touched.
+	if version < startupRefusalWordsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "startup_steps", "error_words")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE startup_steps ADD COLUMN error_words TEXT"); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, startupRefusalWordsRevision)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

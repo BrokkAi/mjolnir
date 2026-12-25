@@ -298,3 +298,61 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		})
 	}
 }
+
+// rerunUnprivileged runs the test again as a user whom file permissions stop,
+// since they do not stop root. It reports whether it did.
+func rerunUnprivileged(t *testing.T) bool {
+	t.Helper()
+	if os.Geteuid() != 0 || os.Getenv("MJ_TEST_UNPRIVILEGED") != "" {
+		return false
+	}
+	dir, err := os.MkdirTemp("", "controller-")
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, os.RemoveAll(dir)) })
+	requireNoError(t, os.Chmod(dir, 0o755))
+	executable, err := os.Executable()
+	requireNoError(t, err)
+	program, err := os.ReadFile(executable)
+	requireNoError(t, err)
+	binary := filepath.Join(dir, "test")
+	requireNoError(t, os.WriteFile(binary, program, 0o755))
+	requireNoError(t, os.Chmod(binary, 0o755))
+	home, tmp := filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
+	for _, path := range []string{home, tmp} {
+		requireNoError(t, os.Mkdir(path, 0o700))
+		requireNoError(t, os.Chmod(path, os.ModeSticky|0o777))
+	}
+	run := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+	run.Dir = dir
+	run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	run.Env = append(otherUserGitEnvironment(os.Environ(), home), "MJ_TEST_UNPRIVILEGED=1", "TMPDIR="+tmp, "XDG_CONFIG_HOME="+filepath.Join(os.DevNull, "none"))
+	output, err := core.RunWithInput(run, nil)
+	requireNoError(t, err)
+	t.Logf("%s%s", output.Stdout, output.Stderr)
+	if !output.Status.Success() {
+		t.Fatal(output.Status)
+	}
+	return true
+}
+
+// A directory that cannot be searched says nothing about whether the
+// checkout is there, so the planner reports a failure, not a refusal.
+func TestRawConversionPermissionFailureStaysInternal(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	repo, _, _ := CheckoutWithNetworkRemote(t)
+	parent := t.TempDir()
+	path := filepath.Join(parent, "checkout")
+	requireNoError(t, os.Rename(repo, path))
+	session := acceptedRawSession(t, path)
+	requireNoError(t, os.Chmod(parent, 0))
+	t.Cleanup(func() { requireNoError(t, os.Chmod(parent, 0o700)) })
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("stat of the checkout gave %v, want permission denied", err)
+	}
+	_, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+	if _, refused := core.RefusalOf(err); err == nil || refused {
+		t.Fatalf("want a plain failure, got %v", err)
+	}
+}

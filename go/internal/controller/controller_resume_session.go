@@ -380,7 +380,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			)
 		case resumeEnvironmentAbsent:
 			if _, noSource := selection.Source.(restoreSourceNone); noSource && len(selection.Failures) > 0 {
-				return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+				return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
@@ -416,7 +416,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
-		return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
