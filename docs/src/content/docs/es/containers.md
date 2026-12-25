@@ -495,7 +495,7 @@ Usa `mj recover` para encontrarlos y recuperarlos:
 ```console
 mj recover scan --json
 mj recover adopt --session <session-id> --target <target-id>
-mj recover destroy --session <session-id> --target <target-id> --confirm <session-id>
+mj recover destroy --session <session-id> --target <target-id> --resource <container> --confirm <session-id>
 ```
 
 `scan` lista los contenedores gestionados que existen, pero no están en el
@@ -503,5 +503,6 @@ estado de Mjolnir. `adopt` vuelve a conectar uno a Mjolnir como sesión
 registrada; agrega `--profile` y `--bundle` cuando el contenedor huérfano es
 anterior a las marcas de propiedad de Mjolnir y no se puede asociar
 automáticamente a un perfil y un bundle. `destroy` elimina uno sin adoptarlo
-primero; `--confirm` debe repetir exactamente el ID de la sesión, como
+primero. Necesita `--resource` con el nombre del contenedor, que aparece en la última columna de `mj recover scan`. Sin `--resource`, `destroy` no cambia nada y muestra el comando completo para cada contenedor que podría eliminar. El valor de `--confirm` debe repetir exactamente el ID de la sesión, como
 protección contra la destrucción del contenedor equivocado.
+Si una sesión tiene más de un contenedor en el destino, `adopt` también necesita `--resource`.
