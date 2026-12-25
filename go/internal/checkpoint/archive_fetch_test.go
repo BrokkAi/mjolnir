@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -531,6 +532,48 @@ func TestATemporaryDirectoryThatLeadsIntoTheProjectIsPartOfIt(t *testing.T) {
 				t.Errorf("read %q through a planted link: %v", content, err)
 			}
 		})
+	}
+}
+
+// A temporary directory is where the system says its name leads. When the system
+// cannot resolve the name, the read fails, and no other directory is shared.
+func TestATemporaryDirectoryIsWhereTheSystemSaysItIs(t *testing.T) {
+	t.Parallel()
+	base, outside := t.TempDir(), t.TempDir()
+	for _, directory := range []string{filepath.Join(base, "app"), filepath.Join(base, "scratch", "sub"), filepath.Join(outside, "sub")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveWriteFile(t, filepath.Join(base, "plain"), nil)
+	archiveWriteFile(t, filepath.Join(base, "scratch", "file.txt"), []byte("scratch"))
+	archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
+	read := func(directory, temp string) (string, error) {
+		// Joined as written: cleaning would drop the name before `..`.
+		temp = base + string(filepath.Separator) + filepath.FromSlash(temp)
+		result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), []string{filepath.Join(base, "app")}, []string{temp}, nil, nil, 0)
+		return result.Content, err
+	}
+	if runtime.GOOS != "windows" {
+		// Windows removes `..` before it looks at the names.
+		for _, temp := range []string{"plain/../scratch", "plain/"} {
+			if content, err := read(filepath.Join(base, "scratch"), temp); !errors.Is(err, syscall.ENOTDIR) {
+				t.Errorf("%s: read %q: %v", temp, content, err)
+			}
+		}
+	}
+	for _, temp := range []string{"scratch", "scratch/", "scratch/."} {
+		if content, err := read(filepath.Join(base, "scratch"), temp); err != nil || content != "scratch" {
+			t.Errorf("%s: read %q: %v", temp, content, err)
+		}
+	}
+	// A process that can write in the temporary directory can replace the name
+	// before `..`, and with it what the whole name leads to.
+	replaceWithLinkTo(t, filepath.Join(outside, "sub"), filepath.Join(base, "scratch", "sub"))
+	content, err := read(outside, "scratch/sub/..")
+	var refused SessionExportErrorRefused
+	if !errors.As(err, &refused) {
+		t.Errorf("read %q through a planted link: %v", content, err)
 	}
 }
 

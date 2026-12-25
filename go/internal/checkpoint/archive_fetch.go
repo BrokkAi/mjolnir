@@ -596,14 +596,23 @@ func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	}
 	var temporary []temporaryDirectory
 	for _, directory := range temp {
-		resolved, lookups, err := resolveLookups(directory)
+		resolved, err := core.Canonicalize(directory)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		var lookups []string
+		if err == nil {
+			lookups, err = lookupDirectories(directory)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", directory, err)
 		}
-		temporary = append(temporary, temporaryDirectory{sharedDirectory{resolved, resolved}, lookups})
+		found := temporaryDirectory{sharedDirectory{resolved, resolved}, lookups}
+		// A name such as `t/sub/..` leads through the directory itself, where
+		// `sub` can be replaced.
+		if !found.inside(found.sharedDirectory) {
+			temporary = append(temporary, found)
+		}
 	}
 	// The outermost temporary directories are settled first. One that is left
 	// out must not cover another by where its link leads.
@@ -633,62 +642,63 @@ func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	}
 }
 
-// resolveLookups resolves path as core.Canonicalize does, one name at a time.
-// It also returns each directory that a name was looked up in, resolved, those
-// on the way of a link included.
-func resolveLookups(path string) (string, []string, error) {
+// lookupDirectories returns each directory, resolved, that resolving path looks
+// a name up in, those on the way of a link included. It does not say where path
+// leads: core.Canonicalize does, and it must have resolved path before.
+func lookupDirectories(path string) ([]string, error) {
 	absolute, err := core.AbsolutePath(path)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	volume := filepath.VolumeName(absolute)
-	at, err := core.Canonicalize(volume + string(filepath.Separator))
-	if err != nil {
-		return "", nil, err
-	}
+	prefix := volume + string(filepath.Separator)
 	var lookups []string
 	for _, name := range strings.FieldsFunc(absolute[len(volume):], func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) }) {
-		switch name {
-		case ".":
-			continue
-		case "..":
-			at = filepath.Dir(at)
+		directory, err := core.Canonicalize(prefix)
+		if err != nil {
+			return nil, err
+		}
+		// Joined as written: cleaning would drop a link before a `..`.
+		prefix = core.Join(prefix, name)
+		if name == "." || name == ".." {
 			continue
 		}
-		lookups = append(lookups, at)
-		named := core.Join(at, name)
+		lookups = append(lookups, directory)
+		named := core.Join(directory, name)
 		info, err := os.Lstat(named)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		// This fails for a chain of links that does not end.
+		if !core.ModeIsLink(info.Mode()) {
+			continue
+		}
+		// This fails for a chain of links that does not end. A volume mounted on
+		// a folder resolves to itself.
 		resolved, err := core.Canonicalize(named)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		// A volume mounted on a folder resolves to itself.
-		if core.ModeIsLink(info.Mode()) && !core.PathEqual(resolved, named) {
-			target, err := os.Readlink(named)
-			if err != nil && info.Mode()&fs.ModeSymlink == 0 {
-				// A Windows reparse point with no target to read is no link.
-				at = resolved
-				continue
-			}
-			if err != nil {
-				return "", nil, err
-			}
-			if !filepath.IsAbs(target) {
-				target = core.Join(at, target)
-			}
-			var through []string
-			if resolved, through, err = resolveLookups(target); err != nil {
-				return "", nil, err
-			}
-			lookups = append(lookups, through...)
+		if core.PathEqual(resolved, named) {
+			continue
 		}
-		at = resolved
+		target, err := os.Readlink(named)
+		if err != nil && info.Mode()&fs.ModeSymlink == 0 {
+			// A Windows reparse point with no target to read is no link.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !filepath.IsAbs(target) {
+			target = core.Join(directory, target)
+		}
+		through, err := lookupDirectories(target)
+		if err != nil {
+			return nil, err
+		}
+		lookups = append(lookups, through...)
 	}
-	return at, lookups, nil
+	return lookups, nil
 }
 
 // openFetchPath resolves path after symlinks and opens it only inside one of
