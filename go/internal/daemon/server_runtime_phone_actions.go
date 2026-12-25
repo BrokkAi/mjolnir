@@ -153,8 +153,10 @@ type phoneActionStarted struct {
 // resume and close run for minutes and a request held open that long dies on a
 // mobile network. `new` is the one action whose acceptance means more than
 // admission: the phone has no session id until the provisional session is
-// published. Correlated submissions wait for relay acceptance, and mode
-// changes wait for completion so a follow-up prompt cannot race the change.
+// published. Prompts and shell commands wait for relay acceptance, with or
+// without a command id: until then a wake they need can still end with the
+// handoff refusal, and a client told "accepted" would never send them again.
+// Mode changes wait for completion so a follow-up prompt cannot race the change.
 // Review starts and resolutions also wait for completion: the review host
 // decides whether they apply, and the API promises 202 only once the review
 // has opened (or the resolution applied) and 409 with the reason otherwise.
@@ -167,13 +169,10 @@ type pendingActionReplies struct {
 
 func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *async.OneshotSender[server.ActionOutcome]) {
 	waits := false
-	switch action := action.(type) {
-	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview:
+	switch action.(type) {
+	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview,
+		server.ControllerActionPrompt, server.ControllerActionRunShell:
 		waits = true
-	case server.ControllerActionPrompt:
-		waits = action.CommandID != nil
-	case server.ControllerActionRunShell:
-		waits = action.CommandID != nil
 	default:
 	}
 	if waits {

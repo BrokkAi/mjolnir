@@ -16,14 +16,31 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // A web action waiting for a wake holds handoff admission, and the wake waits
 // for the drain to end before it launches; the wait must give way so the
-// handoff can close (#2560).
+// handoff can close, and the client must hear the handoff refusal (#2560).
 func TestAWebPromptWaitingForAWakeLetsAHandoffClose(t *testing.T) {
+	commandID := "web-prompt"
+	requireWakeWaitLetsHandoffClose(t, server.ControllerActionPrompt{SessionID: core.LatchRelaySession, Text: "hi", CommandID: &commandID})
+}
+
+// Input without a command id is answered the same way, so it is never
+// acknowledged and then dropped.
+func TestAWebPromptWithoutACommandIDWaitingForAWakeHearsTheHandoffRefusal(t *testing.T) {
 	requireWakeWaitLetsHandoffClose(t, server.ControllerActionPrompt{SessionID: core.LatchRelaySession, Text: "hi"})
+}
+
+func TestAWebShellCommandWaitingForAWakeLetsAHandoffClose(t *testing.T) {
+	commandID := "web-shell"
+	requireWakeWaitLetsHandoffClose(t, server.ControllerActionRunShell{SessionID: core.LatchRelaySession, Command: "true", CommandID: &commandID})
+}
+
+func TestAWebShellCommandWithoutACommandIDWaitingForAWakeHearsTheHandoffRefusal(t *testing.T) {
+	requireWakeWaitLetsHandoffClose(t, server.ControllerActionRunShell{SessionID: core.LatchRelaySession, Command: "true"})
 }
 
 // A Restart of a parked session is its wake; the web action must not hold
@@ -31,6 +48,7 @@ func TestAWebPromptWaitingForAWakeLetsAHandoffClose(t *testing.T) {
 func TestAWebRestartOfAParkedSessionLetsAHandoffClose(t *testing.T) {
 	requireWakeWaitLetsHandoffClose(t, server.ControllerActionRestart{SessionID: core.LatchRelaySession})
 }
+
 func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerAction) {
 	const mode = "parked-launching"
 	if !startupPromptTestStore(t) {
@@ -94,13 +112,20 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	work, err := phoneActionAdmission(action)
 	must(err)
 	session := id
-	// The dispatcher's reply rule: a lifecycle answers once it is accepted.
-	var reply *async.OneshotSender[server.ActionOutcome]
-	var answer *async.OneshotReceiver[server.ActionOutcome]
-	if phoneActionAnswersItself(action) {
-		reply, answer = async.NewOneshot[server.ActionOutcome]()
+	// The dispatcher's reply rule: the action's task answers a lifecycle once
+	// it is accepted; the control loop answers the rest, now or when the
+	// action ends.
+	actionID := nextPhoneActionID()
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	var admissionReply *async.OneshotSender[server.ActionOutcome]
+	var replies pendingActionReplies
+	answersItself := phoneActionAnswersItself(action)
+	if answersItself {
+		admissionReply = reply
+	} else {
+		replies.accept(actionID, action, reply)
 	}
-	spawnPhoneAction(ctx, phoneActionSpawn{action: action, actionID: nextPhoneActionID(), control: phoneActionControlForAction(action), sessionID: &session, upgradeWork: work, admissionReply: reply, sessions: channels.Control, daemonRuntime: state, done: done})
+	spawnPhoneAction(ctx, phoneActionSpawn{action: action, actionID: actionID, control: phoneActionControlForAction(action), sessionID: &session, upgradeWork: work, admissionReply: admissionReply, sessions: channels.Control, daemonRuntime: state, done: done})
 	for !exists("waking") {
 		select {
 		case <-ctx.Done():
@@ -110,6 +135,9 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 			t.Fatalf("early action completion: %+v", d.failure)
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	if _, pending, err := answer.TryRecv(); !pending || err != nil {
+		t.Fatalf("the client was answered before the wake: pending = %v, err = %v", pending, err)
 	}
 	g := core.UpgradeGate()
 	defer g.ExpireDrainForTest()
@@ -153,8 +181,17 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	if code, _ := d.failure.refusal.Code(); code != core.HandoffRefusalCode {
 		t.Fatalf("action refusal is not the handoff refusal: %+v", d.failure.refusal)
 	}
-	if answer != nil {
-		requireHandoffRefusalReply(t, ctx, answer)
+	if !answersItself {
+		// As the control loop does when the action ends.
+		replies.resolve(actionID, d.failure.outcome(actionReference(actionID)))
+	}
+	requireHandoffRefusalReply(t, ctx, answer)
+	// The wake was refused at launch, so no worker ever took the input.
+	startupTestWaitUntil(t, daemonTestWait, "wake end", func() bool { return !fencedLifecycleRunning(state, id) })
+	record, err := store.ReadDurableSessionRecord(id)
+	must(err)
+	if record.State != core.SessionStateParked {
+		t.Fatalf("session state = %v after the refused wake, want parked", record.State)
 	}
 }
 
