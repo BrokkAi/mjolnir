@@ -302,6 +302,8 @@ func describeAuth(scheme core.AuthScheme) string {
 		return "this profile inlines its provider API key, so it has no interactive login"
 	case core.AuthSchemeAwsCredentialChain:
 		return "this profile authenticates with the AWS credential chain, so it has no interactive login"
+	case core.AuthSchemeCloudProvider:
+		return fmt.Sprintf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case core.AuthSchemeNoAuthentication:
 		return "this profile's built-in provider does not require an interactive login"
 	default:

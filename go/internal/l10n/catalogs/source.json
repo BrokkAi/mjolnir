@@ -3192,6 +3192,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s is present. The profile's environment selects %s, and Mjolnir does not check its credentials.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s is readable only by its owner": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -3461,6 +3466,11 @@
     "%s unknown": {
       "in": [
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "%s usage billing": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "%s uses %s (%s is not offered)": {
@@ -11085,6 +11095,11 @@
       ]
     },
     "Make sure `docker info` succeeds, then run `docker pull %s`.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make sure the %s credentials work where this profile's sessions run. A Claude login is not used.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

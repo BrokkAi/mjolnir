@@ -255,6 +255,11 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	if profile.Kind != core.HarnessKindClaude {
 		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
+	// Claude Code ignores a setup token when the profile selects a cloud
+	// provider.
+	if _, _, err := core.LoginCommand(profile); err != nil {
+		return fmt.Errorf("profile %q: %w", profileID, err)
+	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
 	fmt.Printf("Running `claude setup-token` against %s.\n", profile.Home)

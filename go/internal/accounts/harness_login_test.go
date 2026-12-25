@@ -47,3 +47,18 @@ func TestTheVerificationReadsWhichCredentialClaudeCodeActuallyUsed(t *testing.T)
 		}
 	}
 }
+
+// Claude Code ignores a login and a setup token once the environment selects a
+// cloud provider, so `mj login` says so instead of running Claude's sign-in.
+func TestACloudClaudeProfileHasNoLoginToRun(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "PATH": home})
+	for _, options := range []LoginOptions{{CLI: true}, {SetupToken: true}} {
+		_, err := Login(t.Context(), "cloud", &profile, options)
+		if err == nil || err.Error() != `profile "cloud": this profile authenticates with Google Vertex AI, so it has no interactive login` {
+			t.Fatalf("%+v: %v", options, err)
+		}
+	}
+}

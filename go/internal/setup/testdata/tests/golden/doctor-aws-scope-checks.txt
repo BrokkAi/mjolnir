@@ -35,3 +35,7 @@ warning Harness profile mcode on target podman: Sessions on podman cannot use th
   remediation: Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once.
 ready Harness profile mcode-disabled: MiniMax Code; M Plan usage API; disabled, so sub-agents do not use it. Profile is disabled; home and authentication checks were skipped.
 ready Harness profile dsh: DSH; quota as DSH reports it; sub-agents may use it. <home> is present and authentication is available
+warning Harness profile vertex: Claude Code; Google Vertex AI usage billing; sub-agents may use it. <home> is present. The profile's environment selects Google Vertex AI, and Mjolnir does not check its credentials.
+  remediation: Make sure the Google Vertex AI credentials work where this profile's sessions run. A Claude login is not used.
+warning Harness profile foundry: Claude Code; Microsoft Foundry usage billing; sub-agents may use it. <home> is present. The profile's environment selects Microsoft Foundry, and Mjolnir does not check its credentials.
+  remediation: Make sure the Microsoft Foundry credentials work where this profile's sessions run. A Claude login is not used.
