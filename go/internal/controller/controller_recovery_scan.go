@@ -1296,9 +1296,12 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
+		// A reclaimed record is a tombstone: its retirement already removed
+		// what it owned, so a live resource with the same name is not its own.
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID && environment.Placement.Target != nil &&
+			if environment.OwnerSessionID == sessionID && environment.Phase != store.EnvironmentPhaseReclaimed &&
+				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)
 			}
