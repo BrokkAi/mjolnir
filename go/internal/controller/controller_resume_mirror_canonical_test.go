@@ -1734,11 +1734,10 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 		{"park", "park-question-123", "park-question-123", "", false},
 		{"queued", user, "", "", true},
 		{"late-wake", wake, "", "", true},
-		{"late-user", user, "", "mirror-replay-1-" + user, true},
-		{"late-slash", user, "", "mirror-replay-1-" + user, true},
-		{"late-user-attachment", user, "", "mirror-replay-1-" + user, true},
-		{"late-user-attachment-only", user, "", "mirror-replay-1-" + user, true},
-		{"other-turn", user, "another-prompt", "mirror-replay-1-" + user, true},
+		{"late-user", user, "", "", true},
+		{"late-slash", user, "", "", true},
+		{"late-user-attachment", user, "", "", true},
+		{"other-turn", user, "another-prompt", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "replacement-" + tc.name
@@ -1757,11 +1756,6 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 					uri := (&core.AttachmentRef{Sha256: strings.Repeat("a", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}).URI()
 					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
 						mirrorCanonicalText("look"),
-						{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", URI: &uri}},
-					}}
-				case "late-user-attachment-only":
-					uri := (&core.AttachmentRef{Sha256: strings.Repeat("b", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}).URI()
-					command = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{
 						{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{MimeType: "image/png", URI: &uri}},
 					}}
 				}
@@ -1855,32 +1849,15 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				t.Fatalf("recovery queue %+v", canonical.QueuedPrompts)
 			}
 			content := canonical.QueuedPrompts[0].Content
-			wantText := core.RestartRecoveryNote
-			switch tc.name {
-			case "late-user", "other-turn":
-				wantText = "work"
-			case "late-slash":
-				wantText = core.RestartRecoveryNote + "\n\nInterrupted command: /compact"
-			case "late-user-attachment":
-				wantText = "look"
-				if !strings.Contains(*pending, missingPostCheckpointAttachmentsContext) {
-					t.Fatalf("expected missing attachment context in %q", *pending)
-				}
-			case "late-user-attachment-only":
-				wantText = missingPostCheckpointAttachmentsContext
-				if strings.Contains(*pending, missingPostCheckpointAttachmentsContext) {
-					t.Fatalf("duplicated missing attachment context in %q", *pending)
-				}
+			if len(content) != 1 || core.MaterializedContentText(content) != core.RestartRecoveryNote {
+				t.Fatalf("content %s, want %q", content, core.RestartRecoveryNote)
 			}
-			if len(content) != 1 || core.MaterializedContentText(content) != wantText {
-				t.Fatalf("content %s, want %q", content, wantText)
-			}
-			// Every replacement prompt must accept PendingPromptContext so the Spot
+			// Every replacement continuation must accept PendingPromptContext so the Spot
 			// recovery warning attaches to that turn (not deferred past a slash command).
 			var firstBlock acpschema.ContentBlock
 			requireNoError(t, json.Unmarshal(content[0], &firstBlock))
 			if core.PromptIsSlashCommand([]acpschema.ContentBlock{firstBlock}) {
-				t.Fatalf("replacement prompt %q still routes as a slash command", wantText)
+				t.Fatalf("replacement prompt still routes as a slash command")
 			}
 			retry := prepare(true)
 			before, err := json.Marshal(canonical)
@@ -1896,16 +1873,28 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 					len(quota) != 2 || core.MaterializedContentText(quota[:1]) != "claimed" || core.MaterializedContentText(quota[1:]) != "steered" {
 					t.Fatal("lost mailbox or quota context")
 				}
+				// Install projection preserving LastTurnOutcome, roll back on failed
+				// resume, verify no continuation leaked, and verify a second host
+				// replacement attempt still recognizes priorMirrorSettlement and queues
+				// the identical continuation.
 				materialized, err := transcript.MaterializedSessionFromCanonical(id, canonical)
 				requireNoError(t, err)
-				requireNoError(t, store.SaveMaterializedSession(&materialized))
+				materialized.LastTurnOutcome = result.LastTurnOutcome
+				requireNoError(t, store.SaveRestoredMaterializedSession(&materialized, false, &store.MirrorMailboxSeed{Mailbox: &result.SeedMailbox, Ordinal: fields.Ordinal}))
 				stripped := withoutHostReplacementContinuation(canonical, result.ContinuationID)
 				requireNoError(t, stripped.Validate())
-				restoreProjectionAfterFailedResume(id, stripped, true)
+				restoreProjectionAfterFailedResumeWithOutcome(id, stripped, true, result.LastTurnOutcome)
 				restored, err := store.LoadMaterializedSession(id)
 				requireNoError(t, err)
 				if len(restored.QueuedPrompts) != 0 || len(canonical.QueuedPrompts) != 1 {
 					t.Fatal("failed resume leaked recovery prompt or mutated archive")
+				}
+				if restored.LastTurnOutcome == nil || restored.LastTurnOutcome.CommandID != user {
+					t.Fatalf("rollback lost settlement LastTurnOutcome: %+v", restored.LastTurnOutcome)
+				}
+				retryAfterRollback := prepare(true)
+				if retryAfterRollback.ContinuationID != tc.want || len(retryAfterRollback.Canonical.QueuedPrompts) != 1 {
+					t.Fatalf("retry after projection-install rollback lost continuation: %+v", retryAfterRollback)
 				}
 				// Fresh native session (!nativeContinuity) defers and replays the queue
 				// because replacement leaves DiscardQueue=false (ReplayQueue=true).

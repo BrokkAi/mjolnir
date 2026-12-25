@@ -15,7 +15,6 @@ import (
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
-	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -25,6 +24,7 @@ import (
 
 type MirrorCanonical struct {
 	ContinuationID         string
+	LastTurnOutcome        *core.MaterializedTurnOutcome
 	Canonical              core.CanonicalSessionSnapshot
 	SettledInterruptedTurn bool
 	EvidenceDowngraded     bool
@@ -278,8 +278,14 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			return MirrorCanonical{}, err
 		}
 	}
+	var lastTurnOutcome *core.MaterializedTurnOutcome
+	if projection.LastTurnOutcome != nil {
+		copied := *projection.LastTurnOutcome
+		lastTurnOutcome = &copied
+	}
 	return MirrorCanonical{
 		ContinuationID:         continuationID,
+		LastTurnOutcome:        lastTurnOutcome,
 		Canonical:              canonical,
 		SettledInterruptedTurn: interrupted,
 		EvidenceDowngraded:     evidenceDowngraded,
@@ -678,34 +684,28 @@ func prependMirrorContext(pendingContext **string, text string) {
 	}
 }
 
-const (
-	hostReplacementRecoveryContext          = "Your previous EC2 Spot host was terminated. This session was restored from its live checkpoint on a replacement host. State outside the checkpoint, including /tmp, running processes and uncheckpointed edits, was lost. Verify the workspace and command results before repeating commands with external side effects."
-	missingPostCheckpointAttachmentsContext = "Attachments from the interrupted prompt were not captured in the live checkpoint and are unavailable; ask the user to re-attach them if needed."
-)
+const hostReplacementRecoveryContext = "Your previous EC2 Spot host was terminated. This session was restored from its live checkpoint on a replacement host. State outside the checkpoint, including /tmp, running processes and uncheckpointed edits, was lost. Verify the workspace and command results before repeating commands with external side effects."
 
+// enqueueHostReplacementContinuation attaches the Spot host-replacement notice
+// once and prepends a restart-continuation prompt when the interrupted turn was
+// already in flight at the mirror cut (or on a legacy mirror without a cut
+// queue). It never rewrites existing queued prompts or reconstructs prompts
+// accepted after the cut.
 func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fields *core.SyncWorkerFields, canonical *core.CanonicalSessionSnapshot, settledID string) (string, error) {
 	if settledID == "" || core.IsParkQuestion(settledID) {
 		return "", nil
 	}
-	attachRecoveryContext := func() {
-		if canonical.PendingPromptContext == nil || !strings.Contains(*canonical.PendingPromptContext, hostReplacementRecoveryContext) {
-			prependMirrorContext(&canonical.PendingPromptContext, hostReplacementRecoveryContext)
-		}
+	if canonical.PendingPromptContext == nil || !strings.Contains(*canonical.PendingPromptContext, hostReplacementRecoveryContext) {
+		prependMirrorContext(&canonical.PendingPromptContext, hostReplacementRecoveryContext)
 	}
 	root := core.CarriedCommand(settledID)
 	for _, q := range canonical.QueuedPrompts {
 		if q.Kind.Kind != core.CanonicalQueuedCommandKindSetConfig && core.CarriedCommand(q.CommandID) == root {
-			// The prompt captured in the mirror queue will replay; still warn
-			// the agent that the host was replaced after that capture.
-			attachRecoveryContext()
 			return "", nil
 		}
 	}
-	useRestart := fields.QueuedPrompts == nil || (fields.ActivePromptID != nil && core.CarriedCommand(*fields.ActivePromptID) == root)
-	if !useRestart && core.CarriesMailboxWake(settledID) {
-		// Post-checkpoint wakes are already re-offered via pending mail or
-		// outbox replay; carry the host-replacement warning into that wake.
-		attachRecoveryContext()
+	inFlightAtCut := fields.QueuedPrompts == nil || (fields.ActivePromptID != nil && core.CarriedCommand(*fields.ActivePromptID) == root)
+	if !inFlightAtCut {
 		return "", nil
 	}
 
@@ -713,100 +713,31 @@ func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fi
 	for _, q := range canonical.QueuedPrompts {
 		reserved[q.CommandID] = struct{}{}
 	}
-	var id string
-	if useRestart {
-		id = core.RestartContinuationID(settledID)
-		for {
-			if _, taken := reserved[id]; !taken {
-				break
-			}
-			id = core.RestartContinuationID(id)
+	id := core.RestartContinuationID(settledID)
+	for {
+		if _, taken := reserved[id]; !taken {
+			break
 		}
-	} else {
-		id = mintMirrorReplayCommandID(settledID, reserved)
+		id = core.RestartContinuationID(id)
 	}
 	if !core.ValidCommandID(id) {
 		return "", nil
 	}
-
-	var content []json.RawMessage
-	if useRestart {
-		// Emit RestartRecoveryNote directly (even for slash commands and
-		// attachment-bearing prompts) so PendingPromptContext always attaches,
-		// slash commands do not re-execute blindly without checking prior
-		// effects, and mailbox wakes without a user row stay valid.
-		note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: core.RestartRecoveryNote}})
-		if err != nil {
-			return "", err
-		}
-		content = []json.RawMessage{note}
-	} else {
-		var userBlocks []json.RawMessage
-		for _, item := range projection.Transcript {
-			if item.StableID == "user:"+settledID {
-				if body, ok := item.Body.(core.TranscriptBodyUser); ok {
-					userBlocks = slices.Clone(body.Content)
-				}
-				break
-			}
-		}
-		if len(userBlocks) == 0 {
-			return "", nil
-		}
-		kept := make([]json.RawMessage, 0, len(userBlocks))
-		decoded := make([]acpschema.ContentBlock, 0, len(userBlocks))
-		droppedAttachments := false
-		for _, raw := range userBlocks {
-			var unstableBlock acp.ContentBlock
-			if err := json.Unmarshal(raw, &unstableBlock); err != nil {
-				return "", nil
-			}
-			refs, refErr := core.References([]acp.ContentBlock{unstableBlock})
-			files, fileErr := core.FileReferences([]acp.ContentBlock{unstableBlock})
-			if refErr != nil || len(refs) > 0 || fileErr != nil || len(files) > 0 {
-				droppedAttachments = true
-				continue
-			}
-			var stableBlock acpschema.ContentBlock
-			if err := json.Unmarshal(raw, &stableBlock); err != nil {
-				return "", nil
-			}
-			kept = append(kept, raw)
-			decoded = append(decoded, stableBlock)
-		}
-		if len(kept) == 0 {
-			if !droppedAttachments {
-				return "", nil
-			}
-			note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: missingPostCheckpointAttachmentsContext}})
-			if err != nil {
-				return "", err
-			}
-			content = []json.RawMessage{note}
-		} else {
-			if core.PromptIsSlashCommand(decoded) {
-				// Slash commands skip PendingPromptContext in the relay; wrap as an
-				// ordinary recovery prompt so the agent sees the host-replacement
-				// warning before deciding whether to re-run the command.
-				text := core.RestartRecoveryNote + "\n\nInterrupted command: " + strings.TrimSpace(decoded[0].Text.Text)
-				note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}})
-				if err != nil {
-					return "", err
-				}
-				content = []json.RawMessage{note}
-			} else {
-				content = kept
-			}
-			if droppedAttachments && (canonical.PendingPromptContext == nil || !strings.Contains(*canonical.PendingPromptContext, missingPostCheckpointAttachmentsContext)) {
-				prependMirrorContext(&canonical.PendingPromptContext, missingPostCheckpointAttachmentsContext)
-			}
-		}
+	// Emit RestartRecoveryNote directly so PendingPromptContext always attaches,
+	// interrupted slash commands do not re-execute blindly without checking
+	// prior effects, and mailbox wakes without a user row stay valid.
+	note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: core.RestartRecoveryNote}})
+	if err != nil {
+		return "", err
 	}
-	queued := core.CanonicalQueuedPrompt{CommandID: id, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}, Content: content}
+	queued := core.CanonicalQueuedPrompt{
+		CommandID: id,
+		Kind:      core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		Content:   []json.RawMessage{note},
+	}
 	if projection.LastActivityAtMs != nil {
 		queued.QueuedAtMs = *projection.LastActivityAtMs
 	}
 	canonical.QueuedPrompts = slices.Insert(canonical.QueuedPrompts, 0, queued)
-	attachRecoveryContext()
 	return id, nil
 }

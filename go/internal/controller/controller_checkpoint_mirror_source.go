@@ -16,6 +16,7 @@ import (
 
 type preparedMirrorArchive struct {
 	ContinuationID      string
+	LastTurnOutcome     *core.MaterializedTurnOutcome
 	Archive             checkpoint.TransientArchive
 	Mailbox             core.CanonicalMailbox
 	WorkerFieldsOrdinal uint64
@@ -239,6 +240,7 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 	}
 	return preparedMirrorArchive{
 		ContinuationID:      prepared.ContinuationID,
+		LastTurnOutcome:     prepared.LastTurnOutcome,
 		Archive:             *archive,
 		Mailbox:             prepared.SeedMailbox,
 		WorkerFieldsOrdinal: manifest.WorkerFieldsOrdinal,
