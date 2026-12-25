@@ -139,6 +139,16 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 	ClaudeCloudProviderVariables,
 )
 
+// GrokLoginEnvironment are the variables through which Grok Build 1.0.112
+// uses a login other than the one saved in its home, hides that login, or
+// asks for billing somewhere else. Asking `grok agent stdio` for billing
+// with a saved login and one variable at a time showed them: GROK_AUTH holds
+// a login record, GROK_AUTH_PATH names another login file, GROK_LOCAL_AUTH
+// hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
+// request. XAI_API_KEY is not among them: Grok Build reports billing for a
+// grok.com login only.
+var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
+
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
 	enabled := func(name string) bool {
 		value, ok := LookupEnvironmentForTarget(environment, name, target)
