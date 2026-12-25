@@ -479,6 +479,10 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 			beginMountEditor(wizard)
 		}
 	case WizardControlSubmit:
+		if wizard.Step() == WizardStepLaunching {
+			// The answer to a retry is read from its start.
+			wizard.FormMut().RevealTop()
+		}
 		return wizard.SubmitReview(d)
 	default:
 		if action, handled := wizard.ActivateExtra(d, id); handled {

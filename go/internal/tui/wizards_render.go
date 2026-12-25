@@ -294,16 +294,20 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 // failure that stopped the launch, nil while prerequisites are checked.
 func renderLaunching(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces, title string, err *string) {
 	popup := wizardModal(frame, surfaces, area)
-	text := l10n.T("Checking prerequisites…")
+	lines := []chat.Line{chat.RawLine(l10n.T("Checking prerequisites…"))}
 	if err != nil {
-		text = *err
+		lines = dialogsMessageLines(*err, chat.Style{})
 	}
-	lines := chat.WrapLines([]chat.Line{chat.RawLine(text)}, max(popup.Dx()-4, 0))
-	inner := chat.DialogShellPaddedInner(popup)
+	text := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
+	layout := chat.DialogShellLayout(chat.DialogShellPaddedInner(popup), 1)
+	rows := text.LineCount(max(layout.Body.Dx(), 1))
+	if rows > layout.Body.Dy() {
+		// Text that does not fit takes the blank rows around it.
+		layout = chat.DialogShellLayout(chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1}), 0)
+	}
 	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
-	layout := chat.DialogShellLayout(inner, 1)
-	frame.RenderWidget(dialogsParagraph(lines), layout.Body)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), layout.Body, rows, nil)
+	renderViewportText(frame, viewport, text, 0, rows)
 	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	if err != nil {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlSubmit, Label: l10n.T("Retry"), Enabled: true})

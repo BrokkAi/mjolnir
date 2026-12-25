@@ -813,6 +813,312 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 
 
 
+=== launch: the first lines of a failure (60x12) ===
+
+
+  ╭ × Creating session ──────────────────────────────────╮
+  │ line 01 of the failure                               │
+  │ line 02 of the failure                               │
+  │ line 03 of the failure                               │
+  │ line 04 of the failure                               │
+  │ line 05 of the failure                               │
+  │   Cancel     Retry                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== launch: Page Down (60x12) ===
+
+
+  ╭ × Creating session ──────────────────────────────────╮
+  │ line 06 of the failure                               │
+  │ line 07 of the failure                               │
+  │ line 08 of the failure                               │
+  │ line 09 of the failure                               │
+  │ line 10 of the failure                               │
+  │   Cancel     Retry                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== launch: End (60x12) ===
+
+
+  ╭ × Creating session ──────────────────────────────────╮
+  │ line 27 of the failure                               │
+  │ line 28 of the failure                               │
+  │ line 29 of the failure                               │
+  │ line 30 of the failure                               │
+  │ line 31 of the failure                               │
+  │   Cancel     Retry                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== launch: the wheel after Home (60x12) ===
+
+
+  ╭ × Creating session ──────────────────────────────────╮
+  │ line 02 of the failure                               │
+  │ line 03 of the failure                               │
+  │ line 04 of the failure                               │
+  │ line 05 of the failure                               │
+  │ line 06 of the failure                               │
+  │   Cancel     Retry                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== launch: one row of the failure (60x8) ===
+
+
+  ╭ × Creating session ──────────────────────────────────╮
+  │ line 02 of the failure                               │
+  │   Cancel     Retry                                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== launch: the blank rows stay while the failure fits (80x24) ===
+
+
+  ╭ × Creating session ──────────────────────────────────────────────────────╮
+  │                                                                          │
+  │ could not lock config file /home/ada/.config/git/config: Permission      │
+  │ denied                                                                   │
+  │ fatal: unable to write the new configuration because the directory is    │
+  │ owned by another user                                                    │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │   Cancel     Retry                                                       │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+=== changed files: the whole failure (100x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ──────────────────────────────────││                                                          │
+│› · ACP pretty name                 ⋯ ││                                                          │
+│  Idle  podman  codex-1               ││                     ✦  M J O L N I R                     │
+│  │ No messages yet                   ││                                                          │
+│  │                                   ││        Select a session to open its conversation.        │
+│                                                                                                  │
+│                                                                                                  │
+│         ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
+│         │Could not read the checkout: could not lock config file                       │         │
+│         │/home/ada/.config/git/config: Permission denied                               │         │
+│         │fatal: unable to write the new configuration because the directory is owned by│         │
+│         │another user                                                                  │         │
+│         │                                                                              │         │
+│         │                                                                              │         │
+│         │  Refresh (r)     Close                                                       │         │
+│         ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                  │
+│                                                                                           ───────╯
+│                                      │╭ No conversation open ────────────────────────────────────╮
+│                                      ││No conversation open.                                     │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM                                                     Add machine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== changed files: a failure on a short terminal (60x9) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │Could not read the checkout: could not lock   │
+      │config file /home/ada/.config/git/config:     │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== changed files: Page Down (60x9) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │Permission denied                             │
+      │fatal: unable to write the new configuration  │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== changed files: Up moves one row (60x9) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │config file /home/ada/.config/git/config:     │
+      │Permission denied                             │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== changed files: another failure from its start (60x9) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │Could not read the checkout: ssh: connect to  │
+      │host build.example.com port 22: Connection    │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== changed files: the list keeps a row (60x9) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │⎇ main ±3   3 files · +6 −0                   │
+      │modified one.go         +1 −0                 │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== changed files: the wheel moves the list (60x8) ===
+
+
+      ╭ × Changed files · ACP pretty name ───────────╮
+      │modified two.go         +2 −0                 │
+      │  Refresh (r)     Close                       │
+      ╰ PgUp/PgDn scroll ────────────────────────────╯
+
+
+
+=== code review: the whole refusal (100x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+
+
+  ╭ × Settings › Code Review ────────────────────────────────────────────────────────────────────╮
+  │could not lock config file /home/ada/.config/git/config: Permission denied                    │
+  │fatal: unable to write the new configuration because the directory is owned by another user   │
+  │                                                                                              │
+  │Reviewer 1  gpt-6-terra [Codex] ▾                                high ▾               Remove  │
+  │                                                                                              │
+  │Reviewer 2  gpt-6-sol [Codex] ▾                                  medium ▾             Remove  │
+  │                                                                                              │
+  │  Add reviewer     Autoconfigure                                                              │
+  │Review runs before push when reviewers are set.                                               │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │  Cancel     Back     Save Settings                                                           │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
+
+=== code review: a refusal on a short terminal (60x9) ===
+
+
+  ╭ × Settings › Code Review ────────────────────────────╮
+  │could not lock config file                            │
+  │/home/ada/.config/git/config: Permission denied       │
+  │  Cancel     Back     Save Settings                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== code review: Page Down (60x9) ===
+
+
+  ╭ × Settings › Code Review ────────────────────────────╮
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user                │
+  │  Cancel     Back     Save Settings                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== code review: the focused reviewer comes into view (60x9) ===
+
+
+  ╭ × Settings › Code Review ────────────────────────────╮
+  │                                                      │
+  │Reviewer 2 model    gpt-6-sol [Codex] ▾               │
+  │  Cancel     Back     Save Settings                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== code review: what is wrong with each effort (60x30) ===
+
+
+  ╭ × Settings › Code Review ────────────────────────────╮
+  │Reviewer 1 model    gpt-6-terra [Codex] ▾             │
+  │Reviewer 1 effort   high ▾                            │
+  │  Remove reviewer 1                                   │
+  │codex-1: could not lock config file                   │
+  │/home/ada/.config/git/config: Permission denied       │
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user; codex-2: could│
+  │not lock config file /home/ada/.config/git/config:    │
+  │Permission denied                                     │
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user                │
+  │Reviewer 2 model    gpt-6-sol [Codex] ▾               │
+  │Reviewer 2 effort   medium ▾                          │
+  │  Remove reviewer 2                                   │
+  │codex-1: could not lock config file                   │
+  │/home/ada/.config/git/config: Permission denied       │
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user; codex-2: could│
+  │not lock config file /home/ada/.config/git/config:    │
+  │Permission denied                                     │
+  │fatal: unable to write the new configuration because  │
+  │the directory is owned by another user                │
+  │  Add reviewer     Autoconfigure                      │
+  │  Cancel     Back     Save Settings                   │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
 === confirmation: more text than fits (60x15) ===
 
      I                                               5).
