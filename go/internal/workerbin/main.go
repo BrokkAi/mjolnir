@@ -1414,11 +1414,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		})
 	case workerCommandDiff:
 		if command.base == nil && command.sessionID != nil {
-			base, err := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)
-			if err != nil {
-				return err
+			base, failure := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)
+			if failure != nil {
+				return exportError(failure)
 			}
-			command.base = base
+			command.base = &base
 		}
 		if command.patch {
 			patch, failure := checkpoint.SessionDiffPatchBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch)

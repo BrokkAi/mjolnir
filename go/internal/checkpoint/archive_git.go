@@ -4658,15 +4658,36 @@ func SessionDiffDetails(runner GitCommandRunner, repository string, base *string
 	return sessionDiffWithMode(runner, repository, base, branch, paths)
 }
 
-// SessionLaunchBase is the base the launch record of a session in the user's
-// own checkout names, or nil when none was recorded. Sessions can share such a
-// checkout, so its Git configuration cannot hold the base.
-func SessionLaunchBase(runner GitCommandRunner, repository string, sessionID string) (*string, error) {
+// SessionLaunchBase is what the changes of a session in the user's own checkout
+// are compared with: the base its launch record names. Without one, only a
+// checkout with no commit has an answer. A base in the checkout's Git
+// configuration is another session's, so it is not a substitute.
+func SessionLaunchBase(runner GitCommandRunner, repository string, sessionID string) (string, SessionExportError) {
 	record, err := ReadLaunchRecord(runner, repository, sessionID)
-	if err != nil || record == nil || record.Base == "" {
-		return nil, err
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
 	}
-	return &record.Base, nil
+	if record != nil && record.Base != "" {
+		return record.Base, nil
+	}
+	return unrecordedSessionBase(runner, repository)
+}
+
+// unrecordedSessionBase is the empty tree when the checkout has no commit, so
+// that everything in it is new, and a refusal when it has one.
+func unrecordedSessionBase(runner GitCommandRunner, repository string) (string, SessionExportError) {
+	head, err := headOID(runner, repository)
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
+	}
+	if head != "" {
+		return "", SessionExportErrorRefused("no session base recorded; choose one with `mj diff --base <commit>`")
+	}
+	empty, err := EmptyTreeID(runner, repository)
+	if err != nil {
+		return "", SessionExportErrorFailed{Err: err}
+	}
+	return empty, nil
 }
 
 // SessionDiffPatch exports a unified patch of all tracked changes in the
@@ -4744,18 +4765,8 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 		}
 		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}
-	head, err := headOID(runner, topLevel)
-	if err != nil {
-		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
-	}
-	if head != "" {
-		return sessionDiffStart{}, SessionExportErrorRefused("no session base recorded; choose one with `mj diff --base <commit>`")
-	}
-	empty, err := EmptyTreeID(runner, topLevel)
-	if err != nil {
-		return sessionDiffStart{}, SessionExportErrorFailed{Err: err}
-	}
-	return sessionDiffStart{topLevel: topLevel, tree: empty}, nil
+	empty, exportErr := unrecordedSessionBase(runner, topLevel)
+	return sessionDiffStart{topLevel: topLevel, tree: empty}, exportErr
 }
 
 func resolveCommit(runner GitCommandRunner, topLevel string, base string) (string, string, SessionExportError) {

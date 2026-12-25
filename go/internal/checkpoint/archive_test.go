@@ -3800,11 +3800,11 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 				"unborn": {Head: head, TrackedFiles: []DiffStatFile{one, two}},
 				"first":  {Base: first, Head: head, HeadDescendsFromBase: archiveRef(true), TrackedFiles: []DiffStatFile{two}},
 			} {
-				base, err := SessionLaunchBase(SystemGit{}, root, session)
-				if err != nil || base == nil {
-					t.Fatalf("%s: base %v, %v", session, base, err)
+				base, failure := SessionLaunchBase(SystemGit{}, root, session)
+				if failure != nil {
+					t.Fatalf("%s: %v", session, failure)
 				}
-				summary, failure := SessionDiffDetails(SystemGit{}, root, base, nil, []string{})
+				summary, failure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
 				if failure != nil {
 					t.Fatal(failure)
 				}
@@ -3813,7 +3813,7 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 				if !reflect.DeepEqual(summary, want) || len(summary.UntrackedFiles) != 0 {
 					t.Fatalf("%s: summary = %+v, want %+v", session, summary, want)
 				}
-				patch, failure := SessionDiffPatchBytes(SystemGit{}, root, base, nil)
+				patch, failure := SessionDiffPatchBytes(SystemGit{}, root, &base, nil)
 				if failure != nil {
 					t.Fatal(failure)
 				}
@@ -3822,14 +3822,18 @@ func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.
 				}
 			}
 
-			// A record from before the base was kept names none.
+			// A record from before the base was kept names none, and the base in
+			// the shared configuration does not stand in for it.
 			path, err := launchPath(SystemGit{}, root, "first")
 			if err != nil {
 				t.Fatal(err)
 			}
 			archiveWriteFile(t, path, []byte(`{"version":1,"refs":{},"stash":[],"worktrees":[]}`+"\n"))
-			if base, err := SessionLaunchBase(SystemGit{}, root, "first"); err != nil || base != nil {
-				t.Fatalf("older record: base %v, %v", base, err)
+			for _, session := range []string{"first", "never-recorded"} {
+				base, failure := SessionLaunchBase(SystemGit{}, root, session)
+				if _, refused := failure.(SessionExportErrorRefused); !refused {
+					t.Fatalf("%s: base %q, %v", session, base, failure)
+				}
 			}
 		})
 	}
