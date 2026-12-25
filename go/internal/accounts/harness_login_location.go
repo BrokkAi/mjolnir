@@ -31,6 +31,9 @@ func locatedLogin(ctx context.Context, profile *core.HarnessProfile) (harnessins
 	// login shell here would repeat potentially expensive startup before
 	// every sign-in without producing a second fact the login path needs.
 	launchEnvironment := loginAmbientEnvironment(environment)
+	for _, name := range loginWithheldVariables(profile.Kind) {
+		core.RemoveEnvironmentForTarget(launchEnvironment, name, core.ThisMachineOS())
+	}
 	policy := core.ExecutionPolicyConfiguredApprovals
 	command, args := core.FallbackLaunch(profile.Kind, policy)
 	located, err := harnessinstall.Locate(ctx, core.LocalHarnessRuntime(), profile.Kind, policy, command, args, launchEnvironment)

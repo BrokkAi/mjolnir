@@ -634,7 +634,7 @@ func profileLoginDisabledReason(settings client.SettingsText, draft any, profile
 		reason := loc.T("Save changes to the profile before signing in.")
 		return &reason
 	}
-	if client.ObviousNoInteractiveLogin(&profile) {
+	if client.ObviousNoInteractiveLogin(&profile, config.SessionSites(profile.Kind)) {
 		reason := loc.T("This profile needs no interactive sign-in.")
 		return &reason
 	}

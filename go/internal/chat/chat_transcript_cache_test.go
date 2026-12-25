@@ -73,7 +73,7 @@ func TestScrollingAndDrawingFollowEveryKindOfChange(t *testing.T) {
 	tool := func(position uint64, title string) core.ChatEntry {
 		entry := completedTool(position, title).WithRecordedAt(&now)
 		entry.ToolCallID = &title
-		entry.ToolContent = []string{"output of " + title}
+		entry.ToolContent = []core.ToolDetail{{Text: "output of " + title}}
 		return entry
 	}
 	delivered := core.ChatEntryReceivedMessage(28, &core.MailboxEvent{

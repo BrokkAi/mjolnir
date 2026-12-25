@@ -278,8 +278,8 @@ func entryToolBody(entry *core.ChatEntry, stableID string) core.TranscriptBody {
 		Title:      entry.Text,
 		Status:     &status,
 	}
-	for _, text := range entry.ToolContent {
-		block := textBlock(text)
+	for _, detail := range entry.ToolContent {
+		block := textBlock(detail.English())
 		call.Content = append(call.Content, schema.ToolCallContent{
 			Kind:    schema.ToolCallContentKindContent,
 			Content: &schema.Content{Content: block},

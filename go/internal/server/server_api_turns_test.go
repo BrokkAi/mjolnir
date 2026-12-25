@@ -800,7 +800,7 @@ func TestToolCallDetailRoutesEnforceAuthAndScopeAndReportFullOrUnavailable(t *te
 	}`))
 	body := core.TranscriptBodyTool{
 		Call:            call,
-		TerminalOutputs: []core.TerminalOutputRecord{},
+		TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", ExitCode: new(uint32)}},
 		TerminalRefs:    []string{},
 		Presentation:    nil,
 	}
@@ -809,10 +809,15 @@ func TestToolCallDetailRoutesEnforceAuthAndScopeAndReportFullOrUnavailable(t *te
 		Summary: nil,
 		Reason:  "full tool detail is not stored locally",
 	}
+	fallback := core.TranscriptBodyTool{
+		Call:            core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"fail","title":"Bash","kind":"execute","rawInput":{"command":"false"},"status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`)),
+		TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "b", Output: core.PackedTextPlain("stdout"), ExitCode: new(uint32(1))}},
+	}
 	toolDetails := map[fakeToolDetailKey]core.ToolCallDetailResult{}
 	for _, child := range []string{"", "child"} {
 		for id, result := range map[string]core.ToolCallDetailResult{
 			"tool:edit": full,
+			"tool:fail": core.ToolCallDetailResultFull{Body: fallback},
 			"tool:old":  unavailable,
 		} {
 			toolDetails[fakeToolDetailKey{Session: "session-1", Child: child, Native: child != "", StableID: id}] = result
@@ -850,7 +855,13 @@ func TestToolCallDetailRoutesEnforceAuthAndScopeAndReportFullOrUnavailable(t *te
 		turnsRequireJSON(t, fullBody, `"tool:edit"`, "stable_id")
 		turnsRequireJSON(t, fullBody, `"project.txt"`, "entry", "tool_input", "path")
 		turnsRequireJSON(t, fullBody, `"write failed"`, "entry", "tool_error")
-		turnsRequireJSON(t, fullBody, `["tool output"]`, "entry", "tool_content")
+		turnsRequireJSON(t, fullBody, `["tool output","exited 0"]`, "entry", "tool_content")
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+		failed := mustParse(t, getWith(app, route+"/tool%3Afail/detail", headers).Body.String())
+		turnsRequireJSON(t, failed, `"Bash\nstdout\ncode de sortie 1"`, "entry", "text")
+		turnsRequireJSON(t, failed, `"false\nstdout\ncode de sortie 1"`, "entry", "tool_summary")
+		french := getWith(app, edit, headers)
+		turnsRequireJSON(t, mustParse(t, french.Body.String()), `["tool output","code de sortie 0"]`, "entry", "tool_content")
 		if text, _ := turnsValueAt(fullBody, "diffs", 0, "text").(string); !strings.Contains(text, "+new") {
 			t.Fatalf("%s: diffs[0].text = %q", route, text)
 		}
@@ -1057,6 +1068,7 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 		{StableID: "message:dismissed", Position: 7, Body: core.TranscriptBodyMessage{Event: &dismissed}},
 		{StableID: "message:noted", Position: 8, Body: core.TranscriptBodyMessage{Event: &noted}},
 		{StableID: "plan:1", Position: 9, Body: plan},
+		{StableID: "terminal:10", Position: 10, Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "t", Signal: new("TERM")})},
 	}
 	app, _ := apiApp(t, &FakeBackend{
 		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 9},
@@ -1072,6 +1084,8 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 		return response.Body.String()
 	}
 	english := get("transcript", "en")
+	turnsRequireJSON(t, mustParse(t, english), `"killed by TERM"`, "items", 9, "text")
+	turnsRequireJSON(t, mustParse(t, get("history", "fr")), `"arrêté par TERM"`, "items", 9, "text")
 	for i, want := range []struct{ role, text string }{
 		{"message", "Message from the user\n\nDecision "}, {"message", "Message from Peer\n\npeer text"},
 		{"user", "prompt text"}, {"user", "prompt text"}, {"user", "prompt text"}, {"user", "[HARNESS NOTE: note text]"},
