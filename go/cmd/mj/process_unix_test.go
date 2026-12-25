@@ -15,21 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// processExistsOnOtherPlatform is processExists where there is no /proc: the
-// process answers signal 0, and `ps` does not report it as a zombie.
-func processExistsOnOtherPlatform(pid uint32) bool {
-	if err := syscall.Kill(int(pid), 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	output, err := core.RunWithInput(exec.Command("ps", "-o", "stat=", "-p", strconv.FormatUint(uint64(pid), 10)), nil)
-	if err != nil || !output.Status.Success() {
-		return false
-	}
-	return !strings.HasPrefix(strings.TrimSpace(string(output.Stdout)), "Z")
-}
 
 // groupStatus is how a groupChild ended.
 type groupStatus struct{ status syscall.WaitStatus }
@@ -146,7 +134,7 @@ func TestGroupChildKillsTheGroupWhenItsLeaderHasExited(t *testing.T) {
 		descendant = uint32(pid)
 		return err == nil && parseErr == nil && pid > 0
 	}, "the leader did not start its descendant")
-	if !processExists(descendant) {
+	if !client.ProcessIsAlive(descendant) {
 		t.Fatal("the descendant is not running before the leader's exit is seen")
 	}
 	var status *groupStatus
@@ -157,6 +145,6 @@ func TestGroupChildKillsTheGroupWhenItsLeaderHasExited(t *testing.T) {
 	if !status.Success() {
 		t.Fatalf("the leader's own status was lost: %s", status)
 	}
-	waitUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool { return !processExists(descendant) },
+	waitUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool { return !client.ProcessIsAlive(descendant) },
 		"the descendant outlived the leader's exit being seen")
 }

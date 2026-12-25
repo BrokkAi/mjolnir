@@ -15,12 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -308,11 +308,8 @@ func TestEndingTheReviewGateKillsItsGitCommands(t *testing.T) {
 			case <-time.After(ioTimeout):
 				t.Fatal("the gate is still held")
 			}
-			for deadline := time.Now().Add(ioTimeout); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
-				// A killed orphan is a zombie until init reaps it.
-				if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil && strings.Contains(string(stat), ") Z ") {
-					break
-				}
+			// A killed orphan is a zombie until init reaps it; it has stopped.
+			for deadline := time.Now().Add(ioTimeout); client.ProcessIsAlive(uint32(pid)); time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("a Git process outlived the preparation gate")
 				}

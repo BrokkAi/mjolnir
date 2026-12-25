@@ -34,7 +34,7 @@ func TestWorkerChecksCoverABuiltInTargetWhoseEngineIsReady(t *testing.T) {
 	for _, check := range workerBinaryChecks(configStatus{Value: &offered}) {
 		ids = append(ids, check.ID)
 	}
-	if !slices.Equal(ids, []string{"worker.docker"}) {
+	if !slices.Equal(ids, []string{"worker.target:docker"}) {
 		t.Fatalf("ids = %q", ids)
 	}
 	architectures := containerWorkerArchitectures(configStatus{Value: &offered})
@@ -49,7 +49,7 @@ func TestWorkerChecksCoverABuiltInTargetWhoseEngineIsReady(t *testing.T) {
 	for _, check := range workerBinaryChecks(configStatus{Value: &offered}) {
 		ids = append(ids, check.ID)
 	}
-	if !slices.Equal(ids, []string{"worker.pd"}) {
+	if !slices.Equal(ids, []string{"worker.target:pd"}) {
 		t.Fatalf("ids = %q", ids)
 	}
 }

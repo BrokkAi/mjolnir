@@ -211,7 +211,7 @@ func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 		t.Fatalf("checks = %+v", checks)
 	}
 	check := checks[0]
-	if check.ID != "build-cache.local" {
+	if check.ID != "build-cache.host:local" {
 		t.Fatal(check.ID)
 	}
 	if check.Status != CheckStatusReady {

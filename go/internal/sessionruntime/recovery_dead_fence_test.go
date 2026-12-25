@@ -43,10 +43,15 @@ func TestWindowsMissingInstalledWorkerCannotSettleStartupFailure(t *testing.T) {
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LaunchRoot: root, LaunchLocator: locator}
 	executor := &ctExecutor{}
 	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if cmd.Purpose == "inspect worker launch state" {
+		switch cmd.Purpose {
+		case "inspect worker launch state":
 			return core.CommandOutput{}, nil
+		case "check for an installed worker":
+			// where.exe finds no hel.exe in the root.
+			return core.CommandOutput{Status: 1}, nil
 		}
-		return core.CommandOutput{}, os.ErrNotExist
+		// What the host answers for a command whose program is missing.
+		return core.CommandOutput{Status: 1}, nil
 	}
 	if _, err := workerstaging.ExpectedWorkerLaunchID(executor, &locator, root, id); err == nil {
 		t.Fatal("missing worker identified a launch")

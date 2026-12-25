@@ -865,27 +865,6 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 	return &token, nil
 }
 
-// TokenForRepositoryPreflight: repository source preflight only needs a token
-// when the accepted bundle contains a GitHub repository. Preserve the legacy
-// path's lazy lookup so unrelated resumes do not spawn `gh auth token`.
-func TokenForRepositoryPreflight(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
-	hasGithubRepository := false
-	if session := state.Sessions.GetShared(sessionID); session != nil {
-		if bundle := session.ProjectBundle(config); bundle != nil {
-			for index := range bundle.Repositories {
-				if bundle.Repositories[index].Github != nil {
-					hasGithubRepository = true
-					break
-				}
-			}
-		}
-	}
-	if !hasGithubRepository {
-		return nil, nil
-	}
-	return TokenForSession(ctx, config, state, sessionID)
-}
-
 func AppTokenForSession(ctx context.Context, config *core.Config, state *core.StateState, sessionID string) (*string, error) {
 	app := config.Github.App
 	if app == nil {

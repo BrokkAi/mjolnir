@@ -169,6 +169,19 @@ func (s *ProjectBundleSnapshot) Name() string {
 	return strings.Join(names, " + ")
 }
 
+// NetworkSource is the network source the project accepted for repository
+// id; nil when it accepted none or there is no project.
+func (s *ProjectBundleSnapshot) NetworkSource(id string) *NetworkGitSource {
+	if s == nil {
+		return nil
+	}
+	source, found := s.NetworkSources[id]
+	if !found {
+		return nil
+	}
+	return &source
+}
+
 // GithubRepository is a GitHub owner and repository name, spelled as the
 // project's source spells them.
 type GithubRepository struct {

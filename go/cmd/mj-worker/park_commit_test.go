@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -222,7 +223,7 @@ for line in sys.stdin:
 	}
 	time.Sleep(300 * time.Millisecond)
 	alive("while the daemon could still stop it")
-	if !harnessEndsFirst && gone(t, detached) {
+	if !harnessEndsFirst && !client.ProcessIsAlive(uint32(detached)) {
 		t.Fatal("the detached process ended before the worker did")
 	}
 	installWorker()
@@ -243,7 +244,7 @@ for line in sys.stdin:
 		return
 	}
 	// A killed process can take a moment to leave the process table.
-	for deadline := time.Now().Add(ioTimeout); !gone(t, detached); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(ioTimeout); client.ProcessIsAlive(uint32(detached)); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("a detached process of the session outlived its worker")
 		}

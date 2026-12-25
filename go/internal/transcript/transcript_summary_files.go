@@ -251,6 +251,8 @@ func filePresentation(title string, kind acp.ToolKind, raw json.RawMessage, loca
 		label = "Move"
 	case acp.ToolKindDelete:
 		label = "Delete"
+	default:
+		// Other kinds have no file verb of their own.
 	}
 	var verb string
 	var fallback []string
@@ -319,7 +321,7 @@ func fileRedirects(redirs []*syntax.Redirect, source string) shellCommandToken {
 			if !ok || target == "-" || strings.Trim(target, "0123456789") == "" {
 				continue
 			}
-		case syntax.ClbOut:
+		case syntax.RdrClob:
 			op = ">"
 		case syntax.RdrIn, syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.RdrAll, syntax.AppAll:
 		default:

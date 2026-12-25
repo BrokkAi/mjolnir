@@ -9,8 +9,9 @@
 // the Linux build's, whose commands the help lists. Version
 // output is left out: it names the build's version. The last case was added
 // later: the daemon relies on a worker refusing an option it does not know
-// with clap's usage status, 2, to run a request on its current build
-// (shouldStageControlWorker, `push-branch --session-git-environment`).
+// with clap's usage status, 2, and its "unexpected argument" message, to run
+// a request on its current build (launchfence.RejectedCommandLine,
+// `push-branch --session-git-environment`).
 
 package workerbin
 

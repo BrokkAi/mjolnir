@@ -919,7 +919,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		// and its durable Restart owner intact.
 		removed := lifecycle[sessionID]
 		delete(lifecycle, sessionID)
-		if kind != lifecycleKindUpgradeContainer {
+		if kind != lifecycleKindUpgradeContainer && !kind.isTeardown() {
 			supersededRestartIntent = removed.restartIntent
 		}
 	}
@@ -1401,7 +1401,10 @@ func (t *lifecycleTask) run() {
 		default:
 		}
 	}
-	if failed && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
+	// A destroy is accepted once BeginSessionDestroy (or a retired-harness
+	// destroy's own acceptance) committed. One that failed before then left
+	// the session as it was, so startup must not finish it as a destroy.
+	if failed && lifecycleWasAccepted && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
 		state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 	}
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {
@@ -1727,26 +1730,6 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 				return lifecycleOutcome{err: core.OperationCancelled("wake execution was abandoned")}
 			}
 			defer wake.Close()
-		}
-		if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
-			// Destroy deletes the recorded intent with the session, also one that
-			// no lifecycle of this daemon held.
-			intent, err := store.LoadSessionRestart(sessionID)
-			if err != nil {
-				return lifecycleOutcome{err: err}
-			}
-			if intent != nil {
-				t.supersededRestartIntent = &intent.OperationID
-				if plan := intent.ContainerUpgrade; plan != nil {
-					if err := plan.RetireBackupForDestroy(sessionID, core.ProcessExecutor{}); err != nil {
-						if kind != lifecycleKindForceDestroy {
-							return lifecycleOutcome{err: err}
-						}
-						slog.Warn("Destroy could not remove retained container upgrade resources", "session_id", sessionID, "error", errorChainText(err))
-						state.pushPublicNoticef(sessionID, "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.", sessionID)
-					}
-				}
-			}
 		}
 		if t.supersededRestartIntent != nil {
 			if err := state.releaseRestartIntent(ctx, sessionID, *t.supersededRestartIntent); err != nil {

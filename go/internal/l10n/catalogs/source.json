@@ -6155,11 +6155,6 @@
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
     },
-    "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -16751,6 +16746,11 @@
         "internal/daemon/pollers_credential_sync.go"
       ]
     },
+    "Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.": {
+      "in": [
+        "internal/daemon/pollers_lifecycle.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -19237,7 +19237,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
+    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]

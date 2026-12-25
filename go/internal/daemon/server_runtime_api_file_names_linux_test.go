@@ -240,7 +240,7 @@ func TestAWorkerThatCannotSayAnExactPathIsNeverAsked(t *testing.T) {
 	layout.WorkspaceRoot = t.TempDir()
 	layout.Repositories = []checkpoint.CheckpointRepositorySpec{{ID: "project", RelativeDestination: "project"}}
 	layout.ReportRoot = layout.WorkspaceRoot
-	core.InstallScriptOnlyFake(root, "hel", `case "$*" in *--encoded*) exit 2 ;; esac
+	core.InstallScriptOnlyFake(root, "hel", `case "$*" in *--encoded*) echo "error: unexpected argument '--encoded' found" >&2; exit 2 ;; esac
 printf '%s\n' '{"kind":"file","path":"/w/bad\ufffd","length":0,"total_lines":0,"start_line":1,"end_line":0,"content":"","truncated":false}'`)
 	const exact = `"path":"/w/bad\ufffd","encoded_path":"/w/bad%FF"`
 	for _, test := range []struct {

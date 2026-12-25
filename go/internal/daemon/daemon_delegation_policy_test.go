@@ -1462,6 +1462,50 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	}
 }
 
+// A Claude profile edited to a new home keeps renewing the old home until a
+// scan applies the edit, while delivery already hands out the new home's
+// login. A refusal of that login wakes the old renewal, which finds its own
+// login valid: the result says nothing about the refused login, so it must not
+// end the refusal. The renewal of the scanned request does (#2933).
+func TestAStaleGrantRenewalKeepsTheRefusalOfTheDeliveredLogin(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	p.state.credentialTargets.SendReplace([]core.CredentialSyncTarget{{ProfileID: "x", Harness: core.HarnessKindClaude}})
+	setProfile(t.TempDir(), false, false)
+	p.syncGrantOnlyProfiles()
+	quotaExtraScan(t, p)
+	if len(p.batch.Grants) != 1 {
+		t.Fatal("the live profile has no grant request")
+	}
+	requestA := p.batch.Grants[0]
+	setProfile(t.TempDir(), false, false)
+	refused := map[string]struct{}{"delivered-access-token": {}}
+	p.batch.RejectedLogins = map[string]map[string]struct{}{"x": maps.Clone(refused)}
+	due := core.EpochMillis() + 3_600_000
+	p.Quota(QuotaUpdateClaudeGrant{
+		Request:        requestA,
+		Check:          accounts.ClaudeGrantCheckWaiting{DueAtMs: &due},
+		RejectedLogins: maps.Clone(refused),
+	})
+	if _, held := p.batch.RejectedLogins["x"]; !held {
+		t.Fatal("a renewal of the old home ended the refusal of the delivered login")
+	}
+	quotaExtraScan(t, p)
+	if len(p.batch.Grants) != 1 || sameQuotaRequest(p.batch.Grants[0], requestA) {
+		t.Fatal("the scan does not list the edited request")
+	}
+	p.Quota(QuotaUpdateClaudeGrant{
+		Request:        p.batch.Grants[0],
+		Check:          accounts.ClaudeGrantCheckRenewed{DueAtMs: &due},
+		RejectedLogins: maps.Clone(refused),
+	})
+	if _, held := p.batch.RejectedLogins["x"]; held {
+		t.Fatal("a renewal of the delivered login kept its refusal")
+	}
+}
+
 // A live Claude profile disabled and edited in one configuration write keeps
 // one request in the batch until a scan applies. The grant refresher starts a
 // task per distinct request, and each task follows the first request listed
