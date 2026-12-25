@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -189,6 +190,90 @@ func TestWorkerPreparationOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 				filled = true
 			}}
 			host.CheckRecorded(t, test.prepare(t, executor, host, locator), full)
+		})
+	}
+}
+
+// containerRoot is a worker's directory in a container.
+const containerRoot = "/var/lib/hel/workers/" + targets.FullDiskSession
+
+// containerInstalls are the scripts on a container's host that mix copies into
+// the container with commands in it. A failed step reports its own status.
+var containerInstalls = map[string]func(t *testing.T, locator *core.TargetsTargetLocator, source string) error{
+	"worker files": func(t *testing.T, locator *core.TargetsTargetLocator, source string) error {
+		profile := t.TempDir()
+		writeFixture(t, filepath.Join(filepath.Dir(source), core.WorkerPeerFile), []byte("{}"))
+		return installWorkerProfileFiles(core.ProcessExecutor{}, locator, targets.FullDiskSession, containerRoot, containerRoot+"/profile",
+			StagedWorkerProfile{Launch: source, Ownership: source, Profile: profile}, "settings.json")
+	},
+	"replacement worker": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+		plan, err := binaryUploadPlan(locator, targets.FullDiskSession, &source, containerRoot+"/hel", &source)
+		if err != nil {
+			return err
+		}
+		_, err = targets.ExecuteChecked(core.ProcessExecutor{}, plan.Commands[0])
+		return err
+	},
+	"mbx": func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+		_, err := StageSSHContainerMbx(core.ProcessExecutor{}, locator, containerRoot, "policy", nil, &HostMbx{Program: source, Version: "1"})
+		return err
+	},
+}
+
+// `podman cp` names the container's path, and its status is the engine's own
+// whatever failed.
+func TestCopyIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
+	check := func(t *testing.T, install func(t *testing.T, locator *core.TargetsTargetLocator, source string) error) error {
+		host := targets.NewFullDiskHost(t)
+		host.SetRoom(t, true)
+		err := install(t, host.Container(), storeTestSource(t, t.TempDir(), "worker"))
+		host.CheckRecorded(t, err, targets.WholeHost)
+		return err
+	}
+	for name, install := range containerInstalls {
+		t.Run(name, func(t *testing.T) {
+			if err := check(t, install); !strings.Contains(err.Error(), "failed with status 125") {
+				t.Errorf("error = %v, want the copy's own status", err)
+			}
+		})
+	}
+	t.Run("shared worker", func(t *testing.T) {
+		_ = check(t, func(_ *testing.T, locator *core.TargetsTargetLocator, source string) error {
+			return storeTestInstall(core.ProcessExecutor{}, *locator, targets.FullDiskSession, source)
+		})
+	})
+}
+
+// The same scripts, when a step fails after a copy that succeeded: the engine
+// names its own storage, and the copy of the profile a path in the container.
+func TestAFailureAfterACopyIntoAContainerIsPlacedByItsStep(t *testing.T) {
+	for name, test := range map[string]struct{ install, podman, full string }{
+		"worker files":       {"worker files", "engine", targets.EngineStorageMount},
+		"replacement worker": {"replacement worker", "engine", targets.EngineStorageMount},
+		"mbx":                {"mbx", "engine", targets.EngineStorageMount},
+		"profile copy":       {"worker files", "profile", targets.WholeHost},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			host.SetRoom(t, true)
+			bin := t.TempDir()
+			copied := filepath.Join(bin, "copied")
+			// `new` answers the inspection of the container's mbx.
+			core.InstallScriptOnlyFake(bin, "podman", `case "$1 $2 `+test.podman+`" in
+  "cp "*"/profile/. profile") path=/var/lib/hel/file ;;
+  "cp "*) : >`+core.PosixQuote(copied)+`; exit 0 ;;
+  *" engine") [ -e `+core.PosixQuote(copied)+` ] || { echo new; exit 0; }; path=$HOME/`+core.ContainerStoragePodman.Path()+`/exec ;;
+  *) exit 0 ;;
+esac
+echo "Error: open $path: no space left on device" >&2
+exit 125
+`)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			err := containerInstalls[test.install](t, host.Container(), storeTestSource(t, t.TempDir(), "worker"))
+			host.CheckRecorded(t, err, test.full)
+			if _, missing := os.Stat(copied); missing != nil {
+				t.Errorf("no copy succeeded before the failure: %v", missing)
+			}
 		})
 	}
 }

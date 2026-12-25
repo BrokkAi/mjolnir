@@ -151,6 +151,12 @@ func (f *Form[K]) RevealFocused() {
 	f.core.RevealFocused()
 }
 
+// ScrollViewport moves the scrolling body by rows, up when negative, for a
+// dialog with keys of its own for it.
+func (f *Form[K]) ScrollViewport(rows int) {
+	f.core.ScrollViewport(rows)
+}
+
 // RevealTop scrolls the body to its first row on the next layout, whatever
 // has focus. Use for a message placed above the controls.
 func (f *Form[K]) RevealTop() {

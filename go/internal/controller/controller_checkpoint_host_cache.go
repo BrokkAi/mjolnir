@@ -615,8 +615,7 @@ func stageVerifiedHostCacheToTarget(executor core.CommandExecutor, locator *core
 }
 
 func stageSSHContainerCache(executor core.CommandExecutor, ssh *core.SshTarget, engine string, container string, cachedPath string, remoteArchive string) error {
-	destination := container + ":" + remoteArchive
-	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{engine, "cp", cachedPath, destination}).
+	command := core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerUpload(engine, cachedPath, container, remoteArchive), ssh).
 		WithPurpose("copy host snapshot cache archive into remote container")
 	output, err := executor.Execute(&command)
 	if err != nil {

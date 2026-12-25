@@ -326,6 +326,7 @@ func (w *NewWizard) PreviousAllocation(dashboard *DashboardState) core.SessionRe
 func (w *NewWizard) ReenterReview(dashboard *DashboardState) DashboardAction {
 	if w.SkipsReview() {
 		w.step = WizardStepLaunching
+		w.form.RevealTop()
 	}
 	return dashboard.keep(w)
 }
@@ -981,6 +982,7 @@ func (w *ResumeWizard) PreviousAllocation(dashboard *DashboardState) core.Sessio
 func (w *ResumeWizard) ReenterReview(dashboard *DashboardState) DashboardAction {
 	if w.SkipsReview() {
 		w.step = WizardStepLaunching
+		w.form.RevealTop()
 		if !w.moving {
 			return dashboard.preflightResumeSessionAction(w)
 		}

@@ -79,7 +79,7 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ made in the container do not come back automatically; push the branch or move    │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
-╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
 ╭ Targ                                                                                           ▄ ╮
 │  Hos                                                                                        hine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -126,7 +126,7 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Sub-agents                                                                       │  ─────╮
 │       │                                                                                  │       │
 │       │   Cancel     Back     Add directory…     Move                                    │  .    │
-╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╰─────  ╰ PgUp/PgDn scroll ────────────────────────────────────────────────────────────────╯  ─────╯
 ╭ Targ                                                                                           ▄ ╮
 │  Hos                                                                                        hine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

@@ -102,7 +102,9 @@ func actionsPopulatedDashboard() *tui.DashboardState {
 			UpdatedAt:        "2026-08-14T00:00:00Z",
 		})
 	}
-	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SettleQuotaProvidersForTest()
+	return dashboard
 }
 
 // Stopping a session retires its relay actor, which closes the open chat's

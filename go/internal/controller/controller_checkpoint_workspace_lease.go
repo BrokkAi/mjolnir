@@ -324,6 +324,29 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 	return result.commandID, result.readyCursor, result.refused, nil
 }
 
+// commitPark is the last step before a park stops the worker, which holds this
+// lease. The worker decides it: it refuses because something arrived since the
+// reservation, or takes no more work. Only an empty refusal without an error
+// allows the stop.
+func (i *IdleWorkspaceLease) commitPark(ctx context.Context) (refused string, err error) {
+	return withTimeout(ctx, idleWorkerReservationTimeout, "the worker did not decide about its park in time; it was not stopped",
+		func(ctx context.Context) (string, error) {
+			client := i.lease.ConnectionMut().Client
+			refused, err := client.CommitPark(ctx, i.commandID, i.readyCursor)
+			if !errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
+				return refused, err
+			}
+			// An older worker cannot decide. Its queue is read once more, but a
+			// request may still arrive before the stop. It is then delivered
+			// after the next start.
+			unfinished, err := client.UnfinishedToolRequests(ctx)
+			if err != nil || unfinished == 0 {
+				return "", err
+			}
+			return fmt.Sprintf("%d tool request(s) of the session are not finished", unfinished), nil
+		})
+}
+
 func (i *IdleWorkspaceLease) protocolVersion() uint32 {
 	return i.lease.ConnectionMut().ProtocolVersion()
 }

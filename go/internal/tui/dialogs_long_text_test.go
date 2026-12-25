@@ -267,6 +267,48 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	wizard.HandleKey(key(tea.KeyDown))
 	state("wizard: Down brings back the field and its completions", wizard, 60, 14)
 
+	lines31 := make([]string, 31)
+	for index := range lines31 {
+		lines31[index] = fmt.Sprintf("line %02d of the failure", index+1)
+	}
+	launching := launchFailure(t, strings.Join(lines31, "\n"))
+	state("launch: the first lines of a failure", launching, 60, 12)
+	launching.HandleKey(key(tea.KeyPgDown))
+	state("launch: Page Down", launching, 60, 12)
+	launching.HandleKey(key(tea.KeyEnd))
+	state("launch: End", launching, 60, 12)
+	launching.HandleKey(key(tea.KeyHome))
+	launching.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 5, Button: tea.MouseWheelDown})
+	state("launch: the wheel after Home", launching, 60, 12)
+	state("launch: one row of the failure", launching, 60, 8)
+	state("launch: the blank rows stay while the failure fits", launchFailure(t, failure), 80, 24)
+
+	changed := changedFilesFailure(t, failure)
+	state("changed files: the whole failure", changed, 100, 40)
+	state("changed files: a failure on a short terminal", changed, 60, 9)
+	changed.HandleKey(key(tea.KeyPgDown))
+	state("changed files: Page Down", changed, 60, 9)
+	changed.HandleKey(key(tea.KeyUp))
+	state("changed files: Up moves one row", changed, 60, 9)
+	other := "ssh: connect to host build.example.com port 22: Connection timed out\nfatal: the checkout could not be reached"
+	changed.SetGitStatus("session-1", client.DaemonResult[core.SessionGitStatus]{Err: &other})
+	state("changed files: another failure from its start", changed, 60, 9)
+	changed.SetGitStatus("session-1", client.DaemonOk(core.ParseGitStatus("/work", "## main\x00 M one.go\x00 M two.go\x00 M three.go\x00", "1\t0\tone.go\x002\t0\ttwo.go\x003\t0\tthree.go\x00")))
+	state("changed files: the list keeps a row", changed, 60, 9)
+	changed.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 4, Button: tea.MouseWheelDown})
+	state("changed files: the wheel moves the list", changed, 60, 8)
+
+	review := codeReviewSettings(t, "")
+	reviewTestEditor(t, review).setSaveError(optionalText(failure))
+	state("code review: the whole refusal", review, 100, 40)
+	reviewTestEditor(t, review).setSaveError(optionalText(failure))
+	state("code review: a refusal on a short terminal", review, 60, 9)
+	review.HandleKey(key(tea.KeyPgDown))
+	state("code review: Page Down", review, 60, 9)
+	reviewTestEditor(t, review).form.Focus(ReviewSettingsFocusModel(1))
+	state("code review: the focused reviewer comes into view", review, 60, 9)
+	state("code review: what is wrong with each effort", codeReviewSettings(t, failure), 60, 30)
+
 	confirm := func(confirmation Confirmation) *DashboardState {
 		dashboard := dashboardWithSession(runningSession())
 		dialog := newConfirmDialog(confirmation)
@@ -405,6 +447,253 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("sessions: a row for the buttons that work", unavailable, 60, 14)
 
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
+}
+
+// launchFailure is a new session whose launch stopped at failure.
+func launchFailure(t *testing.T, failure string) *DashboardState {
+	t.Helper()
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.beginNewWizard()
+	newWizard(dashboard).step = WizardStepLaunching
+	newWizard(dashboard).remotePreflightError = &failure
+	return dashboard
+}
+
+// changedFilesFailure has Changed files open on a checkout that failure kept
+// from being read.
+func changedFilesFailure(t *testing.T, failure string) *DashboardState {
+	t.Helper()
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.FocusSessions()
+	dashboard.DispatchCommand(CommandIdChangedFiles)
+	dashboard.SetGitStatus("session-1", client.DaemonResult[core.SessionGitStatus]{Err: &failure})
+	return dashboard
+}
+
+// codeReviewSettings has two reviewers in Settings › Code Review. A failure is
+// why no profile could report their efforts.
+func codeReviewSettings(t *testing.T, failure string) *DashboardState {
+	t.Helper()
+	dashboard := reviewTestSetupDashboard(config())
+	snapshot := reviewTestCatalog(dashboard.config.Get(), []string{"gpt-6-terra", "gpt-6-sol"})
+	dashboard.SetProfileCapabilities(snapshot)
+	reviewTestPressAutoconfigure(t, dashboard)
+	if failure != "" {
+		reviewTestEditEfforts(&snapshot, func(efforts map[string]core.CapabilityState[[]core.SessionConfigChoice]) {
+			for model := range efforts {
+				efforts[model] = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateFailed, Error: failure}
+			}
+		})
+		dashboard.SetProfileCapabilities(snapshot)
+	}
+	return dashboard
+}
+
+// longErrorDialogs opens each dialog that shows an error of any length.
+var longErrorDialogs = map[string]func(t *testing.T, failure string) *DashboardState{
+	"session launch": launchFailure,
+	"changed files":  changedFilesFailure,
+	"code review: refused save": func(t *testing.T, failure string) *DashboardState {
+		dashboard := codeReviewSettings(t, "")
+		reviewTestEditor(t, dashboard).setSaveError(&failure)
+		return dashboard
+	},
+	"code review: note": func(t *testing.T, failure string) *DashboardState {
+		dashboard := codeReviewSettings(t, "")
+		reviewTestEditor(t, dashboard).effortNotice = &failure
+		return dashboard
+	},
+	"code review: efforts": codeReviewSettings,
+	"usage dashboard": func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(runningSession())
+		dashboard.beginSessionUsageReport(nil)
+		dashboard.ApplySessionUsageResult(dashboard.usageRequestGeneration, core.SessionUsageReport{}, errors.New(failure))
+		return dashboard
+	},
+	"session wizard: project list": wizardFailure(WizardStepBundle, func(wizard *NewWizard, failure *string) {
+		wizard.bundleRemovalOutcome = failure
+	}),
+	"session wizard: target list": wizardFailure(WizardStepTarget, func(wizard *NewWizard, failure *string) {
+		wizard.sizingError = failure
+	}),
+	"session wizard: project directory": wizardFailure(WizardStepProjectDirectory, func(wizard *NewWizard, failure *string) {
+		wizard.projectDirectoryError = failure
+	}),
+	"session wizard: attached directory": wizardFailure(WizardStepMounts, func(wizard *NewWizard, failure *string) {
+		wizard.mounts.error = failure
+	}),
+	"session wizard: review": wizardFailure(WizardStepReview, func(wizard *NewWizard, failure *string) {
+		wizard.remotePreflightError = failure
+	}),
+	"session wizard: choose a project": func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(stoppedSession())
+		dashboard.beginNewWizard()
+		newWizard(dashboard).openProjects(dashboard)
+		newWizard(dashboard).projectPicker.creationError = &failure
+		return dashboard
+	},
+}
+
+func wizardFailure(step WizardStep, fail func(wizard *NewWizard, failure *string)) func(*testing.T, string) *DashboardState {
+	return func(t *testing.T, failure string) *DashboardState {
+		dashboard := dashboardWithSession(stoppedSession())
+		dashboard.beginNewWizard()
+		newWizard(dashboard).step = step
+		fail(newWizard(dashboard), &failure)
+		return dashboard
+	}
+}
+
+// #2634: these dialogs cut off a long error, with no way to scroll to the rest.
+func TestEveryLineOfALongErrorCanBeRead(t *testing.T) {
+	lines := make([]string, 31)
+	for index := range lines {
+		lines[index] = fmt.Sprintf("line-%02d", index+1)
+	}
+	for name, open := range longErrorDialogs {
+		short := [2]int{60, 12}
+		if name == "usage dashboard" {
+			// It draws nothing on a terminal that short.
+			short = [2]int{80, 24}
+		}
+		for text, failure := range map[string]string{
+			"lines":    strings.Join(lines, "\n"),
+			"sentence": strings.Join(lines, " is one part of a long reason, "),
+		} {
+			for _, size := range [][2]int{{100, 40}, short} {
+				wheel := func(button tea.MouseButton) func(*DashboardState) {
+					return func(d *DashboardState) {
+						over := slices.IndexFunc(drawn(d, size[0], size[1]), func(row string) bool { return strings.Contains(row, "line-") })
+						if over < 0 {
+							over = size[1] / 2
+						}
+						d.HandleMouse(tea.MouseWheelMsg{X: size[0] / 2, Y: over, Button: button})
+					}
+				}
+				page := func(code rune) func(*DashboardState) {
+					return func(d *DashboardState) { d.HandleKey(key(code)) }
+				}
+				for input, ways := range map[string][]func(*DashboardState){
+					"the page keys": {page(tea.KeyPgDown), page(tea.KeyPgUp)},
+					"the wheel":     {wheel(tea.MouseWheelDown), wheel(tea.MouseWheelUp)},
+				} {
+					dashboard := open(t, failure)
+					unread := slices.Clone(lines)
+					for _, move := range ways {
+						for previous := ""; ; {
+							screen := strings.Join(drawn(dashboard, size[0], size[1]), "\n")
+							unread = slices.DeleteFunc(unread, func(line string) bool { return strings.Contains(screen, line) })
+							if screen == previous {
+								break
+							}
+							previous = screen
+							move(dashboard)
+						}
+					}
+					if len(unread) > 0 {
+						t.Errorf("%s at %dx%d: %v of the %s cannot be reached with %s", name, size[0], size[1], unread, text, input)
+					}
+				}
+			}
+		}
+	}
+}
+
+// #2634: the error went away with the first key, so scrolling to its end
+// removed it.
+func TestARefusedReviewSaveStaysUntilSomethingIsChosen(t *testing.T) {
+	dashboard := codeReviewSettings(t, "")
+	editor := reviewTestEditor(t, dashboard)
+	editor.setSaveError(optionalText("the configuration is refused"))
+	drawn(dashboard, 100, 30)
+	for _, event := range []tea.KeyPressMsg{key(tea.KeyPgDown), key(tea.KeyTab), key(tea.KeyDown)} {
+		dashboard.HandleKey(event)
+		drawn(dashboard, 100, 30)
+	}
+	dashboard.HandleMouse(tea.MouseMotionMsg{X: 20, Y: 10})
+	if editor.saveError == nil {
+		t.Fatal("moving about removed the refusal")
+	}
+	editor.form.Focus(ReviewSettingsFocusRemove(1))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if editor = reviewTestEditor(t, dashboard); editor.saveError != nil || len(editor.review.Reviewers) != 1 {
+		t.Fatalf("the refusal outlived the reviewer it was about: %v with %d reviewers", editor.saveError, len(editor.review.Reviewers))
+	}
+}
+
+// The buttons stay on their row, and act, while the error over them scrolls.
+func TestButtonsWorkUnderAnErrorThatScrolls(t *testing.T) {
+	failure := "the first line" + strings.Repeat("\nanother line", 30)
+	for _, size := range [][2]int{{60, 12}, {60, 8}} {
+		scrolled := func(dashboard *DashboardState) []string {
+			drawn(dashboard, size[0], size[1])
+			dashboard.HandleKey(key(tea.KeyPgDown))
+			return drawn(dashboard, size[0], size[1])
+		}
+		changed := changedFilesFailure(t, failure)
+		if action := clickDialogLabel(changed, scrolled(changed), "Refresh (r)"); !reflect.DeepEqual(action, DashboardActionProbeGitStatus{SessionID: "session-1"}) {
+			t.Errorf("%v: Refresh: %#v", size, action)
+		}
+		if clickDialogLabel(changed, scrolled(changed), "Close"); !isDashboardMode(changed) {
+			t.Errorf("%v: Close left %T", size, changed.mode)
+		}
+		launching := launchFailure(t, failure)
+		lines := scrolled(launching)
+		if focused, _ := newWizard(launching).form.Focused(); focused != WizardControlSubmit {
+			t.Errorf("%v: %v has the focus, want Retry", size, focused)
+		}
+		clickDialogLabel(launching, lines, "Retry")
+		if newWizard(launching).remotePreflightError != nil {
+			t.Errorf("%v: Retry kept the failure", size)
+		}
+		newWizard(launching).remotePreflightError = &failure
+		if screen := strings.Join(drawn(launching, size[0], size[1]), "\n"); !strings.Contains(screen, "the first line") {
+			t.Errorf("%v: the answer to the retry does not start at its first line:\n%s", size, screen)
+		}
+		if launching.HandleKey(key(tea.KeyEscape)); !isDashboardMode(launching) {
+			t.Errorf("%v: Escape left %T", size, launching.mode)
+		}
+		review := codeReviewSettings(t, "")
+		reviewTestEditor(t, review).setSaveError(&failure)
+		clickDialogLabel(review, scrolled(review), "Back")
+		if setupDialog(t, review).reviewEditor != nil {
+			t.Errorf("%v: Back left the editor open", size)
+		}
+	}
+}
+
+// The help under a picker is about the selected row, so another row shows its
+// own help from the start, however it was selected.
+func TestAnotherPickerRowShowsItsHelpFromTheStart(t *testing.T) {
+	for _, input := range []string{"arrow", "click"} {
+		dashboard := dashboardWithSession(stoppedSession())
+		configuration := dashboard.config.Mut()
+		bundle := configuration.Bundles["hel"]
+		bundle.Repositories = slices.Repeat(bundle.Repositories, 25)
+		configuration.Bundles["hel"] = bundle
+		configuration.Bundles["hel-b"] = bundle
+		dashboard.beginNewWizard()
+		newWizard(dashboard).step = WizardStepBundle
+		drawn(dashboard, 60, 24)
+		dashboard.HandleKey(key(tea.KeyPgDown))
+		lines := drawn(dashboard, 60, 24)
+		if strings.Contains(strings.Join(lines, "\n"), "25 repositories") {
+			t.Fatal("Page Down did not scroll the help")
+		}
+		if input == "arrow" {
+			dashboard.HandleKey(key(tea.KeyDown))
+		} else {
+			// The list has one row here, so the wheel brings the other to it.
+			row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "+24 more") })
+			dashboard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: row, Button: tea.MouseWheelDown})
+			drawn(dashboard, 60, 24)
+			dashboard.HandleMouse(tea.MouseClickMsg{X: 12, Y: row, Button: tea.MouseLeft})
+			dashboard.HandleMouse(tea.MouseReleaseMsg{X: 12, Y: row, Button: tea.MouseLeft})
+		}
+		if screen := strings.Join(drawn(dashboard, 60, 24), "\n"); !strings.Contains(screen, "hel-b · 25 repositories") {
+			t.Errorf("%s: the help does not start at its first line:\n%s", input, screen)
+		}
+	}
 }
 
 // dashboardAtManagedKeyPage has Settings open on the page that asks for the
