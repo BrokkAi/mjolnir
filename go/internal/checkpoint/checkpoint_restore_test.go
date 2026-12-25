@@ -209,6 +209,96 @@ func TestLinkedWorktreeCommitsTravelWhenTheCheckoutHasNoneOfItsOwn(t *testing.T)
 	}
 }
 
+// A linked worktree whose branch has no commit is its only one: the bundle
+// has nothing of it to carry. A restore makes the branch again without a
+// commit, a retry finds that worktree, and a branch of that name that the
+// clone already has is left alone.
+func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, archivePath := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	spec.Repositories[0].Capture = CheckpointRepositoryCapture{
+		Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: gitLine(repository, "rev-parse", "HEAD"),
+	}
+	gitLine(repository, "worktree", "add", "--detach", ".mj/lanes/a")
+	lane := filepath.Join(repository, ".mj/lanes/a")
+	gitLine(lane, "switch", "--orphan", "pages")
+	checkpointWriteFile(t, filepath.Join(lane, "a.txt"), []byte("staged\n"))
+	gitLine(lane, "add", "a.txt")
+	checkpointWriteFile(t, filepath.Join(lane, "a.txt"), []byte("unstaged\n"))
+	checkpointWriteFile(t, filepath.Join(lane, "b.txt"), []byte("untracked\n"))
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(archivePath))(t)
+	snapshot := checkpointMust(archivedRepositorySnapshot(&archive, &archive.Manifest.Repositories[0]))(t)
+
+	files := func(checkout string) string {
+		text := gitLine(checkout, "ls-files", "--stage")
+		for _, name := range []string{"README.md", "a.txt", "b.txt"} {
+			contents, err := os.ReadFile(filepath.Join(checkout, name))
+			text += fmt.Sprintf("\n%s: %q %v", name, contents, err != nil)
+		}
+		return text
+	}
+	for _, test := range []struct {
+		name string
+		// branch is the restored worktree's, "" for detached.
+		branch  string
+		prepare func(clone string)
+	}{
+		{name: "fresh", branch: "pages", prepare: func(string) {}},
+		{name: "existing branch", prepare: func(clone string) { gitLine(clone, "branch", "pages") }},
+		{name: "branch held by another worktree", prepare: func(clone string) {
+			gitLine(clone, "worktree", "add", "--detach", "other")
+			gitLine(filepath.Join(clone, "other"), "switch", "--orphan", "pages")
+		}},
+	} {
+		root := filepath.Join(temp, test.name)
+		checkpointMkdirAll(t, root)
+		gitLine(root, "clone", "-q", repository, "app")
+		restored := filepath.Join(root, "app")
+		test.prepare(restored)
+		before := gitLine(restored, "for-each-ref")
+		checkpointNoError(t, RestoreRepositories(archivePath, root, SystemGit{}))
+		checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, snapshot.LinkedWorktrees))(t)
+		copy := filepath.Join(restored, ".mj/lanes/a")
+		if got, want := files(copy), files(lane); got != want {
+			t.Fatalf("%s: restored\n%s\nwant\n%s", test.name, got, want)
+		}
+		if got := gitLine(copy, "branch", "--show-current"); got != test.branch {
+			t.Fatalf("%s: branch = %q, want %q", test.name, got, test.branch)
+		}
+		if status := gitLine(copy, "status", "--porcelain=v2", "--branch"); test.branch != "" &&
+			!strings.Contains(status, "# branch.oid (initial)\n") {
+			t.Fatalf("%s: the restored branch has a commit:\n%s", test.name, status)
+		}
+		if after := gitLine(restored, "for-each-ref", "refs/heads"); !strings.Contains(before, after) {
+			t.Fatalf("%s: the clone's branches changed from\n%s\nto\n%s", test.name, before, after)
+		}
+	}
+	// Neither a directory below the clone nor a worktree on another branch
+	// with no commit is one a restore made, even where the clone's own
+	// branch has no commit.
+	for name, prepare := range map[string]func(clone string){
+		"plain directory": func(clone string) { checkpointMkdirAll(t, filepath.Join(clone, ".mj/lanes/a")) },
+		"other branch": func(clone string) {
+			gitLine(clone, "worktree", "add", "--detach", ".mj/lanes/a")
+			gitLine(filepath.Join(clone, ".mj/lanes/a"), "switch", "--orphan", "other")
+		},
+	} {
+		root := filepath.Join(temp, name)
+		checkpointMkdirAll(t, root)
+		gitLine(root, "clone", "-q", repository, "app")
+		clone := filepath.Join(root, "app")
+		prepare(clone)
+		gitLine(clone, "switch", "--orphan", "pages")
+		if _, err := restoreLinkedWorktrees(SystemGit{}, clone, snapshot.LinkedWorktrees); err == nil ||
+			!strings.Contains(err.Error(), "is not a worktree of this repository") {
+			t.Fatalf("%s: restored over it: %v", name, err)
+		}
+	}
+}
+
 // A retry skips a worktree that already sits at its recorded commit, so a
 // restore that failed after `worktree add` must not leave one behind.
 func TestALinkedWorktreeThatFailsToRestoreLeavesNothingForARetryToSkip(t *testing.T) {

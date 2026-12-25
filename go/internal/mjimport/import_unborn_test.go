@@ -21,6 +21,9 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 		// restored into a clone of the project's origin.
 		raw    bool
 		branch string
+		// checkout is the linked worktree below app whose branch has no
+		// commit; app itself when empty.
+		checkout string
 		// prepare makes the checkout at app; its origin has commits unless
 		// the test makes the repository itself.
 		prepare func(t *testing.T, app string)
@@ -50,6 +53,8 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 			importTestGit(t, app, "update-ref", "refs/mj/reviewed/test", "HEAD")
 			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
 		}},
+		{name: "linked worktree", raw: true, branch: "lane", checkout: "nested", prepare: unbornLinkedWorktree},
+		{name: "linked worktree into a workspace", branch: "lane", checkout: "nested", prepare: unbornLinkedWorktree},
 	} {
 		for _, edited := range []bool{false, true} {
 			name := test.name
@@ -61,6 +66,7 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 				directory := t.TempDir()
 				app := filepath.Join(directory, "app")
 				test.prepare(t, app)
+				checkout := filepath.Join(app, test.checkout)
 				if !test.raw {
 					// As a clone records it. A branch with no commit has no upstream.
 					importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
@@ -69,14 +75,14 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 				importTestGit(t, app, "config", "core.autocrlf", "false")
 				if edited {
 					for _, name := range []string{"clean", "edited", "gone"} {
-						importTestWrite(t, filepath.Join(app, name), "staged\n")
-						importTestGit(t, app, "add", name)
+						importTestWrite(t, filepath.Join(checkout, name), "staged\n")
+						importTestGit(t, checkout, "add", name)
 					}
-					importTestWrite(t, filepath.Join(app, "edited"), "on disk\r\n")
-					if err := os.Remove(filepath.Join(app, "gone")); err != nil {
+					importTestWrite(t, filepath.Join(checkout, "edited"), "on disk\r\n")
+					if err := os.Remove(filepath.Join(checkout, "gone")); err != nil {
 						t.Fatal(err)
 					}
-					importTestWrite(t, filepath.Join(app, "untracked"), "untracked\n")
+					importTestWrite(t, filepath.Join(checkout, "untracked"), "untracked\n")
 				}
 				config := core.DefaultConfig()
 				config.Bundles = map[string]core.ProjectBundle{"app": {
@@ -108,9 +114,19 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				metadata := verified.Manifest.Repositories[0].Metadata
-				if metadata.HeadCommit != "" || metadata.Branch == nil || *metadata.Branch != test.branch {
-					t.Fatalf("recorded commit %q on branch %v, want none on %s", metadata.HeadCommit, metadata.Branch, test.branch)
+				repository := verified.Manifest.Repositories[0]
+				head, branch := repository.Metadata.HeadCommit, repository.Metadata.Branch
+				if test.checkout != "" {
+					index := slices.IndexFunc(repository.LinkedWorktrees, func(tree core.LinkedWorktreeManifest) bool {
+						return tree.Metadata.Path == test.checkout
+					})
+					if index < 0 {
+						t.Fatalf("the archive has no linked worktree %s", test.checkout)
+					}
+					head, branch = repository.LinkedWorktrees[index].Metadata.HeadCommit, repository.LinkedWorktrees[index].Metadata.Branch
+				}
+				if head != "" || branch == nil || *branch != test.branch {
+					t.Fatalf("recorded commit %q on branch %v, want none on %s", head, branch, test.branch)
 				}
 				record, _ := state.Sessions.Get(imported.SessionID)
 				if raw := record.ProjectDirectory != nil; raw != test.raw {
@@ -141,12 +157,32 @@ func TestAConversationIsImportedFromABranchWithNoCommit(t *testing.T) {
 					}
 					return text
 				}
-				if after, before := look(restored), look(app); after != before {
+				if after, before := look(filepath.Join(restored, test.checkout)), look(checkout); after != before {
 					t.Fatalf("restored\n%s\nwant\n%s", after, before)
+				}
+				if test.checkout != "" {
+					// The sibling's commit is in the archive only.
+					sibling := func(checkout string) string {
+						return importTestGitOutput(t, filepath.Join(checkout, "sibling"), "status", "--porcelain=v2", "--branch")
+					}
+					if after, before := sibling(restored), sibling(app); after != before {
+						t.Fatalf("restored sibling\n%s\nwant\n%s", after, before)
+					}
 				}
 			})
 		}
 	}
+}
+
+// unbornLinkedWorktree gives a project with a commit a linked worktree,
+// nested, on a branch with no commit, beside one with a commit of its own.
+func unbornLinkedWorktree(t *testing.T, app string) {
+	importTestInitializeRepository(t, app, "app")
+	importTestGit(t, app, "worktree", "add", "-q", "--detach", "nested")
+	importTestGit(t, filepath.Join(app, "nested"), "switch", "-q", "--orphan", "lane")
+	importTestGit(t, app, "worktree", "add", "-q", "-b", "sibling", "sibling")
+	importTestWrite(t, filepath.Join(app, "sibling", "README.md"), "sibling\n")
+	importTestGit(t, filepath.Join(app, "sibling"), "commit", "-qam", "sibling")
 }
 
 func importTestGitOutput(t *testing.T, path string, arguments ...string) string {
