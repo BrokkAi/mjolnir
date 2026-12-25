@@ -72,7 +72,7 @@ type dialogCore struct {
 func newDialogCore() dialogCore {
 	return dialogCore{
 		dismissalEnabled: true,
-		confirmation:     newFormCore(),
+		confirmation:     newDialogFormCore(),
 	}
 }
 
@@ -223,7 +223,7 @@ func (d *dialogCore) requestDismissal(form *formCore, action formAction) formRes
 	}
 	form.CancelPointer()
 	d.pendingDismissal = action
-	d.confirmation = newFormCore()
+	d.confirmation = newDialogFormCore()
 	d.confirmation.Declare(false, ControlKindButton{})
 	d.confirmation.Declare(true, ControlKindButton{})
 	d.confirmation.EndFrame(false)

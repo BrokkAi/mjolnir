@@ -433,6 +433,11 @@ type scopeControl struct {
 	// scrolls to: one scrolled out of the body, which input brings back, and
 	// a button that its row or column scrolls to when it takes the focus.
 	hidden bool
+	// popupHidden is set while the last frame drew the control open but
+	// showed none of its options, as when the field is scrolled out of view
+	// or the popup has room only for its border. Keys that pick or take an
+	// option then do nothing. A list opened since that frame keeps it clear.
+	popupHidden bool
 	// activates is the control that activating this one acts on, when that
 	// is another control (see [formCore.SetActivates]).
 	activates *any
@@ -759,6 +764,15 @@ func newFormCore() formCore {
 	}
 }
 
+// newDialogFormCore creates the form core of a dialog or of the prompt a
+// dialog opens over itself: keys do nothing on what the last frame had no
+// room for.
+func newDialogFormCore() formCore {
+	core := newFormCore()
+	core.keysNeedRoom = true
+	return core
+}
+
 // optionalKey copies an optional key, so the copy does not alias the
 // original's storage.
 func optionalKey(id *any) *any {
@@ -943,8 +957,17 @@ func (f *formCore) reaches(action formAction) bool {
 		return true
 	}
 	target := action.id
-	if control := f.control(target); action.kind == actionActivate && control != nil && control.activates != nil {
-		target = *control.activates
+	control := f.control(target)
+	switch action.kind {
+	case actionActivate:
+		if control != nil && control.activates != nil {
+			target = *control.activates
+		}
+	case actionSelect, actionComboBoxCommit, actionPathCommit:
+		if control != nil && control.popupHidden {
+			return false
+		}
+	default:
 	}
 	return f.Shows(target)
 }
@@ -1147,6 +1170,7 @@ func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, 
 	control.popupArea = uv.Rectangle{}
 	control.popupRowMap = nil
 	apply(control)
+	control.popupHidden = popupShowsNoOption(kind, control.popupRowMap)
 	if !slices.Contains(f.order, id) {
 		f.order = append(f.order, id)
 	}
@@ -1203,7 +1227,15 @@ func (f *formCore) registerPopup(id any, popupArea uv.Rectangle, popupRowMap []*
 	if control := f.controlMut(id); control != nil {
 		control.popupArea = popupArea
 		control.popupRowMap = popupRowMap
+		control.popupHidden = popupShowsNoOption(control.kind, popupRowMap)
 	}
+}
+
+// popupShowsNoOption reports whether a frame that registered kind with
+// popupRowMap drew it open without a row for any of its options.
+func popupShowsNoOption(kind ControlKind, popupRowMap []*int) bool {
+	return (controlKindIsExpandedComboBox(kind) || controlKindIsExpandedPathField(kind)) &&
+		!slices.ContainsFunc(popupRowMap, func(option *int) bool { return option != nil })
 }
 
 // registerWithMultilineCursorMap registers screen cells corresponding to
@@ -1264,6 +1296,9 @@ func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 	control.active = true
 	control.enabled = enabled
 	control.kind = kind
+	if !controlKindIsExpandedComboBox(kind) && !controlKindIsExpandedPathField(kind) {
+		control.popupHidden = false
+	}
 	if !slices.Contains(f.order, id) {
 		f.order = append(f.order, id)
 	}
@@ -1310,6 +1345,7 @@ func (f *formCore) Clear() {
 		control := &f.controls[i]
 		control.active = false
 		control.hidden = false
+		control.popupHidden = false
 		control.flag.clear()
 		control.popupArea = uv.Rectangle{}
 		control.popupRowMap = nil
@@ -1338,6 +1374,7 @@ func (f *formCore) ResetGeometry() {
 		control := &f.controls[i]
 		control.area = uv.Rectangle{}
 		control.hidden = control.active
+		control.popupHidden = false
 		control.cursorMap = nil
 		control.multilineCursorMap = nil
 		control.editorArea = uv.Rectangle{}
@@ -1373,6 +1410,7 @@ func (f *formCore) EndFrame(initial any) {
 		// A control that returns to the form starts before its first frame.
 		if control := &f.controls[i]; !control.active {
 			control.hidden = false
+			control.popupHidden = false
 		}
 	}
 	previousFocus := f.focusedKey()
@@ -2531,6 +2569,7 @@ func (f *formCore) Clone() formCore {
 		cloned.enabled = control.enabled
 		cloned.active = control.active
 		cloned.hidden = control.hidden
+		cloned.popupHidden = control.popupHidden
 		cloned.cursorMap = slices.Clone(control.cursorMap)
 		cloned.multilineCursorMap = slices.Clone(control.multilineCursorMap)
 		cloned.editorArea = control.editorArea

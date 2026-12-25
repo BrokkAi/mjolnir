@@ -1331,6 +1331,103 @@ func TestTabTakesTheChoiceOfAnOpenComboBoxOnlyWhileItIsShown(t *testing.T) {
 	if len(seen) != 2 {
 		t.Fatalf("the box was expected on screen at some heights and not at others: %v", seen)
 	}
+
+	// The wheel scrolls the box out of the body while its list is open, so
+	// the frame draws no choice. Keys do not move or take the highlighted
+	// one, but they bring the box back, and then Enter takes it.
+	for _, leave := range []rune{tea.KeyEnter, tea.KeyTab} {
+		dashboard := dashboardWithContainerSession()
+		openContainerEditor(t, dashboard)
+		for containerEditor(t, dashboard).focused() != ContainerEditFocusAccess {
+			dashboard.HandleKey(key(tea.KeyTab))
+		}
+		drawn(dashboard, 60, 15)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		dashboard.HandleKey(key(tea.KeyDown))
+		drawn(dashboard, 60, 15)
+		editor := containerEditor(t, dashboard)
+		access, highlighted := editor.access, editor.accessCombo.Selection(ContainerEditFocusAccess, -1)
+		for range 20 {
+			dashboard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: 3, Button: tea.MouseWheelUp})
+		}
+		drawn(dashboard, 60, 15)
+		for _, press := range []rune{tea.KeyDown, tea.KeyUp, leave} {
+			dashboard.HandleKey(key(press))
+		}
+		editor = containerEditor(t, dashboard)
+		if editor.access != access {
+			t.Fatalf("%v took a choice the frame did not show", leave)
+		}
+		if open := editor.accessCombo.IsOpen(ContainerEditFocusAccess); open != (leave == tea.KeyEnter) {
+			t.Fatalf("after %v the list is open %t", leave, open)
+		}
+		if leave == tea.KeyTab {
+			continue
+		}
+		if selection := editor.accessCombo.Selection(ContainerEditFocusAccess, -1); selection != highlighted {
+			t.Fatalf("the arrows moved the highlighted choice from %d to %d", highlighted, selection)
+		}
+		drawn(dashboard, 60, 15)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if editor := containerEditor(t, dashboard); editor.access == access || editor.accessCombo.IsOpen(ContainerEditFocusAccess) {
+			t.Fatal("Enter did not take the choice once the frame showed it")
+		}
+	}
+}
+
+// In a short dialog the completions of a path field may get a border with no
+// row for a match. Enter then leaves the field's text alone.
+func TestEnterTakesOnlyACompletionTheFrameShows(t *testing.T) {
+	cases := map[string]int{}
+	for rows := 5; rows <= 16; rows++ {
+		dashboard := dashboardAtMountEditor("/opt")
+		newWizard(dashboard).form.Focus(WizardControlMountSource)
+		drawn(dashboard, 60, 30)
+		dashboard.HandleKey(dialogsControlKey(' '))
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}})
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "/opt/one/")
+		field := newWizard(dashboard).form.Shows(WizardControlMountSource)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		took := wizardMounts(dashboard).source.Value() == "/opt/one/"
+		if took != shown {
+			t.Fatalf("at 60x%d: Enter took the first match %t, it was shown %t", rows, took, shown)
+		}
+		cases[fmt.Sprintf("field %t, match %t", field, shown)]++
+	}
+	if cases["field true, match false"] == 0 || cases["field true, match true"] == 0 {
+		t.Fatalf("a field shown with and without its matches was expected: %v", cases)
+	}
+}
+
+// The prompt that asks about unsaved changes discards them only from a button
+// it shows. Without a row for its buttons, Escape still returns to the editor.
+func TestAShortDiscardPromptDiscardsOnlyFromAButtonItShows(t *testing.T) {
+	seen := map[bool]bool{}
+	for rows := 4; rows <= 10; rows++ {
+		dashboard := dashboardWithContainerSession()
+		dashboard.beginContainerEdit()
+		containerEditor(t, dashboard).form.Focus(ContainerEditFocusSource)
+		dashboard.HandleKey(key('a'))
+		drawn(dashboard, 60, 30)
+		dashboard.HandleKey(key(tea.KeyEscape))
+		shown := strings.Contains(strings.Join(drawn(dashboard, 60, rows), "\n"), "  Discard  ")
+		seen[shown] = true
+		dashboard.HandleKey(key(tea.KeyRight))
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if _, editing := dashboard.mode.(ModeEditContainer); editing == shown {
+			t.Fatalf("at 60x%d: Right and Enter discarded %t, Discard was shown %t", rows, !editing, shown)
+		}
+		if shown {
+			continue
+		}
+		dashboard.HandleKey(key(tea.KeyEscape))
+		if editor := containerEditor(t, dashboard); editor.form.ConfirmationOpen() || editor.source.Value() != "a" {
+			t.Fatalf("at 60x%d: Escape did not return to the changed editor", rows)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("Discard was expected on screen at some heights and not at others: %v", seen)
+	}
 }
 
 func TestAShortSettingsSearchOpensOnlyAResultItShows(t *testing.T) {

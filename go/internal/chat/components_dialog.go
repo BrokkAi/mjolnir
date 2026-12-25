@@ -50,9 +50,7 @@ type Dialog[K comparable] struct {
 
 // NewDialog creates a dialog with no controls.
 func NewDialog[K comparable]() Dialog[K] {
-	form := NewForm[K]()
-	form.core.keysNeedRoom = true
-	return Dialog[K]{Form: form, core: newDialogCore()}
+	return Dialog[K]{Form: Form[K]{core: newDialogFormCore()}, core: newDialogCore()}
 }
 
 // boxKeys boxes ids for the core.
