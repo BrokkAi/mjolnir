@@ -3829,6 +3829,7 @@
     "Starting microphone… click it again to transcribe": "Iniciando el micrófono… haz clic otra vez para transcribir",
     "Starting web viewer": "Iniciando el visor web",
     "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.": "El trabajo de inicio sigue guardado para esta sesión: %s. No se restauró como borrador sin enviar porque la entrega pudo haberse aceptado.",
+    "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.": "El trabajo de inicio sigue guardado para esta sesión: %s. Aún no se ha enviado y se volverá a intentar.",
     "StartupCleanup": "Limpieza tras el fallo",
     "Status": "Estado",
     "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.": "Servidores MCP stdio que recibe cada sesión nueva, en cualquier harness. Las sesiones en ejecución conservan los servidores con los que empezaron.",

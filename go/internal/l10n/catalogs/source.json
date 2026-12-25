@@ -17485,6 +17485,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "Startup work remains saved for this session: %s. It has not been sent yet and will be tried again.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "StartupCleanup": {
       "in": [
         "internal/core/state.go"
