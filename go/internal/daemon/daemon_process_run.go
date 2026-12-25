@@ -1372,27 +1372,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		acceptExited := make(chan struct{})
 		go func() {
 			defer close(acceptExited)
-			for {
-				connection, err := listener.Accept()
-				if errors.Is(err, os.ErrDeadlineExceeded) {
-					return
-				}
-				if err != nil {
-					acceptFailed <- fmt.Errorf("accept Mjolnir daemon client: %w", err)
-					return
-				}
-				select {
-				case <-acceptStopped:
-					connection.Close()
-					return
-				default:
-				}
-				peer, _ := connection.RemoteAddr().(*net.TCPAddr)
-				if peer == nil || !peer.IP.IsLoopback() {
-					slog.Warn("rejected non-loopback daemon client", "peer", connection.RemoteAddr())
-					connection.Close()
-					continue
-				}
+			if err := acceptClients(listener, metadata.Placement, acceptStopped, func(connection net.Conn) {
 				// The serving loop joins this task, and the epilogue aborts
 				// and joins whatever is left after this goroutine exits.
 				clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
@@ -1401,6 +1381,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 					}
 					return struct{}{}
 				})
+			}); err != nil {
+				acceptFailed <- err
 			}
 		}()
 		type feedUpdate struct {
