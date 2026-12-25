@@ -2696,7 +2696,8 @@ func (c Config) EnabledProfiles() iter.Seq2[string, HarnessProfile] {
 func (c Config) NamedProfile(id string) (HarnessProfile, error) {
 	profile, ok := c.Profiles[id]
 	if !ok {
-		return HarnessProfile{}, fmt.Errorf("unknown profile %s", debugString(id))
+		return HarnessProfile{}, RefusalUnusablef(
+			"unknown profile %s; choose another profile, or add it in Settings › Profiles", debugString(id))
 	}
 	return profile, nil
 }
@@ -2742,10 +2743,12 @@ func (c Config) EnabledTarget(id string) (TargetTemplate, bool) {
 func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 	target, ok := c.Targets[id]
 	if !ok {
-		return nil, fmt.Errorf("unknown target template %s", debugString(id))
+		return nil, RefusalUnusablef(
+			"unknown runtime %s; choose another runtime, or add it in Settings › Runtimes", debugString(id))
 	}
 	if notice, refused := target.LaunchRefusal(); refused {
-		return nil, errors.New(notice)
+		// Retrying never helps: the runtime kind is gone for new work.
+		return nil, RefusalUnusableMsg(notice).Final()
 	}
 	if _, disabled := c.DisabledTargets[id]; disabled {
 		return nil, RefusalPreconditionf(

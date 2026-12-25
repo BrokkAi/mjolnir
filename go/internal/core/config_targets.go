@@ -1256,7 +1256,7 @@ type TargetTemplate interface {
 	isTargetTemplate()
 	// LaunchRefusal is the one availability rule for runtime kinds retained
 	// only to read history.
-	LaunchRefusal() (string, bool)
+	LaunchRefusal() (l10n.Message, bool)
 	// EnsureReady reports whether a session can start on this target: every
 	// environment reference its container names resolved. Like
 	// HarnessProfile.EnsureReadyAt, this is not part of configuration
@@ -1366,11 +1366,11 @@ type TargetTemplateSshNitro struct {
 	ContainerTemplate ContainerTemplate
 }
 
-func targetTemplateLaunchRefusal(t TargetTemplate) (string, bool) {
+func targetTemplateLaunchRefusal(t TargetTemplate) (l10n.Message, bool) {
 	if _, ok := t.(TargetTemplateAwsEc2); ok {
-		return LegacyEC2TargetNotice, true
+		return l10n.Msg(LegacyEC2TargetNotice), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 func targetTemplateEnsureReady(t TargetTemplate, id string) error {
@@ -2098,7 +2098,7 @@ func (TargetTemplateSshDocker) isTargetTemplate()         {}
 func (TargetTemplateSshAppleContainer) isTargetTemplate() {}
 func (TargetTemplateSshNitro) isTargetTemplate()          {}
 
-func (t TargetTemplateLocalBare) LaunchRefusal() (string, bool) {
+func (t TargetTemplateLocalBare) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateLocalBare) EnsureReady(id string) error {
@@ -2128,7 +2128,7 @@ func (t TargetTemplateLocalBare) withContainer(container ContainerTemplate) Targ
 func (t TargetTemplateLocalBare) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateLocalBare) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateLocalPodman) LaunchRefusal() (string, bool) {
+func (t TargetTemplateLocalPodman) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateLocalPodman) EnsureReady(id string) error {
@@ -2158,7 +2158,7 @@ func (t TargetTemplateLocalPodman) withContainer(container ContainerTemplate) Ta
 func (t TargetTemplateLocalPodman) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateLocalPodman) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateLocalDocker) LaunchRefusal() (string, bool) {
+func (t TargetTemplateLocalDocker) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateLocalDocker) EnsureReady(id string) error {
@@ -2188,7 +2188,7 @@ func (t TargetTemplateLocalDocker) withContainer(container ContainerTemplate) Ta
 func (t TargetTemplateLocalDocker) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateLocalDocker) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateAppleContainer) LaunchRefusal() (string, bool) {
+func (t TargetTemplateAppleContainer) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateAppleContainer) EnsureReady(id string) error {
@@ -2222,7 +2222,9 @@ func (t TargetTemplateAppleContainer) MarshalJSON() ([]byte, error) {
 	return marshalTargetTemplateJSON(t)
 }
 
-func (t TargetTemplateAwsEc2) LaunchRefusal() (string, bool) { return targetTemplateLaunchRefusal(t) }
+func (t TargetTemplateAwsEc2) LaunchRefusal() (l10n.Message, bool) {
+	return targetTemplateLaunchRefusal(t)
+}
 func (t TargetTemplateAwsEc2) EnsureReady(id string) error   { return targetTemplateEnsureReady(t, id) }
 func (t TargetTemplateAwsEc2) Container() *ContainerTemplate { return targetTemplateContainer(t) }
 func (t TargetTemplateAwsEc2) KindName() string              { return targetTemplateKindName(t) }
@@ -2248,7 +2250,9 @@ func (t TargetTemplateAwsEc2) withContainer(container ContainerTemplate) TargetT
 func (t TargetTemplateAwsEc2) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateAwsEc2) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateSshBare) LaunchRefusal() (string, bool) { return targetTemplateLaunchRefusal(t) }
+func (t TargetTemplateSshBare) LaunchRefusal() (l10n.Message, bool) {
+	return targetTemplateLaunchRefusal(t)
+}
 func (t TargetTemplateSshBare) EnsureReady(id string) error   { return targetTemplateEnsureReady(t, id) }
 func (t TargetTemplateSshBare) Container() *ContainerTemplate { return targetTemplateContainer(t) }
 func (t TargetTemplateSshBare) KindName() string              { return targetTemplateKindName(t) }
@@ -2274,7 +2278,7 @@ func (t TargetTemplateSshBare) withContainer(container ContainerTemplate) Target
 func (t TargetTemplateSshBare) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateSshBare) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateSshPodman) LaunchRefusal() (string, bool) {
+func (t TargetTemplateSshPodman) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateSshPodman) EnsureReady(id string) error {
@@ -2304,7 +2308,7 @@ func (t TargetTemplateSshPodman) withContainer(container ContainerTemplate) Targ
 func (t TargetTemplateSshPodman) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateSshPodman) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateSshDocker) LaunchRefusal() (string, bool) {
+func (t TargetTemplateSshDocker) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateSshDocker) EnsureReady(id string) error {
@@ -2334,7 +2338,7 @@ func (t TargetTemplateSshDocker) withContainer(container ContainerTemplate) Targ
 func (t TargetTemplateSshDocker) validate(id string) error     { return targetTemplateValidate(t, id) }
 func (t TargetTemplateSshDocker) MarshalJSON() ([]byte, error) { return marshalTargetTemplateJSON(t) }
 
-func (t TargetTemplateSshAppleContainer) LaunchRefusal() (string, bool) {
+func (t TargetTemplateSshAppleContainer) LaunchRefusal() (l10n.Message, bool) {
 	return targetTemplateLaunchRefusal(t)
 }
 func (t TargetTemplateSshAppleContainer) EnsureReady(id string) error {
@@ -2370,7 +2374,9 @@ func (t TargetTemplateSshAppleContainer) MarshalJSON() ([]byte, error) {
 	return marshalTargetTemplateJSON(t)
 }
 
-func (t TargetTemplateSshNitro) LaunchRefusal() (string, bool) { return targetTemplateLaunchRefusal(t) }
+func (t TargetTemplateSshNitro) LaunchRefusal() (l10n.Message, bool) {
+	return targetTemplateLaunchRefusal(t)
+}
 func (t TargetTemplateSshNitro) EnsureReady(id string) error   { return targetTemplateEnsureReady(t, id) }
 func (t TargetTemplateSshNitro) Container() *ContainerTemplate { return targetTemplateContainer(t) }
 func (t TargetTemplateSshNitro) KindName() string              { return targetTemplateKindName(t) }
