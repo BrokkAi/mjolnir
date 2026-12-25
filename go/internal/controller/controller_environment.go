@@ -1378,6 +1378,18 @@ func placementEc2Terminated(runtime *core.TargetRuntimeSettings) (store.Ec2Termi
 	return store.LoadEc2TerminatedOperation(placementEc2Operation(runtime))
 }
 
+// SessionConfirmedTerminatedEc2 reports whether session's recorded EC2 host
+// (or, for legacy borrowers without a recorded runtime, its matching
+// environment placement) is confirmed terminated in SQLite.
+func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
+	runtime, err := EffectiveSessionTargetRuntime(session)
+	if err != nil {
+		return false, err
+	}
+	_, terminated, err := placementEc2Terminated(runtime)
+	return terminated, err
+}
+
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
 	if runtime == nil {
 		return "", false

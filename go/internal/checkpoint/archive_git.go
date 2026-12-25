@@ -703,8 +703,10 @@ type collectedGitIdentity struct {
 	branch     *string
 }
 
+// collectGitIdentity leaves headCommit empty when HEAD is unborn, as a
+// snapshot does; branch then names the branch that has no commit.
 func collectGitIdentity(runner GitCommandRunner, repository string, originOverride *string) (collectedGitIdentity, error) {
-	headCommit, err := gitText(runner, repository, []string{"rev-parse", "--verify", "HEAD"})
+	headCommit, err := headOID(runner, repository)
 	if err != nil {
 		return collectedGitIdentity{}, fmt.Errorf("repository has no valid Git HEAD: %w", err)
 	}
@@ -1762,6 +1764,14 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		}
 		return gitHistorySelection{bundle: revisions}, nil
 	case GitHistoryModeDeltaFrom:
+		if headCommit == "" {
+			// The branch has no commit to save, and none to have merged the base.
+			base, err := gitText(runner, repository, []string{"rev-parse", "--verify", string(mode) + "^{commit}"})
+			if err != nil {
+				return gitHistorySelection{}, fmt.Errorf("delta base %s is unresolvable: %w", string(mode), err)
+			}
+			return gitHistorySelection{baseCommit: base}, nil
+		}
 		baseCommit, err := mergeBase(runner, repository, string(mode))
 		if err != nil {
 			return gitHistorySelection{}, err
@@ -1827,24 +1837,33 @@ func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 // submodule.<name>.ignore, which they do follow.
 var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
 
-// collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
+// headTree is what the index of a checkout is compared with: the commit head,
+// or the empty tree when head is empty because the branch has no commit.
+func headTree(runner GitCommandRunner, repository string, head string) (string, error) {
+	if head != "" {
+		return head, nil
+	}
+	return EmptyTreeID(runner, repository)
+}
+
+// collectStagedPatch is the patch from head to the index. As in `git diff`,
 // a file added with `git add -N` is not in the index yet.
-func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
+func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, head string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
 	command := patchCommand(slices.Concat([]string{"diff-index", "--cached"}, patchFormat,
-		[]string{"-M", "--ita-invisible-in-index", "HEAD"}), unmergedPaths)
+		[]string{"-M", "--ita-invisible-in-index", head}), unmergedPaths)
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
 // collectUnstagedPatch is the patch from the index to the working tree, which
 // carries each changed file as its bytes on disk (raw_worktree.go).
-func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
+func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, head string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
 	var empty B
 	objects, err := objectQuarantineCreate(runner, repository)
 	if err != nil {
 		return empty, err
 	}
 	defer objects.close()
-	index, work, err := unstagedTrees(runner, repository, unmergedPaths, objects.env)
+	index, work, err := unstagedTrees(runner, repository, head, unmergedPaths, objects.env)
 	if err != nil {
 		return empty, err
 	}
@@ -1855,7 +1874,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 // unstagedTrees is workingTrees with the unmerged paths left out of both
 // trees. A file `git rm --cached` left on disk is in neither, because
 // collectUntrackedTar carries it.
-func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
+func unstagedTrees(runner GitCommandRunner, repository string, head string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
 	temporary, err := privateIndex(runner, repository)
 	if err != nil {
 		return "", "", err
@@ -1874,7 +1893,7 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 			return "", "", err
 		}
 	}
-	trees, err := workingTrees(runner, repository, temporary.path, "HEAD", nil, env)
+	trees, err := workingTrees(runner, repository, temporary.path, head, nil, env)
 	return trees.index, trees.work, err
 }
 
@@ -2117,6 +2136,10 @@ func collectGitContents[B repositoryPayloadBody](
 	payloads capturePayloads[B],
 ) (RepositorySnapshotOf[B], error) {
 	repository := checkout.topLevel
+	head, err := headTree(runner, repository, identity.headCommit)
+	if err != nil {
+		return RepositorySnapshotOf[B]{}, err
+	}
 	// These commands only inspect repository state and produce independent
 	// payloads, so they run at once, including when several repositories are
 	// being collected at once.
@@ -2129,9 +2152,9 @@ func collectGitContents[B repositoryPayloadBody](
 				history.bundle.bundleCommand(), "create committed delta bundle")
 		}
 	})
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths, payloads) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, head, unmergedPaths, payloads) })
 	group.Go(func() {
-		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, unmergedPaths, payloads)
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, head, unmergedPaths, payloads)
 	})
 	group.Go(func() {
 		untrackedTar, untrackedErr = collectUntrackedTar(runner, repository, untrackedFiles, linkedWorktrees,
@@ -2715,9 +2738,11 @@ func collectLinkedWorktreeContent[B repositoryPayloadBody](
 	var stagedPatch, unstagedPatch, untrackedTar B
 	var stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, unmergedPaths, payloads) })
 	group.Go(func() {
-		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, unmergedPaths, payloads)
+		stagedPatch, stagedErr = collectStagedPatch(runner, directory, worktree.headCommit, unmergedPaths, payloads)
+	})
+	group.Go(func() {
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, worktree.headCommit, unmergedPaths, payloads)
 	})
 	group.Go(func() {
 		untrackedTar, untrackedErr = collectUntrackedTar(runner, directory, untrackedFiles, linkedWorktrees,
@@ -2852,6 +2877,15 @@ func restoreGitSnapshotForSession(
 		LegacyRestoreOptions{})
 }
 
+// requireSavedHead refuses a snapshot with nothing to check out: only a branch
+// can be without a commit.
+func requireSavedHead(metadata *core.RepositoryMetadata) error {
+	if metadata.HeadCommit == "" && metadata.Branch == nil {
+		return errors.New("the snapshot records neither a commit nor a branch to check out")
+	}
+	return nil
+}
+
 func restoreGitSnapshotForSessionWithOptions(
 	runner GitCommandRunner,
 	repository string,
@@ -2885,6 +2919,11 @@ func restoreGitSnapshotForSessionWithOptions(
 			}
 		}
 	}
+	if restoreContents {
+		if err := requireSavedHead(metadata); err != nil {
+			return nil, err
+		}
+	}
 	if restoreContents && metadata.Branch != nil {
 		if err := ensureBranchAvailableForCheckout(runner, repository, *metadata.Branch); err != nil {
 			return nil, err
@@ -2910,7 +2949,19 @@ func restoreGitSnapshotForSessionWithOptions(
 	}
 	cloneRefs := len(metadata.SavedRefs) > 0 || len(metadata.StashStack) > 0
 	var preservedCollidingBranch *string
-	if restoreContents {
+	if restoreContents && metadata.HeadCommit == "" {
+		head := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/" + *metadata.Branch}
+		if _, err := gitBytes(runner, repository, []string{"check-ref-format", head.Name}, nil,
+			"validate restored branch"); err != nil {
+			return nil, err
+		}
+		if err := removeSeedRefsInTheWay(runner, repository, WorkspaceSnapshotMetadata{Head: head}); err != nil {
+			return nil, err
+		}
+		if err := checkoutHead(runner, repository, head); err != nil {
+			return nil, fmt.Errorf("restore a branch with no commit: %w", err)
+		}
+	} else if restoreContents {
 		checkoutTarget := "FETCH_HEAD"
 		if len(snapshot.CommittedBundle) == 0 || importsWithoutHead {
 			checkoutTarget = metadata.HeadCommit
@@ -3356,7 +3407,14 @@ func restorePatches(runner GitCommandRunner, directory string, staged []byte, un
 			return err
 		}
 	}
-	return writeRawWorktreeFiles(runner, directory, objects.env, "HEAD", index, work)
+	head, err := headOID(runner, directory)
+	if err != nil {
+		return err
+	}
+	if head, err = headTree(runner, directory, head); err != nil {
+		return err
+	}
+	return writeRawWorktreeFiles(runner, directory, objects.env, head, index, work)
 }
 
 // restoreLinkedWorktreeState applies a linked worktree's dirty state,
