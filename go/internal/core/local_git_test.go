@@ -308,7 +308,7 @@ func TestAMissingProjectDirectoryIsReportedInPlainLanguage(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
 	bundle := repairTestBundle(missing)
 	bundle.Repositories[0].ID = "missingpath"
-	_, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{})
+	_, _, err := ResolveBundleRepositories(&bundle, ProcessExecutor{})
 	refusal, ok := RefusalOf(err)
 	if !ok {
 		t.Fatalf("error is not a refusal: %v", err)
@@ -330,7 +330,7 @@ func TestStaleTrackingRepairIsReviewableAndPreservesFetchAndPushIntent(t *testin
 			runTestGit(t, path, "config", "branch.main.pushRemote", "publish")
 		}
 		bundle := repairTestBundle(path)
-		repairs, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{})
+		_, repairs, err := ResolveBundleRepositories(&bundle, ProcessExecutor{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -370,7 +370,7 @@ func TestStaleTrackingRepairIsReviewableAndPreservesFetchAndPushIntent(t *testin
 		if source.FetchURL != repairs[0].FetchURL || !slices.Equal(source.PushURLs, []string{pushURL}) {
 			t.Fatalf("source = %#v", source)
 		}
-		again, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{})
+		_, again, err := ResolveBundleRepositories(&bundle, ProcessExecutor{})
 		if err != nil || len(again) != 0 {
 			t.Fatalf("repairs after repair = %#v, %v", again, err)
 		}
@@ -382,7 +382,7 @@ func TestTrackingRepairRejectsChangedDestinationsAndUnrelatedRepositories(t *tes
 	runTestGit(t, path, "remote", "add", "origin", "https://example.com/fetch.git")
 	runTestGit(t, path, "config", "branch.main.remote", "missing")
 	bundle := repairTestBundle(path)
-	repairs, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{})
+	_, repairs, err := ResolveBundleRepositories(&bundle, ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,13 +406,13 @@ func TestTrackingRepairDoesNotOfferAnUnusableOrAmbiguousDestination(t *testing.T
 	runTestGit(t, path, "config", "branch.main.remote", "missing")
 	runTestGit(t, path, "remote", "add", "origin", "../local")
 	bundle := repairTestBundle(path)
-	if _, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{}); err == nil {
+	if _, _, err := ResolveBundleRepositories(&bundle, ProcessExecutor{}); err == nil {
 		t.Fatal("offered a local-path destination")
 	}
 	runTestGit(t, path, "remote", "rename", "origin", "first")
 	runTestGit(t, path, "remote", "set-url", "first", "https://example.com/first.git")
 	runTestGit(t, path, "remote", "add", "second", "https://example.com/second.git")
-	if _, err := RepositoryRemoteRepairs(&bundle, ProcessExecutor{}); err == nil {
+	if _, _, err := ResolveBundleRepositories(&bundle, ProcessExecutor{}); err == nil {
 		t.Fatal("offered an ambiguous destination")
 	}
 }

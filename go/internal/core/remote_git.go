@@ -127,6 +127,28 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // The default branch is intentionally not inferred here; callers that need
 // it must make the separate DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	source, err := resolveRepository(repository, executor)
+	if err == nil || repository.Local == nil || repository.Github != nil {
+		return source, err
+	}
+	// A checkout the person must fix, including tracking this caller cannot
+	// offer to repair, is refused so the reason travels to whoever asked for
+	// the session instead of stopping at the daemon log. A failure to read
+	// the checkout is not theirs to fix and stays unmarked.
+	var repair LocalRemoteRepair
+	if _, refused := RefusalOf(err); !refused && !errors.As(err, &repair) {
+		return NetworkGitSource{}, err
+	}
+	refusal := RefusalPreconditionf(
+		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
+		debugString(repository.ID),
+	)
+	return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
+}
+
+// resolveRepository is ResolveRepository with a local checkout's failures as
+// localCheckoutSource classifies them.
+func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	if repository.GitRef != nil {
 		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
@@ -138,18 +160,7 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		}
 		return NetworkGitSource{FetchURL: fetchURL, PushURLs: []string{fetchURL}}, nil
 	case repository.Github == nil && repository.Local != nil:
-		// A missing remote is the person's to fix, so the reason is marked
-		// as a refusal and travels to whoever asked for the session instead
-		// of stopping at the daemon log.
-		source, err := ResolveLocalRepository(*repository.Local, executor)
-		if err != nil {
-			refusal := RefusalPreconditionf(
-				"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
-				debugString(repository.ID),
-			)
-			return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
-		}
-		return source, nil
+		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
 		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
