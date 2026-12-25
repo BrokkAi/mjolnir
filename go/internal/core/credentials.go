@@ -428,10 +428,19 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 }
 
 // PrepareClaudeOauthTokenPath does what WriteClaudeOauthToken does before it
-// writes, so a sign-in that mints the token can stop before it starts when
-// the write would fail.
+// writes, and creates and removes a scratch file where the write stages its
+// replacement, so a sign-in that mints the token can stop before it starts
+// when the write would fail.
 func PrepareClaudeOauthTokenPath(path string) error {
-	return prepareTokenFile(claudeOauthTokenLabel, path)
+	if err := prepareTokenFile(claudeOauthTokenLabel, path); err != nil {
+		return err
+	}
+	scratch, err := stageReplacement(path, nil, LeftoverScratch)
+	if err != nil {
+		return fmt.Errorf("%s directory %s does not accept new files: %w", claudeOauthTokenLabel, filepath.Dir(path), err)
+	}
+	RemoveLeftover(scratch, LeftoverScratch)
+	return nil
 }
 
 // readTokenFile is the content of a token file Mjolnir keeps, or false when
