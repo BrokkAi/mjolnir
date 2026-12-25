@@ -8,7 +8,7 @@ export interface AttentionBaseline {
   /** The newest event the daemon had recorded when the app opened. Whatever it recorded by then was already waiting. */
   opened: number;
   /** The group under which each item alerted or was already waiting, kept after the item leaves the list. */
-  seen: ReadonlyMap<string, string>;
+  seen: Map<string, string>;
 }
 
 /** The sessions whose workers report an item. The daemon stores decisions and answers, and always lists them itself. */
@@ -32,7 +32,9 @@ export function waitingItems(previous: AttentionBaseline | null, items: readonly
 /**
  * Compare a list with the one before, which may come from an earlier daemon
  * process. The first list alerts for nothing. `recorded` is the daemon's
- * newest recorded event.
+ * newest recorded event. The result takes over `previous.seen` and updates it
+ * in place, because it holds every item since sign-in: do not use `previous`
+ * again.
  */
 export function advanceAttention(
   previous: AttentionBaseline | null,
@@ -42,7 +44,7 @@ export function advanceAttention(
   recorded: number,
 ) {
   const opened = previous?.opened ?? recorded;
-  const seen = new Map(previous?.seen);
+  const seen = previous?.seen ?? new Map<string, string>();
   const changed: { item: PriorityItem; card?: DecisionCard }[] = [];
   for (const item of listed) {
     const group = seen.get(item.id);
