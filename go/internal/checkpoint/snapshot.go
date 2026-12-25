@@ -6114,7 +6114,7 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 // stays. Git is asked about each saved name, because the disk decides which
 // names are the same file.
 func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadata WorkspaceSnapshotMetadata) error {
-	saved, remove := map[string]bool{}, map[string]bool{}
+	saved := map[string]bool{}
 	for name := range metadata.Refs {
 		saved[name] = true
 	}
@@ -6122,45 +6122,66 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 	for _, tree := range metadata.Worktrees {
 		heads = append(heads, tree.Head)
 	}
+	var unborn []string
 	for _, head := range heads {
 		if head.Kind == core.SnapshotHeadBranch && head.Commit == "" {
-			saved[head.Name], remove[head.Name] = true, true
+			saved[head.Name] = true
+			unborn = append(unborn, head.Name)
 		}
 	}
-	for name := range saved {
-		for directory := range refDirectories(name) {
-			remove[directory] = true
-		}
-	}
-	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(refname)"}, nil, "list the seed's refs")
+	remove, err := refsInTheWay(runner, destination, saved, unborn)
 	if err != nil {
 		return err
 	}
-	for line := range bytes.Lines(listed) {
-		name := string(bytes.TrimSuffix(line, []byte("\n")))
-		for directory := range refDirectories(name) {
-			if saved[directory] {
-				remove[name] = true
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(remove)) {
-		existing, err := runGit(runner, destination, []string{"show-ref", "--verify", "--quiet", name}, nil)
-		if err != nil {
-			return err
-		}
-		switch existing.Status {
-		case 0:
-		case 1:
-			continue
-		default:
-			return gitFailure("look for a clone ref in the way of a saved one", &existing)
-		}
+	for _, name := range remove {
 		if _, err := gitText(runner, destination, []string{"update-ref", "--no-deref", "-d", name}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// refsInTheWay are the refs of destination, in order, that Git cannot hold
+// beside the refs names: one at a directory a name lies in, or one below a
+// name. Those in exact are included too. Git is asked about each, because
+// the disk decides which names are the same file.
+func refsInTheWay(runner GitCommandRunner, destination string, names map[string]bool, exact []string) ([]string, error) {
+	candidates := map[string]bool{}
+	for _, name := range exact {
+		candidates[name] = true
+	}
+	for name := range names {
+		for directory := range refDirectories(name) {
+			candidates[directory] = true
+		}
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(refname)"}, nil, "list the clone's refs")
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(listed) {
+		name := string(bytes.TrimSuffix(line, []byte("\n")))
+		for directory := range refDirectories(name) {
+			if names[directory] {
+				candidates[name] = true
+			}
+		}
+	}
+	var found []string
+	for _, name := range slices.Sorted(maps.Keys(candidates)) {
+		existing, err := runGit(runner, destination, []string{"show-ref", "--verify", "--quiet", name}, nil)
+		if err != nil {
+			return nil, err
+		}
+		switch existing.Status {
+		case 0:
+			found = append(found, name)
+		case 1:
+		default:
+			return nil, gitFailure("look for a clone ref in the way of a saved one", &existing)
+		}
+	}
+	return found, nil
 }
 
 // refDirectories yields the directories a ref's name lies in that could be refs

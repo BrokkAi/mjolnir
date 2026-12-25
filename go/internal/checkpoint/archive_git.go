@@ -3353,10 +3353,22 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		heldElsewhere := slices.ContainsFunc(listed, func(entry listedWorktree) bool {
 			return gitComparePaths(entry.path, target) != 0 && entry.branch != nil && *entry.branch == branch
 		})
+		// A branch can be made only where no other ref is in its way,
+		// refs/heads/a/b for refs/heads/a or the other way round.
+		var inTheWay []string
+		if existing == nil {
+			ref := "refs/heads/" + branch
+			if inTheWay, err = refsInTheWay(runner, repository, map[string]bool{ref: true}, []string{ref}); err != nil {
+				return nil, err
+			}
+		}
 		switch {
 		case heldElsewhere:
 			slog.Warn("linked worktree restored detached: its branch is checked out in another worktree",
 				"worktree", metadata.Path, "branch", branch)
+		case len(inTheWay) > 0:
+			slog.Warn("linked worktree restored detached: its branch name conflicts with an existing ref",
+				"worktree", metadata.Path, "branch", branch, "ref", inTheWay[0])
 		case existing != nil && metadata.HeadCommit == "":
 			slog.Warn("linked worktree restored detached: its branch had no commit at the checkpoint and has one here",
 				"worktree", metadata.Path, "branch", branch)
