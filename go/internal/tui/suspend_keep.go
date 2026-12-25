@@ -70,6 +70,27 @@ func (b *keepBrowser) up() {
 	}
 }
 
+// The wire name can lose invalid UTF-8 bytes. A malformed encoded path
+// still has a display name, but cannot be opened.
+func (l *keepLevel) entryPath(entry wiretypes.ListedEntry) (path, name string, err error) {
+	os := core.SshHostOsPosix
+	if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
+		os = core.SshHostOsWindows
+	}
+	if entry.EncodedPath == "" {
+		return core.JoinForSSH(os, l.path, entry.Name), entry.Name, nil
+	}
+	path, err = core.DecodePath(entry.EncodedPath)
+	if err != nil {
+		return "", entry.Name, err
+	}
+	name = entry.Name
+	if parts := core.ComponentsForSSH(os, path); len(parts) > 0 {
+		name = parts[len(parts)-1]
+	}
+	return path, name, nil
+}
+
 func (b *keepBrowser) open() DashboardAction {
 	l := b.current()
 	var child keepLevel
@@ -82,19 +103,12 @@ func (b *keepBrowser) open() DashboardAction {
 		if entry.Kind != wiretypes.ListedKindDirectory {
 			return DashboardActionNone{}
 		}
-		os := core.SshHostOsPosix
-		if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
-			os = core.SshHostOsWindows
+		path, name, err := l.entryPath(entry)
+		if err != nil {
+			l.failure = err.Error()
+			return DashboardActionNone{}
 		}
-		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + core.VisiblePath(entry.Name)}
-		if entry.EncodedPath != "" {
-			exact, err := core.DecodePath(entry.EncodedPath)
-			if err != nil {
-				l.failure = err.Error()
-				return DashboardActionNone{}
-			}
-			child.path = exact
-		}
+		child = keepLevel{path: path, title: l.title + "/" + core.VisiblePath(name)}
 	case b.pending == nil && (l.failure != "" || l.offset < l.total):
 		return b.load()
 	default:
@@ -194,7 +208,8 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 		}
 		const gap, dateWidth, sizeWidth = 2, 10, 12
 		nameWidth := max(width-gap-dateWidth-sizeWidth, 1)
-		name := truncateToCells(core.VisiblePath(entry.Name), nameWidth-len(suffix), TruncateSummary) + suffix
+		_, base, _ := l.entryPath(entry)
+		name := truncateToCells(core.VisiblePath(base), nameWidth-len(suffix), TruncateSummary) + suffix
 		return chat.RawLine(tableCell(name, nameWidth, false, TruncatePlain) +
 			"  " + tableCell(date, dateWidth, false, TruncatePlain) + tableCell(size, sizeWidth, true, TruncatePlain))
 	case b.pending != nil:

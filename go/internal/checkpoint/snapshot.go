@@ -556,13 +556,29 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `untracked`, `operation_in_progress`, `dirty_submodule`, `unreadable_checkout`, `missing_managed_origin`, `origin_removed_by_teardown`, `unrepresented_git_state`, `hidden_tracked_edits`, `intent_to_add`, `untracked_submodule_registration`, `tracked_keep_files`", kind)
 }
 
+// A remedy can have several commands but needs only one shell notice.
+type remedyQuoter struct{ ansiC bool }
+
+func (q *remedyQuoter) arg(value string) string {
+	word, ansiC := core.ShellQuoteVisible(value)
+	q.ansiC = q.ansiC || ansiC
+	return word
+}
+
+func (q *remedyQuoter) finish(text string) string {
+	if !q.ansiC {
+		return text
+	}
+	return strings.TrimSuffix(text, ".") + ". Run these commands in bash, zsh, or ksh."
+}
+
 // snapshotCheckoutDirectory is ` -C <checkout>` for a nested checkout, or
 // nothing for a repository root.
-func snapshotCheckoutDirectory(checkout CheckoutKey) string {
+func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	if checkout.CheckoutPath == "" {
 		return ""
 	}
-	return " -C " + core.ShellQuoteVisible(checkout.CheckoutPath)
+	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
 func formatCheckoutKey(key CheckoutKey) string {
@@ -583,7 +599,7 @@ func formatScopedPath(key CheckoutKey, path string) string {
 // worktreeGitInvocation is the git command that addresses a worktree's
 // repository: `git -C <clone>` for a clone's `.git`, `git --git-dir` for any
 // other Git directory, never `--work-tree`.
-func worktreeGitInvocation(gitDir string) string {
+func (q *remedyQuoter) worktreeGitInvocation(gitDir string) string {
 	trimmed := strings.TrimRight(gitDir, "/")
 	if index := strings.LastIndex(trimmed, "/"); index >= 0 && trimmed[index+1:] == ".git" {
 		parent := trimmed[:index]
@@ -591,10 +607,10 @@ func worktreeGitInvocation(gitDir string) string {
 			parent = "/"
 		}
 		if parent != "" {
-			return "git -C " + core.ShellQuoteVisible(parent)
+			return "git -C " + q.arg(parent)
 		}
 	}
-	return "git --git-dir " + core.ShellQuoteVisible(gitDir)
+	return "git --git-dir " + q.arg(gitDir)
 }
 
 func (r SnapshotRefusedMissingManagedOrigin) Error() string {
@@ -603,40 +619,43 @@ func (r SnapshotRefusedMissingManagedOrigin) Error() string {
 }
 
 func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
+	var q remedyQuoter
 	var text strings.Builder
 	for index, origin := range r {
 		if index != 0 {
 			text.WriteString("; ")
 		}
 		if origin.Value.ObjectProvider != nil {
-			path := core.ShellQuoteVisible(origin.Value.CanonicalPath)
+			path := q.arg(origin.Value.CanonicalPath)
 			fmt.Fprintf(&text, "local origin %s relies on provider %s inside the managed teardown; make the origin an independent repository outside that set; to dissociate borrowed objects run `git -C %s repack -a -d`, then remove its objects/info/alternates",
 				core.VisiblePath(origin.Value.Route), core.VisiblePath(*origin.Value.ObjectProvider), path)
 			continue
 		}
-		directory := snapshotCheckoutDirectory(origin.Checkout)
+		directory := q.snapshotCheckoutDirectory(origin.Checkout)
 		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", core.VisiblePath(origin.Value.Route), formatCheckoutKey(origin.Checkout))
 		setting := "remote set-url origin"
 		if origin.Value.ModuleURLKey != nil {
-			setting = "config -f .gitmodules " + core.ShellQuoteVisible(*origin.Value.ModuleURLKey)
+			setting = "config -f .gitmodules " + q.arg(*origin.Value.ModuleURLKey)
 		}
 		if origin.Value.TargetIsRemoved {
 			fmt.Fprintf(&text, "move the mirror %s outside the clone and run `git%s %s <new path>`", core.VisiblePath(origin.Value.CanonicalPath), directory, setting)
 		} else {
-			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, core.ShellQuoteVisible(origin.Value.CanonicalPath))
+			fmt.Fprintf(&text, "run `git%s %s %s`", directory, setting, q.arg(origin.Value.CanonicalPath))
 		}
 	}
-	return text.String()
+	return q.finish(text.String())
 }
 
 func (r SnapshotRefusedTrackedKeepFiles) Error() string {
-	return fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
-		len(r.Paths), core.ShellQuoteVisible(r.KeepDir))
+	var q remedyQuoter
+	return q.finish(fmt.Sprintf("%d tracked keep files would enter the snapshot; run git rm -r --cached %s and commit any removal from HEAD",
+		len(r.Paths), q.arg(r.KeepDir)))
 }
 
 // snapshotGroupedPathsError writes one remedy per checkout for paths, in
 // the order the checkouts first appear.
 func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, directory, args string) string) string {
+	var q remedyQuoter
 	type group struct {
 		checkout CheckoutKey
 		paths    []string
@@ -660,12 +679,12 @@ func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, direct
 		quoted := make([]string, len(group.paths))
 		names := make([]string, len(group.paths))
 		for index, path := range group.paths {
-			quoted[index] = core.ShellQuoteVisible(path)
+			quoted[index] = q.arg(path)
 			names[index] = formatScopedPath(group.checkout, path)
 		}
-		items = append(items, remedy(strings.Join(names, ", "), snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
+		items = append(items, remedy(strings.Join(names, ", "), q.snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
@@ -687,6 +706,7 @@ func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 }
 
 func (r SnapshotRefusedUnrepresentedGitState) Error() string {
+	var q remedyQuoter
 	items := make([]string, 0, len(r.Directories)+len(r.Worktrees))
 	for _, item := range r.Directories {
 		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git", core.VisiblePath(item.Value)))
@@ -700,8 +720,8 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	for _, item := range r.Worktrees {
 		tree := item.Value
 		if tree.Locked {
-			git := worktreeGitInvocation(tree.GitDir)
-			path := core.ShellQuoteVisible(tree.Path)
+			git := q.worktreeGitInvocation(tree.GitDir)
+			path := q.arg(tree.Path)
 			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s`",
 				core.VisiblePath(tree.Path), git, path, git, path))
 			continue
@@ -728,13 +748,13 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	})
 	for _, key := range keys {
 		trees := groups[key]
-		git := worktreeGitInvocation(key.gitDir)
+		git := q.worktreeGitInvocation(key.gitDir)
 		if len(trees) == 1 {
 			alternative := ""
 			if key.movable {
 				alternative = " or move it inside the clone"
 			}
-			path := core.ShellQuoteVisible(trees[0].Path)
+			path := q.arg(trees[0].Path)
 			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s",
 				core.VisiblePath(trees[0].Path), git, path, alternative))
 		} else {
@@ -746,7 +766,7 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 				len(trees), git, alternative))
 		}
 	}
-	return strings.Join(items, "; ")
+	return q.finish(strings.Join(items, "; "))
 }
 
 // snapshotPathCompare is Rust's Path ordering: component by component.

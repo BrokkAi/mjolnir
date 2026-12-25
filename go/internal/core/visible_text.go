@@ -63,13 +63,14 @@ func VisibleText(text string) string {
 }
 
 // ShellQuoteVisible renders one argument for a command shown to the user.
+// It returns ansiC=true when the argument needs ANSI-C quoting.
 // It uses PosixQuote for printable values and $'...' with three-digit octal
 // escapes for each non-printable or invalid byte otherwise. This syntax needs
 // a shell such as bash, zsh or ksh (POSIX.1-2024, unsupported by older dash).
 // Never use it for commands Mjolnir executes.
-func ShellQuoteVisible(value string) string {
+func ShellQuoteVisible(value string) (word string, ansiC bool) {
 	if printable(value) {
-		return PosixQuote(value)
+		return PosixQuote(value), false
 	}
 	var out strings.Builder
 	out.WriteString("$'")
@@ -88,5 +89,5 @@ func ShellQuoteVisible(value string) string {
 		value = value[n:]
 	}
 	out.WriteByte('\'')
-	return out.String()
+	return out.String(), true
 }

@@ -3080,7 +3080,7 @@ func TestSuspendKeepOpensNamesThatAreNotUTF8(t *testing.T) {
 		return wiretypes.ListedEntry{Name: "bad\uFFFD", EncodedPath: first.Path + "/bad" + encoded, Kind: wiretypes.ListedKindDirectory}
 	}
 	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{entry("%FE"), entry("%FF"), entry("%")}, Total: &total}, nil)
-	if lines := strings.Join(drawn(d, 80, 24), "\n"); strings.Count(lines, "bad\uFFFD/") != 3 {
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, `"bad\xfe"/`) || !strings.Contains(lines, `"bad\xff"/`) || strings.Count(lines, "bad\uFFFD/") != 1 {
 		t.Fatal(lines)
 	}
 	d.HandleKey(key(tea.KeyTab))
@@ -3095,6 +3095,9 @@ func TestSuspendKeepOpensNamesThatAreNotUTF8(t *testing.T) {
 	d.HandleKey(key(tea.KeyUp))
 	if opened := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); opened.Path != first.Path+"/bad\xff" {
 		t.Fatalf("%q", opened.Path)
+	}
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, `This session/"bad\xff"/`) {
+		t.Fatal(lines)
 	}
 	d.CancelModal()
 }

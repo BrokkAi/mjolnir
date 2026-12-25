@@ -11,7 +11,10 @@ func TestShellQuoteVisibleBash(t *testing.T) {
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("BASH_ENV", "")
 	for _, name := range trickyBlockerNames {
-		word := ShellQuoteVisible(name)
+		word, ansiC := ShellQuoteVisible(name)
+		if ansiC != (word != PosixQuote(name)) {
+			t.Errorf("word %q, ansiC=%t", word, ansiC)
+		}
 		if VisibleText(word) != word {
 			t.Errorf("unsafe command argument %q", word)
 		}
