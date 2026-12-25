@@ -23,15 +23,15 @@ import (
 )
 
 // installWindowsOrderingSSH makes the shared-connection check behave like ssh
-// before dispatching the test-specific remote commands.
+// before dispatching the test-specific remote commands. The fake runs through
+// the checked-in dispatcher: a test never execs a file it has just written
+// (core.InstallFakeCommand).
 func installWindowsOrderingSSH(t *testing.T, bin, script string) {
 	t.Helper()
 	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
 	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
 	script = strings.Replace(script, "#!/bin/sh\n", "#!/bin/sh\ncase \" $* \" in *\" -O check \"*) exit 0 ;; esac\n", 1)
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
