@@ -42,20 +42,6 @@ func FetchRefspecSources(specs []string, destination string) []string {
 	return slices.Sorted(maps.Keys(sources))
 }
 
-// FetchedBranch is the remote branch that a remote's fetch refspecs write
-// into destination, when no other ref of that remote, such as a tag or a
-// pull request, can be written there too. Git's clone points
-// `refs/remotes/<remote>/HEAD` at the ref its refspecs write from the
-// remote's default branch, so this reads that branch back.
-func FetchedBranch(specs []string, destination string) (string, bool) {
-	sources := FetchRefspecSources(specs, destination)
-	if len(sources) != 1 {
-		return "", false
-	}
-	branch, ok := strings.CutPrefix(sources[0], "refs/heads/")
-	return branch, ok && branch != ""
-}
-
 func refspecSuffix(pattern string, reference string) (string, bool) {
 	if prefix, suffix, ok := strings.Cut(pattern, "*"); ok {
 		rest, ok := strings.CutPrefix(reference, prefix)

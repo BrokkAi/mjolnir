@@ -786,29 +786,16 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Git writes this symref once: git clone as the ref its fetch
-		// refspecs then wrote from the default branch, git remote set-head
-		// as refs/remotes/<remote>/<branch>. Neither the path nor today's
-		// refspecs alone show which branch the writer meant once the
-		// refspecs change or another remote's refspecs can write the same
-		// ref, as Git's `branch --track` reports for remotes origin and
-		// origin/fork. The cache is used only when both readings agree.
 		target := strings.TrimSpace(text)
-		cached, underRemote := strings.CutPrefix(target, fmt.Sprintf("refs/remotes/%s/", initial))
-		if !underRemote {
+		cached, found := strings.CutPrefix(target, fmt.Sprintf("refs/remotes/%s/", initial))
+		if !found {
 			break
 		}
 		specs, err := fetchRefspecsByRemote(path, executor)
 		if err != nil {
 			return nil, err
 		}
-		for remote, others := range specs {
-			if remote != initial && len(FetchRefspecSources(others, target)) > 0 {
-				underRemote = false
-				break
-			}
-		}
-		if mapped, ok := FetchedBranch(specs[initial], target); underRemote && ok && mapped == cached {
+		if cachedHeadShowsBranch(specs, initial, target, cached) {
 			defaultBranch = cached
 		}
 	case 1:
@@ -817,7 +804,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// The remote answers when the cache does not show its default branch.
 	if defaultBranch == "" {
-		branch, err := defaultBranchIn(path, &NetworkGitSource{FetchURL: initialURL}, executor)
+		branch, err := probeDefaultBranch(path, initial, initialURL, executor)
 		if err != nil {
 			return nil, err
 		}
@@ -846,6 +833,24 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
 	}
 	return &url, nil
+}
+
+// cachedHeadShowsBranch tells whether target, the ref that remote's cached
+// HEAD names, shows that remote's branch. Git writes the symref once: git
+// clone as the ref its fetch refspecs then wrote from the default branch,
+// git remote set-head as refs/remotes/<remote>/<branch>. Neither the path
+// nor today's refspecs alone show which branch the writer meant once the
+// refspecs change or another remote's refspecs can write the same ref, as
+// Git's `branch --track` reports for remotes origin and origin/fork. So both
+// readings must give branch, and no other remote may map target.
+func cachedHeadShowsBranch(specs map[string][]string, remote string, target string, branch string) bool {
+	for name, others := range specs {
+		if name != remote && len(FetchRefspecSources(others, target)) > 0 {
+			return false
+		}
+	}
+	sources := FetchRefspecSources(specs[remote], target)
+	return branch != "" && len(sources) == 1 && sources[0] == "refs/heads/"+branch
 }
 
 func containsString(values []string, value string) bool {
