@@ -1000,6 +1000,14 @@ func quotaExtraStartScan(t *testing.T, p *policy) func() {
 	}
 }
 
+// quotaExtraAnswer delivers the poller's report for x's request.
+func quotaExtraAnswer(p *policy, request accounts.QuotaRefreshRequest) {
+	p.Quota(QuotaUpdateReport{Value: accounts.QuotaRefreshOutcome{
+		CacheIdentity: request.CacheIdentity(),
+		Report:        wiretypes.ProfileQuota{ProfileID: "x", Harness: request.Harness, Windows: []wiretypes.QuotaWindow{}, RefreshedAtEpochSeconds: core.EpochSeconds()},
+	}})
+}
+
 func quotaExtraPublished(p *policy) (string, bool) {
 	publication, found := p.quotasTx.Borrow()["x"]
 	return publication.CacheIdentity, found
@@ -1090,6 +1098,7 @@ func TestAOneOffProbeLastsOnlyWhileItsIdentityHolds(t *testing.T) {
 	quotaExtraScan(t, p)
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
+	quotaExtraAnswer(p, requestA)
 	firstProbe := p.batch.ForcedProbes["x"]
 
 	// Another configuration change keeps the probe it does not touch.
@@ -1334,6 +1343,43 @@ func TestAnUnappliedScanKeepsItsProbeAsks(t *testing.T) {
 	failScan(false, true)
 }
 
+// A probe that is not answered yet follows its profile to a new identity,
+// so the asker gets a report; once answered, a new identity expires it.
+func TestAnUnansweredProbeFollowsItsProfileToANewIdentity(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	p, setProfile := quotaExtraTestPolicy(t)
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	p.probeProfiles(map[string]bool{"x": false})
+	quotaExtraScan(t, p)
+	first := p.batch.ForcedProbes["x"]
+
+	requestB := setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	held, found := quotaExtraHeld(p)
+	if !found || held.CacheIdentity() != requestB.CacheIdentity() {
+		t.Fatal("the unanswered probe did not follow the new identity")
+	}
+	if p.batch.ForcedProbes["x"] <= first {
+		t.Fatal("the new identity is not probed")
+	}
+	if identity, _ := quotaExtraPublished(p); identity != requestB.CacheIdentity() {
+		t.Fatal("the published identity is not the new one")
+	}
+
+	quotaExtraAnswer(p, requestB)
+	setProfile(t.TempDir(), false, false)
+	quotaExtraScan(t, p)
+	if _, held := quotaExtraHeld(p); held {
+		t.Fatal("an answered probe followed a new identity")
+	}
+	if _, found := quotaExtraPublished(p); found {
+		t.Fatal("an answered probe is still published")
+	}
+}
+
 // A probe asked about with a configuration that changes before the scan
 // carries the configuration the scan read, not the one the ask saw.
 func TestAOneOffProbeTakesTheRequestOfTheScan(t *testing.T) {
@@ -1362,11 +1408,12 @@ func TestAOneOffProbeAndItsGrantShareTheScannedIdentity(t *testing.T) {
 	}
 	p, setProfile := quotaExtraTestPolicy(t)
 	p.state.credentialTargets.SendReplace([]core.CredentialSyncTarget{{ProfileID: "x", Harness: core.HarnessKindClaude}})
-	setProfile(t.TempDir(), false, false)
+	requestA := setProfile(t.TempDir(), false, false)
 	p.syncGrantOnlyProfiles()
 	quotaExtraScan(t, p)
 	p.probeProfiles(map[string]bool{"x": false})
 	quotaExtraScan(t, p)
+	quotaExtraAnswer(p, requestA)
 	requestB := setProfile(t.TempDir(), false, false)
 	p.syncGrantOnlyProfiles()
 	if len(p.batch.Grants) != 1 || p.batch.Grants[0].CacheIdentity() != requestB.CacheIdentity() {

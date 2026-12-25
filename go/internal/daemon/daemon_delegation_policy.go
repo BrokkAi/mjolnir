@@ -656,11 +656,24 @@ func (p *policy) refreshAll() {
 
 // applySourceScan installs what a scan of the current configuration built
 // and answers the asks it started with. An extra stays while its identity
-// is the one already probed. A profile asked about that is not held yet is
-// admitted with a forced-probe sequence, so a re-admitted identity the
-// poller once answered is read again; a held or scheduled one gets a
-// sequence only when the asker forced it.
+// is the one already probed, and while its probe is unanswered: a changed
+// identity expires a reading, not a question nobody has answered yet. A
+// profile asked about or unanswered that is not held with this identity
+// gets a forced-probe sequence, so the poller reads it even when it once
+// answered that identity; a held or scheduled one gets a sequence only when
+// the asker forced it.
 func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources, asks map[string]bool) {
+	unanswered := func() map[string]bool {
+		reports := p.reports.Lock()
+		defer p.reports.Unlock()
+		unanswered := map[string]bool{}
+		for _, request := range p.batch.Extra {
+			if publication, found := (*reports)[request.ProfileID]; !found || publication.Report == nil {
+				unanswered[request.ProfileID] = true
+			}
+		}
+		return unanswered
+	}()
 	extra := []accounts.QuotaRefreshRequest{}
 	stamped := false
 	for _, request := range sources.extra {
@@ -668,11 +681,11 @@ func (p *policy) applySourceScan(intent quotaRefreshIntent, sources quotaSources
 		held := slices.ContainsFunc(p.batch.Extra, func(current accounts.QuotaRefreshRequest) bool {
 			return current.ProfileID == request.ProfileID && current.CacheIdentity() == request.CacheIdentity()
 		})
-		if !asked && !held {
+		if !asked && !held && !unanswered[request.ProfileID] {
 			continue
 		}
 		extra = append(extra, request)
-		if asked && (forced || !held) {
+		if (asked || unanswered[request.ProfileID]) && (forced || !held) {
 			p.stampForcedProbe(request.ProfileID)
 			stamped = true
 		}
