@@ -64,11 +64,11 @@ func (r *RuntimeState) SessionProjectSource(ctx context.Context, request client.
 }
 
 // Rust: `RepositoriesOperations::scan_recovery`.
-func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.RecoveryScan, error) {
-	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (core.RecoveryScan, error) {
+func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error) {
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (controller.OrphanScan, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return core.RecoveryScan{}, err
+			return controller.OrphanScan{}, err
 		}
 		return loaded.ScanOrphanWorkers(executor, request.AllInstances), nil
 	})

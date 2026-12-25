@@ -699,9 +699,10 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 // upstream or remote HEAD that the fetch refspecs do not show to be the
 // source's, or that shares no history with HEAD, is left, it is returned
 // with unverifiable, the reason it may only serve as a hint that the live
-// source checks. A repository without remote-tracking refs cannot tell us
-// which ancestry a newly provisioned clone has, and Hel never bundles full
-// history, so it fails here.
+// source checks. When the remote-tracking refs give no base at all, base is
+// empty and unverifiable says why: the live source can still find one from
+// HEAD, but offline the import cannot tell which ancestry a newly
+// provisioned clone has, and Hel never bundles full history.
 func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
 	remotes, _, err := gitOptionalText(path, "remote")
 	if err != nil {
@@ -818,12 +819,17 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if hint != "" {
 		return hint, fmt.Errorf("repository %s could not reach its selected network source to check %s, which the fetch refspecs of its remotes do not show to come from that source; import it again when the source can be reached, or fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, hintRef, matching[0]), nil
 	}
-	if refusal != nil {
+	if refusal == nil {
+		// Refs fetched by a shorthand or HEAD refspec do not show the remote's
+		// branches (#2726), so a fetch with the same refspec would not help.
+		refusal = fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+	}
+	// A branch with no commit has no history that the live source could
+	// show a clone to share, so only a local ref can give its base.
+	if !hasHead {
 		return "", nil, refusal
 	}
-	// Refs fetched by a shorthand or HEAD refspec do not show the remote's
-	// branches (#2726), so a fetch with the same refspec would not help.
-	return "", nil, fmt.Errorf("repository %s has no remote-tracking refs to import against for its selected network source; fetch it first with a refspec that maps its branches, such as +refs/heads/*:refs/remotes/%s/*", path, matching[0])
+	return "", refusal, nil
 }
 
 // nearestRemoteTrackingBase is the commit on HEAD's history that the

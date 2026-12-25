@@ -87,13 +87,13 @@ func simplePrepare(ctx context.Context, args simpleArgs) (tui.GoMode, error) {
 	}
 
 	projectDirectory := directory
-	createManagedWorktree := true
+	// No explicit worktree choice: simple mode asks the daemon for one
+	// when the folder can have it (tui GoLaunchAction).
 	recipe := core.GoRecipe{
-		ProfileID:             profileID,
-		TargetID:              simpleTargetID,
-		ProjectDirectory:      &projectDirectory,
-		CreateManagedWorktree: &createManagedWorktree,
-		AdditionalMounts:      []core.AdditionalMount{},
+		ProfileID:        profileID,
+		TargetID:         simpleTargetID,
+		ProjectDirectory: &projectDirectory,
+		AdditionalMounts: []core.AdditionalMount{},
 	}
 	if saved != nil {
 		recipe.Subagents = saved.Subagents
