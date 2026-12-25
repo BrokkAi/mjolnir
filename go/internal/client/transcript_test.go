@@ -890,15 +890,17 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 		session.Transcript = []*core.TranscriptItem{
 			transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain(large), ExitCode: new(uint32(1))}}}),
 			transcriptItem(2, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "b", Output: core.PackedTextPlain("one\n" + large + "\nexited 2"), ExitCode: new(uint32(2))})),
-			// An escape the output leaves open swallows the status line.
+			// Output that ends inside an escape sequence keeps its own line,
+			// and the status keeps its own.
 			transcriptItem(3, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "c", Output: core.PackedTextPlain("two\x1b["), ExitCode: new(uint32(3))})),
+			transcriptItem(4, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"run","title":"run","status":"completed"}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "d", Output: core.PackedTextPlain("two\x1b["), ExitCode: new(uint32)}}}),
 		}
-		session.AppliedEventOrdinal = 3
+		session.AppliedEventOrdinal = 4
 		projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
-		if len(projected.Entries) != 3 {
+		if len(projected.Entries) != 4 {
 			t.Fatalf("rows %v", projected.Entries)
 		}
-		fallback, terminal, swallowed := projected.Entries[0], projected.Entries[1], projected.Entries[2]
+		fallback, terminal, escaped, tool := projected.Entries[0], projected.Entries[1], projected.Entries[2], projected.Entries[3]
 		if fallback.Words != nil || !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
 			t.Errorf("clipped fallback row keeps words %v or is reworded", fallback.Words)
 		}
@@ -910,8 +912,25 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 		if !slices.Equal(fr[:last], terminal.Lines[:last]) || fr[last] != "code de sortie 2" || fr[last-1] != "exited 2" {
 			t.Errorf("French terminal row %q", fr)
 		}
-		if swallowed.LastLineWords != nil || !slices.Equal(swallowed.WordedIn(l10n.For("fr")).Lines, swallowed.Lines) {
-			t.Errorf("swallowed status reworded: %q", swallowed.WordedIn(l10n.For("fr")).Lines)
+		if got := escaped.WordedIn(l10n.For("fr")).Lines; !slices.Equal(escaped.Lines, []string{"two", "exited 3"}) || !slices.Equal(got, []string{"two", "code de sortie 3"}) {
+			t.Errorf("escaped terminal row %q, in French %q", escaped.Lines, got)
+		}
+		preview := func(row *BrowserTranscriptEntry, l l10n.Localizer) []string {
+			var lines []string
+			for _, line := range row.ToolPreview.Head {
+				lines = append(lines, line.In(l))
+			}
+			return lines
+		}
+		if tool.ToolPreview == nil {
+			t.Fatalf("escaped tool row has no preview")
+		}
+		french := tool.WordedIn(l10n.For("fr"))
+		if got := preview(tool, l10n.For(l10n.English)); !slices.Equal(got, []string{"two", "exited 0"}) {
+			t.Errorf("escaped tool preview %q", got)
+		}
+		if got := preview(&french, l10n.For("fr")); !slices.Equal(got, []string{"two", "code de sortie 0"}) {
+			t.Errorf("escaped tool preview in French %q", got)
 		}
 	})
 

@@ -1807,8 +1807,8 @@ func SanitizeTerminalLine(text string) string {
 // the window title) or the second byte of a charset selection would
 // otherwise reach the transcript as visible text.
 func consumeEscapeBody(chars []rune, i int) (int, bool) {
-	if i >= len(chars) {
-		// A trailing ESC with nothing after it.
+	if i >= len(chars) || endsEscape(chars[i]) {
+		// A trailing ESC with nothing after it, or one a line ends.
 		return i, false
 	}
 	ch := chars[i]
@@ -1816,7 +1816,7 @@ func consumeEscapeBody(chars []rune, i int) (int, bool) {
 	switch ch {
 	// CSI: parameter and intermediate bytes up to a final byte.
 	case '[':
-		for i < len(chars) {
+		for i < len(chars) && !endsEscape(chars[i]) {
 			final := chars[i]
 			i++
 			if final >= '@' && final <= '~' {
@@ -1829,7 +1829,7 @@ func consumeEscapeBody(chars []rune, i int) (int, bool) {
 		return consumeStringBody(chars, i)
 	// Two-byte sequences: charset selection (ESC ( B), ESC # 8, ESC SP F.
 	case '(', ')', '*', '+', '-', '.', '/', '#', '%', ' ':
-		if i < len(chars) {
+		if i < len(chars) && !endsEscape(chars[i]) {
 			i++
 		}
 		return i, false
@@ -1839,17 +1839,24 @@ func consumeEscapeBody(chars []rune, i int) (int, bool) {
 	return i, false
 }
 
+// endsEscape is whether ch aborts an escape sequence: a line break or a
+// cancel control is never part of one, so a sequence that output leaves
+// open cannot swallow the line after it. The main loop then handles ch.
+func endsEscape(ch rune) bool {
+	return ch == '\n' || ch == '\r' || ch == '\x18' || ch == '\x1a'
+}
+
 // consumeStringBody consumes a string payload, which ends at BEL or at ST
 // (ESC \). A line break or a cancel control aborts it instead, so one
 // malformed OSC cannot swallow the rest of a transcript.
 func consumeStringBody(chars []rune, i int) (int, bool) {
 	for i < len(chars) {
-		switch chars[i] {
-		case '\n', '\r', '\x18', '\x1a':
+		switch {
+		case endsEscape(chars[i]):
 			return i, false
-		case '\x07':
+		case chars[i] == '\x07':
 			return i + 1, false
-		case '\x1b':
+		case chars[i] == '\x1b':
 			return i + 1, true
 		}
 		i++

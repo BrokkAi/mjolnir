@@ -94,7 +94,9 @@ func previewOutput(entry *core.ChatEntry) []ToolPreviewLine {
 		output.WriteString(text)
 		line += strings.Count(text, "\n")
 		if !d.Words.IsZero() {
-			words[line] = &d.Words
+			// A copy, so the cached preview does not keep the output alive.
+			status := d.Words
+			words[line] = &status
 		}
 		line++
 	}

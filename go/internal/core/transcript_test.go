@@ -288,6 +288,23 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	}
 }
 
+// Mjolnir writes a status line under output it does not control, and
+// sanitizes the two together. An escape sequence the output leaves open must
+// not run into that line, or the line no longer says how the command ended.
+func TestSanitizingNeverRunsOutputIntoTheNextLine(t *testing.T) {
+	for _, tail := range []string{"\x1b", "\x1b[", "\x1b[31", "\x1b[31;", "\x1b(", "\x1b#", "\x1b]0;title", "\x1bP", "\r", "\x1b[\r"} {
+		for _, status := range []string{"exited 0", "e", "killed by TERM", "(B"} {
+			got := SanitizeTerminalText("two" + tail + "\n" + status)
+			if !strings.HasSuffix(got, "\n"+SanitizeTerminalText(status)) || !strings.HasPrefix(got, "two") {
+				t.Errorf("output ending %q under %q sanitizes to %q", tail, status, got)
+			}
+		}
+	}
+	if got := SanitizeTerminalText("two\x1b[\nexited 0"); got != "two\nexited 0" {
+		t.Errorf("a cut-off CSI sanitizes to %q", got)
+	}
+}
+
 // A system line is stored as JSON in the database, and a daemon reads rows it
 // or an earlier build wrote: the words come back with the line, and a row
 // written before the field existed reads as plain English text.

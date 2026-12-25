@@ -713,11 +713,11 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 			message = l10n.Msg("%s\n%s", *body.FirstErrorLine, message)
 		}
 		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, core.SanitizeTerminalText(message.In(l)))
-		// How the terminal ended is the last line, unless an escape sequence
-		// the output left open swallowed it when the text was sanitized.
-		if status := core.SanitizeTerminalText(detail.Words.In(l)); entry.Text == status || strings.HasSuffix(entry.Text, "\n"+status) {
-			entry.LastLineWords = &detail.Words
-		}
+		// How the terminal ended is one line, and sanitizing never lets the
+		// output above it run into it, so it is the last line. A copy, so
+		// the row does not keep the output alive.
+		status := detail.Words
+		entry.LastLineWords = &status
 		// Output no tool call refers to is a whole block per command. A
 		// command that ended cleanly says nothing the decluttered feed
 		// needs, so only the raw transcript carries it; anything abnormal

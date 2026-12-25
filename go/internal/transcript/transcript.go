@@ -2078,7 +2078,7 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 				detail, found = rawOutputTerminalDetail(rawOutput)
 			}
 			if !found {
-				detail.Words = l10n.Msg("terminal %s", terminalID)
+				detail.Words = l10n.Msg("terminal %s", core.SanitizeTerminalLine(terminalID))
 			}
 		}
 		if ok {
