@@ -478,11 +478,10 @@ var errFetchLink = errors.New("the path goes through a symbolic link")
 // openBelow opens path, which lies in root. Both have their links resolved.
 //
 // The root is whatever directory its name leads to when it is opened here, so
-// a process that can replace it can redirect the read. sharedDirectories picks
-// one that is not inside another shared directory where it can. Nothing below
-// the root is read through a link. Each name is opened
-// from the directory before it, and one that is a link by now was planted
-// after path was resolved.
+// a process that can replace it can redirect the read. A report root is opened
+// from the directory that holds it for that reason. Nothing below the root is
+// read through a link. Each name is opened from the directory before it, and
+// one that is a link by now was planted after path was resolved.
 func openBelow(root, path string) (_ *fetchTarget, err error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
@@ -555,34 +554,19 @@ func openRegularFile(dir *os.Root, name string, info fs.FileInfo) (*os.File, fs.
 // it follows no link.
 type sharedDirectory struct{ base, path string }
 
-// temporaryDirectory is a shared temporary directory and the directories that
-// resolving its name looks a name up in.
-type temporaryDirectory struct {
-	sharedDirectory
-	lookups []string
-}
-
-// inside reports whether a process that can write in other can replace a part
-// of the directory's name with a link.
-func (d temporaryDirectory) inside(other sharedDirectory) bool {
-	return slices.ContainsFunc(d.lookups, func(directory string) bool { return archivePathStartsWith(directory, other.path) })
-}
-
 // sharedDirectories resolves the directories that roots and temp name. It
-// leaves out those that do not exist. A process in the session can replace a
-// directory that is inside another shared one, so a link there is not followed:
+// leaves out those that do not exist.
 //
-//   - The first of roots is the session's workspace. The user chose its name,
-//     which may be a link wherever it is.
-//   - Another of roots that is a report root is opened from the directory that
-//     holds it. Mjolnir makes the names below that, and never as links.
-//   - One of temp whose name leads through another shared directory is left out.
-//     That directory covers it, unless a link there leads out.
+// The first of roots is the session's workspace, and its name may be a link, as
+// the name of a temporary directory may. Another of roots that is a report root
+// is opened from the directory that holds it. Mjolnir makes the names below
+// that, and never as links, so a link there was planted by a process in the
+// session and is not followed.
 func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	var shared []sharedDirectory
-	for index, root := range roots {
+	for index, root := range slices.Concat(roots, temp) {
 		anchor, names := root, []string(nil)
-		if index > 0 {
+		if 0 < index && index < len(roots) {
 			anchor, names = core.SubagentReportRootAnchor(root)
 		}
 		base, err := core.Canonicalize(anchor)
@@ -594,111 +578,7 @@ func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 		}
 		shared = append(shared, sharedDirectory{base, filepath.Join(append([]string{base}, names...)...)})
 	}
-	var temporary []temporaryDirectory
-	for _, directory := range temp {
-		resolved, err := core.Canonicalize(directory)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		var lookups []string
-		if err == nil {
-			lookups, err = lookupDirectories(directory)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("resolve %s: %w", directory, err)
-		}
-		found := temporaryDirectory{sharedDirectory{resolved, resolved}, lookups}
-		// A name such as `t/sub/..` leads through the directory itself, where
-		// `sub` can be replaced.
-		if !found.inside(found.sharedDirectory) {
-			temporary = append(temporary, found)
-		}
-	}
-	// The outermost temporary directories are settled first. One that is left
-	// out must not cover another by where its link leads.
-	for {
-		temporary = slices.DeleteFunc(temporary, func(directory temporaryDirectory) bool {
-			return slices.ContainsFunc(shared, directory.inside)
-		})
-		var outermost []sharedDirectory
-		var rest []temporaryDirectory
-		for index, directory := range temporary {
-			covered := false
-			for other := range temporary {
-				covered = covered || other != index && directory.inside(temporary[other].sharedDirectory)
-			}
-			if covered {
-				rest = append(rest, directory)
-			} else {
-				outermost = append(outermost, directory.sharedDirectory)
-			}
-		}
-		// Directories that all lead through each other do so by links, and none
-		// of them is shared.
-		if len(outermost) == 0 {
-			return shared, nil
-		}
-		shared, temporary = append(shared, outermost...), rest
-	}
-}
-
-// lookupDirectories returns each directory, resolved, that resolving path looks
-// a name up in, those on the way of a link included. It does not say where path
-// leads: core.Canonicalize does, and it must have resolved path before.
-func lookupDirectories(path string) ([]string, error) {
-	absolute, err := core.AbsolutePath(path)
-	if err != nil {
-		return nil, err
-	}
-	volume := filepath.VolumeName(absolute)
-	prefix := volume + string(filepath.Separator)
-	var lookups []string
-	for _, name := range strings.FieldsFunc(absolute[len(volume):], func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) }) {
-		directory, err := core.Canonicalize(prefix)
-		if err != nil {
-			return nil, err
-		}
-		// Joined as written: cleaning would drop a link before a `..`.
-		prefix = core.Join(prefix, name)
-		if name == "." || name == ".." {
-			continue
-		}
-		lookups = append(lookups, directory)
-		named := core.Join(directory, name)
-		info, err := os.Lstat(named)
-		if err != nil {
-			return nil, err
-		}
-		if !core.ModeIsLink(info.Mode()) {
-			continue
-		}
-		// This fails for a chain of links that does not end. A volume mounted on
-		// a folder resolves to itself.
-		resolved, err := core.Canonicalize(named)
-		if err != nil {
-			return nil, err
-		}
-		if core.PathEqual(resolved, named) {
-			continue
-		}
-		target, err := os.Readlink(named)
-		if err != nil && info.Mode()&fs.ModeSymlink == 0 {
-			// A Windows reparse point with no target to read is no link.
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !filepath.IsAbs(target) {
-			target = core.Join(directory, target)
-		}
-		through, err := lookupDirectories(target)
-		if err != nil {
-			return nil, err
-		}
-		lookups = append(lookups, through...)
-	}
-	return lookups, nil
+	return shared, nil
 }
 
 // openFetchPath resolves path after symlinks and opens it only inside one of

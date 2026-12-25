@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -403,10 +402,10 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 	}
 }
 
-// A process in the session can replace a shared directory that is inside another
-// one, or a report root, before a read. The link is not followed. The names of
-// the other shared directories may be links.
-func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
+// A process in the session can replace a report root, or a directory above it in
+// the project, before a read. The link is not followed. The names of the other
+// shared directories may be links.
+func TestASessionReadDoesNotFollowALinkPlantedForAReportRoot(t *testing.T) {
 	t.Parallel()
 	reports := filepath.FromSlash(core.ProjectReportRootDir)
 	for _, test := range []struct {
@@ -423,10 +422,6 @@ func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
 		{"directory above project reports", []string{"app", "app/" + reports}, nil, "app/.mj", "app/" + reports, ""},
 		{"reports in the workspace", []string{".", core.ReportRootDir}, nil, core.ReportRootDir, core.ReportRootDir, ""},
 		{"reports beside the only repository", []string{"app", core.ReportRootDir}, nil, core.ReportRootDir, core.ReportRootDir, ""},
-		{"temporary directory in the project", []string{"app"}, []string{"app/tmp"}, "app/tmp", "app/tmp", ""},
-		{"directory above a temporary directory", []string{"app"}, []string{"app/a/tmp"}, "app/a", "app/a/tmp", ""},
-		{"temporary directory in another", []string{"app"}, []string{"scratch/tmp", "scratch"}, "scratch/tmp", "scratch/tmp", ""},
-		{"temporary directory in another without a workspace", nil, []string{"scratch/tmp", "scratch"}, "scratch/tmp", "scratch/tmp", ""},
 
 		{"nothing linked", []string{"app", "app/" + reports}, []string{"app/tmp"}, "", "app/tmp", "shared"},
 		{"project is a link", []string{"app", "app/" + reports}, nil, "app", "app/" + reports, "private"},
@@ -479,128 +474,6 @@ func TestASessionReadFollowsOnlyTheLinksAProcessInItCannotPlant(t *testing.T) {
 				t.Errorf("read %q, want %q: %v, %v", result.Content, test.content, err, fetchErr)
 			}
 		})
-	}
-}
-
-// The name of a temporary directory can lead into the project through links that
-// are outside it. A process in the session can still replace the last part.
-func TestATemporaryDirectoryThatLeadsIntoTheProjectIsPartOfIt(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name string
-		// links are the links beside the project, and temp the name of the
-		// temporary directory app/scratch.
-		links map[string]string
-		temp  string
-	}{
-		{"parent of a link", map[string]string{"link": "app/sub"}, "link/../scratch"},
-		{"below a link", map[string]string{"link": "app"}, "link/scratch"},
-		{"link", map[string]string{"link": "app/scratch"}, "link"},
-		{"link to a link", map[string]string{"first": "second", "second": "app/scratch"}, "first"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			base, outside := t.TempDir(), t.TempDir()
-			scratch := filepath.Join(base, "app", "scratch")
-			for _, directory := range []string{filepath.Join(base, "app", "sub"), scratch} {
-				if err := os.MkdirAll(directory, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			archiveWriteFile(t, filepath.Join(scratch, "file.txt"), []byte("shared"))
-			archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
-			for _, link := range []string{"second", "first", "link"} {
-				if target, ok := test.links[link]; ok {
-					if err := core.InstallDirectoryLink(filepath.Join(base, target), filepath.Join(base, link)); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			read := func() (string, error) {
-				// Joined as written: cleaning would drop the link before `..`.
-				temp := []string{base + string(filepath.Separator) + filepath.FromSlash(test.temp)}
-				result, err := ReadSessionLines(filepath.Join(scratch, "file.txt"), []string{filepath.Join(base, "app")}, temp, nil, nil, 0)
-				return result.Content, err
-			}
-			if content, err := read(); err != nil || content != "shared" {
-				t.Errorf("read %q: %v", content, err)
-			}
-			replaceWithLinkTo(t, outside, scratch)
-			content, err := read()
-			var refused SessionExportErrorRefused
-			if !errors.As(err, &refused) || !strings.Contains(string(refused), "outside the directories a session shares") {
-				t.Errorf("read %q through a planted link: %v", content, err)
-			}
-		})
-	}
-}
-
-// A temporary directory is where the system says its name leads. When the system
-// cannot resolve the name, the read fails, and no other directory is shared.
-func TestATemporaryDirectoryIsWhereTheSystemSaysItIs(t *testing.T) {
-	t.Parallel()
-	base, outside := t.TempDir(), t.TempDir()
-	for _, directory := range []string{filepath.Join(base, "app"), filepath.Join(base, "scratch", "sub"), filepath.Join(outside, "sub")} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	archiveWriteFile(t, filepath.Join(base, "plain"), nil)
-	archiveWriteFile(t, filepath.Join(base, "scratch", "file.txt"), []byte("scratch"))
-	archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
-	read := func(directory, temp string) (string, error) {
-		// Joined as written: cleaning would drop the name before `..`.
-		temp = base + string(filepath.Separator) + filepath.FromSlash(temp)
-		result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), []string{filepath.Join(base, "app")}, []string{temp}, nil, nil, 0)
-		return result.Content, err
-	}
-	if runtime.GOOS != "windows" {
-		// Windows removes `..` before it looks at the names.
-		for _, temp := range []string{"plain/../scratch", "plain/"} {
-			if content, err := read(filepath.Join(base, "scratch"), temp); !errors.Is(err, syscall.ENOTDIR) {
-				t.Errorf("%s: read %q: %v", temp, content, err)
-			}
-		}
-	}
-	for _, temp := range []string{"scratch", "scratch/", "scratch/."} {
-		if content, err := read(filepath.Join(base, "scratch"), temp); err != nil || content != "scratch" {
-			t.Errorf("%s: read %q: %v", temp, content, err)
-		}
-	}
-	// A process that can write in the temporary directory can replace the name
-	// before `..`, and with it what the whole name leads to.
-	replaceWithLinkTo(t, filepath.Join(outside, "sub"), filepath.Join(base, "scratch", "sub"))
-	content, err := read(outside, "scratch/sub/..")
-	var refused SessionExportErrorRefused
-	if !errors.As(err, &refused) {
-		t.Errorf("read %q through a planted link: %v", content, err)
-	}
-}
-
-// A temporary directory in the project that became a link is left out. A real
-// one inside the directory the link leads to stays shared.
-func TestALinkedTemporaryDirectoryDoesNotHideARealOne(t *testing.T) {
-	t.Parallel()
-	base, outside := t.TempDir(), t.TempDir()
-	project, sub := filepath.Join(base, "app"), filepath.Join(outside, "sub")
-	planted := filepath.Join(project, "evil-tmp")
-	for _, directory := range []string{planted, sub} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	replaceWithLinkTo(t, outside, planted)
-	archiveWriteFile(t, filepath.Join(outside, "file.txt"), []byte("private"))
-	archiveWriteFile(t, filepath.Join(sub, "file.txt"), []byte("shared"))
-	for _, temp := range [][]string{{planted, sub}, {sub, planted}} {
-		if result, err := ReadSessionLines(filepath.Join(sub, "file.txt"), []string{project}, temp, nil, nil, 0); err != nil || result.Content != "shared" {
-			t.Errorf("%v: read %q: %v", temp, result.Content, err)
-		}
-		_, err := ReadSessionLines(filepath.Join(planted, "file.txt"), []string{project}, temp, nil, nil, 0)
-		var refused SessionExportErrorRefused
-		if !errors.As(err, &refused) {
-			t.Errorf("%v: read through the link: %v", temp, err)
-		}
 	}
 }
 
