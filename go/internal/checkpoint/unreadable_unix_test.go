@@ -628,3 +628,18 @@ func TestScanAfterAFolderBecomesSearchable(t *testing.T) {
 		}
 	})
 }
+
+// Status skips a submodule marked skip-worktree, so the check of each
+// submodule after a warning skips it too (#2881).
+func TestStatusAfterAWarningSkipsAHiddenSubmodule(t *testing.T) {
+	r := newSnapRepo(t)
+	sub := addSubmodule(r, newSnapRepo(t))
+	snapGit(r.checkout, "update-index", "--skip-worktree", "sub")
+	snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("changed\n"), 0o644))
+	// Git warns about this setting on every command.
+	snapGit(r.checkout, "config", "core.fsyncObjectFiles", "true")
+	arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
+	if dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state"); dirty || err != nil {
+		t.Fatalf("dirty = %t, error = %v", dirty, err)
+	}
+}

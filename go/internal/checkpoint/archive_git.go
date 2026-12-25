@@ -3923,7 +3923,8 @@ type trackedScan struct {
 	// changed holds, after Git warned, the tracked paths the scan can have
 	// left out.
 	changed []trackedChange
-	// gitlinks holds, after Git warned, the paths of the index's submodules.
+	// gitlinks holds, after Git warned, the paths of the index's submodules
+	// that Git does not skip.
 	gitlinks []string
 }
 
@@ -4001,11 +4002,11 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		if err != nil {
 			return trackedScan{}, err
 		}
-		if found.gitlink {
-			scan.gitlinks = append(scan.gitlinks, path)
-		}
 		if found.hidden && !found.modified {
 			continue
+		}
+		if found.gitlink {
+			scan.gitlinks = append(scan.gitlinks, path)
 		}
 		metadata, err := gitWorktreeEntry(checkout, path)
 		switch {
