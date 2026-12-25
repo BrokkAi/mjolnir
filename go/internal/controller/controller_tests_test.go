@@ -606,7 +606,7 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	}
 }
 
-func TestRegistrationRejectsABaseItCannotHonour(t *testing.T) {
+func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
 	controller := registrationController(registrationConfig())
 
 	options := launchOptions(nil)
@@ -622,6 +622,13 @@ func TestRegistrationRejectsABaseItCannotHonour(t *testing.T) {
 	options.CreateManagedWorktree = &no
 	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "no worktree", options)
 	requireUnusableRefusal(t, err, "cannot be combined with `create_managed_worktree: false`")
+
+	// The same holds for the branch a managed worktree checks out (#2839).
+	options = launchOptions(nil)
+	options.Branch = ctlStr("topic")
+	options.CreateManagedWorktree = &no
+	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "no worktree branch", options)
+	requireUnusableRefusal(t, err, "`branch` names the branch")
 
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")

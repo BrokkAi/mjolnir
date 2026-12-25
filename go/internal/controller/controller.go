@@ -1268,6 +1268,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if launchBase != nil && options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
 		return SessionRegistration{}, core.RefusalUnusablef("`base` chooses where the session's managed worktree starts, so it cannot be combined with `create_managed_worktree: false`. Omit `base`, or omit `create_managed_worktree`.")
 	}
+	// With `at`, `branch` names the branch created there, and `at` refuses
+	// the pair itself.
+	if branch != nil && options.At == nil && options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
+		return SessionRegistration{}, core.RefusalUnusablef("`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.")
+	}
 	var sessionTitleOverride *string
 	if options.SessionTitleOverride != nil {
 		normalized, ok := core.NormalizeSessionTitle(*options.SessionTitleOverride)
@@ -1432,16 +1437,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
-	managedClone := options.CreateManagedWorktree != nil && *options.CreateManagedWorktree
-	if options.CreateManagedWorktree == nil && (branch != nil || launchBase != nil) {
-		managedClone = true
-	}
-	if options.CreateManagedWorktree == nil && branch == nil && launchBase == nil && primaryCheckout {
-		managedClone = true
-	}
-	if managedClone && !core.ManagedCloneSupported(template) {
-		managedClone = false
-	}
+	managedClone := wantsManagedClone(options.CreateManagedWorktree, launchBranch, launchBase, primaryCheckout) &&
+		core.ManagedCloneSupported(template)
 	var reviewNotice *string
 	if notice, ok := directCheckoutNotice(template, managedClone); ok {
 		// The one notice a Windows session gets; it also says there is no review gate.
