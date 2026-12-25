@@ -1,5 +1,24 @@
-// Drawing names and free text so that every character is visible and none
-// acts on the terminal.
+// Drawing names and free text so that no character acts on the terminal or
+// reorders the text around it.
+//
+// One rule covers every way Mjolnir draws text it did not write: a rune for
+// which drawControl is true is never written raw. Two families of functions
+// apply it, and differ only in what they do with such a rune and with the
+// other runes a reader cannot see:
+//
+//   - SanitizeTerminalText and SanitizeTerminalLine (transcript.go) draw
+//     prose: transcripts, titles, notices. They remove whole escape sequences,
+//     because harness and tool output carries colour and title codes whose
+//     bytes mean nothing to a reader, and drop every other draw control. They
+//     keep the other invisible runes (the zero width joiner in an emoji, a
+//     variation selector, a private-use icon, a character newer than Go's
+//     Unicode tables), which prose needs and which act on nothing.
+//   - VisiblePath, VisibleText and VisibleReport draw text whose exact
+//     characters matter: a filename, an argument, an error. They escape every
+//     rune strconv.IsPrint rejects, draw controls included, so two names that
+//     differ only in an invisible rune look different and the escape shows
+//     what was there. VisibleReport keeps the line breaks, tabs and spaces a
+//     report of several lines needs.
 
 package core
 
@@ -10,6 +29,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+// drawControl reports whether r acts on the terminal or on the text around it
+// when written raw: a C0 or C1 control (ESC starts every escape sequence, a
+// carriage return goes back over the line) or a bidirectional control
+// (U+202E RIGHT-TO-LEFT OVERRIDE shows "abc\u202etxt.exe" as "abcexe.txt").
+// Line feed and tab are controls too; each caller decides where it keeps
+// them.
+func drawControl(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+}
 
 // printableRune reports the length of text's first rune and whether it is
 // printable; an invalid byte is never printable.

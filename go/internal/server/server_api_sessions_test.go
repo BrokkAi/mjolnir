@@ -554,6 +554,7 @@ func makeStopped(snapshot *ViewerSnapshot) {
 	session.State = "stopped"
 	session.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
 	session.HasCheckpoint = true
+	session.ResumeSource = true
 	session.Capabilities.Resume = true
 	session.Capabilities.Prompt = false
 	session.IncompatibleResumeTargets = []string{}
@@ -598,7 +599,7 @@ func TestResumeResponseWaitsUntilAStaleStoppedSnapshotShowsTheOperation(t *testi
 				session.State = "error"
 				session.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
 				session.HasCheckpoint = false
-				session.RetainedTarget = true
+				session.ResumeSource = true
 			case "failed launch":
 				config, state := sampleConfigState()
 				record := state.Sessions.GetMut("session-1")
@@ -780,6 +781,46 @@ func TestResumingAFailedSessionWithoutACheckpointIsRefusedAtOnce(t *testing.T) {
 		if !noAction(server.actions) {
 			t.Fatalf("%s: a resume reaches the daemon", priorUse)
 		}
+	}
+}
+
+// A stopped sub-agent that works in its parent's checkout can still hold a
+// recovery copy (an archive from before 2.61.0). Resume never restores it, so
+// the route refuses it at once in Resume's own words; saying it has no
+// checkpoint would be false.
+func TestResumingABorrowedSubagentWithARecoveryCopyIsRefusedInResumesWords(t *testing.T) {
+	app, server := apiApp(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
+		config, state := sampleConfigState()
+		record := state.Sessions.GetMut("session-1")
+		parent := *record
+		parent.ID = "parent"
+		record.State = core.SessionStateStopped
+		record.Target = nil
+		record.Checkpoint = &core.CheckpointMetadata{}
+		state.Sessions.Insert(parent.ID, parent)
+		state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+		state.EnvironmentOwners.Insert("session-1", parent.ID)
+		state.Subagents.Insert("session-1", core.SubagentMetadata{
+			Kind:            core.SubagentKindWorker,
+			ChildSessionID:  "session-1",
+			ParentSessionID: "parent",
+			TaskName:        "child",
+			ProfileID:       "codex-1",
+			RequestKey:      "launch-child",
+			CreatedAt:       "now",
+		})
+		*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+	})
+	done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", apiBearer, "")
+	response := promptResponseWithin(t, done, 5*time.Second, "the resume was admitted instead of refused")
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+	if message := jsonBody(t, response)["error"].(string); message != core.BorrowedRecoveryRefusal().Message() {
+		t.Fatalf("error = %q", message)
+	}
+	if !noAction(server.actions) {
+		t.Fatal("a resume reaches the daemon")
 	}
 }
 

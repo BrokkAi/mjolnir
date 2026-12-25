@@ -305,6 +305,8 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	requireNoError(t, os.MkdirAll(world.aConfig, 0o777))
 	requireNoError(t, core.DefaultConfig().SaveTo(filepath.Join(world.aConfig, "config.toml")))
 	transferWrite(t, filepath.Join(world.aConfig, "ec2/x/key"), []byte("ec2 key"))
+	transferWrite(t, filepath.Join(world.aConfig, "ec2", core.Ec2OwnerFile), []byte(db))
+	transferWrite(t, filepath.Join(world.aConfig, "ec2", core.Ec2OwnerLockFile), []byte{})
 	transferWrite(t, filepath.Join(world.aHome, "secrets/actual"), []byte("credential"))
 	requireNoError(t, os.MkdirAll(filepath.Join(world.aConfig, "keys"), 0o777))
 	requireNoError(t, os.Symlink(filepath.Join(world.aHome, "secrets/actual"), filepath.Join(world.aConfig, "keys/linked")))

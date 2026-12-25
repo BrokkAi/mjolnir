@@ -910,7 +910,7 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 		_, err := controller.ResumeSessionControlled(ctx, childID, "claude", "local-bare", store.SessionResumeOptions{}, executor)
 		return err
 	})
-	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Error() != borrowedRecoveryRefusal().Error() {
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Error() != core.BorrowedRecoveryRefusal().Error() {
 		t.Fatalf("resume error = %v; commands: %q", err, commands)
 	}
 	if len(commands) != 0 {
@@ -921,6 +921,9 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 	if stored == nil || stored.State != core.SessionStateStopped || stored.Target != nil ||
 		stored.Checkpoint == nil || stored.Checkpoint.Sha256 != archived.Sha256 {
 		t.Fatalf("stored child = %+v", stored)
+	}
+	if stored.HasResumeSource(state.EnvironmentOwners.GetShared(childID)) {
+		t.Fatal("borrowed checkpoint offered as a resume source")
 	}
 	if _, err := os.Stat(core.CurrentDataLayout().WorkerRoot(childID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child worker root: %v", err)

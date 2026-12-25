@@ -1105,6 +1105,12 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 		{"an AWS profile in both", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "work"}, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
 		{"a target whose environment cannot be read", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target", unresolved: ""}, "Update MINIMAX_API_KEY in Settings > Agent Profiles > mcode > Environment variables, or in the target's environment in Settings > Runtimes"},
 		{"Bedrock the profile selects", core.HarnessKindClaude, bedrock, nil, "Refresh the AWS credentials used by the profile"},
+		// Claude Code 2.1.354 sends ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN,
+		// both when both are set, and CLAUDE_CODE_OAUTH_TOKEN only when neither
+		// is (#2864).
+		{"a Claude key beside an OAuth token", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "s3cret-profile"}, map[string]string{"ANTHROPIC_API_KEY": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_API_KEY, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
+		{"a Claude key and auth token", core.HarnessKindClaude, map[string]string{"ANTHROPIC_API_KEY": "s3cret-profile", "CLAUDE_CODE_OAUTH_TOKEN": "s3cret-profile"}, map[string]string{"ANTHROPIC_AUTH_TOKEN": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_API_KEY, refresh it in Settings > Agent Profiles > mcode > Environment variables. If the launch uses ANTHROPIC_AUTH_TOKEN, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
+		{"a Claude gateway beside a key", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "s3cret-profile"}, map[string]string{"ANTHROPIC_AUTH_TOKEN": "s3cret-target"}, "starting profile mcode. If the launch uses ANTHROPIC_AUTH_TOKEN, refresh it in the target's environment in Settings > Runtimes. For a stored login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := core.NewHarnessProfile(tc.kind, t.TempDir())

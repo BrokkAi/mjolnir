@@ -175,6 +175,7 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return err
 	}
+	warnEc2RecordsOwner(root)
 	// One owner serializes the entire request, including refusal cleanup.
 	lock, err := ec2LockTargetContext(ctx, root, target)
 	if err != nil {
@@ -290,11 +291,11 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 						}
 						fmt.Println(text)
 					} else {
-						fmt.Println(l10n.F("Created %s (%s) at %s in %s (%s, %s).",
+						printReportLine(l10n.F("Created %s (%s) at %s in %s (%s, %s).",
 							record.Target, ec2TextField(host, "instance_id"), ec2TextField(host, "public_ip"), zone,
 							instanceType, region))
-						fmt.Println(l10n.F("%s target: %s", args.runtime.label().T(), record.Target))
-						fmt.Println(ec2CleanupCommand(&record))
+						printReportLine(l10n.F("%s target: %s", args.runtime.label().T(), record.Target))
+						printReportLine(ec2CleanupCommand(&record))
 						ec2ReportAttemptsToStdout(record.Attempts)
 					}
 					return nil
@@ -363,12 +364,12 @@ func ec2AttemptText(attempt *ec2Attempt) string {
 	if attempt.Reason != nil {
 		text += " — " + *attempt.Reason
 	}
-	return text
+	return core.VisibleReport(text)
 }
 
 func ec2ReportAttempts(attempts []ec2Attempt) {
 	for index := range attempts {
-		fmt.Fprintln(os.Stderr, core.VisibleReport(ec2AttemptText(&attempts[index])))
+		fmt.Fprintln(os.Stderr, ec2AttemptText(&attempts[index]))
 	}
 }
 
@@ -498,4 +499,10 @@ func ec2CleanupCommand(record *ec2Record) string {
 		command += " --aws-profile " + core.PosixQuote(*record.AwsProfile)
 	}
 	return command
+}
+
+func warnEc2RecordsOwner(root string) {
+	if err := controller.CheckEc2RecordsOwner(root); err != nil {
+		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.Current().Reason(err)))
+	}
 }

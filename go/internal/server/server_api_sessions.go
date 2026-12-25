@@ -678,7 +678,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if !session.Lifecycle.IsDashboardVisible() &&
 			!(session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained) &&
 			!session.HasResumeSource() {
-			return nil, ApiFailureConflict(noCheckpointRefusal(session))
+			return nil, missingResumeSource(session)
 		}
 		resolved := func(named *string, recorded, field string) (string, error) {
 			switch {
@@ -801,15 +801,19 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	default:
 		// Suspended and Failed.
 		if !session.HasResumeSource() {
-			return noCheckpointRefusal(session)
+			return missingResumeSource(session).Message
 		}
 		return "this session has an operation running; wait for it to finish, then resume"
 	}
 }
 
-// noCheckpointRefusal is why a session with no checkpoint cannot be resumed,
-// and what can be done with it instead.
-func noCheckpointRefusal(session *ViewerSession) string {
+// missingResumeSource is why Resume refuses a session with nothing to
+// resume from, and what can be done with it instead. A borrowing sub-agent
+// that still holds a recovery copy gets Resume's own refusal.
+func missingResumeSource(session *ViewerSession) *ApiFailure {
+	if session.BorrowedWorkspace && session.HasCheckpoint {
+		return NewApiFailureMsg(http.StatusConflict, core.BorrowedRecoveryRefusal().Words())
+	}
 	failed := session.Lifecycle == sessionruntime.ViewerLifecycleCategoryFailed
 	refusal := "this session has no checkpoint to resume from"
 	if failed {
@@ -822,7 +826,7 @@ func noCheckpointRefusal(session *ViewerSession) string {
 	if session.LaunchError != nil && failed {
 		refusal += " It failed with: " + *session.LaunchError
 	}
-	return refusal
+	return ApiFailureConflict(refusal)
 }
 
 // SessionWiki.

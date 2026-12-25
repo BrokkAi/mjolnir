@@ -562,6 +562,9 @@ type ConfirmationRecoverFailed struct {
 	// archive restored.
 	Recoverable bool
 	RetryLaunch bool
+	// Refusal is why Resume refuses the recovery copy an unrecoverable
+	// session holds, empty when it holds none.
+	Refusal string
 }
 
 // ConfirmationConvertRawCheckout is a resume that moves a local checkout into

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func TestEc2LockTargetContextHonorsCancellation(t *testing.T) {
@@ -61,4 +63,73 @@ func TestEc2RecordsTolerantCorruptSibling(t *testing.T) {
 	if err != nil || !ok || got.Operation != good.Operation {
 		t.Fatalf("selected %+v %v %v", got, ok, err)
 	}
+}
+
+func TestEc2RecordsOwner(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "ec2")
+	marker := filepath.Join(root, ".owner")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOwner := func(want string) {
+		t.Helper()
+		body, err := os.ReadFile(marker)
+		must(err)
+		if string(body) != want {
+			t.Fatalf("owner = %q, want %q", body, want)
+		}
+	}
+	useStore := func(createDB bool) string {
+		t.Helper()
+		t.Setenv("MJ_DATA_DIR", t.TempDir())
+		db := store.DatabasePath()
+		if createDB {
+			must(os.MkdirAll(filepath.Dir(db), 0700))
+			must(os.WriteFile(db, nil, 0600))
+		}
+		abs, err := filepath.Abs(db)
+		must(err)
+		return canonicalizeMissingPath(abs)
+	}
+	// Ownership is recorded even before the EC2 directory or database exists.
+	first := useStore(false)
+	must(CheckEc2RecordsOwner(root))
+	checkOwner(first)
+	must(CheckEc2RecordsOwner(root))
+	records, err := Ec2Records(root)
+	must(err)
+	if len(records) != 0 {
+		t.Fatalf("unexpected records: %v", records)
+	}
+	if _, ok := core.Ec2IdentityOperation(marker, root); ok {
+		t.Fatal("owner interpreted as operation")
+	}
+	// A second store before either database exists must warn and preserve first.
+	second := useStore(false)
+	err = CheckEc2RecordsOwner(root)
+	for _, want := range []string{first, second, root, marker, "MJ_CONFIG_DIR", "mj --instance"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("warning %v missing %q", err, want)
+		}
+	}
+	if worded, ok := err.(l10n.Worded); !ok || worded.Words().IsZero() {
+		t.Fatalf("warning %T did not preserve l10n.Worded message", err)
+	}
+	if spanish := l10n.For("es").Reason(err); spanish == err.Error() || !strings.Contains(spanish, first) || !strings.Contains(spanish, marker) {
+		t.Fatalf("localized warning = %q, want translated text referencing %q and %q", spanish, first, marker)
+	}
+	checkOwner(first)
+	// Creating the second database while the first is still absent must not adopt.
+	third := useStore(true)
+	if err := CheckEc2RecordsOwner(root); err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), third) {
+		t.Fatalf("expected mismatch against pre-DB claim, got %v", err)
+	}
+	checkOwner(first)
+	// Removing the marker after retiring the old store allows clean adoption.
+	must(os.Remove(marker))
+	must(CheckEc2RecordsOwner(root))
+	checkOwner(third)
 }

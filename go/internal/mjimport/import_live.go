@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -47,6 +48,8 @@ func importNetworkFailure(url string, out core.CommandOutput, err error) string 
 
 // A restore starts from a clone. Even a successful fetch by SHA would
 // not prove that the clone has local after a deletion or force push.
+// local is the base the checkout's refs suggest, empty when they suggest
+// none; it is never empty for a branch with no commit.
 func liveImportBase(path, url, local string, network core.CommandExecutor) (string, error) {
 	scratch, err := os.MkdirTemp("", "import-base-")
 	if err != nil {
@@ -62,7 +65,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 		return "", errImportCancelled
 	}
 	if err != nil || out.Status != 0 {
-		slog.Warn("could not list source refs, keeping local import base", "repository", path, "source", core.DisplayURL(url), "status", out.Status, "error", importNetworkFailure(url, out, err))
+		slog.Warn("could not list source refs, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url), "status", out.Status, "error", importNetworkFailure(url, out, err))
 		return "", errImportSourceUnavailable
 	}
 	refs := advertisedImportRefs(string(out.Stdout))
@@ -73,6 +76,17 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	head, hasHead, err := gitOptionalText(path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil {
 		return "", err
+	}
+	// Capture deltas from the merge base of HEAD and the base, so a local
+	// base that shares no history with HEAD is never kept, even when the
+	// source has it. A branch with no commit deltas from the base itself.
+	keepLocal := local != "" && !hasHead
+	if local != "" && hasHead {
+		merged, err := checkpoint.MergeBase(checkpoint.SystemGit{}, path, local)
+		if err != nil {
+			return "", err
+		}
+		keepLocal = merged != nil
 	}
 	// Only fetch if known commits cannot establish containment.
 	var exclusions []byte
@@ -92,7 +106,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 				missing.WriteString(refs[oid] + "\n")
 			}
 		}
-		if len(exclusions) > 0 {
+		if keepLocal && len(exclusions) > 0 {
 			outside, err := gitText(scratch, exclusions, "rev-list", "--max-count=1", "--stdin", local)
 			if err != nil {
 				return "", err
@@ -106,7 +120,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 		}
 		// A ref can move between ls-remote and fetch.
 		if fetched {
-			slog.Warn("advertised commits still missing after fetch, keeping local import base", "repository", path, "source", core.DisplayURL(url))
+			slog.Warn("advertised commits still missing after fetch, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url))
 			return "", errImportSourceUnavailable
 		}
 		fetch := core.UnattendedRemoteGit(url, []string{"-C", scratch, "fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", url})
@@ -115,7 +129,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 			return "", errImportCancelled
 		}
 		if err != nil || result.Status != 0 {
-			slog.Warn("could not fetch source refs, keeping local import base", "repository", path, "source", core.DisplayURL(url), "status", result.Status, "error", importNetworkFailure(url, result, err))
+			slog.Warn("could not fetch source refs, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url), "status", result.Status, "error", importNetworkFailure(url, result, err))
 			return "", errImportSourceUnavailable
 		}
 	}
@@ -126,7 +140,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if !hasHead {
 		anchor = local
 	}
-	if len(exclusions) > 0 {
+	if anchor != "" && len(exclusions) > 0 {
 		base, ok, err := nearestBoundary(scratch, anchor, exclusions)
 		if err != nil || ok {
 			return base, err
