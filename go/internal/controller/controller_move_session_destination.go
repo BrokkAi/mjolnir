@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -34,14 +33,28 @@ func (c *Controller) CleanupPreparedMoveDestination(ctx context.Context, operati
 	destination := *operation.PreparedDestination
 	var environment store.EnvironmentRecord
 	if adopted, ok := destination.State.(core.PreparedDestinationStateAdopted); ok {
-		environments, err := store.UnreclaimedWorkerEnvironments(operation.Selection.SessionID)
+		environments, err := store.WorkerEnvironments(operation.Selection.SessionID)
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(environments, func(environment store.EnvironmentRecord) bool {
-			stored := environment.Placement.Target
-			return environment.OwnerSessionID == operation.Selection.SessionID && stored != nil && stored.SameResource(adopted.Target)
-		})
+		// Prefer an unreclaimed owned record over any older reclaimed one at
+		// the same target, but fall back to a reclaimed owned record so a retry
+		// after retirement committed before SaveMoveOperation can still persist
+		// Released idempotently.
+		index := -1
+		for i, candidate := range environments {
+			stored := candidate.Placement.Target
+			if candidate.OwnerSessionID != operation.Selection.SessionID || stored == nil || !stored.SameResource(adopted.Target) {
+				continue
+			}
+			if candidate.Phase != store.EnvironmentPhaseReclaimed {
+				index = i
+				break
+			}
+			if index < 0 {
+				index = i
+			}
+		}
 		if index < 0 {
 			return errors.New("adopted Move destination has no durable environment owner")
 		}

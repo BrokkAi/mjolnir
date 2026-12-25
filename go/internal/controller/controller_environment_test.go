@@ -1191,5 +1191,18 @@ func TestLossAffectedWorkersAndAdoptedMoveOwnership(t *testing.T) {
 	checkWorkers(owner.ID, child.ID)
 	requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
 	checkWorkers(owner.ID)
-	checkNoOwner(owner.ID)
+	// A retry after retirement committed before SaveMoveOperation must still
+	// recognize the reclaimed owned record and persist Released idempotently.
+	op := sampleCurrentOp(core.MovePhaseCapturing)
+	op.Selection.SessionID = owner.ID
+	op.PreparedDestination = &core.PreparedMoveDestination{State: core.PreparedDestinationStateAdopted{Target: owner.Target}}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	permit, err := store.WorkerTestPermit(t.Context(), owner.ID, "Move rollback")
+	requireNoError(t, err)
+	defer permit.Release()
+	c := Controller{Config: core.DefaultConfig()}
+	requireNoError(t, c.CleanupPreparedMoveDestination(permit.ScopeBlocking(t.Context()), &op, newControlledExecutor(nil, false)))
+	if _, released := op.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
+		t.Fatalf("expected Released after reclaimed retry, got %#v", op.PreparedDestination.State)
+	}
 }
