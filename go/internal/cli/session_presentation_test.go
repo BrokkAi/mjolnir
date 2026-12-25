@@ -19,7 +19,9 @@ import (
 
 func presentationDashboard() *tui.DashboardState {
 	config, state := presentationDashboardParts()
-	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SettleQuotaProvidersForTest()
+	return dashboard
 }
 
 func presentationDashboardParts() (core.Config, core.StateState) {
@@ -211,6 +213,7 @@ func TestActivityProjectionCapturesCurrentStepAndConnectivity(t *testing.T) {
 func TestARuntimeVerdictUpdatesTheParentFooterWorkingCount(t *testing.T) {
 	config, state := presentationDashboardParts()
 	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SettleQuotaProvidersForTest()
 	parent, _ := state.Sessions.Get("session-1")
 	child := parent
 	child.ID = "child-1"
