@@ -2416,6 +2416,121 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 	return paths, nil
 }
 
+// publicationRecordName names the record of a checkout's publication in its
+// own Git directory, which a rename of the checkout carries with it.
+const publicationRecordName = "mj-publication-worktrees"
+
+// publicationRecordPath is where checkout keeps its publication record: in
+// its `.git` directory, or for a linked worktree in the administrative
+// directory its `.git` file names. False when checkout has neither. Git
+// failing to read a `.git` file is an error: it may be a checkout this
+// recovery just published.
+func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bool, error) {
+	info, err := os.Lstat(filepath.Join(checkout, ".git"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	case info.IsDir():
+		return filepath.Join(checkout, ".git", publicationRecordName), true, nil
+	case info.Mode().IsRegular():
+		gitDir, _, err := gitDirectories(runner, checkout)
+		if err != nil {
+			return "", false, err
+		}
+		return filepath.Join(gitDir, publicationRecordName), true, nil
+	default:
+		return "", false, nil
+	}
+}
+
+// PrepareCheckoutPublication runs before staged is renamed into place.
+// Git records absolute paths, so a renamed checkout that is a linked
+// worktree, or that holds linked worktrees at any depth, must be repaired
+// at its new path. Those nested worktrees are found now, while they are
+// inside staged, and recorded in staged's own Git directory: the rename
+// carries the record with it, so only the directory that was renamed can
+// hold it.
+func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
+	record, ok, err := publicationRecordPath(runner, staged)
+	if err != nil || !ok {
+		return err
+	}
+	worktrees, err := discoverLinkedWorktrees(runner, staged)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(filepath.Join(staged, ".git")); err != nil {
+		return err
+	} else if len(worktrees) == 0 && !info.Mode().IsRegular() {
+		return nil
+	}
+	// Each relative path is ended by a NUL, which no path contains.
+	var body []byte
+	for _, worktree := range worktrees {
+		body = append(append(body, worktree.relative...), 0)
+	}
+	return core.AtomicWrite(record, body)
+}
+
+// FinishCheckoutPublication runs after a rename into destination, and again
+// on every retry. When destination holds a publication record, it repairs
+// destination and the recorded worktrees with one `git worktree repair`
+// and then removes the record; for a renamed clone, Git also rewrites each
+// nested worktree's own `.git` file, which still names the old clone.
+// Without a record it repairs destination only when it is a linked
+// worktree, so a publication by an older worker that stopped before its
+// repair is still completed, and leaves any other destination alone.
+func FinishCheckoutPublication(runner GitCommandRunner, destination string) error {
+	record, ok, err := publicationRecordPath(runner, destination)
+	if err != nil || !ok {
+		return err
+	}
+	var nested []string
+	recorded := false
+	switch info, err := os.Lstat(record); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case info.Mode().IsRegular():
+		body, err := os.ReadFile(record)
+		if err != nil {
+			return err
+		}
+		for _, relative := range bytes.Split(body, []byte{0}) {
+			if len(relative) > 0 {
+				nested = append(nested, string(relative))
+			}
+		}
+		recorded = true
+	default:
+		return fmt.Errorf("publication record %s is not a regular file", record)
+	}
+	var paths []string
+	if info, err := os.Lstat(filepath.Join(destination, ".git")); err != nil {
+		return err
+	} else if info.Mode().IsRegular() {
+		paths = append(paths, destination)
+	}
+	for _, relative := range nested {
+		if err := validateWorktreeRelativePath(relative); err != nil {
+			return err
+		}
+		paths = append(paths, gitJoin(destination, relative))
+	}
+	if len(paths) > 0 {
+		if _, err := gitSuccess(runner, destination, &GitCommand{Arguments: append([]string{"worktree", "repair", "--"}, paths...)},
+			"repair the published checkout's linked worktrees"); err != nil {
+			return err
+		}
+	}
+	if recorded {
+		return os.Remove(record)
+	}
+	return nil
+}
+
 // worktreeScope scopes discovery to a checkout or includes its unlocked
 // external worktrees.
 type worktreeScope int

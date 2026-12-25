@@ -23,11 +23,14 @@ type QuotaRefreshBatch struct {
 	Profiles        []accounts.QuotaRefreshRequest
 	// Claude profiles that are not probed (disabled) but still have live
 	// session copies. Those hold no refresh token, so the poller keeps their
-	// grant renewed too (#1490). Never overlaps `profiles`.
+	// grant renewed too (#1490). Built from the configuration at every tick,
+	// so it can overlap Profiles or Extra until the next source scan.
 	Grants []accounts.QuotaRefreshRequest
-	// Profiles outside the batch asked about directly (`mj quota
-	// --with-disabled`): each is probed once when it arrives, never on the
-	// batch's schedule.
+	// Disabled profiles asked about directly (`mj quota --with-disabled`):
+	// each is probed once when the source scan admits it and once more when
+	// its identity changes, never on the batch's schedule. The scan builds
+	// these requests too, so an entry never overlaps Profiles and leaves
+	// when its profile is enabled or deleted.
 	Extra []accounts.QuotaRefreshRequest
 	// Profiles the person asked to refresh by name, each with its request's
 	// sequence: probed once per sequence, off the profile's schedule, even

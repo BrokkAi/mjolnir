@@ -267,6 +267,31 @@ func TestExtraProfilesAreProbedOnceAndNeverOnTheBatchSchedule(t *testing.T) {
 	assertQuotaQuiet(t, updates)
 }
 
+// A profile that leaves the schedule for a one-off probe with another
+// identity is probed at once: the old account's hold is not its own.
+func TestAProfileMovedToAOneOffProbeWithANewIdentityDropsTheOldHold(t *testing.T) {
+	held := storedReport("a", 0)
+	holdUntil := core.EpochSeconds() + 300
+	held.RateLimitedUntilEpochSeconds = &holdUntil
+	profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{held})
+	profiles.SendReplace(quotaBatch(1, false, "a"))
+	if outcome := requireReport(t, nextQuotaUpdate(t, updates)); !reflect.DeepEqual(outcome.Report, held) {
+		t.Fatalf("the held report is published: %+v", outcome.Report)
+	}
+	assertQuotaQuiet(t, updates)
+
+	changed := probelessRequest("a")
+	changed.SourceHome = "/another-quota-home"
+	moved := quotaBatch(2, false)
+	moved.Extra = []accounts.QuotaRefreshRequest{changed}
+	moved.ForcedProbes = map[string]uint64{"a": 1}
+	profiles.SendReplace(moved)
+	if outcome := requireReport(t, nextQuotaUpdate(t, updates)); outcome.CacheIdentity != changed.CacheIdentity() {
+		t.Fatal("the report is not of the new identity")
+	}
+	assertQuotaQuiet(t, updates)
+}
+
 // A Codex profile whose check hangs in its app-server until the test
 // creates `release` in `directory`, and a count of the checks started. Closing
 // the poller waits for a running check instead of cancelling it, so the end of
