@@ -509,8 +509,10 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			fileIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
 				return gitPart(&file, "metadata.json")
 			})
+			// Only a lost host's checkout gets here without Git metadata:
+			// the copy holds no Git, as Resume finds.
 			if fileIndex < 0 {
-				return nil, errors.New("selected mirror has no raw checkout Git metadata")
+				return nil, checkoutUnrestorableRefusal()
 			}
 			var snapshot core.WorkspaceSnapshotMetadata
 			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[fileIndex], &snapshot); err != nil {

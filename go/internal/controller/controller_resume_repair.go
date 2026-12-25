@@ -1363,6 +1363,13 @@ func missingCheckoutRestoreError(selection *restoreSelection) error {
 			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 		}
 	}
+	return checkoutUnrestorableRefusal()
+}
+
+// checkoutUnrestorableRefusal: recorded data shows that no recovery copy
+// holds the files of a checkout that is gone, whether it went missing from a
+// kept environment or was lost with its host.
+func checkoutUnrestorableRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
 }
 

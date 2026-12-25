@@ -640,7 +640,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	lostRawHistoryOnly := loss != nil && rawHistoryOnly
 	if loss != nil && isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		!originDelta && !lostRawHistoryOnly {
-		return none, errors.New("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.")
+		return none, checkoutUnrestorableRefusal()
 	}
 
 	if originDelta && plan != client.ResumePlanInPlace {
