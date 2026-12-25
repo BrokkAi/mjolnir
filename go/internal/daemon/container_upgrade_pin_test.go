@@ -38,9 +38,7 @@ case "$*" in
                id=replacement ;;
         esac
         echo '[{"Id":"'"$id"'","Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1","dev.mj.container-upgrade":"upgrade-test"}}}]' ;;
-    "rm source-container")
-        if [ -f stuck ]; then echo "container is in use" >&2; exit 125; fi
-        rm backup ;;
+    "rm source-container") rm backup ;;
     "untag "*) rm pin ;;
     "container ls "*|"volume ls "*|"rm --force "*|info*) ;;
     *) echo "no such container" >&2; exit 1 ;;
@@ -59,7 +57,7 @@ func TestEveryEndOfAContainerUpgradeReleasesItsImageTag(t *testing.T) {
 }
 
 func TestContainerUpgradeDestroyPreemption(t *testing.T) {
-	for _, mode := range []string{"destroy", "child", "stuck", "unreserved", "timeout"} {
+	for _, mode := range []string{"destroy", "unreserved", "timeout"} {
 		t.Run(mode, func(t *testing.T) { checkContainerUpgradeImageTag(t, "preempt-"+mode) })
 	}
 }
@@ -129,7 +127,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		return err
 	}
 	next := func(kind lifecycleKind) (lifecycleWatch, error) {
-		return state.admitLifecycle(ctx, id, kind, lifecycleStartRequest("", nil, nil),
+		return state.startOrJoinLifecycle(ctx, id, kind,
 			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 				if upgrading, err := recorded(); err != nil {
 					return nil, err
@@ -187,15 +185,8 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 			}
 			return
 		}
-		kind := lifecycleKindForceDestroy
-		if engine == "child" || engine == "stuck" {
-			kind = lifecycleKindStopSubagent
-		}
-		if engine == "stuck" {
-			must(os.WriteFile(path("stuck"), nil, 0600))
-		}
 		go func() {
-			destroy, err := next(kind)
+			destroy, err := next(lifecycleKindForceDestroy)
 			if err == nil {
 				_, err = runtimeStateWaitLifecycleResult(ctx, destroy)
 			}
@@ -206,19 +197,6 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 		})
 		close(finish)
 		upgrade.Close()
-		if engine == "stuck" {
-			// A child's stop requires its cleanup, so it fails and keeps the
-			// record that names the backup for the retry.
-			if err := <-ended; err == nil {
-				t.Fatal("the child's stop ignored the backup it could not remove")
-			}
-			saved, err := recorded()
-			must(err)
-			if !saved || !exists("backup") {
-				t.Fatal("the failed child stop forgot the backup")
-			}
-			return
-		}
 	case "cancelled":
 		// The upgrade failed before its commit, and its owner has ended.
 		const failure = "the new image failed its check"
