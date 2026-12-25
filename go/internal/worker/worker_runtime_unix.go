@@ -30,6 +30,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -50,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
 // acpEventChannelCapacity is the ACP runtime's event channel capacity.
@@ -3814,10 +3816,19 @@ func prepareHarnessPrivateWith(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before recording raw launch baseline")
 			}
-			if err := checkpoint.RecordLaunchIfAbsent(checkpoint.SystemGit{}, cwd, sessionID); err != nil {
+			_, repository, err := workerreview.RepositoryRoot(checkpoint.SystemGit{}, cwd)
+			if (err == nil && !repository) || errors.Is(err, exec.ErrNotFound) {
+				// The session works in an ordinary folder.
+				return struct{}{}, nil
+			}
+			if err == nil {
+				err = checkpoint.RecordLaunchIfAbsent(checkpoint.SystemGit{}, cwd, sessionID)
+			}
+			if err != nil {
 				// Capture falls back to keeping all local refs and stashes
-				// when the launch record is absent, so a read-only Git
-				// directory must not block starting the session.
+				// when the launch record is absent, and a diff refuses for
+				// want of a base, so a read-only Git directory must not
+				// block starting the session.
 				slog.Warn("could not record raw launch baseline; continuing without baseline",
 					"session_id", sessionID, "cwd", cwd, "error", err)
 			}

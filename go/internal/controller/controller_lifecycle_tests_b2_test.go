@@ -431,6 +431,22 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 		t.Fatalf("cutoff policy = %v", policy)
 	}
 
+	// A sub-agent that works in the checkout starts where its owner did.
+	child := rawSession
+	child.ID = "raw-child"
+	controller.State.Sessions.Insert(child.ID, child)
+	controller.State.EnvironmentOwners.Insert(child.ID, "raw-session")
+	for _, id := range []string{"raw-session", child.ID} {
+		layout, err := controller.SessionExportLayout(id, core.ProcessExecutor{})
+		requireNoError(t, err)
+		if layout.LaunchRecordSession != "raw-session" {
+			t.Fatalf("%s: launch record of %q", id, layout.LaunchRecordSession)
+		}
+	}
+
+	// An ordinary folder has no launch record to remove.
+	plainSession.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), plainSession.ID)}
+	requireNoError(t, controller.removeRawLaunchRecord(&plainSession, core.ProcessExecutor{}))
 	requireNoError(t, controller.removeRawLaunchRecord(&rawSession, core.ProcessExecutor{}))
 	record, err := checkpoint.ReadLaunchRecord(checkpoint.SystemGit{}, repo, "raw-session")
 	requireNoError(t, err)

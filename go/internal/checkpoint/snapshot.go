@@ -149,7 +149,11 @@ func (o *CheckoutOwnership) UnmarshalJSON(data []byte) error {
 // platform PathBuf representation. Stashes are newest first; refs are full
 // names.
 type LaunchRecord struct {
-	Version   uint32               `json:"version"`
+	Version uint32 `json:"version"`
+	// Base is what the session's changes are compared with: the commit HEAD
+	// named, or the empty tree when its branch had no commit. It is empty in a
+	// record from before the base was kept.
+	Base      string               `json:"base,omitempty"`
 	Refs      map[string]string    `json:"refs"`
 	Stash     []SnapshotStashEntry `json:"stash"`
 	Worktrees []string             `json:"worktrees"`
@@ -1044,6 +1048,13 @@ func ReadLaunchRecord(runner GitCommandRunner, checkout string, sessionID string
 }
 
 func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, error) {
+	base, err := headOID(runner, topLevel)
+	if err == nil && base == "" {
+		base, err = EmptyTreeID(runner, topLevel)
+	}
+	if err != nil {
+		return LaunchRecord{}, err
+	}
 	refs, err := readRefs(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
@@ -1060,7 +1071,7 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	for _, tree := range trees {
 		worktrees = append(worktrees, tree.relative)
 	}
-	return LaunchRecord{Version: 1, Refs: refs, Stash: stash, Worktrees: worktrees}, nil
+	return LaunchRecord{Version: 1, Base: base, Refs: refs, Stash: stash, Worktrees: worktrees}, nil
 }
 
 // writeLaunchRecordTemp writes record to a synced temporary file in parent

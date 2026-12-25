@@ -3765,6 +3765,76 @@ func TestASessionDiffOfABranchWithNoCommitShowsItsTrackedAndUntrackedWork(t *tes
 	}
 }
 
+// Sessions that share the user's checkout each compare with what HEAD named when
+// they launched.
+func TestASessionDiffInASharedCheckoutStartsWhereEachSessionLaunched(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(t.TempDir(), "work")
+			git(t.TempDir(), "init", "-q", "-b", "main", "--object-format="+format, root)
+			initializeRepository(t, root)
+			launch := func(session string) {
+				t.Helper()
+				if err := RecordLaunchIfAbsent(SystemGit{}, root, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launch("unborn")
+			commitFile(t, root, "first.txt", []byte("one\n"), "first")
+			first := gitLine(root, "rev-parse", "HEAD")
+			launch("first")
+			// A relaunch keeps the start, and another session's base in the
+			// shared configuration is not this one's.
+			commitFile(t, root, "second.txt", []byte("two\n"), "second")
+			launch("unborn")
+			launch("first")
+			git(root, "config", "mj.remoteWorkspace", "true")
+			git(root, "config", "mj.baseCommit", gitLine(root, "rev-parse", "HEAD"))
+			head := gitLine(root, "rev-parse", "HEAD")
+
+			one := DiffStatFile{Path: "first.txt", Insertions: archiveRef[uint64](1), Deletions: archiveRef[uint64](0)}
+			two := DiffStatFile{Path: "second.txt", Insertions: archiveRef[uint64](1), Deletions: archiveRef[uint64](0)}
+			for session, want := range map[string]SessionDiff{
+				"unborn": {Head: head, TrackedFiles: []DiffStatFile{one, two}},
+				"first":  {Base: first, Head: head, HeadDescendsFromBase: archiveRef(true), TrackedFiles: []DiffStatFile{two}},
+			} {
+				base, err := SessionLaunchBase(SystemGit{}, root, session)
+				if err != nil || base == nil {
+					t.Fatalf("%s: base %v, %v", session, base, err)
+				}
+				summary, failure := SessionDiffDetails(SystemGit{}, root, base, nil, []string{})
+				if failure != nil {
+					t.Fatal(failure)
+				}
+				want.Diff, want.UntrackedTotal = summary.Diff, archiveRef[uint64](0)
+				want.UntrackedFiles = summary.UntrackedFiles
+				if !reflect.DeepEqual(summary, want) || len(summary.UntrackedFiles) != 0 {
+					t.Fatalf("%s: summary = %+v, want %+v", session, summary, want)
+				}
+				patch, failure := SessionDiffPatchBytes(SystemGit{}, root, base, nil)
+				if failure != nil {
+					t.Fatal(failure)
+				}
+				if strings.Contains(string(patch), "+one\n") != (session == "unborn") || !strings.Contains(string(patch), "+two\n") {
+					t.Fatalf("%s: patch = %s", session, patch)
+				}
+			}
+
+			// A record from before the base was kept names none.
+			path, err := launchPath(SystemGit{}, root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			archiveWriteFile(t, path, []byte(`{"version":1,"refs":{},"stash":[],"worktrees":[]}`+"\n"))
+			if base, err := SessionLaunchBase(SystemGit{}, root, "first"); err != nil || base != nil {
+				t.Fatalf("older record: base %v, %v", base, err)
+			}
+		})
+	}
+}
+
 // A zero-length ref, as a crash leaves, also has no commit to read. Taking it
 // for a branch without commits would show every file as new.
 func TestASessionDiffRefusesADamagedBranch(t *testing.T) {

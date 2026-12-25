@@ -4358,20 +4358,26 @@ func rawLaunchRecordBackend(session *core.SessionRecord, config *core.Config, en
 type cancellableLaunchGit struct {
 	runner   checkpoint.GitCommandRunner
 	executor core.CommandExecutor
+	// failed is that Git could not name the repository, as in a folder that is
+	// in none. There is then no record to remove, as on a remote host.
+	failed bool
 }
 
-func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+func (g *cancellableLaunchGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	if g.executor.CancellationRequested() {
+		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
+	}
 	output, err := g.runner.Run(repository, command)
 	if g.executor.CancellationRequested() {
 		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
 	}
+	g.failed = err != nil || output.Status != 0
 	return output, err
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
-		session.ManagedWorktree != nil ||
-		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		session.ManagedWorktree != nil {
 		return nil
 	}
 	if session.ProjectDirectory == nil {
@@ -4405,14 +4411,13 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		if info, err := os.Stat(projectDirectory); err != nil || !info.IsDir() {
 			return nil
 		}
-		if resolved, err := core.ResolveLocalDirectory(projectDirectory, executor); err == nil && resolved.PlainDirectory {
+		local := executorGitLocal(executor)
+		git := cancellableLaunchGit{runner: &local, executor: executor}
+		err := checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
+		if git.failed {
 			return nil
 		}
-		if executor.CancellationRequested() {
-			return errors.New("destroy cancelled before removing raw launch record")
-		}
-		git := executorGitLocal(executor)
-		return checkpoint.RemoveLaunchRecord(cancellableLaunchGit{runner: &git, executor: executor}, projectDirectory, session.ID)
+		return err
 	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
