@@ -99,13 +99,13 @@ func (r *StartingSessionRegistration) Close() {
 }
 
 // ManagedSessionHandle is a session actor's command side and latest view. It
-// is copied freely; View is this handle's own receiver (clone it for another
-// holder).
+// is copied freely; View is this handle's own place in the session's views
+// (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
 	SessionID string
 	Commands  async.MpscSender[ActorCommand]
 	Releases  *async.Unbounded[ReturnedConnection]
-	View      *async.WatchReceiver[client.ManagedSessionView]
+	View      *async.WatchCellReader[client.ManagedSessionView]
 }
 
 // TriggerLiveSync requests a non-final live mirror sync when an actor exists.
@@ -293,7 +293,7 @@ func (l *ManagedSessionLease) Close() {
 	}
 }
 
-// Clone is a copy of the handle with a receiver of its own (Rust's Clone):
+// Clone is a copy of the handle with a place of its own (Rust's Clone):
 // it has seen the view this handle has seen.
 func (h *ManagedSessionHandle) Clone() *ManagedSessionHandle {
 	return &ManagedSessionHandle{SessionID: h.SessionID, Commands: h.Commands, Releases: h.Releases, View: h.View.Clone()}

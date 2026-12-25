@@ -37,6 +37,32 @@ func unreadParkedCompletions(p *wiretypes.RuntimeProjection, feed *core.Activity
 	return entries
 }
 
+// keepFormOccurrences fills in what forms no longer say about when each request
+// was raised, from the previous publication. The store forgets that as it
+// records the answer, before the worker stops showing the request. A request's
+// identity includes it, so it lasts until the request leaves the list.
+func keepFormOccurrences(previous, forms []core.ActivityFeedEntry) {
+	for i := range forms {
+		form := &forms[i]
+		if form.OccurrenceSeq != 0 && form.CreatedAtMs != 0 {
+			continue
+		}
+		slot := core.FormSlotKey(form.Holder, form.Native, form.RequestID)
+		for _, held := range previous {
+			if core.FormSlotKey(held.Holder, held.Native, held.RequestID) != slot || core.FormOccurrenceChanged(held, *form) {
+				continue
+			}
+			if form.OccurrenceSeq == 0 {
+				form.OccurrenceSeq = held.OccurrenceSeq
+			}
+			if form.CreatedAtMs == 0 {
+				form.CreatedAtMs = held.CreatedAtMs
+			}
+			break
+		}
+	}
+}
+
 // Only publication calls this rule. Raw owner views are compared before attention
 // is overlaid, so the overlay cannot make an unchanged input appear dirty.
 func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *store.CommittedState, before, feed *core.ActivityFeed) {
@@ -175,6 +201,7 @@ func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *sto
 	}
 	projected := projectStates(next, ids, committed, parked)
 	next.ActivityForms = projected.forms
+	keepFormOccurrences(previous.ActivityForms, next.ActivityForms)
 	next.Metadata.FormHolders = previous.Metadata.FormHolders
 	next.Metadata.SessionAttention = previous.Metadata.SessionAttention
 	next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals

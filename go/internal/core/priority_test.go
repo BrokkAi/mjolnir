@@ -282,14 +282,25 @@ func TestPriorityLateAnswerKeepsWorkPosition(t *testing.T) {
 		"s":     {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true, WorkComplete: work},
 		"other": {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true, WorkComplete: &WorkCompleteNotice{EpisodeID: "child", CompletedAtMs: 500, IdleSinceMs: 1500}},
 	}, Feed: &ActivityFeed{}}
+	recorded := uint64(4)
+	input.RecordedSeq = func(e ActivityFeedEntry) uint64 {
+		if e.Kind == ActivityWorkComplete && e.EpisodeID == "ep" {
+			return recorded
+		}
+		return 0
+	}
 	before, _ := ProjectPriority(input)
-	if len(before.Items) != 2 || before.Items[0].ID != "turn:other:child" || before.Items[1].CreatedAtMs != 1000 || before.Items[0].CreatedAtMs != 1500 {
+	if len(before.Items) != 2 || before.Items[1].Seq != 4 || before.Items[0].ID != "turn:other:child" || before.Items[1].CreatedAtMs != 1000 || before.Items[0].CreatedAtMs != 1500 {
 		t.Fatalf("before: %+v", before)
 	}
-	input.Feed.Answers = []ActivityFeedEntry{{SessionID: "s", CreatedAtMs: 1000, Completion: &NotificationStackEntry{CompletedOrdinal: 1, Message: EntryMessageFound{Value: "agent:r1"}, Relevance: &TurnRelevance{Answer: true}}}}
+	input.Feed.Answers = []ActivityFeedEntry{{Seq: 6, SessionID: "s", CreatedAtMs: 1000, Completion: &NotificationStackEntry{CompletedOrdinal: 1, Message: EntryMessageFound{Value: "agent:r1"}, Relevance: &TurnRelevance{Answer: true}}}}
 	after, _ := ProjectPriority(input)
-	if len(after.Items) != 2 || before.Items[0].ID != after.Items[0].ID || before.Items[1].ID != after.Items[1].ID || after.Items[1].CreatedAtMs != 1000 {
+	if len(after.Items) != 2 || before.Items[0].ID != after.Items[0].ID || before.Items[1].ID != after.Items[1].ID || after.Items[1].Seq != 4 || after.Items[1].CreatedAtMs != 1000 {
 		t.Fatalf("after: %+v", after)
+	}
+	recorded = 0
+	if unrecorded, _ := ProjectPriority(input); unrecorded.Items[1].Seq != 6 {
+		t.Fatalf("work not recorded yet: %+v", unrecorded)
 	}
 	child := input.Sessions["other"]
 	child.WorkComplete.IdleSinceMs = 2000

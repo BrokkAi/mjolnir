@@ -1192,7 +1192,6 @@ func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionLosesItsActor(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer handle.View.Close()
 		if v := handle.View.Borrow(); v.Connectivity() != client.RelayConnecting {
 			t.Fatalf("expected a connecting handle before the transcript arrives, got %+v", v)
 		}

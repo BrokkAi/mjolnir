@@ -68,6 +68,16 @@ cat > "$temporary"
 mv -f -- "$temporary" "$path"
 `
 
+// ControllerWritesSessionGithubToken is whether the controller itself puts a
+// session's GitHub token in its worker root: before a worker starts, and
+// before a branch push from a root whose worker may be gone. A credential-free
+// session never holds a token. On a Windows host the install script cannot
+// run, and a branch push there uses the host's own Git sign-in; the session's
+// `gh` launcher reads the token that credential sync gives the live worker.
+func ControllerWritesSessionGithubToken(session *core.SessionRecord, locator *core.TargetsTargetLocator) bool {
+	return !session.NoGithubCredentials && !locator.HostOS().IsWindows()
+}
+
 // InstallConfiguredSessionGithubToken refreshes the override before a
 // worker starts, including retained workers. Lifecycle ownership excludes
 // periodic reconciliation while this runs.
