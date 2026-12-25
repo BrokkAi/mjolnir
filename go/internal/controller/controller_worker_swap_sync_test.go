@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,23 +59,32 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		// lifecycle: a person's request, which cancels the running sync and
 		// holds handoff admission. An automatic upgrade gives way instead.
 		lifecycle bool
-		run       func(admission *core.SessionAdmission, executor core.CommandExecutor) error
+		// prepare runs on the test's goroutine, which alone may fail the
+		// test, and returns the swap.
+		prepare func(t *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error
 	}{
-		{"automatic upgrade", false, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
-			outcome, err := controller.UpgradeSessionWorker(ctx, admission, id, executor, &channels.Control, &older)
-			if _, deferred := outcome.(WorkerUpgradeOutcomeDeferred); err == nil && !deferred {
-				t.Errorf("the upgrade ended before the stop: %#v", outcome)
+		{"automatic upgrade", false, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
+			return func() error {
+				outcome, err := controller.UpgradeSessionWorker(ctx, admission, id, executor, &channels.Control, &older)
+				if _, deferred := outcome.(WorkerUpgradeOutcomeDeferred); err == nil && !deferred {
+					return fmt.Errorf("the upgrade ended before the stop: %#v", outcome)
+				}
+				return err
 			}
-			return err
 		}},
-		{"restart", true, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
-			return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, preparedRestart(t, ctx, controller, executor))
+		{"restart", true, func(t *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
+			worker := preparedRestart(t, ctx, controller, executor)
+			return func() error {
+				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, worker)
+			}
 		}},
-		{"suspend upgrade", true, func(admission *core.SessionAdmission, executor core.CommandExecutor) error {
-			_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
-			})
-			return err
+		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
+			return func() error {
+				_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
+					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+				})
+				return err
+			}
 		}},
 	} {
 		t.Run(swap.name, func(t *testing.T) {
@@ -93,8 +103,11 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			admission := store.SessionAdmission(id)
 			defer admission.Release()
 			swapped := make(chan error, 1)
-			go func() { swapped <- swap.run(&admission, executor) }()
+			run := swap.prepare(t, &admission, executor)
+			go func() { swapped <- run() }()
 			select {
+			case <-ctx.Done():
+				t.Fatal("the swap neither ended nor cancelled the sync")
 			case <-turn.Done():
 				if !swap.lifecycle {
 					t.Error("the automatic upgrade cancelled the running sync")
@@ -108,7 +121,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 					var err error
 					for err == nil {
 						if err = slot.WaitAvailable(ctx); err == nil {
-							err = swap.run(&admission, executor)
+							err = run()
 						}
 						if err == nil {
 							err = ctx.Err()
