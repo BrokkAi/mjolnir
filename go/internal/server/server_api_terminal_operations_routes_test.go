@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -31,9 +32,9 @@ func (b *terminalRecorder) note(format string, args ...any) {
 	b.calls.Add(fmt.Sprintf(format, args...))
 }
 
-func (b *terminalRecorder) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) (client.TargetTestResult, error) {
+func (b *terminalRecorder) MachineTestTarget(ctx context.Context, request client.TestTargetRequest) ([]l10n.Message, error) {
 	b.note("test_target(%s)", request.TargetID)
-	return client.TargetTestResult{Warnings: []string{"linger disabled"}}, nil
+	return []l10n.Message{l10n.Msg("Settings")}, nil
 }
 
 func (b *terminalRecorder) TerminalRefreshImportedSession(ctx context.Context) {
@@ -120,7 +121,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		answer             string
 		call               string
 	}{
-		{"POST", "/machines/targets/test", `{"target_id":"host"}`, 200, `{"warnings":["linger disabled"]}`, "test_target(host)"},
+		{"POST", "/machines/targets/test", `{"target_id":"host"}`, 200, `{"warnings":["Settings"]}`, "test_target(host)"},
 		{"POST", "/sessions/session-1/interrupt-all", "", 200, `{"requested":2,"failures":[]}`, "interrupt_all(session-1)"},
 		{"POST", "/sessions/session-1/commands", `{"command_id":"id","command":{"type":"clear_queued_prompts"}}`, 200, "41", "submit_session_command(session-1,id)"},
 		{"POST", "/sessions/session-1/startup-prompts", `{"command_id":"id","text":"text","prompt":[],"encoded_draft":"text"}`, 204, "", "queue_startup_prompt(session-1,id,text)"},
@@ -146,6 +147,14 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		if calls := recorded.calls.All()[before:]; !reflect.DeepEqual(calls, []string{route.call}) {
 			t.Fatalf("%s %s: backend calls = %v, want %q", route.method, route.path, calls, route.call)
 		}
+	}
+
+	// The daemon serves clients of several languages at once, so the
+	// target's warnings are worded in the language of the request.
+	french := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json", "Accept-Language": "fr"}
+	worded := request(app, http.MethodPost, "/api/v1/machines/targets/test", french, `{"target_id":"host"}`)
+	if got := strings.TrimSpace(worded.Body.String()); got != `{"warnings":["Paramètres"]}` {
+		t.Fatalf("French test_target body = %s", got)
 	}
 
 	// An id the startup prompt was already queued under with a different

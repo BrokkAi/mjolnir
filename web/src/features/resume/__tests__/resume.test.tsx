@@ -604,6 +604,65 @@ it('shows captured checkout details without live counts', () => {
   expect(screen.queryByText('Host checkout retained')).not.toBeInTheDocument();
 });
 
+it('keeps the spaces of checkout names and shows every character', () => {
+  const exact = (text: string) => text;
+  render(<Preview preview={{
+    ...CONVERSION,
+    checkout: '/home/me/my  app\u202E',
+    destination: '/workspace/my  app',
+    branch: 'feat\u202Eure',
+    fetch_url: '/srv/git/my  app',
+    push_urls: ['/srv/push\tdir', 'esc\x1b[2J'],
+    default_branch: 'ma\nin',
+  }} />);
+  for (const [shown, tag] of [
+    ['Clone /srv/git/my  app (default branch "ma\\nin") into /workspace/my  app on branch "feat\\u202eure"; push to "/srv/push\\tdir", "esc\\x1b[2J".', 'P'],
+    ['"/home/me/my  app\\u202e"', 'DD'],
+    ['"feat\\u202eure"', 'DD'],
+    ['"/home/me/my  app\\u202e" stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.', 'P'],
+  ]) {
+    const element = screen.getByText(shown, { normalizer: exact });
+    expect(element.tagName).toBe(tag);
+    expect(element).toHaveClass('whitespace-pre-wrap');
+  }
+});
+
+it('keeps the spaces of suspended session locations and saved directories and shows every character', async () => {
+  const exact = (text: string) => text;
+  const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+  const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+  const summary = { ...suspendedSummary(), display_location: name } as ViewerSession;
+  seedStore([summary], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })]);
+  mockFetch({
+    '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [summary], total: 1, has_more: false }),
+    '/api/v1/sessions/s1/row': () => jsonResponse({
+      revision: 1,
+      row: {
+        ...suspendedDetail(),
+        display_location: name,
+        compatible_resume_targets: ['t2', 'bare'],
+        additional_mounts: [
+          { source: '/host/my  dir', destination: '/work/a', access: 'ro' },
+          { source: name, destination: '/work/b', access: 'ro' },
+        ],
+      },
+    } as SessionRowResponse),
+    '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+  });
+  render(<ResumeView workspaceId="w1" sessionId="s1" />);
+  const header = await screen.findByText(`suspended · ${shown} · p1`, { normalizer: exact });
+  expect(header).toHaveClass('whitespace-pre-wrap');
+  const row = screen.getByText(`${shown} · p1 · running`, { normalizer: exact });
+  expect(row).toHaveClass('whitespace-pre', 'text-ellipsis');
+  expect(row).not.toHaveClass('truncate');
+  fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'bare' } });
+  const saved = screen.getByText(
+    `A bare target cannot attach directories. The session starts without its saved directories: /host/my  dir, ${shown}. They stay saved for a later resume in a container.`,
+    { normalizer: exact },
+  );
+  expect(saved).toHaveClass('whitespace-pre-wrap');
+});
+
 // Hard-won: #2570: the preview said that untracked files are copied into the container
 it('says which uncommitted work a converted checkout loses', () => {
   const warnings = (preview: Partial<RawConversionPreview>) => {

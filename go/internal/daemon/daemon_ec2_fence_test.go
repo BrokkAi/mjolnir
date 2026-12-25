@@ -955,6 +955,10 @@ func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
 			t.Fatalf("%s groups: %#v", name, groups)
 		}
 		state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+		state.markEc2OperationDead(identity, name, "old", "confirmed")
+		if dead := withOwner(state, func(o *runtimeStateOwner) bool { return o.sessionOnDeadEc2Host(child.ID) }); dead != (name == "matching") {
+			t.Fatalf("%s admission dead = %v", name, dead)
+		}
 		resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
 		resumeWaitConnected(t, manager, child.ID)
 		summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
@@ -1001,6 +1005,9 @@ func TestHousekeepingParkDeadEc2(t *testing.T) {
 	check(core.ParkOutcomeBusy)
 	state.markEc2OperationDead(identity, "host", "old", "confirmed")
 	check(core.ParkOutcomeNotRunning)
+	if why, err := state.ParkIdleSession(t.Context(), child.ID, core.IdleParkTerms{}); err != nil || why != idleParkNotRunning {
+		t.Fatalf("idle park refusal = %q, %v", why, err)
+	}
 	state.clearEc2OperationDeadAfterReload(identity)
 	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
 	check(core.ParkOutcomeNotRunning)
@@ -1037,6 +1044,7 @@ func TestEc2ReplacementFencingAllowsAlreadyLostMemberWithTarget(t *testing.T) {
 	if lostChild == nil || lostChild.State != core.SessionStateLost || lostChild.Target == nil {
 		t.Fatalf("child should be Lost with retained Target: %+v", lostChild)
 	}
+	state.mailboxWake.drainScopes(time.Now())
 	// Spot fencing must still retire both members and queue the parent for auto-resume.
 	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
 	resumeMust(t, err)
@@ -1048,5 +1056,10 @@ func TestEc2ReplacementFencingAllowsAlreadyLostMemberWithTarget(t *testing.T) {
 	}
 	if got := resumeDurableRecord(t, child.ID); got == nil || got.State != core.SessionStateLost || got.Target != nil {
 		t.Fatalf("child after fence: %+v", got)
+	} else if got.LastError == nil || lostChild.LastError == nil || *got.LastError != *lostChild.LastError {
+		t.Fatalf("fence changed manual loss: before %+v, after %+v", lostChild, got)
+	}
+	if _, _, woke, _ := state.mailboxWake.drainScopes(time.Now()); len(woke[parent.ID].children) != 0 {
+		t.Fatalf("duplicate child report wake: %+v", woke)
 	}
 }

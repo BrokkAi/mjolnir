@@ -14,6 +14,7 @@ import type {
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
 import { onLanguageChange, t, tf, tn } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 import { useSessionStore } from '../../stores/useSessionStore';
 
 /**
@@ -360,10 +361,10 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
             {entry.diffstats.slice(0, 3).map(stat => (
               <span
                 key={stat.path}
-                title={stat.path}
+                title={visiblePath(stat.path)}
                 className="inline-flex items-center gap-1 rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px]"
               >
-                <span className="max-w-32 truncate text-muted">{stat.path.split('/').pop() || stat.path}</span>
+                <span className="max-w-32 overflow-hidden text-ellipsis whitespace-pre text-muted">{visiblePath(stat.path.split('/').pop() || stat.path)}</span>
                 <span className="text-ok">+{stat.insertions}</span>
                 <span className="text-danger">-{stat.deletions}</span>
               </span>

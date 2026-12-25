@@ -65,15 +65,16 @@ type ContainerPreflight struct {
 	Cgroups  CgroupCapabilities
 }
 
-// ContainerPreflightWarning is one non-fatal host configuration problem.
+// ContainerPreflightWarning is one non-fatal host configuration problem. Its
+// sentences stay in pieces so each surface words them for its own reader.
 type ContainerPreflightWarning struct {
-	Detail      string
-	Remediation string
+	Detail      l10n.Message
+	Remediation l10n.Message
 }
 
 // Notice is the warning as one notice line.
-func (w ContainerPreflightWarning) Notice() string {
-	return w.Detail + " " + w.Remediation
+func (w ContainerPreflightWarning) Notice() l10n.Message {
+	return l10n.Msg("%s %s", w.Detail, w.Remediation)
 }
 
 // podmanHost is where the Podman prerequisite probes run: this host when ssh
@@ -1316,7 +1317,7 @@ func CgroupLimitAnyRequestedBy(target *core.TargetsTargetTemplate) bool {
 // `user@.service`, so their rootless Podman runs with only the pids
 // controller. runc then fails every container that sets `--cpus` or
 // `--memory`, naming a missing `cpu.max` or `memory.swap.max`.
-const cgroupDelegationRemediation = "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again."
+const cgroupDelegationRemediation l10n.Text = "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again."
 
 // CgroupCapabilities is what an engine's preflight learned about the cgroup
 // limits it can enforce.
@@ -1334,26 +1335,24 @@ func (c *CgroupCapabilities) warning(engine string, ssh *core.SshTarget) *Contai
 	if len(c.UnenforceableLimits) == 0 {
 		return nil
 	}
-	names := make([]string, len(c.UnenforceableLimits))
-	for i, limit := range c.UnenforceableLimits {
-		names[i] = limit.controller()
+	// CgroupLimitAll has two limits, so one name or a pair covers every case.
+	var controllers any = c.UnenforceableLimits[0].controller()
+	if len(c.UnenforceableLimits) > 1 {
+		controllers = l10n.Msg("%s and %s", c.UnenforceableLimits[0].controller(), c.UnenforceableLimits[1].controller())
 	}
-	controllers := strings.Join(names, " and ")
-	scope := ""
-	if ssh != nil {
-		scope = fmt.Sprintf("On %s: ", ssh.Destination)
-	}
-	upgrade := ""
+	remediation := l10n.Msg(cgroupDelegationRemediation)
 	if c.needsCgroupV2 {
-		upgrade = "Enable cgroup v2, then configure delegation. "
+		remediation = l10n.Msg("Enable cgroup v2, then configure delegation. %s", remediation)
 	}
-	restart := ""
 	if engine == "Docker" {
-		restart = " Restart the user Docker service after changing delegation."
+		remediation = l10n.Msg("%s Restart the user Docker service after changing delegation.", remediation)
+	}
+	if ssh != nil {
+		remediation = l10n.Msg("On %s: %s", ssh.Destination, remediation)
 	}
 	return &ContainerPreflightWarning{
-		Detail:      fmt.Sprintf("Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.", engine, controllers),
-		Remediation: scope + upgrade + cgroupDelegationRemediation + restart,
+		Detail:      l10n.Msg("Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.", engine, controllers),
+		Remediation: remediation,
 	}
 }
 
@@ -1405,7 +1404,8 @@ func UnenforceableContainerLimits(host *core.ImageHost, preflight *CgroupCapabil
 		return !requested(limit)
 	})
 	if warning := cgroups.warning(engine, ssh); warning != nil {
-		executor.NotifyNotice(warning.Notice())
+		// NotifyNotice carries plain text, so this lifecycle notice stays English like the others.
+		executor.NotifyNotice(warning.Notice().English())
 	}
 	return cgroups.UnenforceableLimits
 }
@@ -1606,7 +1606,7 @@ func podmanInfoFailure(host podmanHost, observation string) error {
 // usable target fail. A nil output means the probe's result was missing.
 func sshPodmanLingerWarning(ssh *core.SshTarget, output *core.CommandOutput) *ContainerPreflightWarning {
 	if output == nil {
-		warning := lingerUnavailableWarning(ssh, "the probe could not run: the preflight output did not include it")
+		warning := lingerUnavailableWarning(ssh, l10n.Msg("the probe could not run: the preflight output did not include it"))
 		return &warning
 	}
 	linger := preflightLossy(output.Stdout)
@@ -1616,20 +1616,20 @@ func sshPodmanLingerWarning(ssh *core.SshTarget, output *core.CommandOutput) *Co
 		return nil
 	case output.Status == 0 && value == "no":
 		return &ContainerPreflightWarning{
-			Detail:      fmt.Sprintf("Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.", ssh.Destination),
-			Remediation: fmt.Sprintf("On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.", ssh.Destination),
+			Detail:      l10n.Msg("Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.", ssh.Destination),
+			Remediation: l10n.Msg("On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.", ssh.Destination),
 		}
 	}
 	status := output.Status
 	stderr := strings.TrimSpace(preflightLossy(output.Stderr))
-	var reason string
+	var reason l10n.Message
 	switch {
 	case status == 127 || strings.Contains(stderr, "loginctl: not found"):
-		reason = "`loginctl` was not found; this host may not use systemd"
+		reason = l10n.Msg("`loginctl` was not found; this host may not use systemd")
 	case status != 0:
-		reason = fmt.Sprintf("`loginctl` exited with status %d: %s", status, stderr)
+		reason = l10n.Msg("`loginctl` exited with status %d: %s", status, stderr)
 	default:
-		reason = fmt.Sprintf("`loginctl` returned an unrecognized Linger value %s", core.RustDebugString(linger))
+		reason = l10n.Msg("`loginctl` returned an unrecognized Linger value %s", core.RustDebugString(linger))
 	}
 	warning := lingerUnavailableWarning(ssh, reason)
 	return &warning
@@ -1646,10 +1646,10 @@ func preflightASCIILower(text string) string {
 	return string(lowered)
 }
 
-func lingerUnavailableWarning(ssh *core.SshTarget, reason string) ContainerPreflightWarning {
+func lingerUnavailableWarning(ssh *core.SshTarget, reason l10n.Message) ContainerPreflightWarning {
 	return ContainerPreflightWarning{
-		Detail:      fmt.Sprintf("Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.", ssh.Destination, reason),
-		Remediation: fmt.Sprintf("Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.", ssh.Destination),
+		Detail:      l10n.Msg("Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.", ssh.Destination, reason),
+		Remediation: l10n.Msg("Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.", ssh.Destination),
 	}
 }
 

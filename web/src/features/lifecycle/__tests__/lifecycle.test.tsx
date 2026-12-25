@@ -569,6 +569,19 @@ describe('Session lifecycle dialogs', () => {
     });
   });
 
+  it('keeps the spaces of the location in the destroy dialog and shows every character', async () => {
+    const exact = (text: string) => text;
+    const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+    const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+    useSessionStore.setState({ sessionsById: { s1: session({ display_location: name }) } });
+    render(<SessionActionModal />);
+    openModal('destroy');
+    const location = await screen.findByText(shown, { normalizer: exact });
+    expect(location.tagName).toBe('DD');
+    expect(location).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(location).not.toHaveClass('truncate');
+  });
+
   it('destroys through the dedicated route and navigates away from the session', async () => {
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/destroy': () => new Response('', { status: 202 }),

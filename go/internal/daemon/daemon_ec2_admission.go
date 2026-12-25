@@ -41,14 +41,16 @@ func (o *runtimeStateOwner) sessionOnDeadEc2Host(sessionID string) bool {
 	}
 	if session.TargetRuntime == nil {
 		ownerID, known := state.EnvironmentOwnerID(sessionID)
-		if !known || ownerID == sessionID {
+		if !known {
 			return false
 		}
 		owner := state.Sessions.GetShared(ownerID)
-		if owner == nil || owner.Target == nil || !owner.Target.SameResource(session.Target) {
+		if owner == nil {
 			return false
 		}
-		session = owner
+		effective := *session
+		effective.TargetRuntime = session.RuntimeWithPlacement(ownerID, owner.Target, owner.TargetRuntime)
+		session = &effective
 	}
 	identity, _ := recordedCreateIdentity(session)
 	info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(identity)]

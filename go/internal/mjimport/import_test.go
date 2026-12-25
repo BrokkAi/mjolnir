@@ -725,7 +725,7 @@ func TestImportWithoutRemoteTrackingRefsReportsHowToRecover(t *testing.T) {
 	app := filepath.Join(directory, "app")
 	importTestInitializeRepository(t, app, "app")
 	importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
-	_, err := importDeltaBase(app, "https://github.com/example/app.git")
+	_, _, err := importDeltaBase(app, "https://github.com/example/app.git")
 
 	importTestErrorContains(t, err, "has no remote-tracking refs to import against", "")
 }
@@ -1854,9 +1854,9 @@ func TestDetachedImportUsesTheSelectedNonoriginRemoteBaseline(t *testing.T) {
 	importTestGit(t, app, "remote", "rename", "origin", "upstream")
 	importTestGit(t, app, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main")
 	importTestGit(t, app, "checkout", "--detach")
-	baseline, err := importDeltaBase(app, "https://github.com/example/app.git")
-	if err != nil {
-		t.Fatal(err)
+	baseline, unverifiable, err := importDeltaBase(app, "https://github.com/example/app.git")
+	if err != nil || unverifiable != nil {
+		t.Fatal(err, unverifiable)
 	}
 	if baseline == "" {
 		t.Fatal("empty baseline")

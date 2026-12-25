@@ -2518,6 +2518,7 @@
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -2748,6 +2749,11 @@
         "internal/cli/main.go"
       ]
     },
+    "%s Restart the user Docker service after changing delegation.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -2809,6 +2815,7 @@
         "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/setup/doctor.go",
+        "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
     },
@@ -6360,6 +6367,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -6905,7 +6917,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.": {
+    "Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -8651,6 +8663,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Enable cgroup v2, then configure delegation. %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Enable orchestrators (requires Mjolnir delegation)": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9867,6 +9884,11 @@
     "Has a reply for you": {
       "in": [
         "internal/store/web_push.go"
+      ]
+    },
+    "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Hidden tracked edits": {
@@ -11561,6 +11583,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
@@ -12749,9 +12776,19 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "On %s, run: %s. mbx also removes this output once it reaches its target.max_age.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "On %s: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "On %s: %s See %s.": {
@@ -14244,6 +14281,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Push: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -14762,6 +14804,16 @@
     "Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Remove": {
@@ -15737,6 +15789,11 @@
     "Role changes on timeline": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "Rootless Podman": {
@@ -18546,7 +18603,7 @@
         "internal/controller/controller_move_session.go"
       ]
     },
-    "The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).": {
+    "The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -19069,7 +19126,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.": {
+    "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
       ]
@@ -19899,6 +19956,11 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {
@@ -21354,7 +21416,7 @@
         "internal/cli/daemon_container.go"
       ]
     },
-    "`at` requires bundle_id: it checks out the bundle's primary repository": {
+    "`at` requires `bundle_id`: it checks out the bundle's primary repository": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -21362,6 +21424,11 @@
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "`bundle_id` is required for container targets": {
+      "in": [
+        "internal/server/server_validation.go"
       ]
     },
     "`cpus` %s is not a positive whole number": {
@@ -21387,6 +21454,21 @@
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "`loginctl` exited with status %d: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` returned an unrecognized Linger value %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
+    "`loginctl` was not found; this host may not use systemd": {
+      "in": [
+        "internal/targets/targets_preflight.go"
       ]
     },
     "`memory` %s must be positive": {
@@ -21443,6 +21525,11 @@
     "`no_later_history` requires `at`: it limits the history of that checkout": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "`project_directory` is required exactly for bare targets": {
+      "in": [
+        "internal/server/server_validation.go"
       ]
     },
     "`ssh %s true` failed: %s": {
@@ -22009,11 +22096,6 @@
         "internal/core/config_targets.go"
       ]
     },
-    "bundle_id is required for container targets": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
     "cached read %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -22408,7 +22490,7 @@
         "internal/core/config_targets.go"
       ]
     },
-    "container targets require bundle_id, not project_directory": {
+    "container targets require `bundle_id`, not `project_directory`": {
       "in": [
         "internal/server/server_validation.go"
       ]
@@ -23291,7 +23373,7 @@
         "internal/core/config.go"
       ]
     },
-    "harness conflicts with profile_id": {
+    "harness conflicts with `profile_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -23569,11 +23651,6 @@
         "internal/core/config_loading.go"
       ]
     },
-    "invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
-      "in": [
-        "internal/server/server_validation.go"
-      ]
-    },
     "invalid Codex profile name %s; use ASCII letters, digits, '-' or '_'": {
       "in": [
         "internal/core/codex_provider.go"
@@ -23602,6 +23679,16 @@
     "invalid Web Push subscription": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "invalid `%s`; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
+      "in": [
+        "internal/server/server_validation.go"
+      ]
+    },
+    "invalid `project_directory`: %v": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "invalid active_only": {
@@ -23674,11 +23761,6 @@
         "internal/daemon/daemon_priority_actions.go",
         "internal/daemon/daemon_terminal_operations.go",
         "internal/server/server_validation.go"
-      ]
-    },
-    "invalid project_directory: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "invalid since": {
@@ -24412,14 +24494,14 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "name a `profile_id` or model; this instance has no saved default to fall back on": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "name a profile_id or model; this instance has no saved default to fall back on": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "name a task id or use --all": {
@@ -25456,11 +25538,6 @@
     "project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project": {
       "in": [
         "internal/server/server_handlers.go"
-      ]
-    },
-    "project_directory is required exactly for bare targets": {
-      "in": [
-        "internal/server/server_validation.go"
       ]
     },
     "prompt failed (ACP auth_required): %s": {
@@ -26889,12 +26966,12 @@
         "internal/server/server_api_github.go"
       ]
     },
-    "supply bundle_id or a project_directory on the controller host containing a Git checkout with a network remote": {
+    "supply `bundle_id` or a `project_directory` on the controller host containing a Git checkout with a network remote": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
     },
-    "supply bundle_id, project_directory, or both": {
+    "supply `bundle_id`, `project_directory`, or both": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -27505,6 +27582,11 @@
         "internal/core/config_keys.go"
       ]
     },
+    "the probe could not run: the preflight output did not include it": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -27580,12 +27662,12 @@
         "internal/daemon/daemon_delegation.go"
       ]
     },
-    "the saved default names an unknown profile \"%s\"; name a profile_id": {
+    "the saved default names an unknown profile \"%s\"; name a `profile_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the saved default names an unknown target \"%s\"; name a target_id": {
+    "the saved default names an unknown target \"%s\"; name a `target_id`": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]

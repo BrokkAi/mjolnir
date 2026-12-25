@@ -142,15 +142,6 @@ func mirrorMissingRepositoriesNoticeOf(missing []string) (l10n.Message, bool) {
 	return l10n.Msg("The mirror did not restore these repositories: %s.", strings.Join(missing, ", ")), true
 }
 
-func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) error {
-	_, mirror := source.(restoreSourceMirror)
-	_, borrowed := checkout.(core.CheckoutBorrowed)
-	if mirror && borrowed {
-		return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
-	}
-	return nil
-}
-
 // droppedSettings is what a session has saved for a container and a bare
 // destination cannot use.
 type droppedSettings struct {
@@ -811,17 +802,29 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	return nil
 }
 
-func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID string) error {
-	if _, mirror := source.(restoreSourceMirror); mirror {
-		if owner, ok := c.State.EnvironmentOwnerID(sessionID); ok && owner != sessionID {
-			return errors.New("this sub-agent shares its parent's checkout and can't be restored on its own")
-		}
+// borrowedRecoveryRefusal is why a sub-agent that works in another session's
+// environment is never restored from a recovery copy.
+func borrowedRecoveryRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This sub-agent works in its parent's checkout and cannot be restored from a recovery copy on its own. Its conversation is still readable; ask the parent session to start a new sub-agent to continue its work.").Final()
+}
+
+// ensureRecoveryCopyOwned refuses to restore sessionID from source when the
+// session works in another session's environment. Its harness starts in the
+// owner's checkout, so a restore of its own would rebuild a workspace and
+// native history the harness never opens; a closed child is never resumed
+// independently of its parent. A session without a recovery copy passes.
+func (c *Controller) ensureRecoveryCopyOwned(source restoreSource, sessionID string) error {
+	if _, none := source.(restoreSourceNone); none {
+		return nil
 	}
-	checkout, err := c.State.Checkout(sessionID)
-	if err != nil {
-		return err
+	owner, ok := c.State.EnvironmentOwnerID(sessionID)
+	if !ok {
+		return fmt.Errorf("session %s has no environment owner binding", sessionID)
 	}
-	return ensureMirrorCheckoutOwned(source, checkout)
+	if owner != sessionID {
+		return borrowedRecoveryRefusal()
+	}
+	return nil
 }
 
 // Preview and completion report what the destination removes from the

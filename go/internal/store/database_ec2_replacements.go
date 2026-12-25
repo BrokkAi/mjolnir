@@ -135,7 +135,7 @@ func ListAttentionEc2HostReplacements() ([]core.Ec2HostReplacementRecord, error)
 	return listEc2Replacements(true)
 }
 
-func saveEc2Replacement(q Queryer, r core.Ec2HostReplacementRecord) error {
+func saveEc2Replacement(q *Transaction, r core.Ec2HostReplacementRecord) error {
 	if !r.Phase.IsValid() || (r.CurrentAttemptDisposition != nil && !r.CurrentAttemptDisposition.IsValid()) {
 		return errors.New("invalid EC2 replacement phase or attempt disposition")
 	}
@@ -148,6 +148,14 @@ func saveEc2Replacement(q Queryer, r core.Ec2HostReplacementRecord) error {
 		payloads = append(payloads, string(b))
 	}
 	_, err := q.Exec(`INSERT OR REPLACE INTO ec2_host_replacements (`+ec2ReplacementColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.TargetName, r.ReplacementID, r.OldOperation, r.OldInstanceID, r.Region, r.Account, r.AwsProfile, r.CompletedNewOperation, r.CurrentAttemptIndex, r.CurrentAttemptOperation, r.CurrentAttemptDisposition, r.Phase, r.StartedAt, r.UpdatedAt, payloads[0], payloads[1], payloads[2], payloads[3], r.LastError)
+	if err == nil && r.FenceReleased() && r.OldOperation != "" {
+		return markEc2ReplacementFenced(q, r.OldOperation)
+	}
+	return err
+}
+
+func markEc2ReplacementFenced(tx *Transaction, op string) error {
+	_, err := tx.Exec("UPDATE ec2_terminated_operations SET replacement_fenced=1 WHERE operation=?1", op)
 	return err
 }
 
@@ -158,7 +166,12 @@ type ec2ReplacementResult struct {
 
 func ClaimEc2HostReplacement(record core.Ec2HostReplacementRecord) (core.Ec2HostReplacementRecord, bool, error) {
 	result, err := submitDatabaseWrite("claim EC2 host replacement", func(c *Connection) (ec2ReplacementResult, error) {
-		prev, err := loadEc2Replacement(c, record.TargetName)
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return ec2ReplacementResult{}, err
+		}
+		defer tx.Rollback()
+		prev, err := loadEc2Replacement(tx, record.TargetName)
 		if err != nil {
 			return ec2ReplacementResult{}, err
 		}
@@ -170,16 +183,21 @@ func ClaimEc2HostReplacement(record core.Ec2HostReplacementRecord) (core.Ec2Host
 			return ec2ReplacementResult{}, nil
 		}
 		record.ReapTimestamps = d.ReapTimestamps
-		if err := saveEc2Replacement(c, record); err != nil {
+		if err := saveEc2Replacement(tx, record); err != nil {
 			return ec2ReplacementResult{}, err
 		}
-		return ec2ReplacementResult{record, true}, nil
+		return ec2ReplacementResult{record, true}, tx.Commit()
 	})
 	return result.record, result.changed, err
 }
 func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase core.Ec2HostReplacementPhase, mutate func(*core.Ec2HostReplacementRecord) error) (core.Ec2HostReplacementRecord, bool, error) {
 	result, err := submitDatabaseWrite("update EC2 host replacement", func(c *Connection) (ec2ReplacementResult, error) {
-		prev, err := loadEc2Replacement(c, targetName)
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return ec2ReplacementResult{}, err
+		}
+		defer tx.Rollback()
+		prev, err := loadEc2Replacement(tx, targetName)
 		if err != nil {
 			return ec2ReplacementResult{}, err
 		}
@@ -195,10 +213,10 @@ func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase
 		if prev.TargetName != targetName || prev.ReplacementID != replacementID {
 			return ec2ReplacementResult{}, errors.New("cannot change EC2 replacement identity")
 		}
-		if err := saveEc2Replacement(c, *prev); err != nil {
+		if err := saveEc2Replacement(tx, *prev); err != nil {
 			return ec2ReplacementResult{}, err
 		}
-		return ec2ReplacementResult{*prev, true}, nil
+		return ec2ReplacementResult{*prev, true}, tx.Commit()
 	})
 	return result.record, result.changed, err
 }
@@ -313,15 +331,77 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 // ListReleasedEc2ReplacementOldOperations rebuilds the retirement work
 // list on startup. The write transaction checks ownership again.
 func ListReleasedEc2ReplacementOldOperations() ([]string, error) {
-	c, err := openReader(DatabasePath())
+	tx, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
-	return releasedEc2OperationsWith(c, "")
+	defer done()
+	// Bound discovery by remote placements, not historical terminations.
+	// Legacy borrowers can inherit the environment's runtime.
+	rows, err := tx.Query(`SELECT DISTINCT coalesce(s.target_runtime_json, json_extract(e.placement_json,'$.runtime'))
+	FROM session_targets t JOIN sessions s USING(session_id)
+	LEFT JOIN environment_bindings b USING(session_id)
+	LEFT JOIN environments e ON e.environment_id = b.environment_id AND e.phase != 'reclaimed'
+	WHERE t.kind IN (` + remoteTargetKinds + `)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ops := map[string]bool{}
+	for rows.Next() {
+		var raw *string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if raw == nil {
+			continue
+		}
+		var runtime core.TargetRuntimeSettings
+		if err := json.Unmarshal([]byte(*raw), &runtime); err != nil {
+			return nil, err
+		}
+		if ssh, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
+			if op, ok := core.Ec2OperationOf(ssh.SSH); ok {
+				ops[op] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var released []string
+	for op := range ops {
+		ok, err := ec2RetirementAllowed(tx, op)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			released = append(released, op)
+		}
+	}
+	slices.Sort(released)
+	return released, nil
 }
 
-func releasedEc2OperationsWith(q Queryer, op string) ([]string, error) {
+func Ec2RetirementAllowed(op string) (bool, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return ec2RetirementAllowed(tx, op)
+}
+
+func ec2RetirementAllowed(q Queryer, op string) (bool, error) {
+	record, found, err := loadEc2TerminatedOperationWith(q, op)
+	if err != nil || !found || record.ReplacementFenced {
+		return record.ReplacementFenced, err
+	}
+	live, err := liveReleasedEc2Operations(q, op)
+	return len(live) > 0, err
+}
+
+func liveReleasedEc2Operations(q Queryer, op string) ([]string, error) {
 	rows, err := q.Query("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE ?1='' OR old_operation=?1 ORDER BY target_name", op)
 	if err != nil {
 		return nil, err
@@ -333,7 +413,7 @@ func releasedEc2OperationsWith(q Queryer, op string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if row.FenceReleased() {
+		if row.OldOperation != "" && row.FenceReleased() {
 			operations = append(operations, row.OldOperation)
 		}
 	}
@@ -354,14 +434,8 @@ func RetireGroupOnTerminatedEc2Host(input Ec2HostFenceGroupCommit) (Ec2HostFence
 		if !ok {
 			return skip, nil
 		}
-		_, terminated, err := loadEc2TerminatedOperationWith(tx, op)
-		if err != nil || !terminated {
-			return skip, err
-		}
-		// Proof of termination may precede the claim, or come from manual
-		// destruction. Only a released replacement authorizes retirement.
-		released, err := releasedEc2OperationsWith(tx, op)
-		if err != nil || len(released) == 0 {
+		allowed, err := ec2RetirementAllowed(tx, op)
+		if err != nil || !allowed {
 			return skip, err
 		}
 		return commitEc2FenceGroup(tx, input, nil)
@@ -466,21 +540,29 @@ func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replace
 	}
 	var result Ec2HostFenceGroupOutcome
 	for _, session := range current {
-		decision, err := retireEc2FenceMember(tx, session, env, input)
-		if err != nil {
-			return skip, err
-		}
-		if replacement != nil && decision == core.Ec2FenceRetireToErrorAutoResume {
-			found := false
-			for _, candidate := range replacement.SessionsToResume {
-				if candidate.SessionID == session.ID {
-					found = true
-					break
+		// Manual target loss already recorded the failure, revision, and mail
+		// state; detach only the target so concurrent report reconciliation
+		// observing that revision is not invalidated.
+		if session.State != core.SessionStateLost {
+			decision, err := retireEc2FenceMember(tx, session, env, input)
+			if err != nil {
+				return skip, err
+			}
+			if replacement != nil && decision == core.Ec2FenceRetireToErrorAutoResume {
+				found := false
+				for _, candidate := range replacement.SessionsToResume {
+					if candidate.SessionID == session.ID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
 				}
 			}
-			if !found {
-				replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
-			}
+		}
+		if err := detachEc2FenceTarget(tx, session); err != nil {
+			return skip, err
 		}
 		result.Sessions = append(result.Sessions, *session)
 	}
@@ -606,36 +688,37 @@ func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, env *Env
 			return 0, err
 		}
 	}
+	return decision, nil
+}
+
+func detachEc2FenceTarget(tx *Transaction, session *core.SessionRecord) error {
 	var restartTarget sql.NullString
-	err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
+	err := tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return err
 	}
 	if restartTarget.Valid {
 		target, err := core.UnmarshalTargetLocator([]byte(restartTarget.String))
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if targetLocatorsEqual(target, session.Target) {
 			if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?", session.ID); err != nil {
-				return 0, err
+				return err
 			}
 		}
 	}
 	session.Target = nil
-	if err := replaceTargets(tx, session); err != nil {
-		return 0, err
-	}
-	return decision, nil
+	return replaceTargets(tx, session)
 }
 
 // Ec2FenceRuntime also recognizes legacy borrowers that recorded the runtime
 // only on their environment. A different placement cannot identify this target.
 func Ec2FenceRuntime(session *core.SessionRecord, env *EnvironmentRecord) *core.TargetRuntimeSettings {
-	if session.TargetRuntime == nil && env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
-		return env.Placement.Runtime
+	if env == nil {
+		return session.TargetRuntime
 	}
-	return session.TargetRuntime
+	return session.RuntimeWithPlacement(env.OwnerSessionID, env.Placement.Target, env.Placement.Runtime)
 }
 
 // Keep a parked child wakeable from its mirror unless a permanent close won.

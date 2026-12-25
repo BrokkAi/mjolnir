@@ -60,6 +60,13 @@ func OrphansBecomeSubreaper() error {
 	return nil
 }
 
+// procGone is whether a failed procfs read means the process no longer
+// exists: its directory is gone (ENOENT), or it was collected between the
+// open and the read, which procfs reports as ESRCH.
+func procGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 // errInvalidStartTime stands for io::ErrorKind::InvalidData.
 var errInvalidStartTime = errors.New("invalid process start time")
 
@@ -106,7 +113,7 @@ func orphanTracked(spawn func() error, pid func() (uint32, bool)) error {
 		switch {
 		case err == nil:
 			children.registered[id] = ticks
-		case errors.Is(err, fs.ErrNotExist):
+		case procGone(err):
 			// A wait owner already collected this process.
 		default:
 			// Preserve the wait owner even if procfs is temporarily unreadable.
@@ -125,7 +132,8 @@ func orphanChildPIDs() ([]uint32, error) {
 	var result []uint32
 	for _, thread := range threads {
 		children, err := os.ReadFile(filepath.Join("/proc/self/task", thread.Name(), "children"))
-		if errors.Is(err, fs.ErrNotExist) {
+		// A thread can exit while the tasks are enumerated.
+		if procGone(err) {
 			continue
 		}
 		if err != nil {
@@ -156,7 +164,8 @@ func OrphansReapAdoptedChildren() error {
 	}
 	for _, pid := range direct {
 		ticks, err := orphanStartTicks(pid)
-		if errors.Is(err, fs.ErrNotExist) {
+		if procGone(err) {
+			// Its wait owner collected it after the task list was read.
 			continue
 		}
 		if err != nil {
@@ -176,7 +185,7 @@ func OrphansReapAdoptedChildren() error {
 	// changed while it was enumerated. Remove entries only by identity.
 	for pid, ticks := range children.registered {
 		now, err := orphanStartTicks(pid)
-		if err != nil || (now != ticks && ticks != 0) {
+		if procGone(err) || (err == nil && now != ticks && ticks != 0) {
 			delete(children.registered, pid)
 		}
 	}

@@ -193,6 +193,18 @@ describe('move session', () => {
     expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
   });
 
+  it('keeps the spaces of the session location and shows every character', () => {
+    const exact = (text: string) => text;
+    const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
+    const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
+    useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { ...SESSION, display_location: name })], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [] },
+    }));
+    mockFetch({});
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByText(`p1 · t1 · ${shown}`, { normalizer: exact })).toHaveClass('whitespace-pre-wrap');
+  });
+
   it('preserves pinned models, applies checkbox dependencies and omits a reverted edit', async () => {
     const row = liveRow('s1', { ...SESSION, subagents: {
       mode: 'mjolnir', straightforward: { model: 'pinned' }, orchestrators: true,

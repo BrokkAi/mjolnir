@@ -727,7 +727,7 @@ func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admissi
 // the daemon's debug thread stack during suspend.
 func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, swapOptions workerSwap, onAccepted func()) func(ctx context.Context) error {
 	purpose, interrupt := swapOptions.purpose, swapOptions.interrupt
-	return func(ctx context.Context) error {
+	return func(ctx context.Context) (result error) {
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
 			return err
@@ -830,9 +830,35 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 
 		harness := session.HarnessKind
-		swap, err := core.UpgradeActivityUnlessDraining(purpose.swapAdmissionLabel())
-		if err != nil {
-			return fmt.Errorf("%s: %w", purpose.drainingContext(), err)
+		var swap *core.UpgradeWork
+		// readmit takes lifecycle admission back after the swap, once. A
+		// Restart keeps its admission throughout and has nothing to take.
+		readmit := func() error { return nil }
+		if purpose == workerSwapPurposeSuspendUpgrade {
+			swap, err = takeSuspendWorkerSwap(executor, purpose.swapAdmissionLabel())
+			if err != nil {
+				return err
+			}
+			readmitted := false
+			readmit = func() error {
+				if readmitted {
+					return nil
+				}
+				readmitted = true
+				return executor.EndResumableWork("finish worker upgrade for suspend")
+			}
+			// The caller continues the suspend under lifecycle admission.
+			// Registered before the swap's release, so it runs after it.
+			defer func() {
+				if err := readmit(); err != nil {
+					result = err
+				}
+			}()
+		} else {
+			swap, err = core.UpgradeActivityUnlessDraining(purpose.swapAdmissionLabel())
+			if err != nil {
+				return fmt.Errorf("%s: %w", purpose.drainingContext(), err)
+			}
 		}
 		defer swap.Release()
 		lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, harness, core.WorkerReplacementOther)
@@ -923,6 +949,12 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
 		}
+		// Readiness waited without admission. Publish the replacement under
+		// it: if the handoff closed meanwhile, the restart intent stays and
+		// the next daemon settles it.
+		if err := readmit(); err != nil {
+			return err
+		}
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
@@ -932,6 +964,30 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		handedOn = true
 		lease.finishReplacement(*connection)
 		return nil
+	}
+}
+
+// takeSuspendWorkerSwap gives up the suspend's lifecycle admission and takes
+// the worker swap in its place, so the swap is the lifecycle's only
+// admission. Under it, a control command that stages its worker finds no
+// admission to yield and never waits for a drain that waits for the swap. A
+// draining or closed gate refuses the swap; the suspend then waits without
+// admission until the drain lapses, or the gate closes and the next daemon
+// resumes the suspend from its durable intent. The caller refills lifecycle
+// admission with EndResumableWork after releasing the swap.
+func takeSuspendWorkerSwap(executor core.CommandExecutor, label string) (*core.UpgradeWork, error) {
+	for {
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
+		}
+		swap, err := core.UpgradeActivityUnlessDraining(label)
+		if err == nil {
+			return swap, nil
+		}
+		// The gate refuses only while draining or once closed.
+		if err := executor.EndResumableWork(label); err != nil {
+			return nil, err
+		}
 	}
 }
 

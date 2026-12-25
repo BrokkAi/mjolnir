@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"iter"
-	"strconv"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
@@ -122,6 +121,7 @@ func TestEc2ReplaceMachineProvisionRecovery(t *testing.T) {
 	preparing := Ec2AttemptPreparing
 	refused := Ec2AttemptRefusedCleaning
 	failed := Ec2AttemptFailedCleaning
+	paused := Ec2AttemptDispositionPreprovisionPaused
 	base := Ec2ProvisionStepInput{ReplacementID: "r", CurrentAttemptIndex: 0, PlacementCount: 2, CurrentAttemptOperation: &op, Disposition: &launching, AttemptExists: true}
 	tests := []struct {
 		name      string
@@ -130,6 +130,15 @@ func TestEc2ReplaceMachineProvisionRecovery(t *testing.T) {
 		recovered string
 		index     int
 	}{
+		{"park before linking", func(i *Ec2ProvisionStepInput) {
+			i.Preprovisioning = true
+			i.Disposition = &paused
+			i.CurrentAttemptOperation = nil
+		}, Ec2ProvisionWait, "", 0},
+		{"pause before retry after fencing", func(i *Ec2ProvisionStepInput) {
+			i.Disposition = &paused
+			i.CurrentAttemptOperation = nil
+		}, Ec2ProvisionPause, "", 0},
 		{"empty instance inventory", func(i *Ec2ProvisionStepInput) { i.LaunchUncertain = true }, Ec2ProvisionPause, "", 0},
 		{"persisted instance wins over empty inventory", func(i *Ec2ProvisionStepInput) { i.LaunchUncertain = true; i.InstanceID = "i-1" }, Ec2ProvisionRecoverInstance, "i-1", 0},
 		{"tagged instance", func(i *Ec2ProvisionStepInput) { i.LaunchUncertain = true; i.InventoryInstanceID = "i-1" }, Ec2ProvisionRecoverInstance, "i-1", 0},
@@ -318,10 +327,21 @@ func (a ec2ProvisionActor) Moves(s ec2ProvisionModel) iter.Seq2[string, ec2Provi
 				i.OrphanInert = true
 				i.OrphanJobID = fmt.Sprintf("r:%d", s.Index)
 			}
-			d := Ec2ProvisionStepDecision(i)
-			if a.mutant == "ignore_destroy" || a.mutant == "ignore_eip" || a.mutant == "ignore_disposition" || a.mutant == "uncertain_rotation" {
-				d = ec2MutatedProvisionDecision(i, a.mutant)
+			// Hide one fact from the real decision function for each mutant.
+			switch a.mutant {
+			case "ignore_destroy":
+				i.DestroyRequested = false
+			case "ignore_eip":
+				i.EipAllocationPending = false
+			case "uncertain_rotation":
+				i.LaunchUncertain = false
+			case "ignore_disposition":
+				if disposition != nil && *disposition == Ec2AttemptFailedCleaning {
+					launching := Ec2AttemptLaunching
+					i.Disposition = &launching
+				}
 			}
+			d := Ec2ProvisionStepDecision(i)
 			switch {
 			case d.Effect == Ec2ProvisionCancel:
 				s.Paused = true
@@ -1035,119 +1055,6 @@ func TestEc2FenceParkedSubagent(t *testing.T) {
 	}
 }
 
-// The mutant copy differs only at the selected guard.
-func ec2MutatedProvisionDecision(i Ec2ProvisionStepInput, mutant string) Ec2ProvisionDecision {
-	d := Ec2ProvisionDecision{Effect: Ec2ProvisionPause, NextAttemptIndex: i.CurrentAttemptIndex, ReplacementJobID: i.ReplacementID + ":" + strconv.Itoa(i.CurrentAttemptIndex)}
-	if i.CurrentAttemptOperation != nil {
-		d.Operation = *i.CurrentAttemptOperation
-	}
-	if i.Cancelled {
-		d.Effect = Ec2ProvisionWait
-		return d
-	}
-	if i.AuthFailed || i.AccountMismatch {
-		return d
-	}
-	if (i.DestroyRequested && mutant != "ignore_destroy") || i.ConfigChanged {
-		d.Effect = Ec2ProvisionCancel
-		return d
-	}
-	if i.CurrentAttemptOperation == nil {
-		if i.CurrentAttemptIndex < 0 {
-			return d
-		}
-		if i.CurrentAttemptIndex >= i.PlacementCount {
-			d.Effect = Ec2ProvisionFail
-			return d
-		}
-		if i.OrphanPreparing && (!i.OrphanInert || i.OrphanJobID != d.ReplacementJobID) {
-			return d
-		}
-		if i.PreparedOperation != "" && !i.OrphanPreparing {
-			if !i.PreparedInert || i.PreparedJobID != d.ReplacementJobID {
-				return d
-			}
-			d.Operation = i.PreparedOperation
-			d.Effect = Ec2ProvisionLinkPreparing
-		} else {
-			d.Effect = Ec2ProvisionSweepAndPrepare
-		}
-		return d
-	}
-	if i.Disposition == nil || !i.Disposition.IsValid() {
-		return d
-	}
-	switch *i.Disposition {
-	case Ec2AttemptRefusedCleaning:
-		if i.CleanupSettled {
-			d.Effect = Ec2ProvisionAdvancePlacement
-			d.NextAttemptIndex++
-		} else {
-			d.Effect = Ec2ProvisionCleanAttempt
-		}
-		return d
-	case Ec2AttemptFailedCleaning:
-		if mutant != "ignore_disposition" {
-			if i.CleanupSettled {
-				d.Effect = Ec2ProvisionFail
-			} else {
-				d.Effect = Ec2ProvisionCleanAttempt
-			}
-			return d
-		}
-	case Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptReady:
-		if !i.AttemptExists {
-			return d
-		}
-	}
-	if *i.Disposition == Ec2AttemptReady && !i.HostReady {
-		return d
-	}
-	if i.HostReady {
-		d.Effect = Ec2ProvisionReady
-		return d
-	}
-	if *i.Disposition == Ec2AttemptPreparing {
-		d.Effect = Ec2ProvisionMarkLaunching
-		return d
-	}
-	if i.LaunchUncertain && mutant != "uncertain_rotation" {
-		d.RecoveredID = i.InstanceID
-		if d.RecoveredID == "" {
-			d.RecoveredID = i.InventoryInstanceID
-		}
-		if d.RecoveredID == "" {
-			return d
-		}
-		d.Effect = Ec2ProvisionRecoverInstance
-		return d
-	}
-	if i.EipAllocationPending && mutant != "ignore_eip" {
-		d.RecoveredID = i.EipAllocationID
-		if d.RecoveredID == "" {
-			d.RecoveredID = i.InventoryEipAllocationID
-		}
-		if d.RecoveredID == "" {
-			return d
-		}
-		d.Effect = Ec2ProvisionRecoverEIP
-		return d
-	}
-	if i.AmbiguousFailure {
-		return d
-	}
-	if i.PlacementRefused && i.InstanceID == "" {
-		d.Effect = Ec2ProvisionMarkRefusedCleaning
-		return d
-	}
-	if i.DeterministicFailure {
-		d.Effect = Ec2ProvisionMarkFailedCleaning
-		return d
-	}
-	d.Effect = Ec2ProvisionLaunchOrContinue
-	return d
-}
-
 func ec2FenceWithoutNilGuard(i Ec2FenceMemberInput) Ec2FenceDecision {
 	i.HasTarget = true
 	return Ec2FenceMemberDecision(i)
@@ -1266,6 +1173,9 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 					status = Ec2PreprovisionConfirmed
 				}
 				switch Ec2PreprovisionConfirmDecision(status, !confirmed) {
+				case Ec2PreprovisionWait, Ec2PreprovisionCancel:
+					// Only definitive confirmation and expired live notices are modeled.
+					panic("unexpected verdict for confirmed or expired live notice")
 				case Ec2PreprovisionFence:
 					n.Phase = Ec2ReplacementPhaseFencing
 					if a == "admission" {
@@ -1292,8 +1202,8 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 			s.Phase = Ec2ReplacementPhaseProvisioning
 			yield("release", s)
 		case Ec2ReplacementPhaseProvisioning:
-			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && step.Effect != Ec2ProvisionPause {
-				s.Paid++
+			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && step.Effect == Ec2ProvisionPause {
+				s.Phase = Ec2ReplacementPhasePaused
 			}
 			if a == "duplicate" {
 				s.Paid++
@@ -1303,13 +1213,18 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 			}
 			s.Done = true
 			yield("finish", s)
+		case Ec2ReplacementPhasePreprovisionAborted, Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFailed,
+			Ec2ReplacementPhasePaused, Ec2ReplacementPhaseCancelled:
+			panic("terminal phase without Done")
+		case Ec2ReplacementPhaseSwappingTarget, Ec2ReplacementPhaseResumingSessions, Ec2ReplacementPhaseCleaningOldHost:
+			panic("preprovision model ends before target swap")
 		}
 	}
 }
 func TestEc2PreprovisionModel(t *testing.T) {
 	checks := map[ec2PreActor]func(ec2PreModel) bool{
 		"uncertain": func(s ec2PreModel) bool {
-			return s.Attempt != Ec2AttemptDispositionPreprovisionPaused || !s.Done || s.Confirmed && s.Fenced && s.Released && s.Paid == 1
+			return s.Attempt != Ec2AttemptDispositionPreprovisionPaused || !s.Done || s.Phase == Ec2ReplacementPhasePaused && s.Confirmed && s.Fenced && s.Released && s.Paid == 1
 		},
 		"admission": func(s ec2PreModel) bool { return s.Confirmed || !Ec2ReplacementBlocksAdmission(s.Phase) },
 		"duplicate": func(s ec2PreModel) bool { return s.Paid <= 1 },

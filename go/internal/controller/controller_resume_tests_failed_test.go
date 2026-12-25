@@ -38,6 +38,7 @@ const (
 	failedWorkerPreflightChild       = "MJ_WORKER_PREFLIGHT_TEST_CHILD"
 	failedLostBundleResumeChild      = "MJ_TEST_LOST_BUNDLE_RESUME_CHILD"
 	failedMatchingFenceChild         = "MJ_TEST_FAILED_RESUME_MATCHING_FENCE"
+	failedBorrowedLegacyResumeChild  = "MJ_TEST_BORROWED_LEGACY_RESUME_CHILD"
 
 	failedSessionID = "0123456789abcdef0123456789abcdef"
 )
@@ -813,5 +814,121 @@ func TestReplacementShutdownRollbackPreservesDurableSource(t *testing.T) {
 			got.LastError == nil || *got.LastError != "resume failed: upload interrupted" {
 			t.Fatalf("ordinary rollback: %+v, %v", got, failure)
 		}
+	}
+}
+
+// Releases before 2.61.0 closed a running sub-agent through the ordinary
+// checkpoint, so an upgraded store can hold a stopped sub-agent that borrows
+// its parent's checkout and still names that archive. Its harness starts in
+// the parent's checkout (here a subdirectory of it), so a restore of its own
+// would key its history to a directory the harness never opens. Resume
+// refuses it before provisioning anything or touching the parent's checkout.
+func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
+	if _, ok := os.LookupEnv(failedBorrowedLegacyResumeChild); !ok {
+		directory := t.TempDir()
+		runIsolatedChild(t, failedIsolatedTest(t).
+			Env(failedBorrowedLegacyResumeChild, "1").
+			Env("MJ_DATA_DIR", filepath.Join(directory, "data")).
+			Env("MJ_CONFIG_DIR", filepath.Join(directory, "config")))
+		return
+	}
+	// Alone in this child process, so it installs the one writer.
+	installIsolatedWriter(t)
+
+	archives := filepath.Join(os.Getenv("MJ_DATA_DIR"), "archives")
+	requireNoError(t, os.MkdirAll(archives, 0o777))
+	const parentID = "11111111111111111111111111111111"
+	childID := failedSessionID
+	checkout := CommittedRepository(t)
+	// The release that wrote the archive captured a raw checkout's Git
+	// metadata, and the harness's history under the directory it ran in.
+	snapshot, err := checkpoint.CollectGitMetadataSnapshot(checkpoint.SystemGit{}, checkout, &checkpoint.GitCollectionSpec{
+		ID:                  "project",
+		RelativeDestination: "project",
+		History:             checkpoint.GitHistoryModeNoBundle{},
+	})
+	requireNoError(t, err)
+	input := CheckpointArchiveInput(childID, 2, []checkpoint.RepositorySnapshot{snapshot}, []core.NativeArtifact{{
+		RelativePath: filepath.Join("projects", checkpoint.ClaudeProjectSlug(filepath.Join(checkout, "nested")), "native-session.jsonl"),
+		Data:         core.NativeArtifactDataBytes("history\n"),
+		Mode:         0o600,
+	}})
+	input.Session.HarnessKind = core.HarnessKindClaude
+	input.Session.ProfileID = "claude"
+	archived := WriteCheckpointArchiveInput(archives, childID, input)
+	// The parent kept working after the child closed.
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("parent edit\n"), 0o666))
+
+	parent := store.CheckpointTestSession(parentID)
+	parent.HarnessKind = core.HarnessKindClaude
+	parent.LastProfile = "claude"
+	parent.TargetTemplateID = "local-bare"
+	parent.ProjectDirectory = &checkout
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(parentID)}
+	requireNoError(t, store.SaveSession(&parent))
+	// The child keeps the parent's directory, as the upgrade preserved it.
+	child := parent
+	child.ID = childID
+	child.State = core.SessionStateStopped
+	child.Target = nil
+	child.Checkpoint = &archived
+	relation := core.SubagentRecord{
+		Kind:             core.SubagentKindWorker,
+		ChildSessionID:   childID,
+		ParentSessionID:  parentID,
+		TaskName:         "inspect",
+		ProfileID:        "claude",
+		WorkingDirectory: "nested",
+		InitialPrompt:    "inspect",
+		RequestKey:       "inspect",
+		CreatedAt:        child.CreatedAt,
+	}
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	if owner, ok := state.EnvironmentOwnerID(childID); !ok || owner != parentID {
+		t.Fatalf("environment owner = %q, %v", owner, ok)
+	}
+	config := ResumeCompatibilityConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	controller := &Controller{Config: config, State: state}
+
+	parentCheckout := func() string {
+		data, err := os.ReadFile(filepath.Join(checkout, "nested", "file.txt"))
+		requireNoError(t, err)
+		return string(data) +
+			store.TestGit(checkout, []string{"status", "--porcelain", "--ignored"}) +
+			store.TestGit(checkout, []string{"show-ref", "--head"})
+	}
+	before := parentCheckout()
+	var commands []string
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		commands = append(commands, command.Program+" "+strings.Join(command.Args, " "))
+		return core.CommandOutput{Status: 1, Stderr: []byte("the test runs nothing")}, nil
+	}}
+	err = store.WorkerTestScopeAsync(context.Background(), childID, func(ctx context.Context) error {
+		_, err := controller.ResumeSessionControlled(ctx, childID, "claude", "local-bare", store.SessionResumeOptions{}, executor)
+		return err
+	})
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Error() != borrowedRecoveryRefusal().Error() {
+		t.Fatalf("resume error = %v; commands: %q", err, commands)
+	}
+	if len(commands) != 0 {
+		t.Fatalf("the refused resume ran commands: %q", commands)
+	}
+	stored, err := store.LoadSessionRecord(childID)
+	requireNoError(t, err)
+	if stored == nil || stored.State != core.SessionStateStopped || stored.Target != nil ||
+		stored.Checkpoint == nil || stored.Checkpoint.Sha256 != archived.Sha256 {
+		t.Fatalf("stored child = %+v", stored)
+	}
+	if _, err := os.Stat(core.CurrentDataLayout().WorkerRoot(childID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("child worker root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, core.ProjectReportRootDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("report directory in the parent's checkout: %v", err)
+	}
+	if after := parentCheckout(); after != before {
+		t.Fatalf("parent checkout changed:\n%s\nbecame\n%s", before, after)
 	}
 }

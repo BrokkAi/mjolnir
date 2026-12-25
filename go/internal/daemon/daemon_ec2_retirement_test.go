@@ -191,7 +191,14 @@ func TestDeadHostRetirementStartupAndDroppedIntent(t *testing.T) {
 		o.lifecycleIntents[owner.ID] = []*lifecycleTicket{intent.ticket}
 		return struct{}{}
 	})
-	releaseTestFence(t, owner.ID, state)
+	row := releaseTestFence(t, owner.ID, state)
+	// A second replacement overwrites this target before a fresh service
+	// can discover the still-contested session on the first host.
+	row.ReplacementID, row.OldOperation = "second", "next"
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: row.OldOperation}))
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("second replacement: %v %v", ok, err)
+	}
 	// A later group on this host proves startup has already skipped the
 	// contested group before we drop the intent. Only that drop can wake it.
 	other := ec2PodmanTestSession(identity, "z-other", "other", core.SessionStateRunning, nil)
@@ -239,13 +246,13 @@ func TestDeadHostRetirementDropsUnauthorizedHost(t *testing.T) {
 		t.Fatal("retired live session on non-terminated cancelled host")
 	}
 
-	// An operation whose target row was overwritten by a later replacement must also drop without spinning.
-	staleID := filepath.Join(core.Ec2RecordsDir(), "overwritten-op", "id_ed25519")
-	stale := ec2PodmanTestSession(staleID, "overwritten-op", "overwritten-op", core.SessionStateRunning, nil)
+	// Manual destruction alone must also drop without spinning.
+	staleID := filepath.Join(core.Ec2RecordsDir(), "manual-op", "id_ed25519")
+	stale := ec2PodmanTestSession(staleID, "manual-op", "manual-op", core.SessionStateRunning, nil)
 	resumeSaveSession(t, &stale)
-	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "overwritten-op"}))
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "manual-op"}))
 	s.trackDeadHostRetirement(staleID)
-	lifecycleRegistryWait(t, "drop overwritten operation", func() bool {
+	lifecycleRegistryWait(t, "drop manual operation", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		_, exists := s.pendingDeadHosts[staleID]
