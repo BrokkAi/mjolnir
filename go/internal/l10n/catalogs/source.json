@@ -2469,6 +2469,7 @@
       "in": [
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
         "internal/core/transcript.go",
@@ -2522,6 +2523,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_move_session_finish.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
@@ -3657,7 +3659,7 @@
     },
     "%s.": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/core/refusal.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {

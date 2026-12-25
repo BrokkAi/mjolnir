@@ -20,6 +20,7 @@ package core
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -130,6 +131,19 @@ func (r Refusal) Message() string { return r.message }
 // Words is the refusal in pieces, to be worded in a reader's language; the
 // zero Message for a refusal made with only its English sentence.
 func (r Refusal) Words() l10n.Message { return r.words }
+
+// Sentence is the refusal as one sentence of a longer message: its words, or
+// its English sentence when it was not made in pieces, ending in a full stop.
+func (r Refusal) Sentence() l10n.Message {
+	words := r.words
+	if words.IsZero() {
+		words = l10n.Msg("%s", r.message)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(r.message), ".") {
+		words = l10n.Msg("%s.", words)
+	}
+	return words
+}
 
 // MessageIn is the refusal in l's language: its English sentence when it was
 // not made in pieces.
