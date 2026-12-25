@@ -895,8 +895,8 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		// the target of a destroy that names no container, "a" when empty.
 		gone      []string
 		destroyOn string
-		// destroys are the containers whose commands a destroy for target "a"
-		// target "a" without a resource gives when it acts on none.
+		// destroys are the containers whose commands a destroy without a
+		// resource gives, when they are not just the chosen ones.
 		destroys []string
 	}{
 		"only the moved container":     {containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
@@ -906,7 +906,7 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		"a stopped one, whose marker cannot be read": {containers: []container{{moved, "a", mine}, {original, "", mine}},
 			rows: []string{"a " + original, "a " + moved}, chosen: ambiguous},
 		"one created by each target": {containers: []container{{moved, "b", mine}, {original, "a", mine}},
-			rows: []string{"a " + original, "b " + moved}, chosen: original},
+			rows: []string{"a " + original, "b " + moved}, chosen: original, destroys: []string{original, moved}},
 		"another instance's":    {containers: []container{{moved, "a", mine}, {original, "a", "other"}}, rows: []string{"a " + moved}, chosen: moved},
 		"a name it cannot have": {containers: []container{{original + "-upgrade-1", "a", mine}}, warnings: 1},
 		"a tracked session's":   {containers: []container{{moved, "a", mine}, {original + "-upgrade-1", "a", mine}}, tracked: moved},
@@ -1020,7 +1020,9 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		case ambiguous:
 			destroys = []string{original, moved}
 		default:
-			destroys = []string{test.chosen}
+			if len(destroys) == 0 {
+				destroys = []string{test.chosen}
+			}
 		}
 		if len(destroys) == 0 || test.resource != "" {
 			continue

@@ -319,11 +319,12 @@ func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID s
 	}
 	switch {
 	// A target's workers are all of one kind, so the first one says whether
-	// they have names.
+	// they have names. A destroy offers every worker this target reaches,
+	// also those that a full scan lists under another target.
 	case removes && resource == nil && len(found) != 0 && found[0].Resource() != "":
 		return none, core.RefusalPreconditionf(
 			"`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s",
-			sessionID, targetID, destroyCommands(found))
+			sessionID, targetID, destroyCommands(append(slices.Clone(found), elsewhere...)))
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
