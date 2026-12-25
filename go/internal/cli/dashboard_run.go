@@ -1067,10 +1067,10 @@ func (c *dashboardContext) forceQuit(closeTerminal func()) error {
 // terminal has been handed back.
 func (c *dashboardContext) printSaveFailures() {
 	for _, id := range sortedKeys(c.draftSaveFailures) {
-		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
+		fmt.Fprintln(os.Stderr, core.VisibleReport(c.draftSaveFailures[id]))
 	}
 	for _, id := range sortedKeys(c.readReceipts.failures) {
-		fmt.Fprintln(os.Stderr, l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id]))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id])))
 	}
 }
 
@@ -1175,7 +1175,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 	for _, err := range savesDone.output {
 		if err != nil {
 			slog.Warn("dashboard final persistence was not confirmed", "error", err)
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, core.VisibleReport(err.Error()))
 		}
 	}
 	isRestart := restartExecutable != nil && resume != nil

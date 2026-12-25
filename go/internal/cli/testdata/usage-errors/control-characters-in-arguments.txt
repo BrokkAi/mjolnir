@@ -1,0 +1,5 @@
+error: unexpected argument 'a\x1b[2Jb\rc\a\u202eevil\xff' found
+
+Usage: mj sessions [OPTIONS]
+
+For more information, try '--help'.

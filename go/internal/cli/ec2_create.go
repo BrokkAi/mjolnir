@@ -274,7 +274,7 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 				if err := ec2SaveAttempt(&record, root); err != nil {
 					return err
 				}
-				fmt.Fprintln(os.Stderr, l10n.F("Trying %s in %s (%s).", instanceType, zone, region))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Trying %s in %s (%s).", instanceType, zone, region)))
 				host, err := ec2CreateAttempt(ctx, &args, ec2Placement{instanceType: instanceType, zone: zone}, cloud, &record, root, &lock, &lookups)
 				if err == nil {
 					// ec2CreateAttempt saves the success before releasing its lock.
@@ -368,7 +368,7 @@ func ec2AttemptText(attempt *ec2Attempt) string {
 
 func ec2ReportAttempts(attempts []ec2Attempt) {
 	for index := range attempts {
-		fmt.Fprintln(os.Stderr, ec2AttemptText(&attempts[index]))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(ec2AttemptText(&attempts[index])))
 	}
 }
 
@@ -392,13 +392,13 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 	if spec == nil {
 		spec = &controller.Ec2LaunchSpec{Runtime: controller.Ec2Runtime(args.runtime), CPUs: *args.cpus, MemoryGiB: *args.memoryGiB, DiskGiB: *args.diskGiB, DiskMbps: args.diskMbps, DiskIops: args.diskIops, ZFSCache: args.zfsCache, Subnet: args.subnet, SSHCIDR: args.sshCIDR, SpotMaxPrice: args.spotMaxPrice}
 	}
-	fmt.Fprintln(os.Stderr, l10n.F("Creating %s. Recovery/cleanup: %s", record.Target, ec2CleanupCommand(record)))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Creating %s. Recovery/cleanup: %s", record.Target, ec2CleanupCommand(record))))
 	remoteEnabled := false
 	var keepS3 *bool
 	if args.keepS3 {
 		keepS3 = &args.keepS3
 	}
-	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud, core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, KeepS3: keepS3, KeepBucket: args.keepBucket, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, message) }})
+	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud, core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, KeepS3: keepS3, KeepBucket: args.keepBucket, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, core.VisibleReport(message)) }})
 	if provisioned.Operation != "" {
 		*record = provisioned
 	}
@@ -444,15 +444,15 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 		(*lock).Drop()
 		*lock = nil
 	}
-	fmt.Fprintln(os.Stderr, l10n.F("Registered %s target %s.", args.runtime.label().T(), record.Target))
+	fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Registered %s target %s.", args.runtime.label().T(), record.Target)))
 	if config, err := core.ConfigLoad(); err != nil {
-		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.", err))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.", err)))
 	} else {
 		engineReady := true
 		warmingExecutor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 		if args.runtime == ec2RuntimeNitro {
 			if err := workerstaging.EnsureMicrovmEngine(&sshTarget, warmingExecutor); err != nil {
-				fmt.Fprintln(os.Stderr, l10n.F("Warning: Nitro engine preparation failed: %s. The host is registered.", err))
+				fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: Nitro engine preparation failed: %s. The host is registered.", err)))
 				engineReady = false
 			}
 		}
@@ -467,7 +467,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 				}
 				targetPlatform := targets.TargetPlatform{Os: targets.TargetOsLinux, Architecture: architecture}
 				if err := workerstaging.PrestageHostContainerWorker(warmingExecutor, &sshTarget, targetPlatform); err != nil {
-					fmt.Fprintln(os.Stderr, l10n.F("Warning: worker pre-stage failed: %s. The host is registered.", err))
+					fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: worker pre-stage failed: %s. The host is registered.", err)))
 				}
 			}()
 		}
@@ -478,7 +478,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 				go func() {
 					defer warming.Done()
 					if _, err := daemonfeed.RefreshPreparedHostImage(&refresh, core.ProcessExecutor{}, func(daemonfeed.ImageRefreshReport) {}); err != nil {
-						fmt.Fprintln(os.Stderr, l10n.F("Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.", refresh.Image, err))
+						fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.", refresh.Image, err)))
 					}
 				}()
 			}
