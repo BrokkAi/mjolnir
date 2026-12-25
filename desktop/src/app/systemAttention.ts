@@ -194,7 +194,9 @@ export function useSystemAttention(): void {
   }, [context]);
   // The system removes an alert when its button is pressed, so a held press
   // applies by itself instead of asking for another one. The effect above has
-  // compared the new list, and performAction checks that the item still waits.
+  // compared the new list, and performAction refuses an item known to be gone.
+  // The list cannot show whether an item still waits while its worker is
+  // unreachable, so Mute then applies, as it does from an alert still open (#2629).
   useEffect(() => {
     if (!context || auth !== 'signed_in' || stream !== 'live' || notifications === stale.current) return;
     for (const event of held.current.splice(0)) void performAction(event, context, seen.current);
