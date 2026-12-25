@@ -327,12 +327,12 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 	case core.CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	origin, hasOrigin, err := configuredOriginURL(executor, target, originDirectory)
+	origins, err := configuredOriginURLs(executor, target, originDirectory)
 	if err != nil {
 		return core.ProjectSourceIdentity{}, err
 	}
-	if hasOrigin {
-		if identity := core.ProjectSourceIdentityGitRemote(strings.TrimSpace(origin), core.ShorthandRejected); identity != nil {
+	if len(origins) > 0 {
+		if identity := core.ProjectSourceIdentityGitRemote(strings.TrimSpace(origins[0]), core.ShorthandRejected); identity != nil {
 			return *identity, nil
 		}
 	}
@@ -3208,7 +3208,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
 			}
-			originURL, hasOrigin, err := configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
+			origins, err := configuredOriginURLs(executor, checkout.Target, checkout.SourceRepository)
 			if err != nil {
 				return nil, err
 			}
@@ -3222,16 +3222,31 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
 				return nil, err
 			}
+			hasOrigin := len(origins) > 0
 			if hasOrigin {
+				// The clone fetches from the first URL and, like the
+				// source, pushes to all of them.
 				addOrigin := managedGitCommand(
 					core.SshTrafficClassControl,
 					checkout.Target,
 					staging,
-					[]string{"remote", "add", "origin", originURL},
+					[]string{"remote", "add", "origin", origins[0]},
 					"set clone fetch and push remote",
 				)
 				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
 					return nil, err
+				}
+				for _, url := range origins[1:] {
+					addURL := managedGitCommand(
+						core.SshTrafficClassControl,
+						checkout.Target,
+						staging,
+						[]string{"remote", "set-url", "--add", "origin", url},
+						"preserve clone origin URL",
+					)
+					if _, err := targets.ExecuteChecked(executor, addURL); err != nil {
+						return nil, err
+					}
 				}
 				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
 					return nil, err
@@ -3345,15 +3360,15 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	return notices, nil
 }
 
-// configuredOriginURL is the URL `repository` fetches origin from, as
-// configured rather than rewritten. A clone copies the source's local `url.*`
-// rewrites, which then give it the same fetch and push destinations, and a
-// project's identity does not depend on this machine's rewrites. Git fetches
-// from the first URL in origin's list, but `git config --get` answers the last
-// value, and Git 2.46 and newer start the list again after an empty value.
-// Git's list is therefore the last configured values, as many as
-// `git remote get-url --all` prints.
-func configuredOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (string, bool, error) {
+// configuredOriginURLs are the URLs of `repository`'s origin, in Git's order
+// and as configured rather than rewritten. A clone copies the source's local
+// `url.*` rewrites, which then give it the same fetch and push destinations,
+// and a project's identity does not depend on this machine's rewrites. Git
+// fetches from the first URL and pushes to all of them, but `git config
+// --get` answers only the last value. Git 2.46 and newer start the list again
+// after an empty value, so when one is configured, origin's URLs are the last
+// configured values, as many as `git remote get-url --all` prints.
+func configuredOriginURLs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) ([]string, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		target,
@@ -3363,52 +3378,77 @@ func configuredOriginURL(executor core.CommandExecutor, target core.ManagedWorkt
 	)
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	switch output.Status {
 	case 0:
 	// Git uses 1 when no origin URL is configured.
 	case 1:
-		return "", false, nil
+		return nil, nil
 	default:
-		return "", false, fmt.Errorf("read origin URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return nil, fmt.Errorf("read origin URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
 	if len(output.Stdout) == 0 {
-		return "", false, nil
+		return nil, nil
 	}
 	configured := bytes.Split(bytes.TrimSuffix(output.Stdout, []byte{0}), []byte{0})
-	command = managedGitCommand(
+	first := 0
+	if slices.ContainsFunc(configured, func(value []byte) bool { return len(value) == 0 }) {
+		first, err = firstActiveOriginURL(executor, target, repository, configured)
+		if err != nil {
+			return nil, err
+		}
+	}
+	urls := make([]string, 0, len(configured)-first)
+	for _, value := range configured[first:] {
+		url, err := stringFromUTF8(value)
+		if err != nil {
+			return nil, fmt.Errorf("origin URL was not UTF-8: %w", err)
+		}
+		urls = append(urls, url)
+	}
+	return urls, nil
+}
+
+// firstActiveOriginURL is the index of the first configured origin URL that
+// Git still uses when an empty value is configured: Git 2.46 and newer start
+// the list again after it, older Git keeps it as a URL. Git prints one line
+// per URL, and a configured URL with newlines prints as several lines.
+func firstActiveOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, configured [][]byte) (int, error) {
+	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		target,
 		repository,
 		[]string{"remote", "get-url", "--all", "origin"},
 		"read origin fetch URLs",
 	)
-	output, err = executor.Execute(&command)
+	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", false, err
+		return 0, err
 	}
 	if output.Status != 0 {
-		// Git 2.46 and newer: a final empty value leaves origin without
-		// URLs, and `remote get-url` refuses it.
+		// A final empty value leaves origin without URLs, and Git 2.46
+		// and newer refuse to print them.
 		if len(configured[len(configured)-1]) == 0 {
-			return "", false, nil
+			return len(configured), nil
 		}
-		return "", false, fmt.Errorf("read origin fetch URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return 0, fmt.Errorf("read origin fetch URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	effective := len(rustLines(lossyText(output.Stdout)))
-	if effective == 0 {
-		return "", false, nil
+	first := len(configured)
+	for lines := bytes.Count(output.Stdout, []byte{'\n'}); lines > 0; {
+		first--
+		if first < 0 {
+			break
+		}
+		lines -= 1 + bytes.Count(configured[first], []byte{'\n'})
+		if lines < 0 {
+			first = -1
+		}
 	}
-	first := len(configured) - effective
 	if first < 0 {
-		return "", false, errors.New("Git lists more URLs for origin than its configuration holds")
+		return 0, errors.New("Git lists origin URLs that its configuration does not hold")
 	}
-	url, err := stringFromUTF8(configured[first])
-	if err != nil {
-		return "", false, fmt.Errorf("origin URL was not UTF-8: %w", err)
-	}
-	return url, true, nil
+	return first, nil
 }
 
 func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
