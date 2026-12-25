@@ -583,7 +583,7 @@ func TestParkedOutputPreservesEntryReuseAcrossPrefixAndTail(t *testing.T) {
 	for _, entry := range reused {
 		count += strings.Count(entry.Text, "unique parked output")
 		for _, content := range entry.ToolContent {
-			count += strings.Count(content, "unique parked output")
+			count += strings.Count(content.English(), "unique parked output")
 		}
 	}
 	if count != 1 {
@@ -840,6 +840,100 @@ func TestAnAnsweredQuestionIsWordedInTheBrowserEntry(t *testing.T) {
 }
 
 func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
+	t.Run("terminal status", func(t *testing.T) {
+		session := core.MaterializedSessionEmpty("terminal")
+		session.Transcript = []*core.TranscriptItem{
+			transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"run","title":"run","status":"completed"}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain("exited 0"), ExitCode: new(uint32)}}}),
+			transcriptItem(2, core.TranscriptBodyTool{Call: transcriptCall(t, `{"title":123}`)}),
+			transcriptItem(3, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "b", ExitCode: new(uint32(1))}}}),
+			transcriptItem(4, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "c", Signal: new("TERM")})),
+		}
+		session.AppliedEventOrdinal = 4
+		projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
+		if len(projected.Entries) != 4 {
+			t.Fatalf("rows %v", projected.Entries)
+		}
+		for i, row := range projected.Entries {
+			before, _ := json.Marshal(row)
+			fr := row.WordedIn(l10n.For("fr"))
+			switch i {
+			case 0:
+				if fr.ToolPreview == nil || len(fr.ToolPreview.Head) != 2 || fr.ToolPreview.Head[0].Text != "exited 0" || fr.ToolPreview.Head[1].Text != "code de sortie 0" {
+					t.Errorf("preview %+v", fr.ToolPreview)
+				}
+			case 1:
+				if fr.Lines[0] != "[appel d'outil invalide]" || fr.ToolTitle != fr.Lines[0] {
+					t.Errorf("invalid %+v", fr)
+				}
+			case 2:
+				if !strings.HasSuffix(fr.Lines[0], "\ncode de sortie 1") || fr.ToolTitle != "false" {
+					t.Errorf("fallback %+v", fr)
+				}
+			case 3:
+				if fr.Lines[0] != "arrêté par TERM" {
+					t.Errorf("terminal %+v", fr)
+				}
+			}
+			after, _ := json.Marshal(row)
+			en, _ := json.Marshal(row.WordedIn(l10n.For(l10n.English)))
+			if !bytes.Equal(before, after) || !bytes.Equal(before, en) {
+				t.Errorf("shared %s after %s English %s", before, after, en)
+			}
+		}
+	})
+
+	// A row keeps the words of Mjolnir's own line, never a second copy of a
+	// large output, and words only what the browser shows.
+	t.Run("large output", func(t *testing.T) {
+		large := strings.Repeat("x", BrowserLineBytes)
+		session := core.MaterializedSessionEmpty("large")
+		session.Transcript = []*core.TranscriptItem{
+			transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain(large), ExitCode: new(uint32(1))}}}),
+			transcriptItem(2, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "b", Output: core.PackedTextPlain("one\n" + large + "\nexited 2"), ExitCode: new(uint32(2))})),
+			// Output that ends inside an escape sequence keeps its own line,
+			// and the status keeps its own.
+			transcriptItem(3, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "c", Output: core.PackedTextPlain("two\x1b["), ExitCode: new(uint32(3))})),
+			transcriptItem(4, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"run","title":"run","status":"completed"}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "d", Output: core.PackedTextPlain("two\x1b["), ExitCode: new(uint32)}}}),
+		}
+		session.AppliedEventOrdinal = 4
+		projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
+		if len(projected.Entries) != 4 {
+			t.Fatalf("rows %v", projected.Entries)
+		}
+		fallback, terminal, escaped, tool := projected.Entries[0], projected.Entries[1], projected.Entries[2], projected.Entries[3]
+		if fallback.Words != nil || !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
+			t.Errorf("clipped fallback row keeps words %v or is reworded", fallback.Words)
+		}
+		if terminal.Words != nil || terminal.LastLineWords == nil || terminal.LastLineWords.English() != "exited 2" {
+			t.Fatalf("terminal row words %v, last line %v", terminal.Words, terminal.LastLineWords)
+		}
+		fr := terminal.WordedIn(l10n.For("fr")).Lines
+		last := len(fr) - 1
+		if !slices.Equal(fr[:last], terminal.Lines[:last]) || fr[last] != "code de sortie 2" || fr[last-1] != "exited 2" {
+			t.Errorf("French terminal row %q", fr)
+		}
+		if got := escaped.WordedIn(l10n.For("fr")).Lines; !slices.Equal(escaped.Lines, []string{"two", "exited 3"}) || !slices.Equal(got, []string{"two", "code de sortie 3"}) {
+			t.Errorf("escaped terminal row %q, in French %q", escaped.Lines, got)
+		}
+		preview := func(row *BrowserTranscriptEntry, l l10n.Localizer) []string {
+			var lines []string
+			for _, line := range row.ToolPreview.Head {
+				lines = append(lines, line.In(l))
+			}
+			return lines
+		}
+		if tool.ToolPreview == nil {
+			t.Fatalf("escaped tool row has no preview")
+		}
+		french := tool.WordedIn(l10n.For("fr"))
+		if got := preview(tool, l10n.For(l10n.English)); !slices.Equal(got, []string{"two", "exited 0"}) {
+			t.Errorf("escaped tool preview %q", got)
+		}
+		if got := preview(&french, l10n.For("fr")); !slices.Equal(got, []string{"two", "code de sortie 0"}) {
+			t.Errorf("escaped tool preview in French %q", got)
+		}
+	})
+
 	session := core.MaterializedSessionEmpty("inline-tools")
 	session.Transcript = append(session.Transcript,
 		transcriptItem(1, core.TranscriptBodyThought{

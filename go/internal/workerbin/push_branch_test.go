@@ -64,7 +64,8 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 			runGit(directory, "init", "-q", "--bare", remote)
 			runGit(repository, "commit", "-q", "--allow-empty", "-m", "initial")
 			runGit(repository, "remote", "add", "origin", remote)
-			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\nexit 0\n"
+			runGit(repository, "config", "user.email", "local@example.invalid")
+			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\ngit config user.email > .git/email\nexit 0\n"
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +78,9 @@ fi
 `)
 
 			path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
-			if err := worker.ConfigureGitSetupGeneration(root, map[string]string{"HOME": home, "PATH": path}, &home, nil, credentialFree); err != nil {
+			// The session inherited a setting that outranks the repository's.
+			inherited := map[string]string{"HOME": home, "PATH": path, "GIT_CONFIG_PARAMETERS": "'user.email'='inherited@example.invalid'"}
+			if err := worker.ConfigureGitSetupGeneration(root, inherited, &home, nil, credentialFree); err != nil {
 				t.Fatal(err)
 			}
 			// A credential-free session ignores a token that appears later.
@@ -159,6 +162,8 @@ fi
 				}
 			} else if !strings.Contains(string(filled), "password=session-token\n") {
 				t.Fatalf("Git did not use the session's token:\n%s", filled)
+			} else if email, err := os.ReadFile(filepath.Join(repository, ".git", "email")); err != nil || string(email) != "inherited@example.invalid\n" {
+				t.Fatalf("the push saw user.email %q (%v), want the inherited one", email, err)
 			}
 		})
 	}

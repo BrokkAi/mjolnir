@@ -404,19 +404,16 @@ case "$1 $2" in
     "container inspect") cat inspect.json ;;
     "exec -i")
         shift 3
-        case "$1 $2" in
-            "sh -c")
-                script=$(printf '%s' "$3" | sed 's|/var/lib/hel/workers/|workers/|g')
-                # Keep the script's $0 and positional arguments, mapping the
-                # worker root they name the same way.
-                shift 3
+        case "$*" in
+            `+core.PosixQuote(strings.Join(core.InContainerArgs([]string{"sh", "-c"}), " "))+`" "*)
+                # Map the worker root in both the script and its arguments.
                 for argument do
                     set -- "$@" "$(printf '%s' "$argument" | sed 's|/var/lib/hel/workers/|workers/|g')"
                     shift
                 done
-                exec sh -c "$script" "$@"
+                exec "$@"
                 ;;
-            "rm -f")
+            "rm -f "*)
                 shift 3
                 for path do
                     rm -f -- "workers/${path#/var/lib/hel/workers/}"

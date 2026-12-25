@@ -3770,6 +3770,7 @@ func prepareHarnessPrivateWith(
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
+	config.ExcludedEnvironment = sessionGitConfigExclusions(config.ExcludedEnvironment, config.Environment, noGithubCredentials)
 
 	recordNotice := func(notice l10n.Message) error {
 		var err error

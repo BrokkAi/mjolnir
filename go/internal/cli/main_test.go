@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -34,9 +35,12 @@ func rootHelp(t *testing.T) string {
 func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 	preflight := core.SuspendPreflight{
 		Blockers: []core.SuspendBlocker{{
-			Kind:   "unrepresented_git_state",
-			Paths:  []string{"/workspace/outside"},
-			Remedy: "unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending",
+			Kind:  "unrepresented_git_state",
+			Paths: []string{"/workspace/outside"},
+			// The worker writes this fix, and Suspend shows it too.
+			Remedy: checkpoint.SnapshotRefusedUnrepresentedGitState{Worktrees: []checkpoint.Scoped[checkpoint.UnrepresentedWorktree]{{
+				Value: checkpoint.UnrepresentedWorktree{CanMoveInside: true, GitDir: "/workspace/clone/.git", Path: "/workspace/outside"},
+			}}}.Error(),
 		}},
 		KeepDirs: []core.KeepDir{{
 			Checkout: core.DefaultCheckoutKey(),
