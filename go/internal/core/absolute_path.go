@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -84,65 +85,59 @@ func Canonicalize(path string) (string, error) {
 // path that passes through a junction (see that platform's resolveLinks).
 func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 
-// resolveParentSteps is path with every `..` in it resolved as the system
-// resolves it, so that filepath.Join, which removes `name/..` as text, then
-// names the same file. Unix follows a link before it steps out with `..`, so
-// each part up to the last `..` is resolved against the file system; a part
-// that does not exist yet holds no link, so `..` after it only removes it.
-// What follows the last `..` stays as written, and so does a path without
-// `..`, so a link it names is kept. Windows removes `..` as text itself, so
-// there path is returned as written. A path that cannot be resolved, such
-// as one with a dangling link, a file or an unreadable directory before
-// `..`, is also returned unchanged, so a later filepath.Join removes its
-// `..` as text.
+// resolveParentSteps is path with each `..` that directly follows a link
+// to a directory resolved as the system resolves it, so that filepath.Join,
+// which removes `name/..` as text, then names the same file. Unix follows a
+// link before it steps out with `..`, so `link/..` names the parent of the
+// link's target. That parent is spelled as the link's own parent when both
+// are the same directory, so an alias or a relative spelling before the
+// link is kept. Every other `..` (after a directory, a part that does not
+// exist yet, a file or a dangling link) and every other part is cleaned as
+// text, as filepath.Join would: there the text names what the system names.
+// Windows removes `..` as text itself, so there path is returned as written,
+// as is a path without a `..` part.
 func resolveParentSteps(path string) string {
 	if runtime.GOOS == "windows" || !strings.Contains(path, "..") {
 		return path
 	}
 	parts := strings.Split(path, "/")
-	last := -1
-	for i, part := range parts {
-		if part == ".." {
-			last = i
-		}
-	}
-	if last < 0 {
+	if !slices.Contains(parts, "..") {
 		return path
 	}
-	dir := "/"
-	if !strings.HasPrefix(path, "/") {
-		cwd, err := Canonicalize(".")
-		if err != nil {
-			return path
-		}
-		dir = cwd
+	kept := ""
+	if strings.HasPrefix(path, "/") {
+		kept = "/"
 	}
-	// dir is always resolved, so its parent as text is its real parent.
-	var missing []string
-	for _, part := range parts[:last+1] {
-		switch {
-		case part == "" || part == ".":
-		case part == ".." && len(missing) > 0:
-			missing = missing[:len(missing)-1]
-		case part == "..":
-			dir = filepath.Dir(dir)
-		case len(missing) > 0:
-			missing = append(missing, part)
-		default:
-			next := filepath.Join(dir, part)
-			resolved, err := Canonicalize(next)
-			if err == nil {
-				if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
-					return path
-				}
-				dir = resolved
+	for _, part := range parts {
+		if part == ".." {
+			if parent, ok := linkTargetParent(kept); ok {
+				kept = parent
 				continue
 			}
-			if _, err := os.Lstat(next); !errors.Is(err, fs.ErrNotExist) {
-				return path
-			}
-			missing = append(missing, part)
 		}
+		kept = filepath.Join(kept, part)
 	}
-	return filepath.Join(append(append([]string{dir}, missing...), parts[last+1:]...)...)
+	return kept
+}
+
+// linkTargetParent is the parent of the directory the link path leads to,
+// spelled as path's own parent when that is the same directory; false when
+// path is not a link to a directory.
+func linkTargetParent(path string) (string, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := Canonicalize(path)
+	if err != nil {
+		return "", false
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		return "", false
+	}
+	parent := filepath.Dir(target)
+	if own, err := Canonicalize(filepath.Dir(path)); err == nil && own == parent {
+		return filepath.Dir(path), true
+	}
+	return parent, true
 }
