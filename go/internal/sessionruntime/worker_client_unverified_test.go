@@ -677,7 +677,7 @@ for line in sys.stdin:
         raise AssertionError(method)
     try:
         print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
-    except BrokenPipeError:
+    except OSError: # Windows reports EINVAL, not a broken pipe
         pass
 with open(logpath, "a") as out:
     out.write("closed\n")
