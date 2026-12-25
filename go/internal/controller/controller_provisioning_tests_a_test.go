@@ -1073,7 +1073,9 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	// A target entry under this name is a reference to a variable nobody sets.
 	const unresolved = "MJ_TEST_UNSET_REFERENCE"
 	t.Setenv(unresolved, "")
-	os.Unsetenv(unresolved)
+	if err := os.Unsetenv(unresolved); err != nil {
+		t.Fatal(err)
+	}
 	targetEnvironment := func(values map[string]string) core.Environment {
 		sources := map[string]core.EnvironmentValue{}
 		for name, value := range values {
