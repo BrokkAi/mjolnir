@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -2124,6 +2125,8 @@ aws_secret_access_key = fixture
 			var stall atomic.Bool
 			api := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
 				if stall.Load() {
+					// The server sees the client go only once the body is read.
+					_, _ = io.Copy(io.Discard, r.Body)
 					<-r.Context().Done()
 					return
 				}
