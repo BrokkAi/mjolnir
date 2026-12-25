@@ -49,8 +49,8 @@ func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (stri
 // for a folder with no checked-out commit, or nil when none was asked for.
 // A branch or base asks for the same worktree an explicit request does, so
 // the session must not run in the folder and silently ignore it. Registration
-// asks this before the session exists; launch asks it again because the folder
-// can lose its commit in between.
+// asks this before the session exists; launch asks it again for a session
+// whose project was recorded as a plain folder.
 func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string) error {
 	if (create == nil || !*create) && branch == nil && base == nil {
 		return nil
@@ -507,8 +507,12 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	hostBarePlain := false
-	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare {
+	// Registration recorded whether the folder had a commit, and checkpoints
+	// and review read that record, so a later first commit does not give the
+	// session a managed clone. Only a session registered before plain folders
+	// were recorded (nil Project) has its folder classified now.
+	plain := isPlainProjectDirectory(session)
+	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
@@ -526,18 +530,17 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		if output.Status != 0 && output.Status != 1 {
 			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
 		}
-		hostBarePlain = output.Status == 1
-	}
-	if !hostBarePlain {
+		plain = output.Status == 1
+	} else if session.Project == nil {
 		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
 			_, found, err := LocalProjectRepository(selected, executor)
 			if err != nil {
 				return preparedManagedCheckout{}, false, err
 			}
-			hostBarePlain = !found
+			plain = !found
 		}
 	}
-	if hostBarePlain {
+	if plain {
 		// A session registered before admission refused `branch` here ran
 		// in the folder without it; it must keep launching.
 		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase)
