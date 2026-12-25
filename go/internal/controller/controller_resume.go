@@ -85,10 +85,6 @@ func mirrorMissingRepositoriesNotice(missing []string) (l10n.Message, bool) {
 	return mirrorMissingRepositoriesNoticeOf(missing)
 }
 
-func ensureMirrorCheckoutOwned(source restoreSource, checkout core.Checkout) error {
-	return ensureMirrorCheckoutOwnedBy(source, checkout)
-}
-
 // Resolve inherited container-only settings once for both Move and Resume.
 func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, droppedSettings) {
 	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
@@ -160,10 +156,6 @@ func (snapshotOriginRetained) isSnapshotOrigin()   {}
 
 func validateSnapshotOrigin(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	return validateSnapshotOriginOf(origin, prerequisites, worktree, destination, executor)
-}
-
-func (c *Controller) ensureMirrorSessionOwned(source restoreSource, sessionID string) error {
-	return c.ensureMirrorSessionOwnedBy(source, sessionID)
 }
 
 // A small timing scope for the expensive resume phases. Target commands
@@ -248,7 +240,7 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, e
 		if sourceErr != nil {
 			return core.ResumeRepositorySourceReceipt{}, false, sourceErr
 		}
-		if ownedErr := c.ensureMirrorSessionOwned(source, sessionID); ownedErr != nil {
+		if ownedErr := c.ensureRecoveryCopyOwned(source, sessionID); ownedErr != nil {
 			return core.ResumeRepositorySourceReceipt{}, false, ownedErr
 		}
 		return core.ResumeRepositorySourceReceipt{}, false, err
@@ -335,7 +327,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
 	}
 	source := selection.Source
-	if err := c.ensureMirrorSessionOwned(source, sessionID); err != nil {
+	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
 		return nil, err
 	}
 	if _, none := source.(restoreSourceNone); none {

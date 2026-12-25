@@ -6,6 +6,7 @@ import { UnifiedDiffView } from './UnifiedDiffView';
 import { OverlaySheet } from './OverlaySheet';
 import { describeError } from './format';
 import { t, tf, tn } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 /**
  * The session's working-tree diff, filtered by file. The tracked file list is
@@ -105,7 +106,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
   return (
     <OverlaySheet
       title={t('Session diff')}
-      subtitle={selectedPath ? tf('Filtered to %s', selectedPath) : t('Working tree changes')}
+      subtitle={selectedPath ? tf('Filtered to %s', visiblePath(selectedPath)) : t('Working tree changes')}
       onClose={onClose}
       testId="session-diff-sheet"
       footer={
@@ -187,7 +188,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
                         }`}
                       >
                         <FileDiff className="size-3.5 shrink-0 text-muted" aria-hidden />
-                        <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
+                        <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre font-mono">{visiblePath(file.path)}</span>
                         {file.binary ? (
                           <span className="shrink-0 text-[10px] text-muted">{t('binary')}</span>
                         ) : (
@@ -213,9 +214,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
                 {untracked.map(path => (
                   <li
                     key={path}
-                    className="truncate rounded-md border border-line bg-surface px-2 py-1 font-mono text-[11.5px] text-muted"
+                    className="whitespace-pre-wrap break-all rounded-md border border-line bg-surface px-2 py-1 font-mono text-[11.5px] text-muted"
                   >
-                    {path}
+                    {visiblePath(path)}
                   </li>
                 ))}
               </ul>

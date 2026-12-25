@@ -1709,20 +1709,14 @@ func (d destroyRequest) lifecycleStart(key string, control *LifecycleControl) li
 // Selected under lifecycle ownership, while the destroy's priority intent
 // prevents queued operations from taking over during this bounded wait.
 type lifecyclePreemption struct {
-	result        lifecycleWatch
-	tearingDown   bool
-	restartIntent *string
-	label         string
-	operationID   string
+	result      lifecycleWatch
+	tearingDown bool
+	label       string
+	operationID string
 }
 
 // Rust: `LifecyclePreemption::begin`.
 func lifecyclePreemptionBegin(active *activeLifecycle, sessionID string) lifecyclePreemption {
-	var restartIntent *string
-	if active.restartIntent != nil {
-		intent := *active.restartIntent
-		restartIntent = &intent
-	}
 	// A committed close is a teardown too: its checkpoint is sealed or
 	// about to be, and cancelling it only strands the target (#1218).
 	_, retiringContainer := active.phase.(lifecyclePhaseRetiringContainer)
@@ -1736,11 +1730,10 @@ func lifecyclePreemptionBegin(active *activeLifecycle, sessionID string) lifecyc
 		active.requestCancel(sessionID, "destroy preempted the operation")
 	}
 	return lifecyclePreemption{
-		result:        active.result.Clone(),
-		tearingDown:   tearingDown,
-		restartIntent: restartIntent,
-		label:         active.kind.label(),
-		operationID:   active.operationID,
+		result:      active.result.Clone(),
+		tearingDown: tearingDown,
+		label:       active.kind.label(),
+		operationID: active.operationID,
 	}
 }
 
@@ -1775,11 +1768,7 @@ func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, ses
 	// sender died; distinguish those two, and the timeout separately.
 	switch finished {
 	case lifecycleResultWaitPublished:
-		if l.restartIntent != nil {
-			if err := state.releaseRestartIntent(ctx, sessionID, *l.restartIntent); err != nil {
-				return err
-			}
-		}
+		// The admitted destroy needs the intent to find a renamed source.
 		return nil
 	case lifecycleResultWaitEnded:
 		return fmt.Errorf("daemon lifecycle operation stopped without a result for session %s", sessionID)

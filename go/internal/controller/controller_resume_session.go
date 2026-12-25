@@ -285,7 +285,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	selectedSource := selection.Source
 	if ownerID, found := c.State.EnvironmentOwnerID(sessionID); found && ownerID != sessionID && !c.State.Sessions.ContainsKey(ownerID) {
-		if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+		if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 			return none, err
 		}
 	}
@@ -345,13 +345,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentParentDataMissing:
-			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
 			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentRetainedContainerMissing:
-			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
@@ -367,7 +367,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			return *restored, nil
 		case resumeEnvironmentCheckoutMissing:
-			if err := c.ensureMirrorSessionOwned(selection.Source, sessionID); err != nil {
+			if err := c.ensureRecoveryCopyOwned(selection.Source, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
@@ -418,7 +418,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
 		return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
 	}
-	if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
+	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
 	}
 	// For a direct cross-target Move whose archive remains on the source
