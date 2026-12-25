@@ -321,9 +321,10 @@ func TestCheckoutRecoveryRegistersNestedLinkedWorktreesAtThePublishedPath(t *tes
 }
 
 // A Resume interrupted after publishing a managed linked worktree, but
-// before repairing it, is retried with its staging gone. The retry must
-// still register the checkout and the worktrees nested in it, which share
-// the source repository's registrations, at the published path (#2732).
+// before repairing it, is retried with the staged checkout gone. The retry
+// must still register the checkout and the worktrees nested in it, which
+// share the source repository's registrations, at the published path
+// (#2732).
 func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPublication(t *testing.T) {
 	temp := t.TempDir()
 	source := filepath.Join(temp, "source")
@@ -337,11 +338,15 @@ func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPu
 	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, nested[0]))
 	testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(staged, nested[1]))
 	destination := filepath.Join(source, ".mj/worktrees", checkpointTestsSession)
+	// The interrupted attempt restored, recorded the publication and renamed;
+	// staging is removed only after the worker succeeds.
+	identity := strings.Repeat("a", 64)
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkouts-restored"), []byte(identity), 0o644))
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(stage, ".mj-checkout-publishing-0"), nil, 0o644))
 	checkpointTestsMust(t, os.Rename(staged, destination))
-	checkpointTestsMust(t, os.RemoveAll(stage))
 	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
 		Version:             1,
-		CheckpointSha256:    strings.Repeat("a", 64),
+		CheckpointSha256:    identity,
 		StagingRoot:         stage,
 		StagedCheckout:      staged,
 		DestinationCheckout: destination,
@@ -359,6 +364,52 @@ func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPu
 	// A second retry finds nothing left to repair.
 	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
 	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+}
+
+// Recovery publishes the missing checkouts of a bundle and leaves a
+// destination that was already there alone, even one Git cannot read, such
+// as a broken checkout or one that `safe.directory` refuses.
+func TestCheckoutRecoveryLeavesAnExistingDestinationItCannotReadAlone(t *testing.T) {
+	temp := t.TempDir()
+	source, archivePath := checkpointTestsFixture(t, temp)
+	app := filepath.Join(source.WorkspaceRoot, "app")
+	stage := filepath.Join(temp, ".mj-resume-stage")
+	checkpointTestsMust(t, os.Mkdir(stage, 0o755))
+	testSupportGit(stage, "clone", "--quiet", app, "app")
+	testSupportGit(stage, "clone", "--quiet", app, "second")
+	destination := filepath.Join(temp, "checkout-current")
+	existing := filepath.Join(destination, "second")
+	checkpointTestsMust(t, os.MkdirAll(filepath.Join(existing, ".git"), 0o755))
+	_, err := checkpoint.ExportCheckpoint(&source)
+	checkpointTestsMust(t, err)
+	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
+	checkpointTestsMust(t, err)
+	specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+		Version:             1,
+		CheckpointSha256:    verified.ArchiveSha256,
+		StagingRoot:         stage,
+		StagedCheckout:      filepath.Join(stage, "app"),
+		DestinationCheckout: filepath.Join(destination, "app"),
+		AdditionalCheckouts: []checkpoint.CheckoutRecoveryPublication{{
+			StagedCheckout:      filepath.Join(stage, "second"),
+			DestinationCheckout: existing,
+		}},
+		Restore: checkpoint.CheckpointRestoreSpec{
+			ArchivePath:         archivePath,
+			WorkspaceRoot:       stage,
+			RelayRoot:           filepath.Join(temp, "current-relay"),
+			HarnessHome:         filepath.Join(temp, "current-native"),
+			RestoreRepositories: true,
+			QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+		},
+	})
+	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
+	if info, err := os.Stat(filepath.Join(destination, "app/.git")); err != nil || !info.IsDir() {
+		t.Fatal("the missing checkout was not published")
+	}
+	if entries, err := os.ReadDir(filepath.Join(existing, ".git")); err != nil || len(entries) != 0 {
+		t.Fatalf("the existing destination was changed: %v %v", entries, err)
+	}
 }
 
 // A published directory without its own `.git`, such as a project

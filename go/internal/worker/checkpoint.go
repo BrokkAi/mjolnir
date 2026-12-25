@@ -254,7 +254,12 @@ func RestoreCheckoutFromSpecFile(path string) error {
 		}
 	}
 	published := false
-	for _, publication := range publications {
+	for index, publication := range publications {
+		// Recorded before the rename, so a retry after an interruption
+		// between the rename and the repair still knows the destination is
+		// the staged checkout, and a destination that was already there is
+		// never touched.
+		publishing := filepath.Join(spec.StagingRoot, fmt.Sprintf(".mj-checkout-publishing-%d", index))
 		exists, err := pathTryExists(publication.DestinationCheckout)
 		if err != nil {
 			return err
@@ -263,16 +268,28 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			if err := os.MkdirAll(filepath.Dir(publication.DestinationCheckout), 0o777); err != nil {
 				return err
 			}
+			if err := core.AtomicWrite(publishing, nil); err != nil {
+				return err
+			}
 			renamed, err := renameDirectoryWithoutReplacement(publication.StagedCheckout, publication.DestinationCheckout)
 			if err != nil {
 				return err
 			}
 			published = published || renamed
 		}
-		// Repair on every call, not only after this call's rename, so a retry
-		// after an interruption between the two still repairs.
-		if err := checkpoint.RepairRelocatedCheckout(checkpoint.SystemGit{}, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
-			return fmt.Errorf("repair published checkout: %w", err)
+		// A refused rename leaves the staged checkout in staging.
+		marked, err := pathTryExists(publishing)
+		if err != nil {
+			return err
+		}
+		staged, err := pathTryExists(publication.StagedCheckout)
+		if err != nil {
+			return err
+		}
+		if marked && !staged {
+			if err := checkpoint.RepairRelocatedCheckout(checkpoint.SystemGit{}, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
+				return fmt.Errorf("repair published checkout: %w", err)
+			}
 		}
 	}
 	fmt.Printf("{\"published\":%t}\n", published)

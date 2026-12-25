@@ -2363,7 +2363,9 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 				if !ok {
 					return nil, errors.New("worktree registration has no checkout")
 				}
-				if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
+				// A caller that reads every registration needs every one
+				// to survive the line format.
+				if filterExternal && !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
 					(scope == worktreeScopeInCloneOnly || checkpointExists(filepath.Join(commonDirectory, "worktrees", entry.Name(), "locked"))) {
 					continue
 				}
