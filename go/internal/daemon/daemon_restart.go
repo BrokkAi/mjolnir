@@ -376,9 +376,6 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	}
 
 	if intent.Phase == store.SessionRestartPhaseFallback {
-		if err := ensureTargetUnavailableForFallback(&loaded, sessionID, &executor); err != nil {
-			return nil, err
-		}
 		slog.Info("Restart selected suspend-and-resume fallback", "session_id", sessionID)
 		if err := r.restartFallback(ctx, sessionAdmission, sessionID, intent.OperationID, &loaded, &executor, cancelled); err != nil {
 			return nil, err
@@ -782,11 +779,16 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		template, ok := owner.controller().Config.Targets[targetTemplateID]
 		return ok && core.IsContainerTarget(template)
 	})
-	if containerTarget {
-		return errors.New("Restart preserves the original container; use explicit Resume to recover a missing container from its checkpoint")
-	}
-	if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
+	availability, err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor)
+	if err != nil {
 		return err
+	}
+	if containerTarget {
+		// Restart never replaces a container.
+		if availability == targets.TargetAvailabilityMissing {
+			return controller.ContainerMissingRefusal(record.HasRecoveryCopy())
+		}
+		return errors.New("Restart cannot reach the session's container; the container was kept")
 	}
 	// The fallback's stop removes the target, so it reserves the teardown
 	// phase the way a container recreation does: a cancel is refused
@@ -802,7 +804,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 		switch result.(type) {
 		case daemonLifecycleResultDone:
 		case daemonLifecycleResultDeferredCleanup:
-			if err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
+			if _, err := ensureTargetUnavailableForFallback(controllerArg, sessionID, executor); err != nil {
 				return err
 			}
 			syncExclusion, err := r.sessionManager.HoldLiveSync(ctx, sessionID)
@@ -876,15 +878,17 @@ func restartTargetAvailability(controllerArg *controller.Controller, sessionID s
 	return controller.TargetAvailability(controllerArg, sessionID, executor)
 }
 
-func ensureTargetUnavailableForFallback(controllerArg *controller.Controller, sessionID string, executor core.CommandExecutor) error {
+// ensureTargetUnavailableForFallback returns the availability of a target
+// that is missing or unreachable, and refuses one that is reachable.
+func ensureTargetUnavailableForFallback(controllerArg *controller.Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
 	availability, err := restartTargetAvailability(controllerArg, sessionID, executor)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !fallbackIsSafe(availability) {
-		return errors.New("Restart target is reachable; refusing suspend-and-resume target cleanup")
+		return 0, errors.New("Restart target is reachable; refusing suspend-and-resume target cleanup")
 	}
-	return nil
+	return availability, nil
 }
 
 func fallbackIsSafe(availability targets.TargetAvailability) bool {

@@ -9,10 +9,13 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -267,6 +270,59 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 			notices, err := store.LoadSessionNotices(tc.id)
 			if err != nil || len(notices) != 0 {
 				t.Fatalf("the refusal left notices %+v, error %v", notices, err)
+			}
+		})
+	}
+}
+
+// Older daemons persisted the Fallback phase for restart recovery at startup.
+func TestLegacyRestartFallbackOffersResumeOnlyForMissingContainersWithARecoveryCopy(t *testing.T) {
+	isolateTestStore(t)
+	cfg := core.DefaultConfig()
+	cfg.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	state := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	id := "session-1"
+	containerID, err := core.ResourceName(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		status     int
+		checkpoint *core.CheckpointMetadata
+		want       string
+	}{
+		{"missing with copy", 1, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "Resume the session"},
+		{"missing without copy", 1, nil, "Start a new session"},
+		{"unreachable", 125, &core.CheckpointMetadata{ArchivePath: "session.tar"}, "cannot reach"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projection := state.controllerProjection()
+			session := runtimeTestSession(id, "workspace", core.SessionStateClosing)
+			session.TargetTemplateID = "podman"
+			session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			session.Checkpoint = tc.checkpoint
+			projection.State.Sessions.Insert(id, session)
+			err := state.restartFallback(t.Context(), new(core.SessionAdmission), id, "restart-1", &projection, statusExecutor{status: tc.status}, new(atomic.Bool))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("fallback error = %v, want %q", err, tc.want)
+			}
+			message := err.Error()
+			if tc.status == 125 {
+				if strings.Contains(message, "no longer exists") || strings.Contains(message, "Resume") {
+					t.Fatalf("unreachable container treated as missing: %v", err)
+				}
+				return
+			}
+			if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
+				t.Fatalf("wrong advice without a recovery copy: %v", err)
+			}
+			refusal, ok := core.RefusalOf(err)
+			if !ok || refusal.Kind() != core.RefusalKindPrecondition || !refusal.IsFinal() {
+				t.Fatalf("want a final precondition refusal, got %v", err)
+			}
+			if words := refusal.Words(); words.In(l10n.For("fr")) == words.English() {
+				t.Fatalf("missing French translation for %v", err)
 			}
 		})
 	}

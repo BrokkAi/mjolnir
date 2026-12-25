@@ -1019,9 +1019,9 @@ func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, 
 // whose container no longer exists.
 var errParkedContainerMissing = errors.New("the session's container no longer exists")
 
-// containerMissingRefusal tells the user of a top-level session how to go on
+// ContainerMissingRefusal tells the user of a top-level session how to go on
 // when its container no longer exists.
-func containerMissingRefusal(hasRecoveryCopy bool) error {
+func ContainerMissingRefusal(hasRecoveryCopy bool) error {
 	if !hasRecoveryCopy {
 		return core.RefusalPreconditionf("The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.").Final().Wrap(errParkedContainerMissing)
 	}
@@ -1101,7 +1101,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		if c.State.Subagents.ContainsKey(sessionID) {
 			return core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(errParkedContainerMissing)
 		}
-		return containerMissingRefusal(session != nil && session.HasRecoveryCopy())
+		return ContainerMissingRefusal(session != nil && session.HasRecoveryCopy())
 	}
 	if state == targets.ContainerStateRemovalInterrupted {
 		if c.State.Subagents.ContainsKey(sessionID) {
@@ -1141,7 +1141,7 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 	case changed && cause == targets.ErrContainerRemovalInterrupted:
 		return removalInterruptedRefusal(state != core.SessionStateLost)
 	case changed:
-		return containerMissingRefusal(state != core.SessionStateLost)
+		return ContainerMissingRefusal(state != core.SessionStateLost)
 	}
 	return missing
 }
