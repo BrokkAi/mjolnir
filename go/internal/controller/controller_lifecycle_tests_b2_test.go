@@ -1169,8 +1169,8 @@ func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubag
 		{"owning sub-agent sends no repository", &owning, &empty, false, false, core.RelayManagedWorktreeSyncProtocol},
 		{"owning sub-agent sends only borrowed repositories", &owning, &borrowedOnly, false, false, core.RelayManagedWorktreeSyncProtocol},
 		{"owning sub-agent without ownership binding", &unbound, nil, false, false, core.RelayManagedWorktreeSyncProtocol},
-		{"top-level session with a Git operation", &topLevel, nil, false, true, core.RelayOperationEditsProtocol},
-		{"owning sub-agent with a Git operation", &owning, &captured, false, true, core.RelayOperationEditsProtocol},
+		{"top-level session with a Git operation", &topLevel, nil, false, true, core.RelayMergeAutostashProtocol},
+		{"owning sub-agent with a Git operation", &owning, &captured, false, true, core.RelayMergeAutostashProtocol},
 		{"sub-agent with only its parent's checkout and a Git operation", &borrowing, &borrowedOnly, false, true, core.RelayManagedWorktreeSyncProtocol},
 		{"history-only with a Git operation", &topLevel, nil, true, true, core.RelayManagedWorktreeSyncProtocol},
 	} {

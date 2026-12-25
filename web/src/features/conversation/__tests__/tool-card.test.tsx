@@ -124,6 +124,33 @@ describe('ToolCard', () => {
     }
   });
 
+  it.each([
+    ['notes  draft.txt', 'notes  draft.txt', 'src/notes  draft.txt'],
+    [' lead ', '" lead "', '"src/ lead "'],
+    ['tab\there', '"tab\\there"', '"src/tab\\there"'],
+    ['line\nbreak', '"line\\nbreak"', '"src/line\\nbreak"'],
+    ['esc\x1b[2J', '"esc\\x1b[2J"', '"src/esc\\x1b[2J"'],
+    ['abc\u202Efdp.exe', '"abc\\u202efdp.exe"', '"src/abc\\u202efdp.exe"'],
+  ])('keeps the spaces of a changed file name and shows every character in %j', (name, shown, title) => {
+    const exact = (text: string) => text;
+    mockFetch({});
+    render(
+      <ToolCard
+        entry={toolEntry({
+          tool_detail_trimmed: false,
+          stable_id: undefined,
+          diffstats: [{ path: `src/${name}`, insertions: 3, deletions: 1 }],
+        })}
+        sessionId="s1"
+        onBeforeExpand={() => {}}
+      />,
+    );
+    const label = screen.getByText(shown, { normalizer: exact });
+    expect(label).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(label).not.toHaveClass('truncate');
+    expect(label.parentElement).toHaveAttribute('title', title);
+  });
+
   it('shows structured disclosures and diffstat pills without fetching for an untrimmed row', () => {
     const fetchMock = mockFetch({});
     render(

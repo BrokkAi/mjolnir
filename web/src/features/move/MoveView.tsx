@@ -539,8 +539,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         <>
           <article className="flex flex-col gap-1 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-base font-semibold text-fg">{detail.title || detail.id}</h2>
-            <p className="text-xs text-muted">
-              {detail.profile_id} · {detail.target_id} · {detail.display_location || detail.lifecycle}
+            <p className="whitespace-pre-wrap break-words text-xs text-muted">
+              {detail.profile_id} · {detail.target_id} · {detail.display_location ? visiblePath(detail.display_location) : detail.lifecycle}
             </p>
             <p className="text-xs text-muted">
               {allocationSummary(detail.resource_allocation)}

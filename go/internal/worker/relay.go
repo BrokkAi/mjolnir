@@ -2219,11 +2219,11 @@ func (r *DurableRelay) publishedWorkLiveness(nowMs int64) *core.WorkLiveness {
 }
 
 // recordWorkLiveness publishes a recount, unless the turn it counts is no
-// longer the current one or the count has not changed. Returns whether it
-// was recorded.
+// longer the current one, the count has not changed, or the relay is sealed:
+// the stop that follows ends these processes. Returns whether it was recorded.
 func (r *DurableRelay) recordWorkLiveness(liveness core.WorkLiveness) (bool, error) {
 	current := r.snapshot.WorkLiveness
-	changed := current != nil && current.CompletedOrdinal == liveness.CompletedOrdinal && current.Alive != liveness.Alive
+	changed := current != nil && current.CompletedOrdinal == liveness.CompletedOrdinal && current.Alive != liveness.Alive && !r.isQuiesced()
 	if changed {
 		if _, err := r.RecordObservation(core.RelayObservationWorkLivenessChanged{Liveness: liveness}); err != nil {
 			return false, err
