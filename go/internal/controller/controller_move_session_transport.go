@@ -577,7 +577,9 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	srcCmd.Stdin = nil
 	srcCmd.Stdout = srcStdoutWrite
 	srcCmd.Stderr = srcStderrWrite
-	if err := core.SpawnChild(srcCmd); err != nil {
+	// A helper process enters each command's working directory, so one on a
+	// file system that does not answer cannot stop this process (#2617).
+	if err := core.SpawnChildInDirectory(context.Background(), srcCmd); err != nil {
 		return nil, fmt.Errorf("spawn daemon-stream source %s: %w", srcSession.Command().Program, err)
 	}
 	// The parent keeps only its own ends, so end of file reaches each reader
@@ -589,7 +591,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	dstCmd.Stdin = dstStdinRead
 	dstCmd.Stdout = dstStdoutWrite
 	dstCmd.Stderr = dstStderrWrite
-	if err := core.SpawnChild(dstCmd); err != nil {
+	if err := core.SpawnChildInDirectory(context.Background(), dstCmd); err != nil {
 		_ = srcCmd.Process.Kill()
 		_ = srcCmd.Wait()
 		return nil, fmt.Errorf("spawn daemon-stream destination %s: %w", dstSession.Command().Program, err)
