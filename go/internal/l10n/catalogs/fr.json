@@ -2589,6 +2589,7 @@
     "Mj-managed build cache (mbx)": "Cache de compilation géré par mj (mbx)",
     "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": "Mjolnir Desktop n'est pas publié pour %s sur %s. Sur un autre ordinateur, installez-le et connectez-le à ce démon.",
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": "Mjolnir ne peut pas déterminer quel build est le plus récent ; le démon reste donc en cours d'exécution et ce client l'utilise. Exécutez `mj daemon restart` pour le remplacer par ce build.",
+    "Mjolnir cannot use its database: %s": "Mjolnir ne peut pas utiliser sa base de données : %s",
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": "Mjolnir ne peut pas vérifier s'il s'est arrêté. Vérifiez qu'aucun démon de conteneur n'est en cours d'exécution, puis exécutez `mj daemon stop --force` pour effacer l'enregistrement obsolète.",
     "Mjolnir configuration": "Configuration de Mjolnir",
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": "Mjolnir n'a pas pu lire la capacité CPU et RAM de cet hôte ; vérifiez la cible et réessayez",
