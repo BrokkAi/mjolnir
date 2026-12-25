@@ -4710,6 +4710,7 @@
     "`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)": "`branch` et `base` ont besoin d’un clone géré, qu’un hôte Windows joignable par SSH ne prend pas encore en charge (#1791)",
     "`branch` cannot be HEAD; name the branch to create, or omit `branch`": "`branch` ne peut pas être HEAD : indiquez la branche à créer, ou omettez `branch`",
     "`branch` must not be empty; name a branch, or omit `branch`": "`branch` ne doit pas être vide : indiquez une branche, ou omettez `branch`",
+    "`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.": "`branch` désigne la branche extraite par l'arbre de travail géré de la session, il ne peut donc pas être combiné avec `create_managed_worktree: false`. Omettez `branch`, ou omettez `create_managed_worktree`.",
     "`bundle_id` is required for container targets": "`bundle_id` est obligatoire pour les cibles conteneur",
     "`cpus` %s is not a positive whole number": "`cpus` %s n'est pas un entier positif",
     "`fs.inotify.max_user_instances` on %s is %d.": "`fs.inotify.max_user_instances` sur %s vaut %d.",

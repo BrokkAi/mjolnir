@@ -306,6 +306,7 @@ func (d *DashboardState) reconcileResumeWizard() {
 		return
 	}
 	if mode.moving {
+		mode.dropStaleDraw(d)
 		mode.picker.observeMoveAccount(d)
 		if mode.picker.focusedProvider != nil {
 			profileGone = mode.picker.profile.Invalid || !mode.picker.providerOffered(d, mode.picker.focusedProvider)
@@ -355,6 +356,9 @@ func (d *DashboardState) reconcileResumeWizard() {
 		var id string
 		if profileID != nil {
 			id = *profileID
+		} else if provider := mode.picker.focusedProvider; provider != nil {
+			// A provider chosen on the profile step and not drawn yet.
+			id = provider.DisplayName()
 		}
 		d.reportWizardChoiceGone(returned, id, targetID)
 	}
