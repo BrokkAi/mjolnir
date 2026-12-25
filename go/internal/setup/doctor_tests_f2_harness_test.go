@@ -400,6 +400,9 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
 		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"warning harness.claude"}},
 		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.claude"}},
+		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
+		{"no login beside Claude Platform on Google Cloud", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
+		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.claude"}},
 		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
 		// POSIX sessions do not read the token, so they need the login (#2743).

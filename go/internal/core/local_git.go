@@ -1118,14 +1118,22 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
+	// The refusals name the settings Git takes the URL from and how to find
+	// where each is set, and never the URL, which can name a private path or
+	// host. Only Git knows which setting or rewrite rule produced a URL, so
+	// they identify a push URL by its place in Git's own list. Their commands
+	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", fetchRemote, fetchRemote).Wrap(detail)
+		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
 	}
-	for _, pushURL := range pushURLs {
+	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
-			return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", pushRemote, pushRemote).Wrap(detail)
+			if len(pushURLs) == 1 {
+				return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.", pushRemote, pushRemote, pushRemote).Wrap(detail)
+			}
+			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil

@@ -144,13 +144,13 @@ var claudeAWSSettingVariables = []string{
 }
 
 // claudeVertexVariables are the Vertex settings taken from the host unless
-// the profile sets them.
+// the profile sets them. The Google credentials themselves are
+// claudeCloudEnvironment's googleCredentials.
 var claudeVertexVariables = []string{
 	"CLOUD_ML_REGION",
 	"ANTHROPIC_VERTEX_PROJECT_ID",
 	"GOOGLE_CLOUD_PROJECT",
 	"GOOGLE_CLOUD_QUOTA_PROJECT",
-	"CLOUDSDK_CONFIG",
 }
 
 // claudeFoundryVariables are the Foundry settings taken from the host
@@ -396,7 +396,8 @@ func claudeHostFile(host map[string]string, relativeTo string, path string) (str
 	return joined, claudeIsFile(joined)
 }
 
-// claudeCloudEnvironment is what a Bedrock, Vertex, or Foundry profile needs
+// claudeCloudEnvironment is what a Bedrock, Vertex, Claude Platform on Google
+// Cloud, or Foundry profile needs
 // from the host and does not set itself. Anything the profile sets wins,
 // and a profile that names an AWS identity keeps it whole.
 func claudeCloudEnvironment(host map[string]string, profile map[string]string) map[string]string {
@@ -404,6 +405,33 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 	forward := func(name string, value string) {
 		if _, set := profile[name]; !set {
 			forwarded[name] = value
+		}
+	}
+	// googleCredentials are the host's gcloud directory and application
+	// default credentials, which Vertex AI and Claude Platform on Google
+	// Cloud both read. A profile that names its own gcloud directory or key
+	// file is not given the host's application default credentials.
+	googleCredentials := func() {
+		if value, set := host["CLOUDSDK_CONFIG"]; set {
+			forward("CLOUDSDK_CONFIG", value)
+		}
+		_, ownCredentials := profile["GOOGLE_APPLICATION_CREDENTIALS"]
+		_, ownConfig := profile["CLOUDSDK_CONFIG"]
+		if ownCredentials || ownConfig {
+			return
+		}
+		adc, found := host["GOOGLE_APPLICATION_CREDENTIALS"]
+		if !found {
+			adc, found = claudeHostFile(host, "CLOUDSDK_CONFIG", "application_default_credentials.json")
+		}
+		if !found {
+			adc, found = claudeHostFile(host, "XDG_CONFIG_HOME", "gcloud/application_default_credentials.json")
+		}
+		if !found {
+			adc, found = claudeHostFile(host, "HOME", ".config/gcloud/application_default_credentials.json")
+		}
+		if found && claudeIsFile(adc) {
+			forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
 		}
 	}
 	auth, ok := core.ClaudeEnvironmentAuthFrom(profile)
@@ -441,33 +469,17 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			}
 		}
 	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
-		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_VERTEX") {
+		switch auth.Switch {
+		case "CLAUDE_CODE_USE_VERTEX":
 			for _, name := range claudeVertexVariables {
 				if value, set := host[name]; set {
 					forward(name, value)
 				}
 			}
-			// A profile that names its own gcloud directory or key file is
-			// not given the host's application default credentials.
-			_, ownCredentials := profile["GOOGLE_APPLICATION_CREDENTIALS"]
-			_, ownConfig := profile["CLOUDSDK_CONFIG"]
-			if !ownCredentials && !ownConfig {
-				adc, found := host["GOOGLE_APPLICATION_CREDENTIALS"]
-				if !found {
-					adc, found = claudeHostFile(host, "CLOUDSDK_CONFIG", "application_default_credentials.json")
-				}
-				if !found {
-					adc, found = claudeHostFile(host, "XDG_CONFIG_HOME", "gcloud/application_default_credentials.json")
-				}
-				if !found {
-					adc, found = claudeHostFile(host, "HOME", ".config/gcloud/application_default_credentials.json")
-				}
-				if found && claudeIsFile(adc) {
-					forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
-				}
-			}
-		}
-		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_FOUNDRY") {
+			googleCredentials()
+		case "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD":
+			googleCredentials()
+		case "CLAUDE_CODE_USE_FOUNDRY":
 			for _, name := range claudeFoundryVariables {
 				if value, set := host[name]; set {
 					forward(name, value)

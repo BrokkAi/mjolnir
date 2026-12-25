@@ -2091,14 +2091,17 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				targets = append(targets, target.ID)
 			}
 		}
-		resolve := func(needProfile bool) (string, []string) {
+		resolve := func(needProfile bool) (string, []server.OpenLaunchChoice) {
 			_, target, choices := server.ResolveLaunchChoices(args.profile, args.target, needProfile, profiles, targets, launch.Default)
 			return target, choices
 		}
 		if _, choices := resolve(args.model == nil && !autoPrimary); choices != nil {
 			for _, choice := range choices {
-				choice = strings.Replace(choice, "a profile_id", "--profile ID", 1)
-				open = append(open, strings.Replace(choice, "a target_id", "--target ID", 1))
+				label := "--profile ID"
+				if choice.Field == "target_id" {
+					label = "--target ID"
+				}
+				open = append(open, choice.Describe(label))
 			}
 		}
 		if target, choices := resolve(false); choices == nil {
@@ -2248,16 +2251,16 @@ func writeStartNotice(output io.Writer, notice string) error {
 // The API speaks to every client, so its refusals name request fields such
 // as `profile_id`, `target_id` and `at`; someone at a shell typed
 // `--profile`, `--target` and `--at`, and that is what they need to read
-// (F-9). Refusals quote the one-word fields in backticks, so only field
-// names are replaced.
+// (F-9). Refusals quote the field names in backticks, so unquoted
+// paths and IDs are preserved.
 func nameLaunchFlags(err error) error {
 	message := err.Error()
 	named := message
 	for _, replacement := range [][2]string{
-		{"profile_id", "--profile"},
-		{"target_id", "--target"},
-		{"bundle_id", "--bundle"},
-		{"project_directory", "--project-directory"},
+		{"`profile_id`", "--profile"},
+		{"`target_id`", "--target"},
+		{"`bundle_id`", "--bundle"},
+		{"`project_directory`", "--project-directory"},
 		{"`no_later_history`", "--no-later-history"},
 		{"`at`", "--at"},
 		{"`branch`", "--branch"},

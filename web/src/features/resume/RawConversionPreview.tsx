@@ -1,5 +1,6 @@
 import type { RawConversionPreview as RawConversionPreviewData } from '../../api/types';
 import { activeLocale, t, tf, tn } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 /** Rounds to the nearest shown digit, or down when the size is a minimum. */
 export function formatBytes(bytes: number | undefined, down = false): string {
@@ -24,35 +25,38 @@ export function formatBytes(bytes: number | undefined, down = false): string {
 
 /** What converting a local checkout into an isolated workspace will do. */
 export function RawConversionPreview({ preview }: { preview: RawConversionPreviewData }) {
-  const push = preview.push_urls.length ? preview.push_urls.join(', ') : preview.fetch_url;
+  // Names keep their spaces and show every character (#2850): the elements that hold them use `whitespace-pre-wrap`.
+  const fetchUrl = visiblePath(preview.fetch_url);
+  const push = preview.push_urls.length ? preview.push_urls.map(visiblePath).join(', ') : fetchUrl;
+  const checkout = visiblePath(preview.checkout);
   const dirty = preview.staged_files + preview.unstaged_files + preview.untracked_files;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
       <p className="font-medium text-warn">{t('This local checkout will move into an isolated workspace.')}</p>
-      <p className="text-fg">
+      <p className="whitespace-pre-wrap break-words text-fg">
         {preview.branch
           ? tf(
               'Clone %s (default branch %s) into %s on branch %s; push to %s.',
-              preview.fetch_url,
-              preview.default_branch,
-              preview.destination,
-              preview.branch,
+              fetchUrl,
+              visiblePath(preview.default_branch),
+              visiblePath(preview.destination),
+              visiblePath(preview.branch),
               push,
             )
           : tf(
               'Clone %s (default branch %s) into %s on a detached head; push to %s.',
-              preview.fetch_url,
-              preview.default_branch,
-              preview.destination,
+              fetchUrl,
+              visiblePath(preview.default_branch),
+              visiblePath(preview.destination),
               push,
             )}
       </p>
       {preview.capture_description ? <p className="text-xs text-warn">{preview.capture_description}</p> : <>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted">{t('Checkout')}</dt>
-        <dd className="break-all font-mono text-fg">{preview.checkout}</dd>
+        <dd className="whitespace-pre-wrap break-all font-mono text-fg">{checkout}</dd>
         <dt className="text-muted">{t('Branch')}</dt>
-        <dd className="font-mono text-fg">{preview.branch || t('detached')}</dd>
+        <dd className="whitespace-pre-wrap break-all font-mono text-fg">{preview.branch ? visiblePath(preview.branch) : t('detached')}</dd>
         <dt className="text-muted">{t('Unpushed commits')}</dt>
         <dd className={preview.unpushed_commits > 0 ? 'text-warn' : 'text-fg'}>{preview.unpushed_commits}</dd>
         <dt className="text-muted">{t('Working tree')}</dt>
@@ -94,10 +98,10 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
         </p>
       )}
       {preview.host_checkout_retained && (
-        <p className="text-xs text-muted">
+        <p className="whitespace-pre-wrap break-words text-xs text-muted">
           {tf(
             '%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.',
-            preview.checkout,
+            checkout,
           )}
         </p>
       )}
