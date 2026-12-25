@@ -6,10 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // standInPodman answers what preparing a Move to a container asks its engine.
@@ -28,136 +26,21 @@ esac
 // a conflict that speaks of the Move and lists the blockers, also in the one
 // outcome --json prints. A real daemon and worker answer the real client.
 func TestAMoveBlockedByItsCheckoutIsRefusedInItsOwnWordsAndAsJSON(t *testing.T) {
-	root := newTempRoot(t, "mj-move-refusal-")
-	data, config := filepath.Join(root, "data"), filepath.Join(root, "config")
-	project, tools := filepath.Join(root, "project"), filepath.Join(root, "tools")
-	harnessHome, cacheHome := filepath.Join(root, "kimi-home"), filepath.Join(root, "cache")
-	mustMkdirAll(t, data, config, project, tools, harnessHome)
-	newDaemonStorage(t, root, config, data)
-	worker := workerExecutable(t)
-	mustWrite(t, filepath.Join(tools, "podman"), []byte(standInPodman), 0o755)
-
-	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cacheHome, "HOME": root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	install := core.ManagedHarnessInstallDir(cache, core.HarnessKindKimi)
-	mustMkdirAll(t, filepath.Join(install, "bin"))
-	installStandInHarness(t, filepath.Join(install, "bin"))
-	receipt, err := json.Marshal(core.ManagedHarnessManifestForHarness(core.HarnessKindKimi))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(install, core.ManifestFile), receipt, 0o644)
-	mustWrite(t, filepath.Join(install, core.LeaseFile), nil, 0o644)
-
-	git := func(directory string, args ...string) {
-		t.Helper()
-		if _, err := fixtureGit(directory, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mustWrite(t, filepath.Join(project, "notes.txt"), []byte("base\n"), 0o666)
-	git(project, "init", "-q", "--initial-branch=main")
-	git(project, "add", "notes.txt")
-	git(project, "commit", "-q", "-m", "start")
-	// A container takes only a repository it could fetch over a network. The
-	// commands below reach this one without a server.
-	git(project, "remote", "add", "origin", "git@fixture.example.test:user/project.git")
-
-	quoted := func(text string) string {
-		encoded, err := json.Marshal(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded)
-	}
-	mustWrite(t, filepath.Join(config, "config.toml"), []byte(`version = 1
-
-[phone]
-enabled = false
-
-[profiles.stand-in]
-kind = "kimi"
-home = `+quoted(harnessHome)+`
-environment = { XDG_CACHE_HOME = `+quoted(cacheHome)+` }
-
-[targets.localhost]
-kind = "bare"
-
+	session := startStandInSession(t, "move-refusal", `
 [targets.podman]
 kind = "podman"
 image = "localhost/never-pulled:latest"
 pull_policy = "never"
-`), 0o666)
-	if _, err := store.CreateWorkspaceAt(filepath.Join(data, "mj.sqlite3"), "Local"); err != nil {
-		t.Fatal(err)
-	}
-
-	mj := func(args ...string) core.ProcessOutput {
-		t.Helper()
-		command := mjCommand(t, append([]string{"--instance", "move-refusal"}, args...)...)
-		ownTestDaemons(command)
-		agentIsolationUnder(t, root).apply(command)
-		setEnv(command, "PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-		setEnv(command, "XDG_CACHE_HOME", cacheHome)
-		setEnv(command, "SESSIONWIKI_DATA", filepath.Join(root, "sessionwiki"))
-		setEnv(command, "MJ_DATA_DIR", data)
-		setEnv(command, "MJ_CONFIG_DIR", config)
-		setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")
-		setEnv(command, "MJ_WORKER_BINARY", worker)
-		setEnv(command, "GIT_SSH_VARIANT", "ssh")
-		setEnv(command, "GIT_SSH_COMMAND", `sh -c 'exec git upload-pack "$TEST_MOVE_ORIGIN"' fixture`)
-		setEnv(command, "TEST_MOVE_ORIGIN", project)
-		return runCaptured(t, command)
-	}
-	created := mj("new", "--workspace", "Local", "--profile", "stand-in", "--target", "localhost",
-		"--project-directory", project, "--subagents", "none", "--title", "Blocked Move", "--json")
-	var session struct {
-		ID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(created.Stdout, &session); err != nil || session.ID == "" {
-		t.Fatalf("mj new named no session: %v, %s\n%s\n%s", err, created.Status, created.Stdout, created.Stderr)
-	}
-	// A worker outlives its daemon, so the session has to end before the
-	// storage's own cleanup stops the daemon, however the test ends.
-	workerRoot := core.DataLayoutAt(data).WorkerRoot(session.ID)
-	var pid uint32
-	t.Cleanup(func() {
-		if t.Failed() {
-			logWorkerRoot(t, workerRoot)
-			logLaunchDiagnostics(t, filepath.Join(data, "diagnostics"))
-		}
-		if destroyed := mj("destroy", "--session", session.ID); !destroyed.Status.Success() {
-			t.Errorf("mj destroy: %s\n%s", destroyed.Status, destroyed.Stderr)
-		}
-		// The destroy above is only accepted; the daemon finishes it later.
-		waitUntil(t, time.Now().Add(localSessionWait), 50*time.Millisecond, func() bool {
-			listing := mj("sessions", "--all", "--json")
-			return listing.Status.Success() && !strings.Contains(string(listing.Stdout), session.ID) &&
-				!exists(workerRoot) && (pid == 0 || !processExists(pid))
-		}, "the destroy left the session, its worker root %s or its worker %d", workerRoot, pid)
+`, func(root, project string) [][2]string {
+		tools := filepath.Join(root, "tools")
+		mustMkdirAll(t, tools)
+		mustWrite(t, filepath.Join(tools, "podman"), []byte(standInPodman), 0o755)
+		return [][2]string{{"PATH", tools + string(os.PathListSeparator) + os.Getenv("PATH")}}
 	})
-	if !created.Status.Success() {
-		t.Fatalf("mj new: %s\n%s", created.Status, created.Stderr)
-	}
-	for deadline := time.Now().Add(localSessionWait); ; time.Sleep(100 * time.Millisecond) {
-		listing := mj("sessions", "--session", session.ID, "--json")
-		var view struct {
-			State  string `json:"state"`
-			IsIdle bool   `json:"is_idle"`
-		}
-		if err := json.Unmarshal(listing.Stdout, &view); err == nil && view.State == "running" && view.IsIdle {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the session is not ready: %s\n%s", listing.Stdout, listing.Stderr)
-		}
-	}
-	pid = workerPID(t, workerRoot)
+	mj := session.mj
 	// Git status hides this edit, so no checkpoint could carry it.
-	clone := filepath.Join(project, ".mj", "clones", session.ID)
-	git(clone, "update-index", "--skip-worktree", "notes.txt")
+	clone := filepath.Join(session.project, ".mj", "clones", session.ID)
+	session.git(clone, "update-index", "--skip-worktree", "notes.txt")
 	mustWrite(t, filepath.Join(clone, "notes.txt"), []byte("hidden edit\n"), 0o666)
 
 	const refusal = "HTTP 409 Conflict: cannot move until these blockers are resolved:\n\n1. Hidden tracked edits (1 item)\n  - notes.txt\n  Fix: "

@@ -74,6 +74,8 @@ type topLevelWakeTarget struct {
 	// host's clock is ahead of this one.
 	journal core.RelayOperationalState
 	skew    time.Duration
+	// toolRequests is how many unfinished tool requests its queue holds.
+	toolRequests int
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -106,7 +108,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 	case "inspect stopped worker":
 		if w.failedBootJournal == nil {
 			w.recordPurpose(command.Purpose)
-			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli()})
+			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli(), "unfinished_tool_requests": w.toolRequests})
 			return core.CommandOutput{Stdout: data}, err
 		}
 	}
@@ -165,6 +167,12 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
 		}
 	}
+	// Its queue holds a question that only a started worker hands on.
+	executor.journal, executor.toolRequests = idle, 1
+	if outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil); err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, "tool request") {
+		t.Fatalf("dead worker with a tool request: %v (%s), %v", outcome, why, err)
+	}
+	executor.toolRequests = 0
 	// A background job ended long after the last turn, at a time that the
 	// worker recorded on its own host's clock.
 	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
@@ -672,11 +680,15 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 		terms           core.IdleParkTerms
 		settle          error
 		stopFails       bool
+		cancelled       bool
 		refused, failed string
 	}{
 		{name: "not idle long enough", processes: "0", terms: core.IdleParkTerms{MinIdleMs: 3_600_000}, refused: "has been idle for"},
 		{name: "a process is running", processes: "1", refused: "still running"},
 		{name: "the view could not be stored", processes: "0", settle: errors.New("disk full"), failed: "disk full"},
+		// Nothing may go on reading the worker's queue (the shutdown below
+		// waits for every connection).
+		{name: "the park was cancelled", processes: "0", cancelled: true, failed: context.Canceled.Error()},
 		{name: "the stop failed", processes: "0", stopFails: true, failed: "injected stop failure"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -688,9 +700,17 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 				}
 				return nil
 			})
-			outcome, refused, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
-				Terms:  test.terms,
-				Settle: func(context.Context, string, uint64) error { return test.settle },
+			parking, cancel := context.WithCancel(ctx)
+			defer cancel()
+			outcome, refused, err := controller.ParkIdleSession(parking, &admission, core.LatchRelaySession, IdlePark{
+				Terms: test.terms,
+				Settle: func(context.Context, string, uint64) error {
+					if test.cancelled {
+						cancel()
+						return parking.Err()
+					}
+					return test.settle
+				},
 			}, executor, &channels.Control)
 			if outcome == ParkOutcomeParked || (err != nil) != (test.failed != "") || !strings.Contains(refused, test.refused) ||
 				(refused == "") != (test.refused == "") || (err != nil && !strings.Contains(err.Error(), test.failed)) {

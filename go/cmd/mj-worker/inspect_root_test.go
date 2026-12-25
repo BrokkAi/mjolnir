@@ -72,6 +72,13 @@ func TestInspectRootPreservesOldSnapshotRefusesLiveLockAndFence(t *testing.T) {
 	if err := os.WriteFile(statePath, encoded, 0o666); err != nil {
 		t.Fatal(err)
 	}
+	// One request changes something and waits for the daemon; the other can be
+	// repeated.
+	requests := map[string]core.SubagentToolRequest{
+		"decision": {RequestID: "decision", CreatedAtMs: 1, Action: core.SubagentToolActionProposeDecision{}},
+		"listing":  {RequestID: "listing", CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}},
+	}
+	writeJSON(t, filepath.Join(dir, "subagents.json"), map[string]any{"requests": requests, "results": map[string]any{}})
 	for _, mode := range []string{"receipt-check", "summary", "export-events"} {
 		asked := core.EpochMillis()
 		out := inspectRoot(t, dir, mode)
@@ -88,6 +95,9 @@ func TestInspectRootPreservesOldSnapshotRefusesLiveLockAndFence(t *testing.T) {
 		// The daemon reads the state's times against the clock that recorded
 		// them.
 		if at, ok := value["worker_time_ms"].(float64); mode == "summary" && (!ok || int64(at) < asked || int64(at) > core.EpochMillis()) {
+			t.Fatalf("summary: %s", out.Stdout)
+		}
+		if mode == "summary" && value["unfinished_tool_requests"] != 1.0 {
 			t.Fatalf("summary: %s", out.Stdout)
 		}
 		if mode == "export-events" && !reflect.DeepEqual(value["events"], []any{}) {

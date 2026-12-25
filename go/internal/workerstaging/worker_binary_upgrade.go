@@ -883,25 +883,28 @@ func binaryUploadPlan(locator *core.TargetsTargetLocator, sessionID string, sour
 		}
 		move = append(move, staged, installed)
 		commands = []core.CommandSpec{
-			core.NewCommandSpec(engine, []string{"cp", upload, containerID + ":" + staged}).
+			core.ContainerUpload(engine, upload, containerID, staged).
 				WithPurpose("stage replacement Mjolnir worker"),
 			core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, []string{staged})).
+				InContainer().
 				WithPurpose("match replacement worker to the worker directory owner"),
 			core.NewCommandSpec(engine, move).
+				InContainer().
 				WithPurpose("replace installed Mjolnir worker"),
 			core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "700", installed}).
+				InContainer().
 				WithPurpose("make replaced Mjolnir worker executable"),
 		}
 		if endpoint.SSH != nil {
 			steps := make([]core.CommandStep, 0, len(commands)+1)
 			for _, command := range commands {
-				steps = append(steps, core.NewCommandStep(command.Purpose,
-					core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
+				steps = append(steps, core.CommandStepOf(command.Purpose, command))
 			}
 			steps = append(steps, core.NewCommandStep("remove remote replacement worker staging", []string{"rm", "-f", "--", upload}))
 			commands = []core.CommandSpec{
 				core.SSHCommandOwned(core.SshTrafficClassBulk, endpoint.SSH, core.StepScript(steps)).
-					WithPurpose("stage replacement Mjolnir worker"),
+					WithPurpose("stage replacement Mjolnir worker").
+					InContainer(),
 			}
 		}
 	}

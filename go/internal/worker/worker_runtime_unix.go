@@ -322,6 +322,13 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest, preparation
 		body := compactionError(core.RelayErrorCodeInvalidState, "worker is already quiescing for another operation")
 		return &body
 	}
+	if quiesce.Park {
+		if reason := relay.parkCommitBlocker(&quiesce, preparation); reason != "" {
+			var body core.RelayResponseBody = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{Refused: &reason}}
+			return &body
+		}
+		return nil
+	}
 	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](relay.Root(), core.WorkerSuspendReceipt)
 	if err != nil {
 		body := compactionError(core.RelayErrorCodeInternal, err.Error())
@@ -429,6 +436,10 @@ func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQui
 			relay.setQuiescedOperation(nil)
 		}
 		setQuiesced(closed || alreadyQuiesced)
+	}
+	if quiesce.Park {
+		fence(true)
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}}, nil
 	}
 	accepted, err := stop(root, quiesce, fence)
 	if err != nil {
@@ -2229,6 +2240,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			select {
 			case <-stopSignals:
 			case <-ctx.Done():
+			case <-relay.parkAbandoned.cancelled():
 			}
 			close(stop)
 		}()
@@ -4650,6 +4662,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		mutationGuard = nil
 	}
 	defer releaseMutation()
+	// parkAsked is the park this connection asked the worker to agree to.
+	var parkAsked *string
 	servingResult := func() error {
 		for {
 			releaseMutation()
@@ -4773,7 +4787,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			if preparation != nil {
 				prepSnapshot = preparation.Borrow()
 			}
-			if _, quiesce := envelope.Request.(core.RelayRequestRequestQuiesce); quiesce {
+			if quiesce, ok := envelope.Request.(core.RelayRequestRequestQuiesce); ok {
+				if quiesce.Park {
+					parkAsked = &quiesce.Operation
+				}
 				ended, err := serveQuiesce(ctx, stream, relay, frames, envelope, preparation, preparationCancel, sessionID, &mutationGuard)
 				if err != nil {
 					return err
@@ -5734,6 +5751,15 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		if err != nil {
 			return fmt.Errorf("live sync cleanup task stopped: %w", err)
 		}
+	}
+	// Whoever parks the session keeps this connection until the worker is
+	// stopped, so nobody will stop it now. It agreed to take no more work, and
+	// taking that back could race a stop that is still on its way.
+	if parkAsked != nil && RelayWriteValue(relay, func(guard *DurableRelay) bool {
+		return relayOptionalStringEqual(guard.quiescedOperation(), parkAsked)
+	}) {
+		slog.Info("ending the worker: the connection that parked the session ended before it was stopped", "session_id", sessionID)
+		relay.parkAbandoned.abandon(relay.root)
 	}
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error
