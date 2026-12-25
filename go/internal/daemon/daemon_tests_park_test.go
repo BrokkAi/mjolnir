@@ -312,8 +312,8 @@ func TestParkDeclinesActiveStartupAndWorkerReplacementWithoutCancellingThem(t *t
 	syncDuringDrain.Release()
 	assertRestartRetained()
 	core.UpgradeGate().ExpireDrainForTest()
-	if err := state.waitBeforeClose(ctx, child); err != nil {
-		t.Fatalf("the close wait failed: %v", err)
+	if _, err := state.runLifecycle(ctx, child, lifecycleKindSuspend, closeTestDone); err != nil {
+		t.Fatalf("the Suspend after the declined parks failed: %v", err)
 	}
 	restarts, err := store.LoadSessionRestarts()
 	if err != nil {
