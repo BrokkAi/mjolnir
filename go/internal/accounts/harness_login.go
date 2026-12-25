@@ -43,6 +43,12 @@ type LoginOptions struct {
 // a terminal-owning process, never directly on the daemon event loop. It
 // returns the login command's exit code.
 func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, error) {
+	// A profile that signs in some other way has no login to run, so none of
+	// its files are read. Vibe's sign-in is Mjolnir's own.
+	configuredProgram, arguments, err := core.LoginCommand(profile)
+	if err != nil && profile.Kind != core.HarnessKindVibe {
+		return 0, fmt.Errorf("profile %q: %w", profileID, err)
+	}
 	if options.SetupToken {
 		if err := storeClaudeSetupToken(ctx, profileID, profile); err != nil {
 			return 0, err
@@ -68,10 +74,6 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	}
 	defer plan.release()
 
-	configuredProgram, arguments, err := core.LoginCommand(profile)
-	if err != nil {
-		return 0, fmt.Errorf("profile %q: %w", profileID, err)
-	}
 	environment := plan.environment(profile)
 	arguments = plan.arguments(profile, arguments, environment)
 	program := plan.program(configuredProgram, environment)

@@ -61,8 +61,9 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 
 // harnessProfileChecks checks one profile by the rules of each system its
 // sessions can run on among the targets cfg offers. One that passes on any of
-// them is ready. The targets whose name rules make a launch refuse it are then
-// named in a warning of their own.
+// them is ready. Otherwise a system it fails on comes before one whose
+// credentials nothing here can check. The targets whose name rules make a
+// launch refuse it are then named in a warning of their own.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	hosts := cfg.SessionHosts(profile.Kind)
 	main := harnessProfileCheck(id, profile, hosts[0], executor)
@@ -70,13 +71,14 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 		if main.Status == CheckStatusReady {
 			break
 		}
-		if check := harnessProfileCheck(id, profile, host, executor); check.Status == CheckStatusReady {
+		check := harnessProfileCheck(id, profile, host, executor)
+		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
 			main = check
 		}
 	}
 	main.Detail = profileSummary(profile) + " " + main.Detail
 	checks := []DoctorCheck{main}
-	if !profile.Enabled || main.Status != CheckStatusReady {
+	if !profile.Enabled || main.Status == CheckStatusFixable {
 		return checks
 	}
 	for _, host := range hosts {
@@ -390,6 +392,14 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, host core.SshH
 	if _, chain := scheme.(core.AuthSchemeAwsCredentialChain); chain {
 		return awsHarnessAuthenticationCheck(id, profile, host, executor)
 	}
+	if cloud, ok := scheme.(core.AuthSchemeCloudProvider); ok {
+		return doctorCheckWarning(
+			checkID,
+			title,
+			l10n.F("%s is present. The profile's environment selects %s, and Mjolnir does not check its credentials.", profile.Home, cloud.Provider),
+			l10n.F("Make sure the %s credentials work where this profile's sessions run. A Claude login is not used.", cloud.Provider),
+		)
+	}
 	// OpenCode keeps its logins in its own database; a database it cannot
 	// read is reported as itself, not as a missing login.
 	if _, store := scheme.(core.AuthSchemeNativeLoginStore); store {
@@ -474,8 +484,12 @@ func profileSummary(profile *core.HarnessProfile) string {
 // uses: a Codex profile reads ChatGPT's quota only through Codex's own
 // OpenAI login.
 func profileQuotaSource(profile *core.HarnessProfile) string {
-	if _, chain := profile.AuthScheme().(core.AuthSchemeAwsCredentialChain); chain {
+	switch scheme := profile.AuthScheme().(type) {
+	case core.AuthSchemeAwsCredentialChain:
 		return l10n.T("Amazon Bedrock usage billing")
+	case core.AuthSchemeCloudProvider:
+		return l10n.F("%s usage billing", scheme.Provider)
+	default:
 	}
 	switch profile.Kind {
 	case core.HarnessKindClaude:
