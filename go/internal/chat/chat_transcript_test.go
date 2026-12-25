@@ -1089,7 +1089,7 @@ func TestPartiallyScrolledRepeatedToolNamesExpandTheVisibleCall(t *testing.T) {
 	for seq := uint64(1); seq <= 4; seq++ {
 		tool := completedTool(seq, fmt.Sprintf("provider title %d", seq))
 		tool.ToolSummary = transcriptPtr("repeat-command")
-		tool.ToolContent = []string{fmt.Sprintf("details for call %d", seq)}
+		tool.ToolContent = []core.ToolDetail{{Text: fmt.Sprintf("details for call %d", seq)}}
 		chat.entries.Append(tool)
 	}
 	chat.entries.Append(core.ChatEntryPlain(5, core.ChatRoleAgent, strings.Repeat("later response\n", 30)))

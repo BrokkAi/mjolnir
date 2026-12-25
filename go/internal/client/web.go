@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/netip"
+	"slices"
 )
 
 // WebBrowserTranscript is the conversation shape the phone reads. The chat
@@ -95,6 +96,8 @@ type BrowserTranscriptEntry struct {
 	// ToolTitle is the full call title an inline tool row shows, for a tool
 	// entry under the inline layout. Empty under the grouped layout.
 	ToolTitle string `json:"tool_title,omitempty"`
+	// ToolTitleWords supplies the inline title only for an invalid call.
+	ToolTitleWords *l10n.Message `json:"-"`
 	// ToolPreview is the clipped head and tail an inline tool row shows
 	// before it is opened. Nil outside the inline layout or when the call has
 	// no output to show.
@@ -123,11 +126,36 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 			e.Label = l.Tc("transcript role", "Tool") + " · " + state
 		}
 	}
+	if e.ToolTitleWords != nil {
+		e.ToolTitle = e.ToolTitleWords.In(l)
+	}
+	hasWords := func(line ToolPreviewLine) bool { return line.Words != nil }
+	if p := e.ToolPreview; p != nil && l.Language() != l10n.English && (slices.ContainsFunc(p.Head, hasWords) || slices.ContainsFunc(p.Tail, hasWords)) {
+		preview := *p
+		preview.Head = slices.Clone(preview.Head)
+		preview.Tail = slices.Clone(preview.Tail)
+		for _, lines := range [][]ToolPreviewLine{preview.Head, preview.Tail} {
+			for i, line := range lines {
+				if line.Words != nil {
+					lines[i].Text = TruncateBrowserLine(line.In(l))
+				}
+			}
+		}
+		e.ToolPreview = &preview
+	}
 	if e.Words == nil || e.Words.IsZero() {
 		return e
 	}
 	// Words can quote the harness or the person, as the text beside them does.
-	source := rustLines(core.SanitizeTerminalText(e.Words.In(l)))
+	text := core.SanitizeTerminalText(e.Words.In(l))
+	if e.Role == "tool" {
+		e.Lines = slices.Clone(e.Lines)
+		if len(e.Lines) > 0 {
+			e.Lines[0] = TruncateBrowserLine(text)
+		}
+		return e
+	}
+	source := rustLines(text)
 	e.Lines = browserLines(source, e.WholeLines)
 	if e.Role == "system" {
 		e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)

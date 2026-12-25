@@ -164,7 +164,8 @@ func firstErrorLine(output string, isError bool) *string {
 // ToolOutput is everything a tool call shows as its output: its content,
 // terminal outputs and raw output, one detail per line.
 func ToolOutput(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) string {
-	return strings.Join(ToolContentDetails(call.Content, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call))), "\n")
+	details := ToolContentDetails(call.Content, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call)))
+	return strings.Join(EnglishDetails(details), "\n")
 }
 
 // ToolOutcomeForTool combines the outcome in rawOutput with terminal results
@@ -2024,30 +2025,40 @@ func prettyJSON(value any) string {
 	return pretty.String()
 }
 
+// EnglishDetails renders the tool output used by stored and agent-facing text.
+func EnglishDetails(details []core.ToolDetail) []string {
+	texts := make([]string, len(details))
+	for i, d := range details {
+		texts[i] = d.English()
+	}
+	return texts
+}
+
 // ToolContentDetails is the readable detail of a tool call's content: its
 // text blocks and the output of the terminals it ran.
-func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus) []string {
+func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus) []core.ToolDetail {
 	terminalFinished := func(record *core.TerminalOutputRecord) bool {
 		return !(status == core.ToolStatusPending || status == core.ToolStatusRunning) ||
 			record.ExitCode != nil || record.Signal != nil
 	}
-	terminalDetail := func(record *core.TerminalOutputRecord) string {
-		if !terminalFinished(record) {
-			if record.Truncated {
-				return record.Output.Text() + "\noutput truncated"
-			}
-			return record.Output.Text()
+	terminalDetail := func(record *core.TerminalOutputRecord) core.ToolDetail {
+		if terminalFinished(record) {
+			return TerminalOutputDetail(record)
 		}
-		return TerminalOutputDetail(record)
+		d := core.ToolDetail{Text: record.Output.Text()}
+		if record.Truncated {
+			d.Words = l10n.Msg("output truncated")
+		}
+		return d
 	}
-	details := []string{}
+	details := []core.ToolDetail{}
 	var referenced []string
 	for _, item := range content {
-		var detail string
+		var detail core.ToolDetail
 		var ok bool
 		switch {
 		case item.Content != nil:
-			detail, ok = core.ContentBlockText(&item.Content.Content)
+			detail.Text, ok = core.ContentBlockText(&item.Content.Content)
 		case item.Diff != nil:
 		// Kimi-style agents send a terminal reference and no textual copy
 		// of the output, so the record hel captured is the only thing a
@@ -2067,11 +2078,11 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 				detail, found = rawOutputTerminalDetail(rawOutput)
 			}
 			if !found {
-				detail = "terminal " + terminalID
+				detail.Words = l10n.Msg("terminal %s", terminalID)
 			}
 		}
 		if ok {
-			details = append(details, core.SanitizeTerminalText(detail))
+			details = append(details, detail)
 		}
 	}
 	// Grok-style agents name the terminal on a mid-flight update and then
@@ -2083,15 +2094,15 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 			continue
 		}
 		output := core.SanitizeTerminalText(record.Output.Text())
-		if output != "" && slices.Contains(details, output) {
+		if output != "" && slices.ContainsFunc(details, func(d core.ToolDetail) bool { return d.English() == output }) {
 			// Kimi sends the captured stdout as ordinary tool content and in
 			// its raw result. Keep the exit summary without printing those
 			// same bytes a second time in Raw mode.
 			if terminalFinished(record) {
-				details = append(details, terminalExitSummary(record))
+				details = append(details, core.ToolDetail{Words: terminalExitWords(record)})
 			}
 		} else {
-			details = append(details, core.SanitizeTerminalText(terminalDetail(record)))
+			details = append(details, terminalDetail(record))
 		}
 	}
 	return details
@@ -2129,24 +2140,20 @@ func ToolErrorDetail(rawOutput json.RawMessage) *string {
 // itself. Codex names its own server-side terminal, which hel never opened
 // and has no record for, and puts the text in `rawOutput`; reading it here
 // keeps such a call from rendering as a bare terminal id.
-func rawOutputTerminalDetail(rawOutput json.RawMessage) (string, bool) {
+func rawOutputTerminalDetail(rawOutput json.RawMessage) (core.ToolDetail, bool) {
 	value, err := jsonvalue.Parse(rawOutput)
 	if err != nil {
-		return "", false
+		return core.ToolDetail{}, false
 	}
 	output, ok := transcriptGetString(value, "formatted_output")
 	if !ok {
-		return "", false
+		return core.ToolDetail{}, false
 	}
-	exitCode, ok := jsonAsI64(jsonMember(value, "exit_code"))
-	if !ok {
-		return output, true
+	detail := core.ToolDetail{Text: output}
+	if code, ok := jsonAsI64(jsonMember(value, "exit_code")); ok {
+		detail.Words = exitedWords(code)
 	}
-	summary := fmt.Sprintf("exited %d", exitCode)
-	if output == "" {
-		return summary, true
-	}
-	return output + "\n" + summary, true
+	return detail, true
 }
 
 // jsonMember is serde_json's value.get(key) on a jsonvalue value: the
@@ -2174,29 +2181,31 @@ func jsonAsI64(value any) (int64, bool) {
 }
 
 // TerminalOutputDetail is one terminal's output followed by how it ended.
-func TerminalOutputDetail(record *core.TerminalOutputRecord) string {
-	summary := terminalExitSummary(record)
-	if record.Output.IsEmpty() {
-		return summary
-	}
-	return record.Output.Text() + "\n" + summary
+func TerminalOutputDetail(record *core.TerminalOutputRecord) core.ToolDetail {
+	return core.ToolDetail{Text: record.Output.Text(), Words: terminalExitWords(record)}
 }
 
-// terminalExitSummary is how a terminal ended, in one line.
-func terminalExitSummary(record *core.TerminalOutputRecord) string {
-	var summary string
+// InvalidToolCallWords labels a stored call that could not be decoded.
+var InvalidToolCallWords = l10n.Msg("[invalid tool call]")
+
+// exitedWords reports an exit code captured locally or supplied by a harness.
+func exitedWords(code int64) l10n.Message { return l10n.Msg("exited %d", code) }
+
+// terminalExitWords describes how a terminal ended and whether its output was truncated.
+func terminalExitWords(record *core.TerminalOutputRecord) l10n.Message {
+	var status l10n.Message
 	switch {
 	case record.Signal != nil:
-		summary = "killed by " + *record.Signal
+		status = l10n.Msg("killed by %s", *record.Signal)
 	case record.ExitCode != nil:
-		summary = fmt.Sprintf("exited %d", *record.ExitCode)
+		status = exitedWords(int64(*record.ExitCode))
 	default:
-		summary = "exit status unavailable"
+		status = l10n.Msg("exit status unavailable")
 	}
 	if record.Truncated {
-		summary += " · output truncated"
+		return l10n.Msg("%s · output truncated", status)
 	}
-	return summary
+	return status
 }
 
 func ToolDiffPaths(content []acp.ToolCallContent) []string {
@@ -2484,14 +2493,7 @@ func TranscriptItemTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
 	if words := core.TranscriptBodyWords(item.Body); words != nil {
 		return core.SanitizeTerminalText(words.In(l))
 	}
-	switch body := item.Body.(type) {
-	case core.TranscriptBodyMessage:
-		return receivedMessageText(body.Event, l)
-	case core.TranscriptBodyPlan:
-		return planText(body, l)
-	default:
-		return TranscriptItemText(item)
-	}
+	return transcriptItemText(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), l)
 }
 
 // receivedMessageText is a received message under its sender's label, which is
@@ -2528,11 +2530,15 @@ func planText(body core.TranscriptBodyPlan, l l10n.Localizer) string {
 }
 
 func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
+	return transcriptItemText(item, outputs, l10n.For(l10n.English))
+}
+
+func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], l l10n.Localizer) string {
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		return core.SanitizeTerminalText(core.MaterializedContentText(body.Content))
 	case core.TranscriptBodyMessage:
-		return receivedMessageText(body.Event, l10n.For(l10n.English))
+		return receivedMessageText(body.Event, l)
 	case core.TranscriptBodyAgent:
 		return core.MaterializedChunksText(body.Chunks)
 	case core.TranscriptBodyThought:
@@ -2540,23 +2546,23 @@ func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.Term
 	case core.TranscriptBodyTool:
 		call, err := body.Call.Decode()
 		if err != nil {
-			return "[invalid tool call]"
+			return InvalidToolCallWords.In(l)
 		}
 		text := MaterializedToolCallPresentation(body.Presentation, &call).Summary
 		if strings.TrimSpace(text) == "" {
 			text = call.Title
 		}
 		for _, record := range outputs.ForTool(item.StableID) {
-			text += "\n" + TerminalOutputDetail(&record)
+			text += "\n" + TerminalOutputDetail(&record).Message().In(l)
 		}
 		return core.SanitizeTerminalText(text)
 	case core.TranscriptBodyTerminalOutput:
 		if outputs.ShownUnderTool(body.Record.TerminalID) {
 			return ""
 		}
-		return core.SanitizeTerminalText(TerminalOutputDetail(&body.Record))
+		return TerminalOutputDetail(&body.Record).In(l)
 	case core.TranscriptBodyPlan:
-		return planText(body, l10n.For(l10n.English))
+		return planText(body, l)
 	case core.TranscriptBodyPlanProposal:
 		return core.SanitizeTerminalText(body.Plan)
 	case core.TranscriptBodySystem:

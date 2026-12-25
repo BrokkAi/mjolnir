@@ -1445,6 +1445,40 @@ const (
 	ChatRoleSystem       ChatRole = "System"
 )
 
+// ToolDetail keeps provider text separate from Mjolnir's status line.
+type ToolDetail struct {
+	Text  string
+	Words l10n.Message
+}
+
+// Message combines the literal output and optional status for a complete row.
+func (d ToolDetail) Message() l10n.Message {
+	if d.Words.IsZero() {
+		return l10n.Msg("%s", d.Text)
+	}
+	if d.Text == "" {
+		return d.Words
+	}
+	return l10n.Msg("%s\n%s", d.Text, d.Words)
+}
+
+// In renders sanitized output with the status in the requested language.
+func (d ToolDetail) In(l l10n.Localizer) string {
+	return SanitizeTerminalText(d.Message().In(l))
+}
+
+// English renders the detail for storage and agent consumption.
+func (d ToolDetail) English() string { return d.In(l10n.For(l10n.English)) }
+
+// MarshalJSON keeps the wire value an English string.
+func (d ToolDetail) MarshalJSON() ([]byte, error) { return json.Marshal(d.English()) }
+
+// UnmarshalJSON reads the wire string as literal text.
+func (d *ToolDetail) UnmarshalJSON(data []byte) error {
+	*d = ToolDetail{}
+	return json.Unmarshal(data, &d.Text)
+}
+
 type ChatEntry struct {
 	StartSeq     uint64   `json:"start_seq" serde:"default"`
 	Seq          uint64   `json:"seq"`
@@ -1466,6 +1500,9 @@ type ChatEntry struct {
 	// ToolSummary is the compact label used by Rich and browser projections.
 	// Text remains the original provider title for Raw mode.
 	ToolSummary *string `json:"tool_summary,omitempty"`
+	// Words holds the row's Rich text in pieces when Mjolnir wrote part of it
+	// (ToolSummary when set, otherwise Text). It is never sent.
+	Words *l10n.Message `json:"-"`
 	// ToolPresentation is the selected bounded source retained so partial
 	// ACP updates can preserve a raw-command-derived summary without
 	// retaining arbitrary raw JSON.
@@ -1476,12 +1513,12 @@ type ChatEntry struct {
 	// ToolError is a diagnostic reported in ACP rawOutput.error, kept
 	// separate from textual tool content so partial result updates can
 	// replace it.
-	ToolError      *string    `json:"tool_error,omitempty"`
-	ToolContent    []string   `json:"tool_content"`
-	ToolDiffstats  []string   `json:"tool_diffstats"`
-	ToolLocations  []string   `json:"tool_locations"`
-	Plan           []PlanLine `json:"plan"`
-	LeadingOmitted bool       `json:"leading_omitted,omitempty"`
+	ToolError      *string      `json:"tool_error,omitempty"`
+	ToolContent    []ToolDetail `json:"tool_content"`
+	ToolDiffstats  []string     `json:"tool_diffstats"`
+	ToolLocations  []string     `json:"tool_locations"`
+	Plan           []PlanLine   `json:"plan"`
+	LeadingOmitted bool         `json:"leading_omitted,omitempty"`
 	// RawOnly is detail the decluttered feed leaves out: the entry renders
 	// only in the raw transcript mode. Set once, when the entry is built,
 	// because Alt-T switches render mode without rebuilding entries.
@@ -1511,7 +1548,7 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	type plain ChatEntry
 	p := plain(e)
 	if p.ToolContent == nil {
-		p.ToolContent = []string{}
+		p.ToolContent = []ToolDetail{}
 	}
 	if p.ToolDiffstats == nil {
 		p.ToolDiffstats = []string{}
@@ -1603,7 +1640,7 @@ func ChatEntryPlan(seq uint64, plan []PlanLine) ChatEntry {
 		StartSeq:      seq,
 		Seq:           seq,
 		Role:          ChatRolePlan,
-		ToolContent:   []string{},
+		ToolContent:   []ToolDetail{},
 		ToolDiffstats: []string{},
 		ToolLocations: []string{},
 		Plan:          plan,
@@ -1649,7 +1686,12 @@ func (e *ChatEntry) boundDashboardContent() {
 		}
 		return values
 	}
-	e.ToolContent = bound(e.ToolContent)
+	if e.ToolContent != nil {
+		e.ToolContent = append([]ToolDetail{}, e.ToolContent[:min(len(e.ToolContent), detailCount)]...)
+		for i := range e.ToolContent {
+			TruncateStringStart(&e.ToolContent[i].Text, detailBytes)
+		}
+	}
 	e.ToolDiffstats = bound(e.ToolDiffstats)
 	e.ToolLocations = bound(e.ToolLocations)
 	if e.ToolSummary != nil {
@@ -1687,7 +1729,7 @@ func ChatEntryPlain(seq uint64, role ChatRole, text string) ChatEntry {
 		Seq:           seq,
 		Role:          role,
 		Text:          SanitizeTerminalText(text),
-		ToolContent:   []string{},
+		ToolContent:   []ToolDetail{},
 		ToolDiffstats: []string{},
 		ToolLocations: []string{},
 		Plan:          []PlanLine{},

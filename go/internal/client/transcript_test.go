@@ -583,7 +583,7 @@ func TestParkedOutputPreservesEntryReuseAcrossPrefixAndTail(t *testing.T) {
 	for _, entry := range reused {
 		count += strings.Count(entry.Text, "unique parked output")
 		for _, content := range entry.ToolContent {
-			count += strings.Count(content, "unique parked output")
+			count += strings.Count(content.English(), "unique parked output")
 		}
 	}
 	if count != 1 {
@@ -840,6 +840,48 @@ func TestAnAnsweredQuestionIsWordedInTheBrowserEntry(t *testing.T) {
 }
 
 func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
+	t.Run("terminal status", func(t *testing.T) {
+		session := core.MaterializedSessionEmpty("terminal")
+		session.Transcript = []*core.TranscriptItem{
+			transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"run","title":"run","status":"completed"}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain("exited 0"), ExitCode: new(uint32)}}}),
+			transcriptItem(2, core.TranscriptBodyTool{Call: transcriptCall(t, `{"title":123}`)}),
+			transcriptItem(3, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "b", ExitCode: new(uint32(1))}}}),
+			transcriptItem(4, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "c", Signal: new("TERM")})),
+		}
+		session.AppliedEventOrdinal = 4
+		projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
+		if len(projected.Entries) != 4 {
+			t.Fatalf("rows %v", projected.Entries)
+		}
+		for i, row := range projected.Entries {
+			before, _ := json.Marshal(row)
+			fr := row.WordedIn(l10n.For("fr"))
+			switch i {
+			case 0:
+				if fr.ToolPreview == nil || len(fr.ToolPreview.Head) != 2 || fr.ToolPreview.Head[0].Text != "exited 0" || fr.ToolPreview.Head[1].Text != "code de sortie 0" {
+					t.Errorf("preview %+v", fr.ToolPreview)
+				}
+			case 1:
+				if fr.Lines[0] != "[appel d'outil invalide]" || fr.ToolTitle != fr.Lines[0] {
+					t.Errorf("invalid %+v", fr)
+				}
+			case 2:
+				if !strings.HasSuffix(fr.Lines[0], "\ncode de sortie 1") || fr.ToolTitle != "false" {
+					t.Errorf("fallback %+v", fr)
+				}
+			case 3:
+				if fr.Lines[0] != "arrêté par TERM" {
+					t.Errorf("terminal %+v", fr)
+				}
+			}
+			after, _ := json.Marshal(row)
+			en, _ := json.Marshal(row.WordedIn(l10n.For(l10n.English)))
+			if !bytes.Equal(before, after) || !bytes.Equal(before, en) {
+				t.Errorf("shared %s after %s English %s", before, after, en)
+			}
+		}
+	})
+
 	session := core.MaterializedSessionEmpty("inline-tools")
 	session.Transcript = append(session.Transcript,
 		transcriptItem(1, core.TranscriptBodyThought{

@@ -1354,7 +1354,7 @@ func TestPartialToolUpdatesPreserveUnchangedStructuredFields(t *testing.T) {
 		}]
 	}`))
 
-	requireEqual(t, chat.entries.At(0).ToolContent, []string{"replacement result"})
+	requireEqual(t, chat.entries.At(0).ToolContent, []core.ToolDetail{{Text: "replacement result"}})
 	requireEqual(t, chat.entries.At(0).ToolLocations, []string{"src/lib.rs:7"})
 }
 
