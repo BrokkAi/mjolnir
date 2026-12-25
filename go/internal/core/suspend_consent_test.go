@@ -36,10 +36,10 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 	if unknown.Title() != "future_custom_blocker" || unknown.IsAutoFixable() {
 		t.Fatal(unknown.Title())
 	}
-	formatted := FormatSuspendBlockers([]SuspendBlocker{
+	formatted := SuspendBlockedRefusal([]SuspendBlocker{
 		blocker,
 		{Kind: "missing_managed_origin", Paths: []string{}, Remedy: "set an origin"},
-	})
+	}).Message()
 	if !strings.HasPrefix(formatted, "Cannot suspend until these blockers are resolved:\n") {
 		t.Fatalf("%q", formatted)
 	}

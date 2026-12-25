@@ -440,7 +440,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	}
 	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
 	refusal := lifecycleCError(t, err, "the Move preflight accepted an unrepresented worktree")
-	if !strings.Contains(lifecycleCLossyChain(refusal), blocker) {
+	if stated, ok := core.RefusalOf(refusal); !ok || !strings.HasPrefix(stated.Message(), "cannot move until") || !strings.Contains(stated.Message(), blocker) {
 		t.Fatalf("%s", lifecycleCLossyChain(refusal))
 	}
 	captureRefusal := lifecycleCError(t, capture(core.CaptureConsent{}), "the capture accepted an unrepresented worktree")
