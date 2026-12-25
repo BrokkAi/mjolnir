@@ -438,29 +438,48 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 			resumeMust(t, store.SaveLifecycleSession(&session))
 		}
 	}
-	saved, err := store.LoadState()
-	resumeMust(t, err)
-	intents, err := store.LoadSessionRestarts()
-	resumeMust(t, err)
-	state := testRuntimeState(t)
-	replay, destroys, err := state.partitionRestarts(saved.Sessions.Values(), saved.CloseKinds, intents)
-	resumeMust(t, err)
-	notices := strings.Join(resumeNoticeTexts(state), "\n")
-	for _, tc := range cases {
-		t.Run(tc.id, func(t *testing.T) {
-			replayed := slices.ContainsFunc(replay, func(intent store.SessionRestartIntent) bool { return intent.SessionID == tc.id })
-			held := strings.Contains(notices, "Session "+tc.id+" stopped during cleanup")
-			destroy := slices.Contains(destroys, tc.id)
-			if got := (recovery{replayed, held, destroy}); got != tc.want {
-				t.Errorf("got %+v, want %+v", got, tc.want)
-			}
-			if tc.want.hold {
-				intent, err := store.LoadSessionRestart(tc.id)
-				resumeMust(t, err)
-				if intent == nil || intent.ContainerUpgrade == nil || !intent.ContainerUpgrade.ImagePinReserved || !strings.Contains(notices, "Use Destroy only if you intend to discard this session.") {
-					t.Error("missing retained upgrade or notice")
+	for startup := 1; startup <= 2; startup++ {
+		saved, err := store.LoadState()
+		resumeMust(t, err)
+		intents, err := store.LoadSessionRestarts()
+		resumeMust(t, err)
+		state := testRuntimeStateLoadingTheStore(t)
+		replay, destroys, err := state.partitionRestarts(t.Context(), saved.Sessions.Values(), saved.CloseKinds, intents)
+		resumeMust(t, err)
+		notices := strings.Join(resumeNoticeTexts(state), "\n")
+		for _, tc := range cases {
+			t.Run(tc.id, func(t *testing.T) {
+				replayed := slices.ContainsFunc(replay, func(intent store.SessionRestartIntent) bool { return intent.SessionID == tc.id })
+				held := strings.Contains(notices, "Session "+tc.id+" stopped during cleanup")
+				destroy := slices.Contains(destroys, tc.id)
+				if got := (recovery{replayed, held, destroy}); got != tc.want {
+					t.Errorf("got %+v, want %+v", got, tc.want)
 				}
-			}
-		})
+				if tc.want.hold && tc.state == destroying {
+					before := saved.Sessions.GetShared(tc.id)
+					durable := resumeDurableRecord(t, tc.id)
+					want := "Session " + tc.id + " stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session."
+					if durable.State != failed || durable.LastError == nil || *durable.LastError != want || durable.FailureKind() == core.SessionFailureDestruction {
+						t.Errorf("startup %d: durable state %s, last error %v, failure kind %q", startup, durable.State, durable.LastError, durable.FailureKind())
+					}
+					live := withOwner(state, func(owner *runtimeStateOwner) core.SessionState {
+						return owner.controller().State.Sessions.GetShared(tc.id).State
+					})
+					if live != failed {
+						t.Errorf("startup %d: live state %s, want Error", startup, live)
+					}
+					if changed := durable.UpdatedAt != before.UpdatedAt; changed != (startup == 1) {
+						t.Errorf("startup %d: UpdatedAt changed = %v", startup, changed)
+					}
+				}
+				if tc.want.hold {
+					intent, err := store.LoadSessionRestart(tc.id)
+					resumeMust(t, err)
+					if intent == nil || intent.ContainerUpgrade == nil || !intent.ContainerUpgrade.ImagePinReserved || !strings.Contains(notices, "Use Destroy only if you intend to discard this session.") {
+						t.Error("missing retained upgrade or notice")
+					}
+				}
+			})
+		}
 	}
 }

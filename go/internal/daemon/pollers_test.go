@@ -29,7 +29,7 @@ func InterruptedSuspendSessionIDs(c *controller.Controller) []string {
 
 func interruptedDestroySessionIDs(t *testing.T, sessions iter.Seq[*core.SessionRecord]) []string {
 	t.Helper()
-	_, ids, err := new(RuntimeState).partitionRestarts(sessions, core.NewSnapshotMap[string, core.CloseKind](), nil)
+	_, ids, err := new(RuntimeState).partitionRestarts(t.Context(), sessions, core.NewSnapshotMap[string, core.CloseKind](), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

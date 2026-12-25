@@ -767,7 +767,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
 		}
-		restartIntents, destroys, err := state.partitionRestarts(startupActive, loaded.State.CloseKinds, restartIntents)
+		restartIntents, destroys, err := state.partitionRestarts(ctx, startupActive, loaded.State.CloseKinds, restartIntents)
 		if err != nil {
 			return startupOwnership{}, err
 		}
