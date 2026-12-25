@@ -32,8 +32,7 @@ func ClaudeTokenSupplied(profileID string, profile *core.HarnessProfile, site co
 	if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.EnvironmentAt(site), site.OS); ok {
 		return auth.Kind == core.ClaudeEnvironmentAuthToken
 	}
-	_, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID))
-	return err == nil && stored
+	return core.ClaudeSetupTokenStored(profileID)
 }
 
 // HarnessIsAuthenticatedWithExecutor is HarnessIsAuthenticatedWith for a

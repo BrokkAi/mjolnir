@@ -363,6 +363,43 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			importTestGit(t, app, "config", "branch.topic.merge", "refs/heads/main")
 			commit(t, app, "local")
 		}},
+		// topic tracks origin's pages, which shares no history with it, so
+		// the nearest related ref, origin/main, is the base.
+		{name: "upstream on an unrelated branch of the source", live: "offline", base: "origin/main", prepare: unrelatedUpstream(commit, false)},
+		{name: "upstream on an unrelated branch of the source, checked live", base: "origin/main", prepare: unrelatedUpstream(commit, false)},
+		// No local ref shares history with topic; the source's main does,
+		// and its unrelated pages also holds the cached upstream.
+		{name: "upstream on an unrelated branch the source still has", base: "main", push: "refs/live/*:refs/heads/*", prepare: func(t *testing.T, app string) {
+			unrelatedUpstream(commit, true)(t, app)
+			importTestGit(t, app, "update-ref", "refs/live/main", "main")
+			importTestGit(t, app, "update-ref", "refs/live/pages", "refs/remotes/origin/pages")
+		}},
+		{name: "upstream on an unrelated branch and no related ref", live: "offline", refusal: "to check refs/remotes/origin/pages, which shares no history with HEAD; import it again when the source can be reached, or fetch a branch that shares history with HEAD first", prepare: unrelatedUpstream(commit, true)},
+		{name: "upstream on an unrelated branch and no related branch at the source", live: "online", refusal: "shares no history with the branches and tags", prepare: unrelatedUpstream(commit, true)},
+		// origin's HEAD names pages, which shares no history with topic; dev
+		// is the nearest related ref.
+		{name: "remote HEAD naming an unrelated branch", live: "offline", base: "origin/dev", prepare: unrelatedRemoteHead(commit)},
+		{name: "remote HEAD naming an unrelated branch, checked live", base: "origin/dev", prepare: unrelatedRemoteHead(commit)},
+		{name: "detached beside a remote HEAD naming an unrelated branch", live: "offline", base: "origin/dev", prepare: func(t *testing.T, app string) {
+			unrelatedRemoteHead(commit)(t, app)
+			importTestGit(t, app, "switch", "-q", "--detach")
+		}},
+		// topic itself descends from origin's orphan pages, its upstream.
+		{name: "upstream on an orphan branch HEAD descends from", base: "origin/pages", prepare: func(t *testing.T, app string) {
+			importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+			commit(t, app, "pages")
+			importTestGit(t, app, "update-ref", "refs/remotes/origin/pages", "HEAD")
+			importTestGit(t, app, "branch", "-f", "topic", "HEAD")
+			importTestGit(t, app, "switch", "-q", "topic")
+			importTestGit(t, app, "branch", "--set-upstream-to", "origin/pages")
+			commit(t, app, "local")
+		}},
+		// A branch with no commit has no history to share, so its upstream
+		// is the base whatever its history.
+		{name: "branch with no commit tracking an orphan branch", live: "offline", base: "origin/pages", prepare: func(t *testing.T, app string) {
+			unrelatedUpstream(commit, false)(t, app)
+			importTestGit(t, app, "update-ref", "-d", "refs/heads/topic")
+		}},
 		// A fork's refspec writes the upstream, so origin's HEAD, fetched by
 		// itself, is the base.
 		{name: "remote HEAD fetched by itself beside an upstream a fork writes", live: "offline", base: "origin/HEAD", push: "refs/remotes/origin/HEAD:refs/heads/main", prepare: func(t *testing.T, app string) {
@@ -624,6 +661,37 @@ func TestImportIntoAWorkspaceDeltasFromTheNearestRemoteTrackingCommit(t *testing
 			}
 			importTestEqual(t, look(restored), look(app))
 		})
+	}
+}
+
+// unrelatedUpstream makes origin's pages an orphan branch and topic track it.
+// origin/main, which shares history with topic, stays unless unrelatedOnly.
+func unrelatedUpstream(commit func(*testing.T, string, string), unrelatedOnly bool) func(*testing.T, string) {
+	return func(t *testing.T, app string) {
+		importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+		commit(t, app, "pages")
+		importTestGit(t, app, "update-ref", "refs/remotes/origin/pages", "HEAD")
+		importTestGit(t, app, "switch", "-q", "topic")
+		importTestGit(t, app, "branch", "--set-upstream-to", "origin/pages")
+		if unrelatedOnly {
+			importTestGit(t, app, "update-ref", "-d", "refs/remotes/origin/main")
+		}
+		commit(t, app, "local")
+	}
+}
+
+// unrelatedRemoteHead points origin's HEAD at an orphan pages and leaves
+// origin/dev, ahead of origin/main, as topic's nearest related ref.
+func unrelatedRemoteHead(commit func(*testing.T, string, string)) func(*testing.T, string) {
+	return func(t *testing.T, app string) {
+		importTestGit(t, app, "switch", "-q", "--orphan", "pages")
+		commit(t, app, "pages")
+		importTestGit(t, app, "update-ref", "refs/remotes/origin/pages", "HEAD")
+		importTestGit(t, app, "switch", "-q", "topic")
+		importTestGit(t, app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/pages")
+		commit(t, app, "dev1")
+		importTestGit(t, app, "update-ref", "refs/remotes/origin/dev", "HEAD")
+		commit(t, app, "local")
 	}
 }
 
