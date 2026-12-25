@@ -739,7 +739,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	if err != nil {
 		return nil, err
 	}
-	initialURL, err := remoteURL(path, initial, false, executor)
+	initialURL, err := remoteURL(path, initial, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +815,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	if !containsString(remotes, remote) {
 		return nil, fmt.Errorf("default branch %s tracks missing Git remote %s", debugString(defaultBranch), debugString(remote))
 	}
-	url, err := remoteURL(path, remote, false, executor)
+	url, err := remoteURL(path, remote, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -951,7 +951,7 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 // push routing. stripped reports that HTTP credentials were removed from the
 // URL.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
-	url, originErr := remoteURL(path, "origin", false, executor)
+	url, originErr := remoteURL(path, "origin", executor)
 	if originErr != nil {
 		listed, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
 		if err != nil {
@@ -967,7 +967,7 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 		case containsString(remotes, "origin"):
 			return "", false, originErr
 		case len(remotes) == 1:
-			url, err = remoteURL(path, remotes[0], false, executor)
+			url, err = remoteURL(path, remotes[0], executor)
 			if err != nil {
 				return "", false, err
 			}
@@ -1110,25 +1110,152 @@ func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitS
 // remoteNetworkSource reads the fetch URL of fetchRemote and the push URLs of
 // pushRemote, and refuses any that a target cannot reach over the network.
 func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandExecutor) (NetworkGitSource, error) {
-	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
+	fetchURL, err := remoteURL(path, fetchRemote, executor)
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
-	pushURLs, err := remoteURLs(path, pushRemote, true, executor)
+	pushURLs, err := remoteURLs(path, pushRemote, remoteURLsPush, executor)
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", fetchRemote, fetchRemote).Wrap(detail)
+		words, err := fetchURLRefusal(path, fetchRemote, executor)
+		if err != nil {
+			return NetworkGitSource{}, err
+		}
+		return NetworkGitSource{}, RefusalUnusableMsg(words).Wrap(detail)
 	}
-	for _, pushURL := range pushURLs {
+	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
-			return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", pushRemote, pushRemote).Wrap(detail)
+			words, err := pushURLRefusal(path, pushRemote, pushURLs, index, executor)
+			if err != nil {
+				return NetworkGitSource{}, err
+			}
+			return NetworkGitSource{}, RefusalUnusableMsg(words).Wrap(detail)
 		}
 	}
 	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
+}
+
+// The refusals of a remote URL that is not a network URL name the Git
+// setting that gave Git the URL, so that the fix they suggest changes it.
+// They never show the URL, which can name a private path or host. Git takes
+// a remote's push URLs from remote.<name>.pushurl, rewritten by
+// url.<base>.insteadOf rules. Without push URLs, it pushes to the
+// remote.<name>.url values that a url.<base>.pushInsteadOf rule rewrites, or
+// to all of them, rewritten by insteadOf rules, when no such rule matches.
+// It fetches from the first remote.<name>.url value, rewritten by insteadOf.
+
+// fetchURLRefusal is the refusal of remote's fetch URL.
+func fetchURLRefusal(path, remote string, executor CommandExecutor) (l10n.Message, error) {
+	fetchURLs, err := remoteURLs(path, remote, remoteURLsFetchAll, executor)
+	if err != nil {
+		return l10n.Message{}, err
+	}
+	values, total, err := configuredURLs(path, "remote."+remote+".url", len(fetchURLs), executor)
+	switch {
+	case err != nil:
+		return l10n.Message{}, err
+	case values == nil || total == 1 && ValidateNetworkURL(values[0].value) != nil:
+		return l10n.Msg("The URL of Git remote %s is not a network URL. Set remote.%s.url to a network URL (https://, ssh://, git:// or user@host:path).", remote, remote), nil
+	case ValidateNetworkURL(values[0].value) != nil:
+		return l10n.Msg("Value %d of the %d values of remote.%s.url is the URL Git fetches from, and it is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`.", values[0].number, total, remote, remote), nil
+	}
+	return l10n.Msg("A url.<base>.insteadOf rule rewrites remote.%s.url to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or set remote.%s.url to a network URL that no rule rewrites.", remote, remote), nil
+}
+
+// pushURLRefusal is the refusal of pushURLs[index], one of remote's push URLs.
+func pushURLRefusal(path, remote string, pushURLs []string, index int, executor CommandExecutor) (l10n.Message, error) {
+	pushValues, pushTotal, err := configuredURLs(path, "remote."+remote+".pushurl", len(pushURLs), executor)
+	if err != nil {
+		return l10n.Message{}, err
+	}
+	if pushValues != nil {
+		switch value := pushValues[index]; {
+		case ValidateNetworkURL(value.value) == nil:
+			return l10n.Msg("A url.<base>.insteadOf rule rewrites remote.%s.pushurl to a URL that is not a network URL. Change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules) or choose another push remote.", remote), nil
+		case pushTotal > 1:
+			return l10n.Msg("Value %d of the %d values of remote.%s.pushurl is not a network URL. Replace it with `git remote set-url --push %s <network-url> <old-url>` or choose another push remote.", value.number, pushTotal, remote, remote), nil
+		}
+		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
+	}
+	fetchURLs, err := remoteURLs(path, remote, remoteURLsFetchAll, executor)
+	if err != nil {
+		return l10n.Message{}, err
+	}
+	values, total, err := configuredURLs(path, "remote."+remote+".url", len(fetchURLs), executor)
+	switch {
+	case err != nil:
+		return l10n.Message{}, err
+	// The remote comes from a file in .git/remotes or .git/branches.
+	case values == nil:
+		return l10n.Msg("The push URL of Git remote %s is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote), nil
+	// Git pushes to the URLs it fetches from only when no pushInsteadOf rule
+	// rewrites one of them.
+	case !slices.Equal(pushURLs, fetchURLs):
+		return l10n.Msg("Git remote %s has no push URL setting, and a url.<base>.pushInsteadOf rule rewrites remote.%s.url to a push URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.pushinsteadof$'` lists the rules), or choose another push remote.", remote, remote, remote), nil
+	}
+	switch value := values[index]; {
+	case ValidateNetworkURL(value.value) == nil:
+		return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to remote.%s.url, and a url.<base>.insteadOf rule rewrites it to a URL that is not a network URL. Set remote.%s.pushurl to a network URL, change the rule (`git config --get-regexp '^url\\..*\\.insteadof$'` lists the rules), or choose another push remote.", remote, remote, remote), nil
+	case total > 1:
+		return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to every value of remote.%s.url, and value %d of %d is not a network URL. Replace it with `git remote set-url %s <network-url> <old-url>`, set remote.%s.pushurl to a network URL, or choose another push remote.", remote, remote, value.number, total, remote, remote), nil
+	}
+	return l10n.Msg("Git remote %s has no push URL setting, so Git pushes to remote.%s.url, which is not a network URL. Set remote.%s.pushurl to a network URL or choose another push remote.", remote, remote, remote), nil
+}
+
+// configuredURL is a value of a Git URL setting, numbered from 1 as
+// `git config --get-all` lists the setting's values.
+type configuredURL struct {
+	number int
+	value  string
+}
+
+// configuredURLs is the values of key that give Git the listed URLs Git
+// prints for it, in order, and how many values key has. Git 2.46 and newer
+// start a remote's URL list again after an empty value; older Git keeps an
+// empty URL, which remoteURLs drops. Either way the listed URLs come from
+// the last nonempty values. nil when key holds no URLs: it has no values,
+// they end in a reset, or there are fewer than listed.
+func configuredURLs(path, key string, listed int, executor CommandExecutor) ([]configuredURL, int, error) {
+	command := gitCommand(path, []string{"config", "--null", "--get-all", key}).WithPurpose("read Git URL setting")
+	if executor.CancellationRequested() {
+		return nil, 0, fmt.Errorf("%w while read Git URL setting", ErrOperationCancelled)
+	}
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read Git URL setting %s: %w", debugString(key), err)
+	}
+	if executor.CancellationRequested() {
+		return nil, 0, fmt.Errorf("%w while read Git URL setting", ErrOperationCancelled)
+	}
+	switch output.Status {
+	case 0:
+	// Git uses 1 when the setting has no value.
+	case 1:
+		return nil, 0, nil
+	default:
+		return nil, 0, fmt.Errorf("read Git URL setting %s failed with status %d: %s", debugString(key), output.Status, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+	}
+	// The values are only inspected, never shown, so a value that is not
+	// UTF-8, such as one before a reset, must not stop the refusal.
+	text := fromUTF8Lossy(output.Stdout)
+	all := strings.Split(strings.TrimSuffix(text, "\x00"), "\x00")
+	if all[len(all)-1] == "" {
+		return nil, len(all), nil
+	}
+	var values []configuredURL
+	for i, value := range all {
+		if value = strings.TrimSpace(value); value != "" {
+			values = append(values, configuredURL{number: i + 1, value: value})
+		}
+	}
+	if len(values) < listed {
+		return nil, len(all), nil
+	}
+	return values[len(values)-listed:], len(all), nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
@@ -1300,8 +1427,8 @@ func ensureRemoteName(name, setting string) error {
 	return nil
 }
 
-func remoteURL(path string, remote string, push bool, executor CommandExecutor) (string, error) {
-	urls, err := remoteURLs(path, remote, push, executor)
+func remoteURL(path string, remote string, executor CommandExecutor) (string, error) {
+	urls, err := remoteURLs(path, remote, remoteURLsFetch, executor)
 	if err != nil {
 		return "", err
 	}
@@ -1311,10 +1438,30 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 	return urls[0], nil
 }
 
-func remoteURLs(path string, remote string, push bool, executor CommandExecutor) ([]string, error) {
-	args := []string{"remote", "get-url", remote}
-	purpose, kind, role := "read Git fetch URL", "Git fetch URL", "fetch"
-	if push {
+// remoteURLsKind is which of a remote's URLs remoteURLs lists.
+type remoteURLsKind int
+
+const (
+	// remoteURLsFetch is the URL Git fetches from.
+	remoteURLsFetch remoteURLsKind = iota
+	// remoteURLsFetchAll is every fetch URL, the first of which Git fetches
+	// from.
+	remoteURLsFetchAll
+	// remoteURLsPush is every URL Git pushes to.
+	remoteURLsPush
+)
+
+func remoteURLs(path string, remote string, which remoteURLsKind, executor CommandExecutor) ([]string, error) {
+	var args []string
+	var purpose, kind, role string
+	switch which {
+	case remoteURLsFetch:
+		args = []string{"remote", "get-url", remote}
+		purpose, kind, role = "read Git fetch URL", "Git fetch URL", "fetch"
+	case remoteURLsFetchAll:
+		args = []string{"remote", "get-url", "--all", remote}
+		purpose, kind, role = "read Git fetch URLs", "Git fetch URLs", "fetch"
+	case remoteURLsPush:
 		args = []string{"remote", "get-url", "--push", "--all", remote}
 		purpose, kind, role = "read Git push URL", "Git push URLs", "push"
 	}
