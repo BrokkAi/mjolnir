@@ -175,8 +175,13 @@ func TestTheCheckpointDrainSeesAProcessWhoseLeaderExited(t *testing.T) {
 	})
 	t.Run("unmarked", func(t *testing.T) {
 		child, err := drain(t, func(checkout, _ string) *exec.Cmd { return spawnLeaderExited(t, checkout) })
-		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d worker.test", child.Process.Pid)) {
-			t.Fatalf("the drain did not name the process that works in the checkout: %v", err)
+		comm, readErr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child.Process.Pid), "comm"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		named := fmt.Sprintf("%d %s", child.Process.Pid, strings.TrimSpace(string(comm)))
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Fatalf("the drain did not name %q, the process that works in the checkout: %v", named, err)
 		}
 	})
 }
