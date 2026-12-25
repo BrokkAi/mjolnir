@@ -727,19 +727,25 @@ func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
 // While a submodule's folder, or the folder of the submodule holding it,
 // cannot be searched, nobody can tell whether the submodule uses its Git
 // directory, and removing that directory would delete its repository. The
-// structure audit leaves it to the unreadable blocker, and still reports a
-// retained Git directory beside it.
+// structure audit leaves it to the unreadable blocker, finding it by its
+// core.worktree even when .gitmodules names the submodule differently, and
+// still reports a retained Git directory beside it.
 func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
-	for _, tc := range []struct{ folder, key, name string }{
+	for _, tc := range []struct {
+		folder, key, name string
+		renamed           bool
+	}{
 		{folder: "outer", key: "", name: "outer"},
+		{folder: "outer", key: "", name: "outer", renamed: true},
 		{folder: "outer/inner", key: "outer", name: "inner"},
 		{folder: "wt/outer", key: "wt", name: "outer"},
 		{folder: "wt/outer/inner", key: "wt/outer", name: "inner"},
+		{folder: "vendor/lib", key: "", name: "vendor/lib"},
 	} {
-		t.Run(tc.folder, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s renamed=%t", tc.folder, tc.renamed), func(t *testing.T) {
 			r := newSnapRepo(t)
 			outer := newSnapRepo(t)
 			snapGit(outer.checkout, "submodule", "add", newSnapRepo(t).origin, "inner")
@@ -753,10 +759,18 @@ func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing
 			worktree := filepath.Join(r.checkout, "wt")
 			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
 			snapGit(worktree, "submodule", "update", "--init", "--recursive")
-			snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "old")
-			snapGit(r.checkout, "commit", "-m", "old")
-			snapGit(r.checkout, "push", "origin", "main")
-			snapGit(r.checkout, "submodule", "deinit", "-f", "--", "old")
+			// Git keeps these below the folder .git/modules/vendor.
+			for _, path := range []string{"vendor/lib", "vendor/old"} {
+				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, path)
+				snapGit(r.checkout, "commit", "-m", path)
+				snapGit(r.checkout, "push", "origin", "main")
+			}
+			snapGit(r.checkout, "submodule", "deinit", "-f", "--", "vendor/old")
+			if tc.renamed {
+				// The Git directory keeps the name the submodule had.
+				snapGit(r.checkout, "config", "--file", ".gitmodules", "--rename-section", "submodule.outer", "submodule.renamed")
+				snapGit(r.checkout, "commit", "-am", "rename")
+			}
 			dir := filepath.Join(r.checkout, tc.folder)
 			t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
 			snapMustDo(os.Chmod(dir, 0600))
@@ -770,7 +784,7 @@ func TestStructureAuditLeavesTheGitDirectoryOfAnUnsearchableSubmodule(t *testing
 			}
 			want := []string{
 				fmt.Sprintf("unreadable_checkout %s:%s", tc.key, tc.name),
-				"unrepresented_git_state :.git/modules/old",
+				"unrepresented_git_state :.git/modules/vendor/old",
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("blockers %q, want %q", got, want)

@@ -890,12 +890,12 @@ type WorkspaceInventory struct {
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
 	uninitializedOrigins []uninitializedOrigin
-	// uninspectedModules, not serialized, are the Git directories of
-	// submodules behind a folder that cannot be searched.
-	uninspectedModules []string
-	Blockers           []InventoryBlocker `json:"blockers"`
-	InPlaceOnly        bool               `json:"in_place_only"`
-	OriginMissing      bool               `json:"origin_missing"`
+	// uninspectedSubmodules, not serialized, are the folders of submodules
+	// Git could not look up because a folder cannot be searched.
+	uninspectedSubmodules []string
+	Blockers              []InventoryBlocker `json:"blockers"`
+	InPlaceOnly           bool               `json:"in_place_only"`
+	OriginMissing         bool               `json:"origin_missing"`
 	// ObservedOrigin is the origin resolved by the same inventory used for
 	// acceptance, not serialized (serde skip).
 	ObservedOrigin        *string `json:"-"`
@@ -5512,7 +5512,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		InitializedSubmodules:          initialized,
 		IndexGitlinks:                  gitlinkEntries,
 		uninitializedOrigins:           submodules.uninitializedOrigins,
-		uninspectedModules:             submodules.uninspectedModules,
+		uninspectedSubmodules:          submodules.uninspectedSubmodules,
 		OriginMissing:                  originMissing,
 		ObservedOrigin:                 observedOrigin,
 		IntentToAdd:                    intent,
@@ -5622,14 +5622,14 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	for _, module := range result.InitializedSubmodules {
 		modules = append(modules, gitJoin(checkout, module.Value.Path))
 	}
-	uninspected := slices.Clone(result.uninspectedModules)
+	uninspected := slices.Clone(result.uninspectedSubmodules)
 	for _, nested := range result.Worktrees {
 		root := nested.Inventory.sourceDirectory
 		roots = append(roots, root)
 		for _, module := range nested.Inventory.InitializedSubmodules {
 			modules = append(modules, gitJoin(root, module.Value.Path))
 		}
-		uninspected = append(uninspected, nested.Inventory.uninspectedModules...)
+		uninspected = append(uninspected, nested.Inventory.uninspectedSubmodules...)
 	}
 	if !raw && !historyCutoff {
 		teardown, err := teardownRoots(runner, checkout)

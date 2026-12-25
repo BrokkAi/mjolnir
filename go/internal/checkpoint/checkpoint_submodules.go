@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -407,9 +408,10 @@ type snapshotSubmoduleInspection struct {
 	remoteRefsStale       bool
 	uninitializedOrigins  []uninitializedOrigin
 	untrackedRegistration []string
-	// uninspectedModules are the Git directories where Git keeps the
-	// repositories of submodules whose folder cannot be searched.
-	uninspectedModules []string
+	// uninspectedSubmodules are the folders, joined without resolving
+	// links, of submodules Git could not look up because a folder cannot be
+	// searched.
+	uninspectedSubmodules []string
 }
 
 // Keep walking initialized modules so the structure audit recognizes their
@@ -507,8 +509,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	checkedOut := map[string]bool{}
 	var uninitialized []string
 	for _, path := range paths {
-		name, ok := config.name(path)
-		if !ok {
+		if !isRegistered(path) {
 			continue
 		}
 		present, err := submoduleCheckedOut(checkout, path)
@@ -516,17 +517,14 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			if !inspection.recordUnreadable(err) {
 				return err
 			}
-			// Git cannot say whether the submodule uses this directory, so
-			// the structure audit must not offer it for removal. A name that
-			// could lead outside modules/ names no directory of Git's.
-			if validateArchiveRelativePath(name) != nil {
-				continue
-			}
-			admin, err := gitPath(runner, checkout, "modules/"+name)
+			// The structure audit must not offer this submodule's Git
+			// directory for removal. Only the checkout is resolved: links
+			// in a folder that cannot be searched cannot be.
+			parent, err := core.Canonicalize(checkout)
 			if err != nil {
 				return err
 			}
-			inspection.uninspectedModules = append(inspection.uninspectedModules, admin)
+			inspection.uninspectedSubmodules = append(inspection.uninspectedSubmodules, filepath.Join(parent, filepath.FromSlash(path)))
 			continue
 		}
 		checkedOut[path] = present
@@ -793,9 +791,10 @@ type snapshotGitStructure struct {
 type structuralInspection struct {
 	runner  GitCommandRunner
 	handled []string
-	// uninspected are Git directories of submodules whose folder cannot be
-	// searched. Whether they are in use is unknown, so neither they nor
-	// anything below them is reported; the unreadable folder already blocks.
+	// uninspected are the folders of submodules Git could not look up.
+	// Whether a Git directory whose core.worktree names one is in use is
+	// unknown, so neither it nor anything below it is reported; the
+	// unreadable folder already blocks.
 	uninspected   []string
 	rootWorktrees []string
 	seenAdmins    []string
@@ -857,19 +856,33 @@ func (s *structuralInspection) modules(path string) error {
 		if err != nil {
 			return err
 		}
-		holds := func(path string) bool { return checkpointPathStartsWith(path, entryPath) }
 		switch {
 		case snapshotPathSetContains(s.handled, entryPath):
 			if err := s.admin(entryPath, false); err != nil {
 				return err
 			}
-		case snapshotPathSetContains(s.uninspected, entryPath):
-			// Leave it and the Git directories below it unreported.
-		case slices.ContainsFunc(s.handled, holds) || slices.ContainsFunc(s.uninspected, holds):
+		case slices.ContainsFunc(s.handled, func(handled string) bool { return checkpointPathStartsWith(handled, entryPath) }):
 			if err := s.modules(entryPath); err != nil {
 				return err
 			}
 		default:
+			owned, err := s.ownedByUninspected(entryPath)
+			if err != nil {
+				return err
+			}
+			if owned {
+				continue
+			}
+			holds, err := s.holdsUninspected(entryPath)
+			if err != nil {
+				return err
+			}
+			if holds {
+				if err := s.modules(entryPath); err != nil {
+					return err
+				}
+				continue
+			}
 			// Presence alone blocks deletion; never inspect refs/index/operations.
 			snapshotPathSetInsert(&s.directories, entryPath)
 			if err := s.admin(entryPath, false); err != nil {
@@ -878,6 +891,76 @@ func (s *structuralInspection) modules(path string) error {
 		}
 	}
 	return nil
+}
+
+// ownedByUninspected is whether the Git directory at path works for the
+// folder of a submodule Git could not look up, as its core.worktree says.
+func (s *structuralInspection) ownedByUninspected(path string) (bool, error) {
+	if len(s.uninspected) == 0 {
+		return false, nil
+	}
+	output, err := runGit(s.runner, s.checkout, []string{"config", "--file", gitJoin(path, "config"), "--get", "core.worktree"}, nil)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+	case 1:
+		// Not set, or no configuration: not a submodule's Git directory.
+		return false, nil
+	default:
+		return false, gitFailure("read core.worktree", &output)
+	}
+	worktree, err := core.FromGitBytes(bytes.TrimSuffix(output.Stdout, []byte("\n")))
+	if err != nil {
+		return false, err
+	}
+	worktree = filepath.FromSlash(worktree)
+	if !filepath.IsAbs(worktree) {
+		// Git takes a relative core.worktree from the Git directory.
+		worktree = filepath.Join(path, worktree)
+	}
+	return snapshotPathSetContains(s.uninspected, filepath.Clean(worktree)), nil
+}
+
+// holdsUninspected is whether path is a folder that only groups Git
+// directories, like .git/modules/vendor for a submodule named vendor/sub,
+// with one below it that ownedByUninspected leaves out.
+func (s *structuralInspection) holdsUninspected(path string) (bool, error) {
+	if len(s.uninspected) == 0 {
+		return false, nil
+	}
+	for _, name := range []string{"HEAD", "config"} {
+		_, err := os.Lstat(gitJoin(path, name))
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("list structural Git state: %w", err)
+		}
+	}
+	entries, err := structuralEntries(path)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child, err := core.Canonicalize(gitJoin(path, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		owned, err := s.ownedByUninspected(child)
+		if err != nil || owned {
+			return owned, err
+		}
+		holds, err := s.holdsUninspected(child)
+		if err != nil || holds {
+			return holds, err
+		}
+	}
+	return false, nil
 }
 
 func (s *structuralInspection) admin(path string, root bool) error {
@@ -951,7 +1034,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	return nil
 }
 
-func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string, uninspectedModules []string) (snapshotGitStructure, error) {
+func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string, uninspectedSubmodules []string) (snapshotGitStructure, error) {
 	checkout, err := core.Canonicalize(checkout)
 	if err != nil {
 		return snapshotGitStructure{}, err
@@ -990,16 +1073,8 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 		}
 		snapshotPathSetInsert(&inspection.handled, admin)
 	}
-	for _, path := range uninspectedModules {
-		admin, err := core.Canonicalize(path)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			// The submodule keeps its repository inside its own folder.
-			continue
-		}
-		if err != nil {
-			return snapshotGitStructure{}, err
-		}
-		snapshotPathSetInsert(&inspection.uninspected, admin)
+	for _, path := range uninspectedSubmodules {
+		snapshotPathSetInsert(&inspection.uninspected, filepath.Clean(path))
 	}
 	// The private root admin is deleted even for a legacy linked checkout;
 	// its shared common directory outside these physical roots is not
