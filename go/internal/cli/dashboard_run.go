@@ -848,7 +848,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			}
 			c.loopStalls.phase(loopStallsPhaseArm)
 		}
-		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen(), c.dashboard.NotificationFormOwnsKeyboard()) {
+		if openingCancelEvent(event, c.focusedPaneIsOpening(), c.dashboard.ModalOpen() || c.dashboard.OnlyTooSmallShown(), c.dashboard.NotificationFormOwnsKeyboard()) {
 			c.cancelChatOpen()
 			c.dashboard.FocusSessions()
 			c.dashboard.SetNotice(l10n.T("Session opening cancelled. Press Enter in Sessions to retry."))
