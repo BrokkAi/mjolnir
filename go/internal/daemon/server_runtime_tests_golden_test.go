@@ -7,10 +7,14 @@ package daemon
 
 import (
 	"fmt"
+	"io"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -81,6 +85,166 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 	}
 	if failure := newPreflightFailure(wrapped, false, true); failure != (server.PreflightFailureValidation{}) {
 		t.Fatalf("browser received private project details: %#v", failure)
+	}
+}
+
+// failedProjectProbe answers every command with one result.
+type failedProjectProbe struct {
+	core.CommandExecutorDefaults
+	output core.CommandOutput
+}
+
+func (p failedProjectProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return p.output, nil
+}
+func (p failedProjectProbe) ExecuteWithoutDeadline(c *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteCleanup(c *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteCleanupWithTimeout(c *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return p.Execute(c)
+}
+func (p failedProjectProbe) ExecuteWithStdinWithoutDeadline(c *core.CommandSpec, r io.Reader) (core.CommandOutput, error) {
+	return p.ExecuteWithStdin(c, r)
+}
+func (failedProjectProbe) CancellationRequestedWithoutDeadline() bool { return false }
+func (failedProjectProbe) PauseDeadline() *core.DeadlinePause         { return core.DeadlinePauseNone() }
+
+// A browser is told the project needs fixing only when the host said so: an
+// SSH transport failure or a host without Git means the check could not run.
+func TestABrowserPreflightThatCannotReachTheHostIsNotBlamedOnTheProject(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["build"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build.example"}}
+	directory := "/project"
+	for _, tc := range []struct {
+		status     int
+		stderr     string
+		validation bool
+	}{
+		{255, "ssh: connect to host build.example port 22: Connection refused", false},
+		{127, "sh: git: not found", false},
+		{44, "__mj_missing_dir__", true},
+	} {
+		probe := failedProjectProbe{output: core.CommandOutput{Status: tc.status, Stderr: []byte(tc.stderr)}}
+		_, err := runNewPreflightWithExecutor(config, "", "build", &directory, probe)
+		if err == nil {
+			t.Fatalf("status %d: expected failure", tc.status)
+		}
+		failure := newPreflightFailure(err, false, true)
+		_, controllerFailure := failure.(server.PreflightFailureController)
+		if tc.validation && failure != (server.PreflightFailureValidation{}) || !tc.validation && !controllerFailure {
+			t.Errorf("status %d: unexpected failure %T for %v", tc.status, failure, err)
+		}
+	}
+}
+
+// A missing attached directory is still the person's to fix, including a
+// path that runs through a file (ENOTDIR on Unix).
+func TestABrowserPreflightNamesAMissingAttachedDirectory(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	root := t.TempDir()
+	file := filepath.Join(root, "README.md")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{filepath.Join(root, "missing"), filepath.Join(file, "subdir")} {
+		err := validateNewMounts(&config, "podman", []core.AdditionalMount{{Source: source}}, nil)
+		if err == nil {
+			t.Fatalf("%s: expected missing mount to fail", source)
+		}
+		wrapped := &errorContext{message: (&invalidNewMount{}).Error(), cause: err, value: &invalidNewMount{}}
+		if failure := newPreflightFailure(wrapped, false, false); failure != (server.PreflightFailureInvalidMount{}) {
+			t.Errorf("%s: unexpected failure %T for %v", source, failure, err)
+		}
+	}
+}
+
+// A proposed repair can go stale between selecting the project and confirming the repair.
+func TestABrowserPreflightRejectsInapplicableRemoteRepairs(t *testing.T) {
+	config := bareProjectConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "/home/dev/.codex")
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	repo, _, _ := controller.CheckoutWithNetworkRemote(t)
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "hel",
+		Repositories: []core.ProjectRepository{{ID: "hel", Local: &repo, Destination: "hel"}},
+	}
+	// A checkout moved away after the repair was proposed.
+	removed := filepath.Join(t.TempDir(), "moved")
+	config.Bundles["gone"] = core.ProjectBundle{
+		PrimaryRepo:  "gone",
+		Repositories: []core.ProjectRepository{{ID: "gone", Local: &removed, Destination: "gone"}},
+	}
+	for _, tc := range []struct {
+		name, target, bundle, path string
+		directory                  *string
+	}{
+		{"outside bundle", "podman", "hel", t.TempDir(), nil},
+		{"already repaired", "podman", "hel", repo, nil},
+		{"removed checkout", "podman", "gone", removed, nil},
+		{"bare target", "raw", "", repo, &repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{
+				ProfileID: "codex", TargetID: tc.target, BundleID: tc.bundle, ProjectDirectory: tc.directory,
+				RemoteRepairs: []core.LocalRemoteRepair{{Path: tc.path, Branch: "master", ReplacementRemote: "origin"}},
+			}, core.NewCancellableProcessExecutor(new(atomic.Bool)))
+			if _, ok := core.RefusalOf(err); !ok {
+				t.Fatalf("expected repair refusal, got %v", err)
+			}
+			if !server.IsCallerFailure(err) {
+				t.Fatalf("expected caller failure, got %v", err)
+			}
+			if _, failed := newPreflightFailure(err, false, false).(server.PreflightFailureController); failed {
+				t.Errorf("unexpected controller failure for %v", err)
+			}
+		})
+	}
+}
+
+func TestABrowserPreflightReportsMissingOrUnreachableRemoteHEADAsControllerFailure(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	github := "owner/repo"
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "hel",
+		Repositories: []core.ProjectRepository{{ID: "hel", Github: &github, Destination: "hel"}},
+	}
+	for _, output := range []core.CommandOutput{{}, {Status: 128, Stderr: []byte("fatal: Could not resolve host: github.com")}} {
+		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, failedProjectProbe{output: output})
+		if err == nil || server.IsCallerFailure(err) {
+			t.Fatalf("status %d: expected infrastructure failure, got %v", output.Status, err)
+		}
+		if _, ok := newPreflightFailure(err, false, false).(server.PreflightFailureController); !ok {
+			t.Errorf("status %d: expected controller failure for %v", output.Status, err)
+		}
+	}
+}
+
+func TestABrowserPreflightDistinguishesAMissingCheckoutFromAGitFailure(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	path := t.TempDir()
+	config.Bundles["hel"] = core.ProjectBundle{PrimaryRepo: "hel", Repositories: []core.ProjectRepository{{ID: "hel", Local: &path, Destination: "hel"}}}
+	_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, core.ProcessExecutor{})
+	if !server.IsCallerFailure(err) || newPreflightFailure(err, false, false) != (server.PreflightFailureInvalidRepository{}) {
+		t.Fatalf("expected invalid repository, got %v", err)
+	}
+	// A loopback client reads only the refusal's own sentence.
+	want := `Project "hel" is not a Git repository. Restore the checkout or choose another directory.`
+	if refusal, _ := core.RefusalOf(err); refusal.Message() != want {
+		t.Errorf("refusal = %q, want %q", refusal.Message(), want)
+	}
+	probe := failedProjectProbe{output: core.CommandOutput{Status: 128, Stderr: []byte("fatal: failed to read config")}}
+	_, err = runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
+	if err == nil || server.IsCallerFailure(err) {
+		t.Fatalf("expected infrastructure failure, got %v", err)
+	}
+	if _, ok := newPreflightFailure(err, false, false).(server.PreflightFailureController); !ok {
+		t.Errorf("expected controller failure for %v", err)
 	}
 }
 
