@@ -394,18 +394,12 @@ func (d *bridgeDriver) handle(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		terminalID := string(request.TerminalID)
-		supervisor, ok := d.terminals.Release(terminalID)
-		if !ok {
+		// The registry reaps the released terminal off the dispatch loop:
+		// its supervisor still has to watch the killed child exit before it
+		// reports the terminal closed.
+		if !d.terminals.Release(terminalID) {
 			return nil, unknownTerminalError(terminalID)
 		}
-		// Reap off the dispatch loop: the supervisor still has to watch the
-		// killed child exit before it reports the terminal closed.
-		go func() {
-			if _, err := supervisor.Join(context.Background()); err != nil {
-				slog.Warn("released terminal supervisor failed",
-					"terminal_id", terminalID, "operation", "terminal_release_reap", "error", err)
-			}
-		}()
 		return schema.ReleaseTerminalResponse{}, nil
 	}
 	return d.extRequest(ctx, method, params)

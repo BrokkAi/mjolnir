@@ -1302,8 +1302,9 @@ type CredentialSyncTarget struct {
 	// AwsCredentials is the host AWS chain provisioned into this isolated
 	// session, when selected.
 	AwsCredentials *AwsCredentialSource
-	// SyncGithubToken: local sessions use their host login unless a session
-	// credential is configured.
+	// SyncGithubToken is whether the sync keeps the session's GitHub token
+	// current. It is false only for a session created without GitHub
+	// credentials; local sessions receive the token too.
 	SyncGithubToken bool
 	// Github is the controller-owned source for this session's GitHub
 	// credential. Included in target identity so a reload invalidates

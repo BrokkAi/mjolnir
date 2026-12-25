@@ -263,22 +263,19 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			if err := os.MkdirAll(filepath.Dir(publication.DestinationCheckout), 0o777); err != nil {
 				return err
 			}
+			if err := checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, publication.StagedCheckout); err != nil {
+				return err
+			}
 			renamed, err := renameDirectoryWithoutReplacement(publication.StagedCheckout, publication.DestinationCheckout)
 			if err != nil {
 				return err
 			}
 			published = published || renamed
 		}
-		if info, err := os.Stat(filepath.Join(publication.DestinationCheckout, ".git")); err == nil && info.Mode().IsRegular() {
-			output, err := checkpoint.SystemGit{}.Run(publication.DestinationCheckout, &checkpoint.GitCommand{
-				Arguments: []string{"worktree", "repair", publication.DestinationCheckout},
-			})
-			if err != nil {
-				return err
-			}
-			if output.Status != 0 {
-				return fmt.Errorf("repair published worktree: %s", fromUTF8Lossy(output.Stderr))
-			}
+		// On every call, so a retry after an interruption between the rename
+		// and the repair still repairs.
+		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, publication.DestinationCheckout); err != nil {
+			return fmt.Errorf("repair published checkout: %w", err)
 		}
 	}
 	fmt.Printf("{\"published\":%t}\n", published)

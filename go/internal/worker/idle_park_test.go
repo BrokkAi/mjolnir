@@ -229,12 +229,40 @@ func parkTestRequest(t *testing.T, queue *SubagentEndpoint, id string, action co
 
 // A turn can be interrupted after its agent called park and then a tool whose
 // request the daemon has not finished, such as a decision it has not stored.
+// A Suspend waits for it as a park does: a Suspend retires the worker root
+// that holds it, which would lose the queued request (#2711). A replacement
+// goes on with the queue on the same root, so it does not wait.
 func TestAParkWaitsForAToolRequestWithAnEffect(t *testing.T) {
 	root := t.TempDir()
 	relay := parkTestRelay(t, root)
 	defer relay.Close()
 	queue := parkTestQueue(relay, root)
 	parkTestRequest(t, queue, "decision", core.SubagentToolActionProposeDecision{})
+	// granted has a reservation answered with an ordinal, and lets its barrier go.
+	granted := func(step string, request core.RelayRequest) {
+		t.Helper()
+		RelayWriteValue(relay, func(owner *DurableRelay) struct{} {
+			var ordinal *uint64
+			switch answer := rtOkPayload(t, owner.Handle(relayRequest(step, request))).(type) {
+			case core.RelayResponsePayloadIdleReservation:
+				ordinal = answer.Ordinal
+			case core.RelayResponsePayloadSuspendReservation:
+				ordinal = answer.Ordinal
+			default:
+			}
+			if ordinal == nil {
+				t.Fatalf("%s: not granted", step)
+			}
+			rtMust(owner.ClaimPendingCommands(true))
+			rtMust(owner.RecordCheckpointReady(step))
+			_, _, err := owner.CancelCheckpointBarrierOnDisconnect(step)
+			rtNoErr(err)
+			return struct{}{}
+		})
+		if parkHasBarrier(relay) {
+			t.Fatalf("%s: the barrier stays", step)
+		}
+	}
 	refuses := func(step string) {
 		t.Helper()
 		if id, refused := parkAsk(t, relay, parkNoProcesses); id != "" || !strings.Contains(refused, "tool request") {
@@ -243,14 +271,23 @@ func TestAParkWaitsForAToolRequestWithAnEffect(t *testing.T) {
 		if ordinal, refused := requestPark(t, relay, step+"-command", 0, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "tool request") || parkHasBarrier(relay) {
 			t.Fatalf("%s: ordinal %v, refused %q", step, ordinal, refused)
 		}
+		suspend := RelayWriteValue(relay, func(owner *DurableRelay) core.RelayResponseEnvelope {
+			return owner.Handle(relayRequest(step+"-suspend", core.RelayRequestReserveSuspendIdle{CommandID: step + "-suspend"}))
+		})
+		if reservation := rtOkPayload(t, suspend).(core.RelayResponsePayloadSuspendReservation); reservation.Refused == nil ||
+			!strings.Contains(reservation.Refused.String(), "tool request") || parkHasBarrier(relay) {
+			t.Fatalf("%s: suspend %#v", step, reservation)
+		}
 	}
 	refuses("queued")
+	granted("replacement", core.RelayRequestReserveIdle{CommandID: "replacement"})
 	rtMust(queue.claimRequests([]string{"decision"}))
 	refuses("claimed")
 
 	// A request that changes nothing can be repeated, so it refuses nothing.
 	parkTestRequest(t, queue, "listing", core.SubagentToolActionListAgents{})
 	rtMust(queue.Complete(core.SubagentToolResult{RequestID: "decision"}))
+	granted("finished-suspend", core.RelayRequestReserveSuspendIdle{CommandID: "finished-suspend"})
 	relay.Write(func(owner *DurableRelay) {
 		submitRelay(owner, "second-command", prompt("park this session"))
 		rtMust(owner.ClaimPendingCommands(true))

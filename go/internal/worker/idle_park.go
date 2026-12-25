@@ -203,11 +203,6 @@ func (r *DurableRelay) unjournaledParkBlocker() string {
 	if r.scheduledWakes > 0 {
 		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
 	}
-	if r.unfinishedToolRequests != nil {
-		if count := r.unfinishedToolRequests(); count > 0 {
-			return fmt.Sprintf("%d tool request(s) of the session are not finished", count)
-		}
-	}
 	return ""
 }
 

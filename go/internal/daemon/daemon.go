@@ -275,10 +275,11 @@ type quotaRefreshIntentProbeOnFault struct {
 // Probe these profiles once even though they sit outside the enabled
 // batch (for `mj quota --with-disabled`); their reports stay served until
 // their identities change. A forced probe answers now, off the profile's
-// schedule, even with a fresh report.
+// schedule, even with a fresh report. Only names travel: the source scan
+// builds every request the poller checks.
 type quotaRefreshIntentProbeProfiles struct {
-	requests []accounts.QuotaRefreshRequest
-	forced   bool
+	profileIDs []string
+	forced     bool
 }
 
 func (quotaRefreshIntentForce) isQuotaRefreshIntent()            {}

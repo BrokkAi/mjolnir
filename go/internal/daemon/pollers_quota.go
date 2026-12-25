@@ -45,6 +45,20 @@ func QuotaRefreshProfiles(controllerArg *controller.Controller) []accounts.Quota
 	return requests
 }
 
+// QuotaProbeRequests builds the requests of the profiles named for one-off
+// probes that are configured and disabled, in id order. An enabled one is
+// in QuotaRefreshProfiles, and a deleted one has nothing to probe.
+func QuotaProbeRequests(config *core.Config, profileIDs []string) []accounts.QuotaRefreshRequest {
+	cwd := currentDirectory()
+	requests := []accounts.QuotaRefreshRequest{}
+	for _, id := range profileIDs {
+		if profile, found := config.Profiles[id]; found && !profile.Enabled {
+			requests = append(requests, accounts.QuotaRefreshRequestForProfile(id, &profile, cwd))
+		}
+	}
+	return requests
+}
+
 // The enabled profiles whose harness kind can need a managed quota harness
 // (not OpenCode and the rest), copied cheaply under the controller lock. Building
 // requests from them reads credential and provider files, so that happens off
@@ -441,17 +455,12 @@ loop:
 			}
 		}
 		for _, request := range freshExtra {
-			// A changed identity is a different account: its cached
-			// client and report belong to the old one.
-			identity := request.CacheIdentity()
-			previous, hadPrevious := probedExtra[request.ProfileID]
-			probedExtra[request.ProfileID] = identity
+			// adoptProfiles already dropped what a changed identity's old
+			// account left.
+			probedExtra[request.ProfileID] = request.CacheIdentity()
 			// A profile listed both ways is checked once, by its cycle.
 			if checks.runs(request.ProfileID) {
 				continue
-			}
-			if hadPrevious && previous != identity {
-				quotas.Forget(ctx, request.ProfileID)
 			}
 			// One-shot probes report individually; they are not a cycle.
 			checks.start(&quotas, request, map[uint64]struct{}{})
@@ -718,6 +727,17 @@ func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identitie
 		outcome := accounts.QuotaRefreshOutcome{CacheIdentity: identity, Report: read.report, CredentialsChanged: false}
 		if updates.Send(ctx, QuotaUpdateReport{Value: outcome}) != nil {
 			return false
+		}
+	}
+	// A one-off probe's identity is tracked the same way, so a profile that
+	// moves between the lists with a new identity keeps none of the old
+	// account's client, report or hold. Nothing is seeded: an extra is
+	// probed when it is admitted.
+	for _, request := range batch.Extra {
+		identity := request.CacheIdentity()
+		if known, adopted := identities[request.ProfileID]; !adopted || known != identity {
+			identities[request.ProfileID] = identity
+			quotas.Forget(ctx, request.ProfileID)
 		}
 	}
 	return true

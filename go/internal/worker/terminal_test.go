@@ -123,6 +123,11 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 		for index := range 4 {
 			registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
 		}
+		// A released terminal is gone for the agent, but its close report
+		// is still to come: teardown waits for it like any other.
+		if !registry.Release("term-3") {
+			t.Fatal("release")
+		}
 
 		if !bridge.retireIfDrained() {
 			t.Fatal("idle bridge failed to retire")
