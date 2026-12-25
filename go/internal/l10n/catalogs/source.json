@@ -2467,8 +2467,10 @@
     },
     "%s": {
       "in": [
+        "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
         "internal/core/transcript.go",
@@ -2485,6 +2487,7 @@
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
+        "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
         "internal/worker/worker_runtime_harness_launch.go"
@@ -2522,6 +2525,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_move_session_finish.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
@@ -3657,7 +3661,7 @@
     },
     "%s.": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/core/refusal.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {
@@ -3804,6 +3808,11 @@
     "%s; it reported:\n%s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "%s; it was saved as a detached draft because %s": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "%s; it wrote nothing to %s": {
@@ -11935,6 +11944,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move failed: %s": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "Move for %s will continue after daemon upgrade. (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12065,6 +12079,11 @@
         "internal/daemon/daemon_lifecycle.go"
       ]
     },
+    "Move was cancelled: %s": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "Moved %s to %s; ready and idle (operation %s)": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -12123,6 +12142,16 @@
     "Moving the Mjolnir daemon where Settings say...": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Go back and choose another profile or a single-repository project.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use attached directories. Remove the attached directories or go back and choose another profile.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Muse works in one directory, so it cannot use the runtime's writable directories: %s": {
@@ -20151,6 +20180,11 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
+    "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -27814,6 +27848,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not check this session": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "the controller could not create the bundle": {
       "in": [
         "internal/server/server_handlers.go"
@@ -27940,6 +27979,11 @@
     "the daemon's view of this session is %s: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the destination was not ready": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "the destruction did not finish": {

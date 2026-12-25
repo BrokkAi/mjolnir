@@ -185,7 +185,7 @@ func RenderSummary(summary *ToolSummary) string {
 		name, arg = "unknown", ""
 	}
 	if tool, ok := mjolnirSummaryTool(summary.Name); ok {
-		name = tool.Server + "." + tool.Tool
+		name = tool.CanonicalTitle()
 		arg = mjolnirToolArg(tool, summary)
 	}
 	head := fmt.Sprintf("→ %s(%s)", name, arg)
@@ -513,23 +513,26 @@ type historyInput struct {
 	presentation core.ToolCallPresentation
 }
 
-func prepareInput(label string, value any, args []byte) *historyInput {
+func prepareInput(label string, args []byte) *historyInput {
 	call := acp.ToolCall{Title: label, RawInput: args}
-	name, protected := transcript.HistoryToolName(&call)
+	tool, protected := transcript.ResolveMjolnirMCPCall(&call)
 	p := core.DefaultToolCallPresentation()
-	p.Summary, p.DetailTrimmed = name, true
+	var name, title string
+	if protected {
+		name = tool.Tool
+		title = tool.CanonicalTitle()
+		p = transcript.ToolCallPresentation(&call)
+		p.Source = core.PackedText{}
+	} else {
+		name, _ = transcript.HistoryToolName(&call)
+		title = name
+		p.Summary = name
+	}
+	p.DetailTrimmed = true
 	if strings.HasPrefix(name, "spawn_") {
 		p.RetainedParams = core.HistorySpawnParams(args)
 	} else if !protected {
 		p.CommandPreview = transcript.ToolCommandPreview(&call)
-	}
-	title := name
-	if protected {
-		if tool, ok := core.ProtectedMjolnirMCPInput(value); ok {
-			title = tool.Server + "." + name
-		} else if tool, _, ok := core.ParseMjolnirMCPToolTitle(label); ok {
-			title = tool.Server + "." + name
-		}
 	}
 	return &historyInput{title, protected, p}
 }
@@ -544,7 +547,7 @@ func (summary *ToolSummary) CompactNativeTool(index int) (core.TranscriptBodyToo
 		if err != nil {
 			return core.TranscriptBodyTool{}, err
 		}
-		input = prepareInput(summary.Name, summary.Args, args)
+		input = prepareInput(summary.Name, args)
 	}
 	p := input.presentation
 	p.OutputIsError = summary.IsError

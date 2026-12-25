@@ -73,3 +73,23 @@ func mjolnirJSONMember(value any, key string) (any, bool) {
 	}
 	return nil, false
 }
+
+// UnwrapMjolnirMCPArguments accepts both direct arguments and Codex ACP envelopes.
+// A protected envelope without an object `arguments` field has no tool arguments
+// (never return the envelope's own `server`/`tool` metadata as arguments).
+func UnwrapMjolnirMCPArguments(input any) any {
+	_, server := mjolnirJSONMember(input, "server")
+	_, tool := mjolnirJSONMember(input, "tool")
+	_, protected := ProtectedMjolnirMCPInput(input)
+	if (server && tool) || protected {
+		args, _ := mjolnirJSONMember(input, "arguments")
+		switch args.(type) {
+		case jsonvalue.Object, map[string]any:
+			return args
+		}
+		if protected {
+			return nil
+		}
+	}
+	return input
+}

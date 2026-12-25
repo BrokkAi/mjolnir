@@ -210,7 +210,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		fenced := false
 		w.launch.With(func(record *worker.LaunchRecord) { fenced = record.State != "" })
 		if !fenced {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 		}
 		return core.CommandOutput{}, nil
 	}

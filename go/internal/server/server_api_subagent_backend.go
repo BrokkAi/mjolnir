@@ -95,7 +95,11 @@ type SubagentBackend interface {
 	SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (InnerResult[*core.ContainerUpgradePreview, ActionOutcome], error)
 	ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error)
 	ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error)
-	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error)
+	// SuspendPreflight answers a refusal the caller can act on, a daemon
+	// handoff, and any failure of a direct (loopback-authenticated) request
+	// as its error; any other failure is a check that could not complete,
+	// whose detail stays in the daemon log.
+	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
 	PushNotice(sessionID string, message l10n.Message)
@@ -397,8 +401,8 @@ func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessi
 	return InnerResult[core.ResolveSuspendBlockersResponse, string]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error) {
-	return InnerResult[core.SuspendPreflight, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
+	return InnerResult[core.SuspendPreflight, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error) {

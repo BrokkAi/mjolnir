@@ -132,7 +132,7 @@ func (e *ownedRecoveryExecutor) Execute(c *core.CommandSpec) (core.CommandOutput
 		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	case c.Purpose == "inspect worker launch state":
 		if e.f.record.State == "" {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 		}
 		return core.CommandOutput{}, nil
 	case c.Purpose == "read worker launch state" && !strings.Contains(args, "read-launch"):
