@@ -16752,6 +16752,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Sessions on %s need the profile's stored login, although other targets can start without it: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {
       "in": [
         "internal/setup/doctor_harness.go"
