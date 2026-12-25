@@ -205,7 +205,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 			return err
 		}
 		if found {
-			supported, err := supportsMbxExec(mbx, cwd, environment)
+			supported, err := supportsMbxExec(mbx, environment)
 			if err != nil {
 				return err
 			}
@@ -687,9 +687,12 @@ func toolCacheLines(text string) []string {
 	return lines
 }
 
-func supportsMbxExec(mbx string, cwd string, environment map[string]string) (bool, error) {
+// supportsMbxExec asks mbx for its help, which does not depend on a directory.
+// It must not run in the checkout: if that is on a file system that does not
+// answer, the forked child would stop every later command of the worker.
+func supportsMbxExec(mbx string, environment map[string]string) (bool, error) {
 	command := exec.Command(mbx, "exec", "--help")
-	command.Dir = cwd
+	command.Dir = "/"
 	command.Env = workerRuntimeEnvironmentList(environment)
 	output, err := core.RunCapturingStdout(command)
 	if err != nil {
