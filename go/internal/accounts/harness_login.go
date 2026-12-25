@@ -301,9 +301,16 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 		return err
 	}
 
+	// Claude Code 2.1.354 prefers ANTHROPIC_API_KEY, its file descriptor and
+	// ANTHROPIC_AUTH_TOKEN to CLAUDE_CODE_OAUTH_TOKEN, and reports
+	// ANTHROPIC_AUTH_TOKEN as "oauth_token" as well, so the check runs with
+	// the minted token as the only credential in the environment (#2844).
 	verifyEnvironment := maps.Clone(environment)
 	core.SetEnvironmentForTarget(verifyEnvironment, core.ClaudeOauthTokenEnv, token, core.ThisMachineOS())
-	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(core.HarnessKindClaude, verifyEnvironment, nil))
+	competing := slices.DeleteFunc(slices.Clone(core.ClaudeEnvironmentLoginVariables), func(name string) bool {
+		return name == core.ClaudeOauthTokenEnv
+	})
+	command = loginCommand(program, []string{"auth", "status", "--json"}, loginInheritedEnvironment(core.HarnessKindClaude, verifyEnvironment, competing))
 	verified, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
 		return fmt.Errorf("run `claude auth status`: %w", err)
@@ -314,7 +321,14 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 			loginExitStatus(verified.Status), tokenPath,
 		)
 	}
-	if method, ok := reportedAuthMethod(verified.Stdout); ok && method != "oauth_token" {
+	switch method := reportedAuthMethod(verified.Stdout); method {
+	case "oauth_token":
+	case "":
+		return fmt.Errorf(
+			"`claude auth status` did not say which credential it used, so the stored token is unconfirmed. The token is at %s; remove it to go back to the synced credentials file.",
+			tokenPath,
+		)
+	default:
 		return fmt.Errorf(
 			"Claude Code authenticated with %q rather than the stored token. The token is at %s; remove it to go back to the synced credentials file.",
 			method, tokenPath,
@@ -326,21 +340,21 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	return nil
 }
 
-// reportedAuthMethod is how `claude auth status` says it authenticated, when
-// it says so.
+// reportedAuthMethod is how `claude auth status --json` says it
+// authenticated; empty when it does not say.
 //
 // Exit code alone proves little: `claude auth status` reports success for
 // any value of `CLAUDE_CODE_OAUTH_TOKEN`. What is worth confirming is that
 // Claude Code read the variable and gave it precedence, which the reported
-// method says. A build whose output carries no method is not a failure to
-// report.
-func reportedAuthMethod(stdout []byte) (string, bool) {
+// method says. Claude Code 2.1.354 always reports one, "none" included, so
+// output without it confirms nothing.
+func reportedAuthMethod(stdout []byte) string {
 	var payload map[string]any
 	if json.Unmarshal(stdout, &payload) != nil {
-		return "", false
+		return ""
 	}
-	method, ok := payload["authMethod"].(string)
-	return method, ok
+	method, _ := payload["authMethod"].(string)
+	return method
 }
 
 // extractSetupToken is the token in `claude setup-token` output.

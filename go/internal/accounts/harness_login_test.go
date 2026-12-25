@@ -34,17 +34,15 @@ func TestTheVerificationReadsWhichCredentialClaudeCodeActuallyUsed(t *testing.T)
 	for _, status := range []struct {
 		stdout string
 		method string
-		ok     bool
 	}{
-		{`{"loggedIn":true,"authMethod":"oauth_token"}`, "oauth_token", true},
-		{`{"loggedIn":true,"authMethod":"claudeai"}`, "claudeai", true},
-		// Output that names no method leaves the exit code as the only
-		// check.
-		{"Logged in as someone\n", "", false},
-		{`{"loggedIn":true}`, "", false},
+		{`{"loggedIn":true,"authMethod":"oauth_token"}`, "oauth_token"},
+		{`{"loggedIn":true,"authMethod":"claude.ai"}`, "claude.ai"},
+		// Output that names no method confirms nothing (#2844).
+		{"Logged in as someone\n", ""},
+		{`{"loggedIn":true}`, ""},
 	} {
-		if method, ok := reportedAuthMethod([]byte(status.stdout)); method != status.method || ok != status.ok {
-			t.Fatalf("%q: %q, %t", status.stdout, method, ok)
+		if method := reportedAuthMethod([]byte(status.stdout)); method != status.method {
+			t.Fatalf("%q: %q", status.stdout, method)
 		}
 	}
 }
