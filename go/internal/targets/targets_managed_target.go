@@ -160,7 +160,7 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 const listPathScript = failWhenHiddenScript + `if [ -L "$1" ]; then
 	printf '%s\n' "$1"
 elif [ -d "$1" ]; then
-	exec ls -A -- "$1"
+	exec ` + core.ListNames + ` -A -- "$1"
 elif [ -e "$1" ]; then
 	printf '%s\n' "$1"
 fi`

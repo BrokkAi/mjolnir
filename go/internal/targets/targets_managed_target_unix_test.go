@@ -176,3 +176,34 @@ func TestAPathBelowADirectoryThatCannotBeSearchedIsNotMissing(t *testing.T) {
 		}
 	}
 }
+
+// GNU ls can be told to quote the names it prints (#2613).
+func TestNamesFromAnSSHHostAreNotQuoted(t *testing.T) {
+	root := t.TempDir()
+	want := []string{".git", " sp ace ", "it's", `dou"ble`, `back\slash`, "café", "$HOME", "*", "-dash"}
+	for _, name := range want {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(want)
+	// The other user reads these, whatever this one's umask is.
+	if output, err := exec.Command("chmod", "-R", "a+rX", filepath.Dir(root)).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	host := core.SshTarget{Destination: "host.test"}
+	for _, style := range []string{"literal", "shell-always", "c", "escape"} {
+		t.Setenv("QUOTING_STYLE", style)
+		names, err := ListPathOnManagedTarget(remoteShellExecutor{}, core.ManagedWorktreeTargetSsh{Destination: host.Destination}, root, "list")
+		slices.Sort(names)
+		if err != nil || !slices.Equal(names, want) {
+			t.Errorf("%s: listed %q, %v; want %q", style, names, err, want)
+		}
+		for prefix, kind := range map[string]core.CompletionKind{root + "/caf": core.CompletionKindAny, filepath.Dir(root) + "/0": core.CompletionKindDirectories} {
+			completions, err := core.SSHCompletions(&host, prefix, kind, remoteShellExecutor{})
+			if err != nil || len(completions) != 1 {
+				t.Errorf("%s: completions of %s: %q, %v", style, prefix, completions, err)
+			}
+		}
+	}
+}

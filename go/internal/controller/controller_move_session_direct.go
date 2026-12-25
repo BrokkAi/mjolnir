@@ -546,7 +546,7 @@ type sshHostProbe struct {
 // `authorized-keys`. `None` when any of them is missing.
 func probeSSHHostIdentity(hostLocator *core.TargetsTargetLocator, hostWorker hostWorker, executor core.CommandExecutor) (sshHostProbe, bool) {
 	findWorker := func(candidates string) string {
-		return "{ " + candidates + "ls -t -- \"$HOME\"/.local/share/hel/workers/worker-binaries/*/hel 2>/dev/null; } | " +
+		return "{ " + candidates + core.ListNames + " -t -- \"$HOME\"/.local/share/hel/workers/worker-binaries/*/hel 2>/dev/null; } | " +
 			"while IFS= read -r cand; do " +
 			"if [ -x \"$cand\" ] && \"$cand\" worker authorized-keys --help >/dev/null 2>&1; then " +
 			"printf '%s\\n' \"$cand\"; break; fi; done"

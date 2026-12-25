@@ -106,6 +106,8 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 	t.Setenv("GITHUB_ROOT", github)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("LC_ALL", "C")
+	// The host's ls quotes names (#2613).
+	t.Setenv("QUOTING_STYLE", "shell-always")
 
 	controller := ConfigOnlyController(core.Config{Targets: map[string]core.TargetTemplate{
 		"here":  core.TargetTemplateLocalBare{},

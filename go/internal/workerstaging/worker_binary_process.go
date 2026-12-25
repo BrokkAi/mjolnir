@@ -374,28 +374,13 @@ func DirectoryPresenceCommand(locator *core.TargetsTargetLocator, directory stri
 	return directoryProbeCommand(locator, directory, false).WithPurpose("probe retained environment directory")
 }
 
-const findListedEntry = `hel_lists() {
-  hel_entries=$1
-  shift
-  while IFS= read -r hel_entry; do
-    for hel_name in "$@"; do
-      if [ "$hel_entry" = "$hel_name" ]; then return 0; fi
-    done
-  done <<MJ_ENTRIES
-$hel_entries
-MJ_ENTRIES
-  return 1
-};`
-
 // provePathAbsent: a failed file test is not absence. Climb to a readable
-// ancestor directory (ls also succeeds for a file): if its listing contains
-// the next component, the failed lookup is Unknown. Only a readable listing
-// without that component proves absence. The listing has one name per line, so
-// it proves nothing about a name that contains a newline.
+// ancestor directory (ls also succeeds for a file): if it holds the next
+// component, the failed lookup is Unknown. Only a readable directory without
+// that component proves absence. `ls` tells whether the directory can be read.
+// The shell reads its entries, because `ls` can print a name in another form
+// (#2613).
 func provePathAbsent(path, answer string) string {
-	if strings.Contains(path, "\n") {
-		return "printf '%s\\n' 'cannot check a path that contains a newline' >&2; exit 1; "
-	}
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
 		name, ok := pathFileName(ancestor)
@@ -406,8 +391,8 @@ func provePathAbsent(path, answer string) string {
 		if !ok || parent == "" {
 			parent = "."
 		}
-		fmt.Fprintf(&missing, "if [ -d %s ] && entries=$(ls -1A %s); then if hel_lists \"$entries\" %s %s; then exit 1; fi; printf '%%s\\n' %s; exit 0; fi; ",
-			core.PosixQuote(parent), core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(name), core.PosixQuote(answer))
+		fmt.Fprintf(&missing, "if [ -d %[1]s ] && ls -- %[1]s >/dev/null; then for entry in %[1]s/* %[1]s/.*; do case ${entry##*/} in %[2]s) exit 1;; esac; done; printf '%%s\\n' %[3]s; exit 0; fi; ",
+			core.PosixQuote(parent), core.PosixQuote(name), core.PosixQuote(answer))
 	}
 	return missing.String()
 }
@@ -420,15 +405,16 @@ func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string,
 		for i, name := range core.RelayRootDurableArtifacts {
 			artifacts[i] = core.PosixQuote(name)
 		}
-		present = "if hel_lists \"$entries\" resume-checkout-recovery.json resume-checkout-recovery.json; then printf 'checkout-partial\\n'; " +
-			"elif hel_lists \"$entries\" resume-parent-recovery.json resume-parent-recovery.json; then printf 'partial\\n'; " +
-			"elif hel_lists \"$entries\" " + strings.Join(artifacts, " ") + "; then " +
-			"printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
+		// One reading of the directory answers for every name.
+		present = "checkout=; parent=; relay=; for entry in \"$root\"/* \"$root\"/.*; do case ${entry##*/} in " +
+			"resume-checkout-recovery.json) checkout=1;; resume-parent-recovery.json) parent=1;; " +
+			strings.Join(artifacts, "|") + ") relay=1;; esac; done; " +
+			"if [ \"$checkout\" ]; then printf 'checkout-partial\\n'; elif [ \"$parent\" ]; then printf 'partial\\n'; " +
+			"elif [ \"$relay\" ]; then printf 'recoverable\\n'; else printf 'nothing\\n'; fi;"
 	}
 	script := "root=" + core.PosixQuote(directory) + "; " +
-		findListedEntry + " " +
 		"if [ -d \"$root\" ]; then " +
-		"entries=$(ls -1A \"$root\") || exit 1; " + present + " " +
+		"ls -- \"$root\" >/dev/null || exit 1; " + present + " " +
 		"else " + missing + " exit 1; fi"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
 }
@@ -508,7 +494,7 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 
 	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
-	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
+	script := "path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
