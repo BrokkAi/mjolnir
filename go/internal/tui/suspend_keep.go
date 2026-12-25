@@ -76,7 +76,7 @@ func (b *keepBrowser) open() DashboardAction {
 	switch {
 	case len(b.levels) == 1:
 		root := b.roots[l.selected]
-		child = keepLevel{path: root.Path, title: root.Title}
+		child = keepLevel{path: root.Path, title: core.SanitizeTerminalLine(root.Title)}
 	case l.selected < len(l.entries):
 		entry := l.entries[l.selected]
 		if entry.Kind != wiretypes.ListedKindDirectory {
@@ -86,7 +86,7 @@ func (b *keepBrowser) open() DashboardAction {
 		if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
 			os = core.SshHostOsWindows
 		}
-		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + entry.Name}
+		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + core.VisiblePath(entry.Name)}
 		if entry.EncodedPath != "" {
 			exact, err := core.DecodePath(entry.EncodedPath)
 			if err != nil {
@@ -194,7 +194,7 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 		}
 		const gap, dateWidth, sizeWidth = 2, 10, 12
 		nameWidth := max(width-gap-dateWidth-sizeWidth, 1)
-		name := truncateToCells(core.SanitizeTerminalLine(entry.Name), nameWidth-len(suffix), TruncateSummary) + suffix
+		name := truncateToCells(core.VisiblePath(entry.Name), nameWidth-len(suffix), TruncateSummary) + suffix
 		return chat.RawLine(tableCell(name, nameWidth, false, TruncatePlain) +
 			"  " + tableCell(date, dateWidth, false, TruncatePlain) + tableCell(size, sizeWidth, true, TruncatePlain))
 	case b.pending != nil:
@@ -273,7 +273,7 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	l := b.current()
 	path := b.heading()
 	if len(b.levels) > 1 {
-		path = core.SanitizeTerminalLine(l.title) + "/"
+		path = l.title + "/"
 	}
 	frame.RenderWidget(chat.RawLine(truncateToCells(path, area.Dx(), TruncateSummary)), uv.Rect(area.Min.X, list.Min.Y-2, area.Dx(), 1))
 	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
