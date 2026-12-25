@@ -60,32 +60,33 @@ func harnessChecks(config configStatus, offered *core.Config, executor core.Comm
 }
 
 // harnessProfileChecks checks one profile by the rules of each system its
-// sessions can run on among the targets cfg offers. A profile usable on one of
-// them is ready; the targets that cannot use it are then named in a warning of
-// their own, with what the failed check says to do.
+// sessions can run on among the targets cfg offers. One that passes on any of
+// them is ready. The targets whose name rules make a launch refuse it are then
+// named in a warning of their own.
 func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Config, executor core.CommandExecutor) []DoctorCheck {
 	hosts := cfg.SessionHosts(profile.Kind)
-	byHost := make([]DoctorCheck, len(hosts))
-	usable := -1
-	for index, host := range hosts {
-		byHost[index] = harnessProfileCheck(id, profile, host, executor)
-		if usable < 0 && byHost[index].Status == CheckStatusReady {
-			usable = index
+	main := harnessProfileCheck(id, profile, hosts[0], executor)
+	for _, host := range hosts[1:] {
+		if main.Status == CheckStatusReady {
+			break
+		}
+		if check := harnessProfileCheck(id, profile, host, executor); check.Status == CheckStatusReady {
+			main = check
 		}
 	}
-	main := byHost[max(usable, 0)]
 	main.Detail = profileSummary(profile) + " " + main.Detail
 	checks := []DoctorCheck{main}
-	if usable < 0 {
+	if !profile.Enabled || main.Status != CheckStatusReady {
 		return checks
 	}
-	for index, check := range byHost {
-		if check.Status == CheckStatusReady {
+	for _, host := range hosts {
+		err := profile.EnsureReadyForTarget(id, host)
+		if err == nil {
 			continue
 		}
 		var targetIDs []string
 		for targetID, target := range cfg.SessionTargets(profile.Kind) {
-			if target.HostOS() == hosts[index] {
+			if target.HostOS() == host {
 				targetIDs = append(targetIDs, targetID)
 			}
 		}
@@ -93,8 +94,8 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, cfg *core.Con
 		checks = append(checks, doctorCheckWarning(
 			fmt.Sprintf("harness.%s.targets", id),
 			l10n.F("Harness profile %s on target %s", id, names),
-			l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, check.Detail),
-			l10n.F("%s If the targets should not differ, note that only Windows ignores the case of a variable's name: in the profile's `environment`, write each name exactly as the harness does, and only once.", *check.Remediation),
+			l10n.F("Sessions on %s cannot use this profile, although other targets can: %s", names, strings.Join(core.ErrorChain(err), ": ")),
+			l10n.T("Only Windows ignores the case of a variable's name. In the profile's `environment`, write each name exactly as the harness does, and only once."),
 		))
 	}
 	return checks

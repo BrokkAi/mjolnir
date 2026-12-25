@@ -330,16 +330,15 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 
 	// Doctor names the targets that cannot use a profile another target can.
 	// The other local runtimes are off, so the output is the same everywhere.
-	copilot := core.NewHarnessProfile(core.HarnessKindCopilot, home)
-	copilot.Environment = core.EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": "token"})
+	t.Setenv("MINIMAX_API_KEY", "")
+	mcode := core.NewHarnessProfile(core.HarnessKindMcode, home)
+	mcode.Environment = core.EnvironmentFromMap(map[string]string{"Minimax_Api_Key": "key"})
 	mixedHosts := core.DefaultConfig()
 	mixedHosts.Targets = hosts
 	mixedHosts.DisabledTargets = map[string]struct{}{"localhost": {}, "docker": {}, "apple-container": {}}
-	checks = append(checks, harnessProfileChecks("copilot", &copilot, &mixedHosts, alwaysFailingExecutor())...)
-	// The warning keeps what the failed check says to do.
-	perTarget := profile(nil)
-	perTarget.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"})
-	checks = append(checks, harnessProfileChecks("per-target", perTarget, &mixedHosts, alwaysFailingExecutor())...)
+	checks = append(checks, harnessProfileChecks("mcode", &mcode, &mixedHosts, alwaysFailingExecutor())...)
+	mcode.Enabled = false
+	checks = append(checks, harnessProfileChecks("mcode-disabled", &mcode, &mixedHosts, alwaysFailingExecutor())...)
 	// A runtime that cannot launch the harness at all is not one of them.
 	dsh := core.NewHarnessProfile(core.HarnessKindDsh, home)
 	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key", "deepseek_api_key": " "})
@@ -384,11 +383,11 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"one host and a stored token", nil, "token", windows, noLogin, []string{"ready harness.claude"}},
 		{"one host and an unusable stored token", nil, "not a token", windows, noLogin, []string{"fixable harness.claude"}},
 		{"a token, and Bedrock on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", awsWorks, []string{"ready harness.claude"}},
-		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
+		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
 		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"fixable harness.claude"}},
 		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"fixable harness.claude"}},
-		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
-		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude", "warning harness.claude.targets"}},
+		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.claude"}},
+		{"a token only Windows reads", map[string]string{"Claude_Code_OAuth_Token": "token"}, "", "", noLogin, []string{"ready harness.claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
