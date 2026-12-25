@@ -377,14 +377,13 @@ type dashboardIoUpdateConfigRename struct {
 }
 
 // dashboardIoUpdateRefreshRequested is the daemon's answer to a Refresh,
-// which asks it to refresh quota and then target capacity.
+// which asks it to refresh quota and target capacity.
 type dashboardIoUpdateRefreshRequested struct {
 	request *refreshRequest
 	// quota and capacity are each request's failure, nil when the daemon
-	// accepted it or it was not sent.
+	// accepted it.
 	quota, capacity error
-	// answered is whether a daemon answered every request sent. A request
-	// no daemon answered ends the sending, so the one after it was not sent.
+	// answered is whether a daemon answered both requests (daemonAnswered).
 	answered bool
 }
 

@@ -552,12 +552,11 @@ func (c *dashboardContext) applyRefreshAnswer(update dashboardIoUpdateRefreshReq
 		c.refresh.answer = refreshUnreachable
 		slog.Debug("no daemon answered a refresh request; the next daemon is asked again",
 			"quota_error", update.quota, "capacity_error", update.capacity)
-		// Capacity is asked only once the daemon answered quota, so a
-		// capacity failure is the request that went unanswered.
-		if update.capacity != nil {
-			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.capacity.Error()))
-		} else {
+		// Name a request that went unanswered, not a refusal of the other.
+		if !daemonAnswered(update.quota) {
 			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.quota.Error()))
+		} else {
+			c.dashboard.SetNotice(l10n.F("Could not refresh target capacity: %s", update.capacity.Error()))
 		}
 		c.advanceRefresh()
 		return

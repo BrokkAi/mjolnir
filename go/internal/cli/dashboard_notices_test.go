@@ -597,8 +597,9 @@ func (answer dashboardIoUpdateRefreshRequested) refused() dashboardIoUpdateRefre
 }
 
 // requireQuotaRequest waits for the answer to a refresh request, which shows
-// that it was made. No daemon runs under rerunWithoutDaemon, so each request
-// fails at once, unanswered. The failure is returned and not applied.
+// that it was made. No daemon runs under rerunWithoutDaemon, so both requests
+// fail at once, unanswered: capacity is asked though quota went unanswered.
+// The failure is returned and not applied.
 func requireQuotaRequest(t *testing.T, c *dashboardContext) dashboardIoUpdateRefreshRequested {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -609,7 +610,7 @@ func requireQuotaRequest(t *testing.T, c *dashboardContext) dashboardIoUpdateRef
 			t.Fatal("the daemon was not asked for quota")
 		}
 		if answer, refresh := update.(dashboardIoUpdateRefreshRequested); refresh {
-			if answer.answered || answer.quota == nil {
+			if answer.answered || answer.quota == nil || answer.capacity == nil {
 				t.Fatalf("a refresh request was answered without a daemon: %+v", answer)
 			}
 			return answer
@@ -714,7 +715,12 @@ func TestARefreshNoDaemonAnsweredIsSentToTheReplacement(t *testing.T) {
 		answer  func(dashboardIoUpdateRefreshRequested) dashboardIoUpdateRefreshRequested
 		failure func(dashboardIoUpdateRefreshRequested) string
 	}{
-		{"quota", func(a dashboardIoUpdateRefreshRequested) dashboardIoUpdateRefreshRequested { return a },
+		{"both", func(a dashboardIoUpdateRefreshRequested) dashboardIoUpdateRefreshRequested { return a },
+			func(a dashboardIoUpdateRefreshRequested) string { return "Could not refresh quota: " + a.quota.Error() }},
+		{"quota, capacity accepted", func(a dashboardIoUpdateRefreshRequested) dashboardIoUpdateRefreshRequested {
+			a.capacity = nil
+			return a
+		},
 			func(a dashboardIoUpdateRefreshRequested) string { return "Could not refresh quota: " + a.quota.Error() }},
 		{"capacity", lostCapacity,
 			func(a dashboardIoUpdateRefreshRequested) string {
