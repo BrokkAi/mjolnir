@@ -738,6 +738,23 @@ func TestDismissalPartitionsResumedGoalReply(t *testing.T) {
 	if got := h.ReaderView().Messages; len(got) != 1 || got[0].ID != x || h.Messages[0].ID != q || h.Messages[0].Text != "Ready? Waiting." || h.Messages[1].ID != x {
 		t.Fatalf("stored %q visible %q", h.Messages, got)
 	}
+	// The turn's reply is the one left visible, for the question link too.
+	snapshot := RelaySnapshot{AssessmentContext: &h}
+	if h.OpenAssistantID == nil || *h.OpenAssistantID != x || h.LastReplyID != x {
+		t.Fatalf("open %v, last %q after the dismissal", h.OpenAssistantID, h.LastReplyID)
+	}
+	if link := completedReplyMessage(&snapshot); link == nil || *link != "agent:X" {
+		t.Fatalf("completed reply links to %v", link)
+	}
+	// A dismissal that sets aside the only reply leaves none as the turn's.
+	only := DefaultContextHistory()
+	only.Assistant(&q, 1, "Ready?", "")
+	only.CompleteTurn()
+	only.Assistant(&q, 2, " Waiting.", "")
+	only.SetAsideReplies(false)
+	if only.OpenAssistantID != nil || only.LastReplyID != "" || len(only.ReaderView().Messages) != 0 {
+		t.Fatalf("open %v, last %q, visible %q", only.OpenAssistantID, only.LastReplyID, only.ReaderView().Messages)
+	}
 }
 
 // Each reply's ID counts once against the checkpoint budget: a reply with an

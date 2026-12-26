@@ -989,6 +989,25 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 	}
 	h.SetAsideThrough = &fence
 	h.setOpenReplies(replies)
+	// The reply that last drew is the last entry still visible; a set-aside
+	// reply is no longer the turn's reply. A reply that drew nothing stays
+	// the last to write.
+	setAside := func(id string) bool {
+		return slices.ContainsFunc(completed, func(m EvidenceMessage) bool { return m.ID == id })
+	}
+	var last *string
+	if len(kept) > 0 {
+		last = &kept[len(kept)-1].ID
+	}
+	if last != nil || h.OpenAssistantID != nil && setAside(*h.OpenAssistantID) {
+		h.OpenAssistantID = last
+	}
+	if h.LastReplyID != "" && setAside(h.LastReplyID) {
+		h.LastReplyID = ""
+		if last != nil {
+			h.LastReplyID = *last
+		}
+	}
 }
 
 // CompleteTurn marks the open replies as a completed turn's while a goal
