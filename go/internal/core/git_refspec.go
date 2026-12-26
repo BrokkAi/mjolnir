@@ -9,11 +9,9 @@ import (
 
 // FetchRefspecSources are the source refs that a remote's fetch refspecs,
 // specs as `remote.<name>.fetch` lists them, can write into destination, a
-// full ref name. A source that a negative refspec excludes is left out, and
-// so is one a wildcard cannot match: Git matches a wildcard against the full
-// names the remote advertises, `HEAD` or under `refs/`. One eligible source
-// is not proof of where a ref came from when another mapping can also write
-// it.
+// full ref name. A source that a negative refspec excludes is left out. One
+// eligible source is not proof of where a ref came from when another
+// mapping can also write it.
 func FetchRefspecSources(specs []string, destination string) []string {
 	sources := map[string]bool{}
 	for _, spec := range specs {
@@ -28,11 +26,7 @@ func FetchRefspecSources(specs []string, destination string) []string {
 		if !ok {
 			continue
 		}
-		wildcard := strings.Contains(source, "*")
 		source = strings.Replace(source, "*", suffix, 1)
-		if wildcard && source != "HEAD" && !strings.HasPrefix(source, "refs/") {
-			continue
-		}
 		negated := false
 		for _, negative := range specs {
 			if pattern, ok := strings.CutPrefix(negative, "^"); ok {
@@ -52,8 +46,7 @@ func FetchRefspecSources(specs []string, destination string) []string {
 // TrackedBranch is the branch of remote that destination, a full ref name,
 // holds: remote's fetch refspecs (specs maps each remote to its
 // `remote.<name>.fetch` values) write it from one source only,
-// `refs/heads/<branch>` or a name Git expands to it (`heads/<branch>` or a
-// bare `<branch>`), and no other remote's refspecs write it. Git's
+// `refs/heads/<branch>`, and no other remote's refspecs write it. Git's
 // fetch can write a ref that several mappings name from any of them, so such
 // a ref holds no branch for certain. Git reads tracking refs through the
 // refspecs too, and refuses to track a ref that several remotes map.
@@ -67,22 +60,11 @@ func TrackedBranch(specs map[string][]string, remote string, destination string)
 	if len(sources) != 1 {
 		return "", false
 	}
-	source := sources[0]
-	var branch string
-	switch {
-	case strings.HasPrefix(source, "refs/"):
-		branch = strings.TrimPrefix(source, "refs/heads/")
-		if branch == source {
-			return "", false
-		}
-	case strings.HasPrefix(source, "heads/"):
-		branch = strings.TrimPrefix(source, "heads/")
-	case source == "HEAD" || strings.HasPrefix(source, "tags/") || strings.HasPrefix(source, "remotes/"):
-		return "", false
-	default:
-		branch = source
-	}
-	return branch, branch != ""
+	// An abbreviated source such as `main` is no proof: Git resolves it
+	// against what the remote advertised, `refs/tags/<name>` before
+	// `refs/heads/<name>`, and the checkout keeps no record of which (#2997).
+	branch, ok := strings.CutPrefix(sources[0], "refs/heads/")
+	return branch, ok && branch != ""
 }
 
 // FetchRefspecDestinationPrefixes are the patterns, as `git for-each-ref`

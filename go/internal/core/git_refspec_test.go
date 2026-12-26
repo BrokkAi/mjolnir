@@ -26,9 +26,12 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 	}
 	const gitRefspec = "+refs/heads/*:refs/remotes/origin/*"
 	for _, test := range []struct {
-		name   string
-		specs  map[string][]string
-		stale  []string
+		name  string
+		specs map[string][]string
+		stale []string
+		// tags are lightweight tags of feature's commit that upstream
+		// holds for this case only.
+		tags   []string
 		tracks map[string]string
 	}{
 		{
@@ -108,22 +111,17 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			},
 		},
 		{
-			// Git expands an exact source as it expands a revision, and
-			// matches a wildcard only against the full names the remote
-			// advertises, so `heads/*` writes nothing.
+			// Git resolves an abbreviated source against what the remote
+			// advertises, tags first, so `main` here fetches tag main.
 			name: "abbreviated sources",
 			specs: map[string][]string{"origin": {
 				"+main:refs/remotes/origin/main",
 				"heads/feature:refs/remotes/origin/feature",
 				"tags/v1:refs/remotes/tagged",
 				"HEAD:refs/remotes/head",
-				"+heads/*:refs/remotes/short/*",
 			}},
-			stale: []string{"refs/remotes/short/main"},
-			tracks: map[string]string{
-				"refs/remotes/origin/main":    "main",
-				"refs/remotes/origin/feature": "feature",
-			},
+			tags:   []string{"main"},
+			tracks: map[string]string{},
 		},
 		{
 			name: "destinations outside refs/remotes",
@@ -141,6 +139,10 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			for _, tag := range test.tags {
+				runTestGit(t, upstream, "tag", tag, "feature")
+				t.Cleanup(func() { runTestGit(t, upstream, "tag", "-d", tag) })
+			}
 			checkout := initializedTestRepository(t)
 			stale := strings.TrimSpace(readTestGit(t, checkout, append(identity, "commit-tree", "-m", "stale", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")...))
 			for _, ref := range test.stale {
