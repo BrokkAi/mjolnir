@@ -1707,27 +1707,13 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		savedRefs[name] = oid
 		nonCommitTip = nonCommitTip || kind != "commit"
 	}
-	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
+	stash, err := readStash(runner, repository)
 	if err != nil {
 		return cloneRefState[B]{}, err
 	}
 	var stashStack []core.SavedStashEntry
-	switch stashPresent.Status {
-	case 0:
-		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash", "--"})
-		if err != nil {
-			return cloneRefState[B]{}, err
-		}
-		for _, line := range gitLines(reflog) {
-			commit, message, found := strings.Cut(line, "\t")
-			if !found {
-				return cloneRefState[B]{}, errors.New("malformed stash reflog")
-			}
-			stashStack = append(stashStack, core.SavedStashEntry{Commit: commit, Message: message})
-		}
-	case 1:
-	default:
-		return cloneRefState[B]{}, gitFailure("inspect clone stash", &stashPresent)
+	for _, entry := range stash {
+		stashStack = append(stashStack, core.SavedStashEntry(entry))
 	}
 	var temporaryRefs []string
 	captureID, err := core.NewSessionID()
