@@ -19551,7 +19551,7 @@
     },
     "The recorded SSH host %s is reachable. Resume this session there.": {
       "in": [
-        "internal/controller/controller_resume.go"
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
