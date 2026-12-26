@@ -1654,6 +1654,15 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		// readable is whether Git reads the Git directory although the
 		// system cannot follow the path as it is written.
 		readable bool
+		// worktreeConfig sets extensions.worktreeConfig in the common
+		// folder's config, through which Git also reads config.worktree in
+		// the Git directory (#3175): "true" with repository format 1,
+		// "valueless" as a key with no value with format 0, "false", only
+		// in a file the config includes ("include"), which Git's check of
+		// the repository's format does not read, or not at all ("unset").
+		// locked "config.worktree" creates that file; with no locked file,
+		// Git finds none to read.
+		worktreeConfig string
 	}{
 		{name: "unreadable .git file"},
 		{name: ".git linked to an unreadable file outside", link: true},
@@ -1707,6 +1716,14 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "common objects of a split Git directory named by a large commondir ended by a NUL cannot be searched", gitdir: true, shared: "nul", inCommon: true, locked: "objects"},
 		{name: "commondir through a folder that cannot be searched and then ..", gitdir: true, shared: "dotdot", readable: true},
 		{name: "commondir through a link to a folder that cannot be searched and then ..", folder: true, shared: "linkdotdot", readable: true},
+		{name: ".git folder whose config.worktree cannot be read", folder: true, locked: "config.worktree", worktreeConfig: "valueless"},
+		{name: "Git directory named by the .git file whose config.worktree cannot be read", gitdir: true, locked: "config.worktree", worktreeConfig: "true"},
+		{name: "split Git directory named by the .git file whose config.worktree cannot be read", gitdir: true, shared: "relative", locked: "config.worktree", worktreeConfig: "true"},
+		{name: "split .git folder whose config.worktree cannot be read", folder: true, shared: "absolute", locked: "config.worktree", worktreeConfig: "valueless"},
+		{name: "config.worktree that cannot be read with extensions.worktreeConfig false", gitdir: true, locked: "config.worktree", worktreeConfig: "false", readable: true},
+		{name: "config.worktree that cannot be read without extensions.worktreeConfig", gitdir: true, shared: "relative", locked: "config.worktree", worktreeConfig: "unset", readable: true},
+		{name: "config.worktree that cannot be read with extensions.worktreeConfig only in an included file", folder: true, locked: "config.worktree", worktreeConfig: "include", readable: true},
+		{name: "no config.worktree with extensions.worktreeConfig", gitdir: true, shared: "relative", worktreeConfig: "true", readable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
@@ -1824,6 +1841,36 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 				if tc.shared == "nul" {
 					snapMustDo(os.Truncate(filepath.Join(gitDir, "commondir"), 2*gitFileMaxBytes))
+				}
+			}
+			if tc.worktreeConfig != "" {
+				config := filepath.Join(gitDir, "config")
+				if tc.shared != "" {
+					config = filepath.Join(r.checkout, ".git", "modules", "common", "config")
+				}
+				appendConfig := func(text string) {
+					file := snapMust(os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0))
+					_, err := file.WriteString(text)
+					snapMustDo(errors.Join(err, file.Close()))
+				}
+				switch tc.worktreeConfig {
+				case "true":
+					snapGit(r.checkout, "config", "--file", config, "core.repositoryformatversion", "1")
+					snapGit(r.checkout, "config", "--file", config, "extensions.worktreeConfig", "true")
+				case "valueless":
+					snapGit(r.checkout, "config", "--file", config, "core.repositoryformatversion", "0")
+					appendConfig("[extensions]\n\tworktreeConfig\n")
+				case "false":
+					snapGit(r.checkout, "config", "--file", config, "extensions.worktreeConfig", "false")
+				case "include":
+					included := filepath.Join(filepath.Dir(config), "included")
+					snapMustDo(os.WriteFile(included, []byte("[extensions]\n\tworktreeConfig = true\n"), 0o644))
+					snapGit(r.checkout, "config", "--file", config, "include.path", included)
+				}
+				if tc.locked == "config.worktree" {
+					snapMustDo(os.WriteFile(locked, nil, 0o644))
+				} else {
+					locked = ""
 				}
 			}
 			if tc.head != "" {
@@ -2516,7 +2563,7 @@ func TestASubmoduleGitFolderWhoseHEADIsAPipeIsCheckedPromptly(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				checkedOut, err := submoduleCheckedOut(checkout, "sub")
+				checkedOut, err := submoduleCheckedOut(fileGit{}, checkout, "sub")
 				if err == nil && !checkedOut {
 					err = errors.New("not checked out")
 				}

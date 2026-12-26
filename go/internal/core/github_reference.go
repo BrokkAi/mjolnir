@@ -5,6 +5,7 @@
 package core
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -157,4 +158,27 @@ func rustIsWordCharacter(c rune) bool {
 // Alphabetic or Numeric property.
 func rustIsAlphanumeric(c rune) bool {
 	return unicode.In(c, unicode.L, unicode.Nl, unicode.Other_Alphabetic, unicode.Nd, unicode.No)
+}
+
+// FormatGithubItemTitle formats a GitHub issue or pull request as "#42 (title)"
+// with an optional repository prefix. A zero number returns an empty string.
+// Only the first line is shown, without terminal controls, limited to
+// maxTitleRunes (default 80). Empty titles omit the parentheses.
+func FormatGithubItemTitle(repo *string, number uint64, title string, maxTitleRunes int) string {
+	if number == 0 {
+		return ""
+	}
+	prefix := ""
+	if repo != nil {
+		prefix = strings.TrimSpace(SanitizeTerminalLine(*repo))
+	}
+	ref := fmt.Sprintf("%s#%d", prefix, number)
+	if maxTitleRunes <= 0 {
+		maxTitleRunes = 80
+	}
+	line := truncatedFirstLine(strings.ReplaceAll(SanitizeTerminalText(title), "\t", " "), maxTitleRunes)
+	if line == "" {
+		return ref
+	}
+	return ref + " (" + line + ")"
 }

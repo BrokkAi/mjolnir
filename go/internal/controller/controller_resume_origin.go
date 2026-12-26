@@ -446,8 +446,12 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	// The restore clone will obtain the reachable ancestry. This probe only
 	// needs to establish that the source still serves each boundary object, so
 	// stop at that object instead of downloading and walking its whole graph.
+	fetch, err := prepareSourceCommitFetch(executor, repository, configured, acceptedSource, githubToken)
+	if err != nil {
+		return "", false, err
+	}
 	for _, commit := range missing {
-		output, err := fetchSourceCommit(executor, repository, configured, acceptedSource, commit, githubToken)
+		output, err := fetchSourceCommit(executor, fetch, commit)
 		if err != nil {
 			return "", false, err
 		}

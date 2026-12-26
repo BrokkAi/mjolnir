@@ -254,6 +254,13 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 	boundary := newResponseTap(transport)
 	connection := acp.Connect(boundary.incoming(), boundary.outgoing(), driver.handle, driver.notify,
 		acp.WithRequestObserver(driver.observeRequest))
+	// The reader belongs to this bridge: the driver returns only once it has
+	// stopped, so every notification the bridge sent is queued, or refused,
+	// before the worker retires the bridge and restarts it (#3173). Every
+	// return below has already ended bridgeCtx, which frees a reader waiting
+	// for room, and has started a Shutdown or Close, which closes the input.
+	// Handlers are not joined: they may wait on the bridge.
+	defer func() { <-connection.InputClosed() }()
 	type driven struct {
 		restart SessionRestart
 		err     error

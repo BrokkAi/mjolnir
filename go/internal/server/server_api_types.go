@@ -54,6 +54,10 @@ type SessionMessageResponse struct {
 	// recipient turn.
 	Note   *string `json:"note,omitempty" serde:"default"`
 	TurnID *uint64 `json:"turn_id,omitempty" serde:"default"`
+	// SessionTitle is the recipient's display name for internal MCP results;
+	// omitted from the strict HTTP wire response so older CLI decoders stay
+	// compatible (serde skip).
+	SessionTitle *string `json:"-"`
 	// ManagedChild is an internal routing detail used to preserve the
 	// shipped child-tool result shape. It is not part of the HTTP response
 	// contract (serde skip).

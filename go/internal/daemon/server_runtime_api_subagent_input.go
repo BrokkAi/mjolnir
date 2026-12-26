@@ -184,13 +184,14 @@ func (a *ApiBackend) deliverSessionMessage(ctx context.Context, senderSessionID 
 	return a.deliverSessionMessageWithPeerEventKey(ctx, senderSessionID, requestedTargetID, text, requestID, createdAtMs, peerAccepted, nil)
 }
 
-func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, senderSessionID string, requestedTargetID string, text string, requestID string, createdAtMs int64, peerAccepted core.PeerEvidence, peerEventKey *string) (server.SessionMessageResponse, error) {
+func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, senderSessionID string, requestedTargetID string, text string, requestID string, createdAtMs int64, peerAccepted core.PeerEvidence, peerEventKey *string) (resp server.SessionMessageResponse, err error) {
 	peerBypass := core.PeerBypassesAdmission(peerAccepted)
 	type authorized struct {
 		targetSessionID string
 		ownChild        bool
 		managedChild    bool
 		senderTitle     string
+		targetTitle     string
 		targetState     core.SessionState
 		moving          bool
 	}
@@ -283,7 +284,12 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 				}
 			}
 		}
+		targetTitle := target.MessageName()
+		if strings.TrimSpace(targetTitle) == "" || targetTitle == targetID {
+			targetTitle = ""
+		}
 		return authorization{target: &authorized{
+			targetTitle:     targetTitle,
 			targetSessionID: targetID,
 			ownChild:        ownChild,
 			managedChild:    managedChild,
@@ -312,6 +318,11 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		}, nil
 	}
 	auth := *authorizedTarget.target
+	defer func() {
+		if err == nil && resp.SessionTitle == nil && auth.targetTitle != "" {
+			resp.SessionTitle = &auth.targetTitle
+		}
+	}()
 	targetSessionID := auth.targetSessionID
 
 	if auth.ownChild {
