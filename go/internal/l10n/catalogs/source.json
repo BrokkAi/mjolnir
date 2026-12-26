@@ -10023,6 +10023,16 @@
         "internal/controller/controller_move_session_admit.go"
       ]
     },
+    "Git source %s is reachable only from the local container host, and Move clones from the source. Keep the existing environment on the local container host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source %s is reachable only from the source host, and Move clones from the source. Keep the existing environment on the source host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
     "Git tracking needs repair": {
       "in": [
         "internal/cli/dashboard_io.go"
