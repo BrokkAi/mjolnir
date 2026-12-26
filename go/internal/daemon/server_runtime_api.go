@@ -5697,9 +5697,6 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 		return server.InnerOk[*core.ContainerUpgradePreview, server.ActionOutcome](&preview), nil
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
-		if code, hasCode := refusal.Code(); hasCode && code == core.HandoffRefusalCode {
-			return server.InnerResult[*core.ContainerUpgradePreview, server.ActionOutcome]{}, server.ApiFailureHandoff()
-		}
 		return server.InnerErr[*core.ContainerUpgradePreview, server.ActionOutcome](server.ActionOutcomeRefused{Refusal: refusal}), nil
 	}
 	slog.Warn("container settings request failed", "reference", reference, "error", err)
