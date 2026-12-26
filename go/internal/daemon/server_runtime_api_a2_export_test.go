@@ -5,7 +5,9 @@
 package daemon
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -196,6 +198,10 @@ func TestAWorkerRefusalIsReadWithoutTheLogLinesBesideIt(t *testing.T) {
 		}
 		return refusal.Message
 	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	const log = "2026-09-23T19:52:35Z DEBUG mj_core::targets: target command finished\n"
 	if got := refused("no push remote configured\n", log+"no push remote configured\n"); got != "no push remote configured" {
 		t.Errorf("stdout reason = %q", got)
@@ -206,6 +212,20 @@ func TestAWorkerRefusalIsReadWithoutTheLogLinesBesideIt(t *testing.T) {
 	}
 	if got := refused("", ""); got != "branch export was refused by the target" {
 		t.Errorf("no reason = %q", got)
+	}
+	if logged := logs.String(); logged != "" {
+		t.Errorf("a refusal with nothing more to say was logged: %s", logged)
+	}
+	// A push the remote branch is ahead of: the caller reads the worker's
+	// reason, and Git's output, which names the remote's path, reaches only
+	// the daemon's log, once.
+	const reason = `branch "work" on remote "origin" already has commits that are not in this session; choose a different branch name or reconcile the remote branch`
+	const git = "push the session branch: ! [rejected] HEAD -> work (fetch first)\nerror: failed to push some refs to '/home/private/origin.git'"
+	if got := refused(reason+"\n", log+git+"\n"); got != reason {
+		t.Errorf("behind reason = %q", got)
+	}
+	if logged := logs.String(); strings.Count(logged, "level=") != 1 || !strings.Contains(logged, "level=INFO") || !strings.Contains(logged, "/home/private/origin.git") {
+		t.Errorf("the diagnostic is not logged once at INFO: %s", logged)
 	}
 }
 

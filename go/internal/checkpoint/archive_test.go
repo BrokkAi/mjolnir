@@ -3936,6 +3936,44 @@ func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T
 	if gitLine(remote, "rev-parse", "refs/heads/review/one") != gitLine(repository, "rev-parse", "HEAD") {
 		t.Fatal("the pushed branch names the session's current commit")
 	}
+
+	// The remote branch moves on from elsewhere. The push is refused as one
+	// the caller can act on, naming no path and none of Git's output, both
+	// before this repository has the remote's commits (fetch first) and
+	// after (non-fast-forward).
+	other := cloneRepository(t, parent, remote, "other", "-b", "review/one")
+	commitFile(t, other, "tracked.txt", []byte("elsewhere\n"), "elsewhere")
+	git(other, "push", "-q", "origin", "HEAD:refs/heads/review/one")
+	commitFile(t, repository, "tracked.txt", []byte("session\n"), "session")
+	behind := func(when string) {
+		t.Helper()
+		_, failure := PushBranch(SystemGit{}, repository, "review/one")
+		refused, ok := failure.(PushBranchErrorNonFastForward)
+		if !ok {
+			t.Fatalf("%s: a push behind the remote branch = %#v", when, failure)
+		}
+		if want := `branch "review/one" on remote "origin" already has commits that are not in this session; choose a different branch name or reconcile the remote branch`; refused.Error() != want {
+			t.Fatalf("%s: the refusal reads %q", when, refused.Error())
+		}
+		if refused.Err == nil || !strings.Contains(refused.Err.Error(), filepath.Base(remote)) {
+			t.Fatalf("%s: Git's output is not kept for the log: %v", when, refused.Err)
+		}
+	}
+	behind("fetch first")
+	git(repository, "fetch", "-q", "origin")
+	behind("non-fast-forward")
+
+	// A push the remote itself rejects, here into a branch checked out in a
+	// repository with a work tree, stays a failure.
+	checkedOut := cloneRepository(t, parent, repository, "checked-out")
+	git(checkedOut, "checkout", "-q", "-b", "review/two", "HEAD~1")
+	git(repository, "remote", "add", "checked-out", checkedOut)
+	git(repository, "config", "remote.pushDefault", "checked-out")
+	_, failure = PushBranch(SystemGit{}, repository, "review/two")
+	if _, ok := failure.(PushBranchErrorFailed); !ok {
+		t.Fatalf("a push the remote rejected = %#v", failure)
+	}
+	archiveAssertErrorContains(t, failure, "remote rejected")
 }
 
 func TestASessionFileReadStaysInsideTheWorkspace(t *testing.T) {

@@ -5001,7 +5001,15 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// reason. That is the caller's to fix, so it is a refusal, not a
 	// failed export.
 	case checkpoint.ExportRefusedExitCode:
-		return nil, server.ExportErrorRefused{Message: refusalReason(output.Stdout, output.Stderr, purpose)}
+		reason := refusalReason(output.Stdout, output.Stderr, purpose)
+		// A refusal whose standard error does not repeat its reason carries
+		// a diagnostic there instead, such as Git's output, which the caller
+		// does not read; this is its one log line. A refusal is expected, so
+		// it is not a WARN.
+		if detail := strings.TrimSpace(core.LossyUTF8(output.Stderr)); detail != "" && !strings.Contains(detail, reason) {
+			slog.Info("a worker command refused with a diagnostic", "purpose", purpose, "reason", reason, "detail", detail)
+		}
+		return nil, server.ExportErrorRefused{Message: reason}
 	}
 	return nil, server.ExportErrorFailed{Err: fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
 }
