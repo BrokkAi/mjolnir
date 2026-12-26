@@ -2635,31 +2635,106 @@ func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bo
 	}
 }
 
-// PrepareCheckoutPublication runs before staged is renamed into place.
-// Git records absolute paths, so a renamed checkout that is a linked
-// worktree, or that holds linked worktrees at any depth, must be repaired
-// at its new path. Those nested worktrees are found now, while they are
-// inside staged, and recorded in staged's own Git directory: the rename
-// carries the record with it, so only the directory that was renamed can
-// hold it.
-func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
-	record, ok, err := publicationRecordPath(runner, staged)
-	if err != nil || !ok {
+const projectPublicationRecordName = "mj-project-publication-worktrees"
+
+// A project directory moves without the staging clone's Git directory.
+// Its record stays there until the survivor has repaired the nested links.
+func projectPublicationRecord(runner GitCommandRunner, stage, staged string) (top, record string, err error) {
+	stage, staged = filepath.Clean(stage), filepath.Clean(staged)
+	if stage == staged || !archivePathStartsWith(staged, stage) {
+		return "", "", nil
+	}
+	for top = filepath.Dir(staged); top != stage && top != filepath.Dir(top); top = filepath.Dir(top) {
+		path, found, err := publicationRecordPath(runner, top)
+		if err != nil {
+			return "", "", err
+		}
+		if found {
+			return top, filepath.Join(filepath.Dir(path), projectPublicationRecordName), nil
+		}
+	}
+	return "", "", nil
+}
+
+func finishProjectPublication(runner GitCommandRunner, stage, staged, destination string) error {
+	// A lost rename race leaves staged in place and destination is not ours.
+	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	worktrees, err := discoverLinkedWorktrees(runner, staged)
+	_, record, err := projectPublicationRecord(runner, stage, staged)
+	if err != nil || record == "" {
+		return err
+	}
+	nested, recorded, err := readPublicationRecord(record)
+	if err != nil || !recorded {
+		return err
+	}
+	// Without path arguments Git repairs links from the survivor's own
+	// registrations, preserving each worktree's HEAD, index and reflog.
+	if _, err := gitSuccess(runner, destination, &GitCommand{Arguments: []string{"worktree", "repair"}}, "repair the project's linked worktrees"); err != nil {
+		return err
+	}
+	_, expected, err := gitDirectories(runner, destination)
 	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(filepath.Join(staged, ".git")); err != nil {
+	var missing []string
+	for _, relative := range nested {
+		directory := gitJoin(destination, relative)
+		_, common, err := gitDirectories(runner, directory)
+		if err == nil {
+			same, err := sameDirectory(common, expected)
+			if err != nil {
+				return err
+			}
+			if same {
+				continue
+			}
+		}
+		missing = append(missing, directory)
+	}
+	if len(missing) > 0 {
+		slog.Warn("nested worktrees were not reattached; files were kept but Git links may break when staging is removed", "paths", missing)
+	}
+	return os.Remove(record)
+}
+
+// PrepareCheckoutPublication runs before staged is renamed into place.
+// For a whole checkout the record moves with its Git directory. For a
+// project subdirectory the enclosing clone keeps the record in staging.
+func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) error {
+	record, whole, err := publicationRecordPath(runner, staged)
+	if err != nil {
 		return err
-	} else if len(worktrees) == 0 && !info.Mode().IsRegular() {
-		return nil
+	}
+	top := staged
+	if !whole {
+		top, record, err = projectPublicationRecord(runner, stage, staged)
+		if err != nil || record == "" {
+			return err
+		}
+	}
+	worktrees, err := discoverLinkedWorktrees(runner, top)
+	if err != nil {
+		return err
 	}
 	// Each relative path is ended by a NUL, which no path contains.
 	var body []byte
 	for _, worktree := range worktrees {
-		body = append(append(body, worktree.relative...), 0)
+		relative, inside := gitStripPrefix(gitJoin(top, worktree.relative), staged)
+		if inside && relative != "" {
+			body = append(append(body, relative...), 0)
+		}
+	}
+	if len(body) == 0 {
+		if !whole {
+			return nil
+		}
+		if info, err := os.Lstat(filepath.Join(staged, ".git")); err != nil {
+			return err
+		} else if !info.Mode().IsRegular() {
+			return nil
+		}
 	}
 	return core.AtomicWrite(record, body)
 }
@@ -2671,8 +2746,9 @@ func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
 // rewrites each nested worktree's own `.git` file, which still names the
 // old clone. Without a record it repairs destination only when it is a
 // linked worktree, so a publication by an older worker that stopped before
-// its repair is still completed, and leaves any other destination alone.
-func FinishCheckoutPublication(runner GitCommandRunner, staged string, destination string) error {
+// its repair is still completed. A project subdirectory is repaired only
+// with the enclosing clone's record and evidence that the rename succeeded.
+func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destination string) error {
 	repairFrom := destination
 	record, ok, err := publicationRecordPath(runner, destination)
 	if err != nil {
@@ -2692,27 +2768,11 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		record, ok, repairFrom = filepath.Join(gitDir, publicationRecordName), true, gitDir
 	}
 	if !ok {
-		return nil
+		return finishProjectPublication(runner, stage, staged, destination)
 	}
-	var nested []string
-	recorded := false
-	switch info, err := os.Lstat(record); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	nested, recorded, err := readPublicationRecord(record)
+	if err != nil {
 		return err
-	case info.Mode().IsRegular():
-		body, err := os.ReadFile(record)
-		if err != nil {
-			return err
-		}
-		for _, relative := range bytes.Split(body, []byte{0}) {
-			if len(relative) > 0 {
-				nested = append(nested, string(relative))
-			}
-		}
-		recorded = true
-	default:
-		return fmt.Errorf("publication record %s is not a regular file", record)
 	}
 	var paths []string
 	if info, err := os.Lstat(filepath.Join(destination, ".git")); err != nil {
@@ -2721,9 +2781,6 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		paths = append(paths, destination)
 	}
 	for _, relative := range nested {
-		if err := validateWorktreeRelativePath(relative); err != nil {
-			return err
-		}
 		paths = append(paths, gitJoin(destination, relative))
 	}
 	if len(paths) > 0 {
@@ -2736,6 +2793,34 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		return os.Remove(record)
 	}
 	return nil
+}
+
+func readPublicationRecord(record string) ([]string, bool, error) {
+	info, err := os.Lstat(record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("publication record %s is not a regular file", record)
+	}
+	body, err := os.ReadFile(record)
+	if err != nil {
+		return nil, false, err
+	}
+	var nested []string
+	for _, relative := range bytes.Split(body, []byte{0}) {
+		if len(relative) == 0 {
+			continue
+		}
+		if err := validateWorktreeRelativePath(string(relative)); err != nil {
+			return nil, false, err
+		}
+		nested = append(nested, string(relative))
+	}
+	return nested, true, nil
 }
 
 // movedGitDirectory is the Git directory that destination's relative `.git`
