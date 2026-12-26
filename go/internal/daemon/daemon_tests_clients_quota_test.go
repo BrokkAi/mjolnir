@@ -209,14 +209,14 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 	ctx := t.Context()
 	state := testRuntimeState(t)
 	api := startTestDashboardHTTPAPI(t, state)
-	if err := api.HTTP.RefreshQuota(ctx); err == nil {
+	if _, err := api.HTTP.RefreshQuota(ctx, ""); err == nil {
 		t.Fatal("no quota poller is attached, so nothing can probe")
 	}
 
 	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
 	for range 3 {
-		if err := api.HTTP.RefreshQuota(ctx); err != nil {
+		if _, err := api.HTTP.RefreshQuota(ctx, ""); err != nil {
 			t.Fatalf("refresh quota: %v", err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 		owner.installConfig(config)
 		return struct{}{}
 	})
-	err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"missing"}, false)
+	err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"missing"}, false, "")
 	if err == nil {
 		t.Fatal("an unconfigured profile is refused")
 	}
@@ -258,7 +258,7 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 
 	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
-	if err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"dsh"}, true); err != nil {
+	if err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"dsh"}, true, ""); err != nil {
 		t.Fatalf("probe the disabled profile: %v", err)
 	}
 	intent, ok, _ := woken.TryRecv()
@@ -275,6 +275,202 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 	if !slices.Equal(probe.profileIDs, []string{"dsh"}) {
 		t.Fatalf("probe profiles = %q, want dsh", probe.profileIDs)
 	}
+	api.Stop(t)
+}
+
+// takenIntents is the intents the poller has been sent, in order.
+func takenIntents(woken *async.Unbounded[quotaRefreshIntent]) []quotaRefreshIntent {
+	var taken []quotaRefreshIntent
+	for {
+		intent, ok, _ := woken.TryRecv()
+		if !ok {
+			return taken
+		}
+		taken = append(taken, intent)
+	}
+}
+
+// A client that cannot tell whether its request arrived sends it again under
+// the same ID, and the daemon takes it in once: while the first is still
+// queued and after the poller has run it. Another ID, and a request with
+// none, are requests of their own. A daemon that never saw the ID, such as
+// the replacement of one that did, takes it in. A refusal is not taken in, so
+// the client can repeat it.
+//
+// The answer is a receipt: the daemon's identity as the runtime feed names
+// it and the cycles it had finished at the first admission, which a repeat
+// repeats even after a cycle has finished since. A request without an ID has
+// none.
+func TestAQuotaRefreshRequestIsTakenInOncePerID(t *testing.T) {
+	isolateTestStore(t)
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	seedActivity := func(state *RuntimeState, daemon string) {
+		t.Helper()
+		activity, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.initActivity(daemon, activity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedActivity(state, "daemon-a")
+	api := startTestDashboardHTTPAPI(t, state)
+	// IDs as the dashboard makes them: the daemon must accept their shape.
+	ids := make([]string, 3)
+	for i := range ids {
+		id, err := core.NewCommandID("quota")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	if _, err := api.HTTP.RefreshQuota(ctx, ids[0]); err == nil {
+		t.Fatal("no quota poller is attached, so the request is refused")
+	}
+	woken := async.NewUnbounded[quotaRefreshIntent]()
+	state.attachQuotaRefresh(woken)
+	publishQuotasForTest(state, wiretypes.QuotaSnapshot{Cycles: 4})
+	ask := func(id string, want int) *client.QuotaRefreshReceipt {
+		t.Helper()
+		receipt, err := api.HTTP.RefreshQuota(ctx, id)
+		if err != nil {
+			t.Fatalf("refresh quota under %q: %v", id, err)
+		}
+		if got := len(takenIntents(woken)); got != want {
+			t.Fatalf("refresh quota under %q: the poller took %d intents, want %d", id, got, want)
+		}
+		return receipt
+	}
+	requireReceipt := func(got *client.QuotaRefreshReceipt, incarnation string, cycles uint64) {
+		t.Helper()
+		if got == nil || *got != (client.QuotaRefreshReceipt{Incarnation: incarnation, Cycles: cycles}) {
+			t.Fatalf("receipt = %+v, want %s at %d cycles", got, incarnation, cycles)
+		}
+	}
+	// The identity the receipt carries is the one the runtime feed publishes
+	// its quota under.
+	feed := state.feed.Lock()
+	feedIncarnation := feed.incarnation
+	state.feed.Unlock()
+	if feedIncarnation != "daemon-a" {
+		t.Fatalf("the runtime feed is %q, want the identity the daemon was seeded with", feedIncarnation)
+	}
+
+	// The refusal above was not taken in.
+	requireReceipt(ask(ids[0], 1), "daemon-a", 4)
+	// A cycle ends. The repeat is ignored and still says where the request
+	// stood when it was taken in.
+	publishQuotasForTest(state, wiretypes.QuotaSnapshot{Cycles: 5})
+	requireReceipt(ask(ids[0], 0), "daemon-a", 4)
+	requireReceipt(ask(ids[1], 1), "daemon-a", 5)
+	if receipt := ask("", 1); receipt != nil {
+		t.Fatalf("a request without an ID got the receipt %+v", receipt)
+	}
+	ask("", 1)
+
+	// The repeat arrives while the first is still queued.
+	for range 2 {
+		requireReceipt(func() *client.QuotaRefreshReceipt {
+			receipt, err := api.HTTP.RefreshQuota(ctx, ids[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return receipt
+		}(), "daemon-a", 5)
+	}
+	if got := len(takenIntents(woken)); got != 1 {
+		t.Fatalf("a repeat of a queued request left %d intents, want 1", got)
+	}
+
+	// A request without a query is an older client's: none is a repeat.
+	for range 2 {
+		if _, err := client.HttpPostEmpty[json.RawMessage](ctx, api.HTTP, "/api/v1/terminal/quota/refresh"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(takenIntents(woken)); got != 2 {
+		t.Fatalf("two requests without an ID left %d intents, want 2", got)
+	}
+	api.Stop(t)
+
+	replacementState := testRuntimeState(t)
+	seedActivity(replacementState, "daemon-b")
+	replacement := startTestDashboardHTTPAPI(t, replacementState)
+	replacementWoken := async.NewUnbounded[quotaRefreshIntent]()
+	replacementState.attachQuotaRefresh(replacementWoken)
+	receipt, err := replacement.HTTP.RefreshQuota(ctx, ids[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReceipt(receipt, "daemon-b", 0)
+	if got := len(takenIntents(replacementWoken)); got != 1 {
+		t.Fatalf("a daemon that never saw the ID took %d intents, want 1", got)
+	}
+	replacement.Stop(t)
+}
+
+// A probe is taken in once per profile and ID: a repeat of a request leaves
+// out the profiles it already probed and asks only the rest.
+func TestAProbeQuotaRequestIsTakenInOncePerProfileAndID(t *testing.T) {
+	isolateTestStore(t)
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	api := startTestDashboardHTTPAPI(t, state)
+	config := core.DefaultConfig()
+	for _, id := range []string{"a", "b", "c"} {
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindDsh, "/home/agent/."+id)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	if err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"a"}, true, "probe-1"); err == nil {
+		t.Fatal("no quota poller is attached, so the request is refused")
+	}
+	woken := async.NewUnbounded[quotaRefreshIntent]()
+	state.attachQuotaRefresh(woken)
+	ask := func(id string, profiles []string, want ...[]string) {
+		t.Helper()
+		if err := api.HTTP.ProbeQuotaProfiles(ctx, profiles, true, id); err != nil {
+			t.Fatalf("probe %v under %q: %v", profiles, id, err)
+		}
+		var got [][]string
+		for _, intent := range takenIntents(woken) {
+			probe, ok := intent.(quotaRefreshIntentProbeProfiles)
+			if !ok || !probe.forced {
+				t.Fatalf("the poller took %#v, want a forced probe", intent)
+			}
+			got = append(got, probe.profileIDs)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("probe %v under %q: the poller took %v, want %v", profiles, id, got, want)
+		}
+	}
+	ask("probe-1", []string{"a", "b"}, []string{"a", "b"})
+	ask("probe-1", []string{"a", "b"})
+	// A repeat that reaches a daemon the first reached only in part.
+	ask("probe-1", []string{"b", "c"}, []string{"c"})
+	ask("probe-2", []string{"a"}, []string{"a"})
+	ask("", []string{"a"}, []string{"a"})
+	ask("", []string{"a"}, []string{"a"})
+
+	replacementState := testRuntimeState(t)
+	withOwner(replacementState, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	replacement := startTestDashboardHTTPAPI(t, replacementState)
+	replacementWoken := async.NewUnbounded[quotaRefreshIntent]()
+	replacementState.attachQuotaRefresh(replacementWoken)
+	if err := replacement.HTTP.ProbeQuotaProfiles(ctx, []string{"a", "b"}, true, "probe-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(takenIntents(replacementWoken)); got != 1 {
+		t.Fatalf("a daemon that never saw the ID took %d intents, want 1", got)
+	}
+	replacement.Stop(t)
 	api.Stop(t)
 }
 
