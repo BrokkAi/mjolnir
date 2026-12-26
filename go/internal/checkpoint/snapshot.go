@@ -6340,27 +6340,17 @@ func installSnapshotPack(runner GitCommandRunner, objectFormat string, pack stri
 	return nil
 }
 
-// RepairWorkspaceSnapshot is called by the provisioner after the staging
-// directory is renamed into place.
-func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string) error {
-	if len(snapshot.Metadata.Worktrees) == 0 {
-		return nil
-	}
-	arguments := []string{"worktree", "repair"}
+// RepairWorkspaceSnapshot relinks the recorded worktrees after publication.
+// For an in-place restore, from and destination are the same.
+func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot, from, destination string) error {
+	var paths []string
 	for _, tree := range snapshot.Metadata.Worktrees {
 		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
 			return err
 		}
-		arguments = append(arguments, gitJoin(destination, tree.RelativePath))
+		paths = append(paths, tree.RelativePath)
 	}
-	output, err := runner.Run(destination, &GitCommand{Arguments: arguments})
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return gitFailure("repair published nested worktrees", &output)
-	}
-	return nil
+	return RelinkWorktrees(runner, destination, from, destination, paths)
 }
 
 // storeStash adds commit to the top of refs/stash with message, as

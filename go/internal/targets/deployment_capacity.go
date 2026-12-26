@@ -37,7 +37,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 			}
 			host.ID, host.Host = core.SSHCapacityHostID(ssh.Host), ssh.Host
 		case core.TargetTemplateAwsEc2:
-			host.ID, host.Host, host.Kind = "aws:"+targetID, targetID, core.DeploymentCapacityKindAwsFleet
+			host.ID, host.Host, host.Kind = awsFleetID(targetID), targetID, core.DeploymentCapacityKindAwsFleet
 		case nil:
 			continue
 		}
@@ -77,6 +77,9 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 	}
 	return grouped
 }
+
+// awsFleetID is the capacity entry of the AWS fleet a target launches into.
+func awsFleetID(targetID string) string { return "aws:" + targetID }
 
 // connectionIndex is the position in identity of template's SSH connection,
 // which it adds when the host has none for it yet.
@@ -132,10 +135,12 @@ func StoredTargets(config *core.Config) core.Config {
 // whatever its target is configured as now (core.StateState.SessionStorage,
 // which needs state's environment-owner bindings): its engine storage, worker
 // root, project directory, staged profile and recorded build cache. They are
-// measured on the host the session's locator names, on every probe of it. A
-// host no configured target reaches (the target was removed or now points
-// elsewhere) is measured through an entry of its own, which has no targets and
-// is not published.
+// measured on the host the session's locator names, on every probe of it. An
+// EC2 session, chosen by its locator, is measured by the probe of the fleet it
+// launched into. A
+// host or fleet no configured target reaches (the target was removed or now
+// points elsewhere) is measured through an entry of its own, which has no
+// targets and is not published.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	hosts := CapacityHosts(config, state.Sessions.Values())
 	stored := StoredTargets(config)
@@ -150,7 +155,7 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 		host.Probes, host.StorageProbes, host.LocalStoragePaths = []core.CommandSpec{}, []core.CommandSpec{}, []string{}
 		switch {
 		case host.Kind == core.DeploymentCapacityKindAwsFleet:
-			addFleetProbes(host, config, state)
+			addFleetProbes(host, config, live.ec2[host.ID])
 		case host.Local:
 			addLocalStoragePaths(host, config, live.local, measured, readLocalStoragePaths)
 		default:
@@ -160,23 +165,28 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 	return hosts
 }
 
-// liveStorage is what the live sessions write to: on this machine, and on
-// each SSH host by the storage board's name for it. An SSH host can be named
-// "local" too, so which machine a session runs on comes from its locator, not
-// from that name.
+// liveStorage is what the live sessions write to: on this machine, on each
+// SSH host by the storage board's name for it, and on each EC2 instance. An
+// SSH host can be named "local" too, and a target ID can name an AWS fleet
+// after a session launched elsewhere through it, so which machine a session
+// runs on comes from its locator, not from those names.
 type liveStorage struct {
 	local []string
 	ssh   map[string][]string
 	// sessions are the sessions on each SSH host, by ID. The first whose
 	// recorded connection resolves reaches a host no configured target does.
 	sessions map[string][]*core.SessionRecord
+	// ec2 are the EC2 sessions of each fleet, by the fleet's capacity entry
+	// ID, in session ID order.
+	ec2 map[string][]*core.SessionRecord
 }
 
 // liveSessionStorage reads each active session's paths once. A session that
 // has recorded no target yet is still being provisioned. An EC2 session is
-// measured through its fleet's probe.
+// measured by its fleet's probe of its instance (AWSAllocatedCapacityCommand),
+// whose fixed directories hold the paths the session writes to.
 func liveSessionStorage(state *core.StateState) liveStorage {
-	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}}
+	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}, ec2: map[string][]*core.SessionRecord{}}
 	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
 		if !session.State.IsActive() || session.Target == nil {
@@ -190,6 +200,8 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
 			local = false
 		case core.TargetLocatorAwsEc2:
+			fleet := awsFleetID(session.TargetTemplateID)
+			live.ec2[fleet] = append(live.ec2[fleet], session)
 			continue
 		}
 		storage, err := state.SessionStorage(session)
@@ -217,9 +229,10 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 
 // uncoveredHosts are the entries for hosts that live sessions write to and no
 // entry of hosts probes: the local machine when no configured target is local,
-// and each SSH host no configured connection reaches.
+// each SSH host no configured connection reaches, and each fleet EC2 sessions
+// launched into that is no longer an AWS target.
 func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, config *core.Config) []core.DeploymentCapacityTarget {
-	localCovered, sshCovered := false, map[string]bool{}
+	localCovered, sshCovered, fleetCovered := false, map[string]bool{}, map[string]bool{}
 	for index := range hosts {
 		host := &hosts[index]
 		switch {
@@ -229,6 +242,8 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 			for _, connection := range host.StableIdentity.Connections {
 				sshCovered[core.SSHHostName(connection.SSH.Destination)] = true
 			}
+		default:
+			fleetCovered[host.ID] = true
 		}
 	}
 	extra := []core.DeploymentCapacityTarget{}
@@ -266,6 +281,13 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 			}
 		}
 		extra = append(extra, host)
+	}
+	for _, id := range sortedKeys(l.ec2) {
+		if !fleetCovered[id] {
+			extra = append(extra, core.DeploymentCapacityTarget{
+				ID: id, Host: l.ec2[id][0].TargetTemplateID, Kind: core.DeploymentCapacityKindAwsFleet, TargetIDs: []string{},
+			})
+		}
 	}
 	return extra
 }
@@ -306,11 +328,8 @@ func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.Ssh
 }
 
 // addFleetProbes gives an AWS fleet one probe per live instance.
-func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState) {
-	for _, session := range state.Sessions.All() {
-		if !slices.Contains(host.TargetIDs, session.TargetTemplateID) || !session.State.IsActive() || session.Target == nil {
-			continue
-		}
+func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, sessions []*core.SessionRecord) {
+	for _, session := range sessions {
 		locator, err := BackendLocator(session.Target, session, config)
 		var command core.CommandSpec
 		if err == nil {

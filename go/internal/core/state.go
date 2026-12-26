@@ -3457,7 +3457,7 @@ func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	resource := RecoveryResource(r.Target)
 	host := ""
 	if LocatorNeedsConnection(r.Target) {
-		host = SessionStoragePathsOf(r.Target, r.ID, nil).Host
+		host = SessionStorageHost(r.Target, r.ID)
 	}
 	switch {
 	case resource != "" && host != "":

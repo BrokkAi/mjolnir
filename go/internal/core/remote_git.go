@@ -859,6 +859,12 @@ func GithubCredentialHelperConfig(helper string) [][2]string {
 	return entries
 }
 
+// BranchPushGithubCredentialEnv names, in a branch push's environment, the
+// BranchPushGithubCredential the push uses. The session's `gh` launcher
+// follows it instead of reading the stored token, so a hook that runs `gh`
+// uses the push's credential (#3200).
+const BranchPushGithubCredentialEnv = "MJ_BRANCH_PUSH_GITHUB_CREDENTIAL"
+
 // BranchPushGithubCredential is the GitHub credential the daemon gives a
 // branch push (`hel worker push-branch --github-credential`), in place of the
 // session's stored copy, which a failed removal or replacement can leave
