@@ -511,7 +511,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 					}
 					var blockers []string
 					relay.Read(func(observed *DurableRelay) {
-						blockers = observed.adoptionBlockers()
+						blockers = englishBlockers(observed.adoptionBlockers())
 					})
 					if !slices.ContainsFunc(blockers, func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
 						t.Fatalf("blockers %v", blockers)
