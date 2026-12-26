@@ -204,9 +204,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		if err != nil {
 			message := l10n.F("Could not select profile: %s", err)
-			// Attached directories can be removed only on Review.
-			target := d.config.Get().Targets[*stamp.Request.TargetTemplateID]
-			if wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || !core.OffersAttachedDirectories(target)) {
+			// Attached directories can be removed only on Review, which lists
+			// every directory a Move sends, and only where the Move may
+			// change them (reviewAttachments).
+			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}
@@ -550,6 +551,30 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 	return mounts, nil
 }
 
+// reviewAttachments says what Review offers for the draft's attached
+// directories: it lists the ones the launch sends, and the user can remove
+// them, and it adds or edits them only where the target offers attached
+// directories. A Resume or Move onto Nitro sends the session's saved
+// directories, which stay on its record for a later Move, so Review removes
+// them there but adds none.
+//
+// The directories are fixed, listed but not changed, where the draft must
+// send the ones it has: a retry keeps the selection it sealed, and a
+// sub-agent's Move stays in place on its parent's target, where preparation
+// refuses any change to the environment it keeps (MoveKeepsTarget).
+func (d *DashboardState) reviewAttachments(wizard WizardDraft) (listed, fixed, addable bool) {
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target == nil {
+		return false, false, false
+	}
+	if resume, ok := wizard.(*ResumeWizard); ok {
+		fixed = resume.destinationLocked() || (resume.moving && d.state.Get().MoveKeepsTarget(resume.sessionID))
+	}
+	sent, _ := d.launchMounts(wizard)
+	offered := core.OffersAttachedDirectories(target)
+	return offered || len(sent) > 0, fixed, offered && !fixed
+}
+
 // museWorkspaceConflicts names why registration refuses the draft's profile,
 // one sentence for each conflict; none when it accepts it. Muse Code over ACP
 // opens one workspace root, so registration refuses it a multi-repository
@@ -576,8 +601,11 @@ func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	return conflicts
 }
 
-// leftOutMountsWarnings names the directories the launch leaves out, one
-// sentence for each thing that happens to them; none when it sends them all.
+// leftOutMountsWarnings names the directories the session starts without, one
+// sentence for each thing that happens to them; none when it gets them all.
+//
+// A Resume or Move onto Nitro sends the directories it keeps, so they stay on
+// the session's record for a later Move, but the sandbox starts without them.
 //
 // A bare target also leaves out what an existing session has saved, whatever
 // the draft now lists. A Move removes those from the session. Resume keeps
@@ -591,9 +619,12 @@ func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
 		}
 		return paths
 	}
-	_, leftOut := d.launchMounts(wizard)
+	sent, leftOut := d.launchMounts(wizard)
 	without := sources(leftOut)
 	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target != nil && !core.OffersAttachedDirectories(target) {
+		without = append(without, sources(sent)...)
+	}
 	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
 		if record := d.SessionRecord(resume.sessionID); record != nil {
 			saved := sources(record.AdditionalMounts)

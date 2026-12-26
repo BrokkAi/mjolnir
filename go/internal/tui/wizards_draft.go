@@ -834,7 +834,7 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 		form.DeclareWithEnabled(WizardControlCreateManagedWorktree, chat.ControlKindCheckbox{}, ok && options.Available)
 	}
 	w.subagents.declare(form)
-	if core.OffersAttachedDirectories(target) {
+	if listed, _, _ := dashboard.reviewAttachments(w); listed {
 		declareReviewAttachments(form, &w.mounts)
 	}
 	return w.reviewSubmitEnabled(dashboard, dashboard.museWorkspaceConflicts(w))
@@ -1206,9 +1206,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	if w.subagentChoiceApplies(dashboard) {
 		w.subagents.declare(form)
 	}
-	config := dashboard.config.Get()
-	target := config.Targets[w.TargetID(dashboard)]
-	if !w.destinationLocked() && core.OffersAttachedDirectories(target) {
+	if listed, fixed, _ := dashboard.reviewAttachments(w); listed && !fixed {
 		declareReviewAttachments(form, &w.mounts)
 	}
 	if queue := w.reviewQueue(dashboard); queue != nil {

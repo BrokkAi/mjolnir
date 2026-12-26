@@ -3,8 +3,10 @@
 // Repository discovery shared by the terminal and authenticated web picker.
 //
 // Callers run this blocking service on a supervised task and supply a
-// cancellable executor with a deadline. No credentials or subprocess output
-// are attached to errors, so the same actionable messages suit either UI.
+// cancellable executor with a deadline. Every failure is a core.Refusal with
+// a fixed sentence, worded in each reader's language. No credentials or
+// subprocess output are attached to it, so the same actionable messages suit
+// either UI.
 //
 // Rust re-exports mj_core::project_picker's ProjectDiscovery,
 // ProjectDiscoveryRequest, ProjectEntry and ProjectEntryKind here; Go
@@ -35,24 +37,6 @@ const (
 	maxInputBytes = 4096
 )
 
-// discoveryError is one of the fixed, intentionally public sentences.
-type discoveryError struct {
-	message string
-}
-
-func (e *discoveryError) Error() string { return e.message }
-
-// ErrorMessage: only intentionally public sentences cross the HTTP
-// boundary, even if a future implementation adds an error from another
-// source.
-func ErrorMessage(err error) string {
-	var discovery *discoveryError
-	if errors.As(err, &discovery) {
-		return discovery.message
-	}
-	return "Project discovery failed. Retry the request."
-}
-
 // ValidateRequest rejects an input too long or containing NUL before any
 // work.
 func ValidateRequest(request core.ProjectDiscoveryRequest) error {
@@ -69,12 +53,12 @@ func ValidateRequest(request core.ProjectDiscoveryRequest) error {
 	}
 	for _, input := range inputs {
 		if len(input) > maxInputBytes {
-			return &discoveryError{"The discovery input is too long; use a shorter query or path."}
+			return core.RefusalUnusablef("The discovery input is too long; use a shorter query or path.")
 		}
 	}
 	for _, input := range inputs {
 		if strings.ContainsRune(input, 0) {
-			return &discoveryError{"The discovery input contains a NUL character; remove it and retry."}
+			return core.RefusalUnusablef("The discovery input contains a NUL character; remove it and retry.")
 		}
 	}
 	return nil
@@ -105,28 +89,28 @@ func Discover(request core.ProjectDiscoveryRequest, executor core.CommandExecuto
 
 func checkCancelled(executor core.CommandExecutor) error {
 	if executor.CancellationRequested() {
-		return &discoveryError{"Project discovery was cancelled or timed out; retry the request."}
+		return core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
 	}
 	return nil
 }
 
 // directoryError picks the sentence for a filesystem error by its kind.
-func directoryError(err error) *discoveryError {
+func directoryError(err error) core.Refusal {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return &discoveryError{"That directory no longer exists. Choose another directory."}
+		return core.RefusalUnusablef("That directory no longer exists. Choose another directory.")
 	case errors.Is(err, syscall.ENOTDIR):
-		return &discoveryError{"That path is not a directory. Choose a folder to browse."}
+		return core.RefusalUnusablef("That path is not a directory. Choose a folder to browse.")
 	case errors.Is(err, fs.ErrPermission):
-		return &discoveryError{"The directory cannot be read. Check its permissions or choose another directory."}
+		return core.RefusalPreconditionf("The directory cannot be read. Check its permissions or choose another directory.")
 	}
-	return &discoveryError{"The directory could not be read. Check the path and filesystem, then retry."}
+	return core.RefusalPreconditionf("The directory could not be read. Check the path and filesystem, then retry.")
 }
 
 // pathText is path as text, refused when it is not valid Unicode.
 func pathText(path string) (string, error) {
 	if !utf8.ValidString(path) {
-		return "", &discoveryError{"This directory contains a path that is not valid Unicode and cannot be shown in the picker."}
+		return "", core.RefusalPreconditionf("This directory contains a path that is not valid Unicode and cannot be shown in the picker.")
 	}
 	return path, nil
 }
@@ -178,7 +162,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 	}
 	expanded, err := core.ExpandLocal(input)
 	if err != nil {
-		return core.ProjectDiscovery{}, &discoveryError{"The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user."}
+		return core.ProjectDiscovery{}, core.RefusalUnusablef("The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user.")
 	}
 	directory, err := core.Canonicalize(expanded)
 	if err != nil {
@@ -530,11 +514,11 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 	if err != nil {
 		switch {
 		case executor.CancellationRequested():
-			return githubSearchResult{}, &discoveryError{"Project discovery was cancelled or timed out; retry the request."}
+			return githubSearchResult{}, core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound):
-			return githubSearchResult{}, &discoveryError{"GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry."}
+			return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.")
 		}
-		return githubSearchResult{}, &discoveryError{"GitHub CLI (gh) could not run. Check its installation and the network connection, then retry."}
+		return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.")
 	}
 	if err := checkCancelled(executor); err != nil {
 		return githubSearchResult{}, err
@@ -545,7 +529,7 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 		}
 		return githubSearchResult{}, githubError(output.Status, output.Stderr)
 	}
-	invalid := &discoveryError{"GitHub returned an unreadable repository list. Update GitHub CLI (gh) and retry."}
+	invalid := core.RefusalPreconditionf("GitHub returned an unreadable repository list. Update GitHub CLI (gh) and retry.")
 	if !utf8.Valid(output.Stdout) {
 		return githubSearchResult{}, invalid
 	}
@@ -592,21 +576,21 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 // githubError inspects stderr only to select a fixed sentence. Never
 // retain, log, or return raw stderr: gh can include credentials, URLs, or
 // account details there.
-func githubError(status int, stderr []byte) *discoveryError {
+func githubError(status int, stderr []byte) core.Refusal {
 	text := utilityASCIILower(strings.ToValidUTF8(string(stderr), "�"))
 	switch {
 	case strings.Contains(text, "rate limit") || strings.Contains(text, "http 429"):
-		return &discoveryError{"GitHub's API rate limit was reached. Wait a few minutes and retry."}
+		return core.RefusalPreconditionf("GitHub's API rate limit was reached. Wait a few minutes and retry.")
 	case status == 4 ||
 		strings.Contains(text, "gh auth login") ||
 		strings.Contains(text, "http 401") ||
 		strings.Contains(text, "bad credentials") ||
 		strings.Contains(text, "not logged"):
-		return &discoveryError{"GitHub login is unavailable or expired. Run gh auth login on the machine running discovery, then retry."}
+		return core.RefusalPreconditionf("GitHub login is unavailable or expired. Run gh auth login on the machine running discovery, then retry.")
 	case strings.Contains(text, "http 403"):
-		return &discoveryError{"GitHub denied access. Check the existing gh login's repository permissions and organization authorization, then retry."}
+		return core.RefusalPreconditionf("GitHub denied access. Check the existing gh login's repository permissions and organization authorization, then retry.")
 	case strings.Contains(text, "http 422"):
-		return &discoveryError{"GitHub rejected that search. Check the query and its qualifiers, then retry."}
+		return core.RefusalUnusablef("GitHub rejected that search. Check the query and its qualifiers, then retry.")
 	}
-	return &discoveryError{"GitHub could not be reached. Check the network connection and GitHub availability, then retry."}
+	return core.RefusalPreconditionf("GitHub could not be reached. Check the network connection and GitHub availability, then retry.")
 }

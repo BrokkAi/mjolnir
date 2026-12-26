@@ -555,7 +555,7 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 		if entry.Role == core.ChatRoleMessage {
 			return 2
 		}
-		disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text))
+		disclosures := entryDisclosures(entry)
 		if len(disclosures) > 0 {
 			rows := 1
 			for _, item := range disclosures {
@@ -589,6 +589,16 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 	return body + 2
 }
 
+// entryDisclosures are the entry's disclosures as this terminal's reader is
+// shown them.
+func entryDisclosures(entry *core.ChatEntry) []client.TranscriptDisclosure {
+	disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text), entry.Words)
+	for i, disclosure := range disclosures {
+		disclosures[i] = disclosure.In(l10n.Current())
+	}
+	return disclosures
+}
+
 // renderDisclosureEntry renders disclosure summaries and bodies together so
 // clicks and selection use the exact row positions that were drawn. False
 // when the entry has no disclosures.
@@ -598,7 +608,7 @@ func renderDisclosureEntry(entry *core.ChatEntry, width int, expanded map[Transc
 	if message {
 		disclosures = []client.TranscriptDisclosure{{Summary: []string{entryVisual(entry).label}}}
 	} else {
-		disclosures = client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text))
+		disclosures = entryDisclosures(entry)
 	}
 	if len(disclosures) == 0 {
 		return nil, RowTrack{}, false

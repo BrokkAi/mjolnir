@@ -948,6 +948,68 @@
         ]
       }
     },
+    "session state": {
+      "checkpointing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "closing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroying": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "disconnected": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "provisioning": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "startup-cleanup": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "settings conflict": {
       "Setup": {
         "in": [
@@ -2490,6 +2552,7 @@
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
+        "internal/server/server_api_checkpoints.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/worker_client_exchange.go",
@@ -3848,6 +3911,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "%s; stash entries still hold untracked files:%s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -3861,6 +3929,11 @@
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "%s; warnings: %s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "'%s %s' exists": {
@@ -9762,6 +9835,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
@@ -9777,9 +9860,19 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "GitHub could not be reached. Check the network connection and GitHub availability, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub could not complete the request for %s. Check the network connection and the repository name, then retry.": {
       "in": [
         "internal/mjimport/project_create.go"
+      ]
+    },
+    "GitHub denied access. Check the existing gh login's repository permissions and organization authorization, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub did not allow access to %s. Check the owner's name and that the gh login on the computer that runs Mjolnir may create repositories there.": {
@@ -9795,6 +9888,11 @@
     "GitHub events": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "GitHub login is unavailable or expired. Run gh auth login on the machine running discovery, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub over HTTPS: Git on %s rewrites SSH GitHub URLs to HTTPS, and a Git credential helper there supplies github.com credentials.": {
@@ -9817,14 +9915,25 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "GitHub rejected that search. Check the query and its qualifiers, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub returned an unreadable answer about %s. Update the GitHub CLI (gh) and retry.": {
       "in": [
         "internal/mjimport/project_create.go"
       ]
     },
+    "GitHub returned an unreadable repository list. Update GitHub CLI (gh) and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub's API rate limit was reached. Wait a few minutes and retry.": {
       "in": [
-        "internal/mjimport/project_create.go"
+        "internal/mjimport/project_create.go",
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub's host key is unknown or has changed (%s)": {
@@ -14317,6 +14426,11 @@
       ],
       "other": "Project discovery reported %d errors. See daemon logs for details."
     },
+    "Project discovery was cancelled or timed out; retry the request.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "Project memory index %s unavailable: %s": {
       "in": [
         "internal/worker/acp_instructions.go"
@@ -18673,6 +18787,11 @@
         "internal/server/server_settings.go"
       ]
     },
+    "That directory no longer exists. Choose another directory.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "That is not one of this setting's choices.": {
       "in": [
         "internal/client/settings_model_choice.go",
@@ -18682,6 +18801,11 @@
     "That origin does not contain checkpoint base %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "That path is not a directory. Choose a folder to browse.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "That prompt had already been sent, so its unchanged copy was removed from the composer.": {
@@ -18923,6 +19047,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -19114,6 +19248,26 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The directory cannot be read. Check its permissions or choose another directory.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The directory could not be read. Check the path and filesystem, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The discovery input contains a NUL character; remove it and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The discovery input is too long; use a shorter query or path.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -19172,6 +19326,11 @@
     "The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
@@ -19935,6 +20094,11 @@
         "internal/cli/main.go"
       ]
     },
+    "This directory contains a path that is not valid Unicode and cannot be shown in the picker.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20222,6 +20386,11 @@
     "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
@@ -22394,6 +22563,11 @@
         "internal/reviewhost/review_host_resolve.go"
       ]
     },
+    "archive is already origin-delta format": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "archive yielded to daemon handoff": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -23382,6 +23556,11 @@
     "daemon handoff began; cut discarded; rerun recover adopt": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon is shutting down": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "daemon is shutting down; deferred cleanup remains pending": {
@@ -24539,6 +24718,16 @@
     "left by tracked session in state %s; destroy only": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "lifecycle operation in progress": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
+      ]
+    },
+    "lifecycle operation in progress for session %s": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "limit must be 1–50 and context_messages 0–5": {
@@ -26264,6 +26453,11 @@
         "internal/cli/dashboard_run.go"
       ]
     },
+    "purge untracked was cancelled": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
+      ]
+    },
     "pushed %s to %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26573,6 +26767,11 @@
     "recovery target locator does not match target template": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "referenced by durable recovery state": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "refresh": {
@@ -27260,6 +27459,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "session ID must be 8-128 ASCII letters, digits, '-' or '_'": {
+      "in": [
+        "internal/core/targets_ssh.go"
+      ]
+    },
     "session and item are required": {
       "in": [
         "internal/daemon/daemon_priority_actions.go"
@@ -27273,6 +27477,11 @@
     "session error: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "session has no checkpoint": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "session has no live worker": {
@@ -27320,6 +27529,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "session is %s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "session is closing; retry Resume after close completes": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -27335,6 +27549,11 @@
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },
+    "session is no longer idle for the file write": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
     "session lifecycle operation task failed: %s": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27343,6 +27562,16 @@
     "session must be live and idle for file injection": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "session must be live and idle with no queued or background work": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
+    "session must have a live running target for file injection": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "session not found": {
@@ -27363,6 +27592,11 @@
     "session record not found": {
       "in": [
         "internal/server/server_api_dashboard.go"
+      ]
+    },
+    "session started work before the file barrier was ready": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
       ]
     },
     "session state: %s": {
@@ -28113,6 +28347,7 @@
     },
     "the Mjolnir daemon is being replaced by an upgrade; ask again": {
       "in": [
+        "internal/daemon/daemon_purge.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_handlers.go"
       ]
@@ -28220,6 +28455,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not look for projects": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "the controller could not purge untracked payloads": {
       "in": [
         "internal/server/server_api_checkpoints.go"
@@ -28228,6 +28468,16 @@
     "the controller could not reach stored viewer state": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not start this action": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
+    "the controller could not write that file": {
+      "in": [
+        "internal/server/server_api_files.go"
       ]
     },
     "the controller dropped this action": {
@@ -28331,6 +28581,16 @@
     "the daemon stopped during the patch export; reconnect and retry": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "the daemon's capacity service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
+      ]
+    },
+    "the daemon's quota service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
       ]
     },
     "the daemon's view of this session is %s": {
@@ -28871,6 +29131,36 @@
         "internal/server/server_validation.go"
       ]
     },
+    "this session has no checkpoint to resume from, because it failed before it saved one.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "this session has no recovery copy": {
       "in": [
         "internal/tui/actions.go"
@@ -29245,6 +29535,7 @@
       "in": [
         "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
+        "internal/daemon/daemon_views.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
@@ -29252,7 +29543,8 @@
     },
     "unknown session %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "unknown subagents mode %s; use native, mjolnir or none. Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings -> Sub-agents": {
@@ -29401,6 +29693,11 @@
     "untracked items staying in the raw checkout:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "untracked payloads are already empty": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "updating repository for %s": {

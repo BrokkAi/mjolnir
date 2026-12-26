@@ -376,12 +376,15 @@ func writeFile(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	// ends the pump: aborting the channel is the Drop of the reader that
 	// the backend's end of the upload would be in Rust.
 	go pumpUpload(ctx, r.Body, newUploadProducer(channel))
-	written, err := backend.WriteFile(ctx, sessionID, query.Path, upload, expectedLen, query.Overwrite)
+	written, err := backend.WriteFile(ctx, sessionID, query.Path, upload, expectedLen, query.Overwrite, loopbackAuthenticated(state, r.Header))
 	channel.abort()
 	if err != nil {
 		return nil, exportFailure(ctx, err)
 	}
-	return JSONResponse(http.StatusOK, WriteFileResponse{Path: query.Path, Bytes: written}), nil
+	if written.Failed {
+		return nil, ApiFailureUnavailablef("the controller could not write that file")
+	}
+	return JSONResponse(http.StatusOK, WriteFileResponse{Path: query.Path, Bytes: written.Value}), nil
 }
 
 // uploadChunkBytes is the size of one read of the request body. It is an I/O

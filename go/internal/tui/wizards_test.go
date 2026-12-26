@@ -3531,7 +3531,9 @@ func reloadWithout(dashboard *DashboardState, targets, profiles []string) {
 
 // Directories attached before a target that cannot take them was chosen are
 // left out of a new session and of a restore. The review names them, nothing
-// checks them there, and the draft still has them for the first target.
+// checks them there, and the draft still has them for the first target. A
+// Move onto Nitro keeps the saved ones on the record but starts without them,
+// so its review names them too until they are removed.
 func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
@@ -3605,6 +3607,24 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		if !ok || create.TargetTemplateID != "bare" || len(create.AdditionalMounts) != 0 {
 			t.Fatalf("create %+v, want a bare one without directories", create)
 		}
+	})
+	t.Run("move onto nitro", func(t *testing.T) {
+		session := runningSession()
+		session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+		dashboard := dashboardWithSession(session)
+		dashboard.config.Mut().Targets["nitro"] = configuration.Targets["nitro"]
+		dashboard.FocusSessions()
+		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+		wizard := resumeWizard(dashboard)
+		choose(dashboard, wizard, "nitro")
+		wizard.step = WizardStepReview
+		reviewed(t, dashboard, true)
+		wizard.form.Focus(WizardControlReviewAttachments)
+		readyKey(dashboard, key(tea.KeyDelete))
+		if len(wizard.mounts.mounts) != 0 {
+			t.Fatalf("directories %+v, want none after Delete", wizard.mounts.mounts)
+		}
+		reviewed(t, dashboard, false)
 	})
 	t.Run("new session on nitro", func(t *testing.T) {
 		dashboard := openReview(t, "nitro")
@@ -8954,6 +8974,14 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
 		mounts := slices.Clone(session.AdditionalMounts)
 		resources := session.ResourceAllocation
+		// Container Settings saved for the next container differ from the
+		// container the session has. Preparation compares a sub-agent's
+		// request with the applied ones, so the Move starts from those.
+		runtime := core.TargetRuntimeSettingsFromTemplate(standardLocalTargetsConfig().Targets["podman"])
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: resources}
+		session.TargetRuntime = &runtime
+		session.AdditionalMounts = append(slices.Clone(mounts), core.AdditionalMount{Source: "/pending", Destination: "/pending", Access: core.MountAccessRw})
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
 		dashboard := dashboardWithSession(session)
 		dashboard.config.Set(standardLocalTargetsConfig())
 		configuration := dashboard.config.Mut()
@@ -9010,6 +9038,12 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		}
 		if wizard.step != WizardStepReview {
 			t.Fatalf("step %v", wizard.step)
+		}
+		view := museReviewText(dashboard)
+		wzContains(t, view, "/shared → /shared")
+		wzNotContains(t, view, "/pending")
+		if wizard.form.IsEnabled(WizardControlReviewAttachments) || wizard.form.IsEnabled(WizardControlAdd) {
+			t.Fatal("Review offers to change a sub-agent's directories")
 		}
 		if !wizard.targetStepSkipped {
 			t.Fatal("the target step is skipped")

@@ -853,6 +853,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			session.ConversationAvailable = true
 			if !session.Transitioning {
 				session.Preview = slices.Clone(preview.lines)
+				session.PreviewEntries = preview.entries
 			}
 		}
 		// `conversation_available` is only known after the transcript loop

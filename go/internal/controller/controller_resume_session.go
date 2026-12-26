@@ -620,11 +620,17 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return !(repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.PlainDirectory)
 	})
 	if plan == client.ResumePlanNeedsDaemonDecision {
-		if loss != nil && (selectedIsMirror || (selectedIsLegacy && historyOnlyArchive)) {
-			plan = client.ResumePlanRawToWorkspace
-		} else {
+		if loss == nil {
 			return none, remoteRawRecoveryRefusal(&previous)
 		}
+		if selectedIsLegacy {
+			if _, err := lostRawLegacyRepository(archiveManifest); err != nil {
+				return none, err
+			}
+		} else if !selectedIsMirror {
+			return none, noRecoveryCopyRefusal()
+		}
+		plan = client.ResumePlanRawToWorkspace
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	isHistoryCutoffOriginDelta := false

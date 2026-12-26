@@ -1559,7 +1559,7 @@ func TestPushOverrideBeforeLandingDetectionSaysTheBaseIsUnchanged(t *testing.T) 
 	request := groupCOverride(t, host, session, overrides)
 	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
 	notice := finishOverrideWorkerActions(t, manager, "false positive\n    - Finding: quoted reason\n    Overridden synthesis (review quoted):")
-	disclosures := client.TranscriptDisclosures(core.ChatRoleSystem, groupCRustLines(notice))
+	disclosures := client.TranscriptDisclosures(core.ChatRoleSystem, groupCRustLines(notice), nil)
 	if len(disclosures) == 0 {
 		t.Fatalf("the notice has a disclosure: %q", notice)
 	}
