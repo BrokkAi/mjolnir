@@ -24,16 +24,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// startupCancellation is `CancellationToken::new()` for a test's startup
-// queues: it is never cancelled while the test runs, and the drains stop
-// when it ends (Rust's runtime drops them).
-func startupCancellation(t *testing.T) context.Context {
-	t.Helper()
-	cancellation, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	return cancellation
-}
-
 // durableRuntimeStateWithManager is `test_runtime_state_with_manager` as the
 // durable-startup tests need it: Rust's helper subscribes the runtime to the
 // store's committed state when MJ_TEST_DURABLE_STARTUP is set, so a session
@@ -66,7 +56,7 @@ func startupPollUntil(t *testing.T, timeout time.Duration, interval time.Duratio
 
 // queueStartupStep is `RuntimeState::queue_startup_step`, a cfg(test) item of
 // state.rs: one startup step under a fresh command ID.
-func queueStartupStep(ctx context.Context, state *RuntimeState, sessionID string, step store.StartupStep, cancellation context.Context) error {
+func queueStartupStep(ctx context.Context, state *RuntimeState, sessionID string, step store.StartupStep) error {
 	commandID, err := core.NewCommandID("startup")
 	if err != nil {
 		return err
@@ -74,13 +64,13 @@ func queueStartupStep(ctx context.Context, state *RuntimeState, sessionID string
 	return state.queueStartupStepsWithIDs(ctx, sessionID, []struct {
 		V0 string
 		V1 store.StartupStep
-	}{{commandID, step}}, nil, cancellation)
+	}{{commandID, step}}, nil)
 }
 
 // queueStartupPromptStep is the text-only `StartupStep::Prompt` the tests
 // queue.
-func queueStartupPromptStep(ctx context.Context, state *RuntimeState, sessionID string, text string, cancellation context.Context) error {
-	return queueStartupStep(ctx, state, sessionID, store.StartupStepPrompt{Text: text}, cancellation)
+func queueStartupPromptStep(ctx context.Context, state *RuntimeState, sessionID string, text string) error {
+	return queueStartupStep(ctx, state, sessionID, store.StartupStepPrompt{Text: text})
 }
 
 // replyAccepted is `Ok(ordinal)` on a submit's reply channel.
@@ -175,9 +165,8 @@ func TestQueuedStartupPromptsAreDeliveredInOrderOnceTheHarnessIsReady(t *testing
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("first prompt"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("first prompt")); err != nil {
 		t.Fatalf("queue the first startup prompt: %v", err)
 	}
 
@@ -195,7 +184,7 @@ func TestQueuedStartupPromptsAreDeliveredInOrderOnceTheHarnessIsReady(t *testing
 	}
 	answerStartupSubmit(t, reply, replyAccepted(1))
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("second prompt"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("second prompt")); err != nil {
 		t.Fatalf("queue the second startup prompt: %v", err)
 	}
 	text, reply = nextSubmit(t, manager)
@@ -249,7 +238,7 @@ func TestStartupPromptDeliversInstalledFileWithoutImageCapability(t *testing.T) 
 		Prompt:          payload.ContentBlocks(),
 		EncodedDraft:    payload.EncodeDraft(),
 		InheritedDraft:  nil,
-	}, startupCancellation(t)); err != nil {
+	}); err != nil {
 		t.Fatalf("queue file prompt: %v", err)
 	}
 	view := readyStartupView()
@@ -456,13 +445,12 @@ func TestAQueuedHandOffRunsBeforeThePromptBehindIt(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 
 	snapshot := emptyArchiveSnapshot()
-	if err := queueStartupStep(t.Context(), state, "session-1", store.StartupStepInstallHandoff{Value: &snapshot}, cancellation); err != nil {
+	if err := queueStartupStep(t.Context(), state, "session-1", store.StartupStepInstallHandoff{Value: &snapshot}); err != nil {
 		t.Fatalf("queue the hand-off: %v", err)
 	}
-	if err := queueStartupPromptStep(t.Context(), state, "session-1", "after the hand-off", cancellation); err != nil {
+	if err := queueStartupPromptStep(t.Context(), state, "session-1", "after the hand-off"); err != nil {
 		t.Fatalf("queue the prompt behind the hand-off: %v", err)
 	}
 	publishStartupView(t, manager, readyStartupView())
@@ -493,9 +481,8 @@ func TestASessionThatStopsPreservesItsDurableStartupQueue(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "half-written note")
-	cancellation := startupCancellation(t)
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("undelivered prompt"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("undelivered prompt")); err != nil {
 		t.Fatalf("queue the startup prompt: %v", err)
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
@@ -533,10 +520,9 @@ func TestARefusedSubmitPreservesOrderWithoutCreatingDuplicateDrafts(t *testing.T
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 
 	for _, text := range []string{"refused prompt", "prompt behind it"} {
-		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction(text), cancellation); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction(text)); err != nil {
 			t.Fatalf("queue a startup prompt: %v", err)
 		}
 	}
@@ -573,9 +559,8 @@ func TestCancellingStartupPromptsReturnsWhileADrainIsWaiting(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("never delivered"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("never delivered")); err != nil {
 		t.Fatalf("queue the startup prompt: %v", err)
 	}
 
@@ -601,8 +586,7 @@ func TestStartupRestartReusesTheDurableCommandIdentityAfterALostReply(t *testing
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
-	if err := queueStartupPromptStep(t.Context(), state, "session-1", "once", cancellation); err != nil {
+	if err := queueStartupPromptStep(t.Context(), state, "session-1", "once"); err != nil {
 		t.Fatal(err)
 	}
 	savedID := loadedStartupDeliveries(t)[0].CommandID
@@ -620,7 +604,7 @@ func TestStartupRestartReusesTheDurableCommandIdentityAfterALostReply(t *testing
 		t.Fatalf("draft = %q, want empty", draft)
 	}
 	recovered := durableRuntimeStateWithManager(t, manager)
-	if err := recovered.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+	if err := recovered.restoreStartupDeliveries(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	submit = nextRawSubmit(t, manager)
@@ -643,9 +627,8 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 	for _, text := range []string{"refused prompt", "prompt behind it"} {
-		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction(text), cancellation); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction(text)); err != nil {
 			t.Fatalf("queue a startup prompt: %v", err)
 		}
 	}
@@ -690,7 +673,6 @@ func TestStartupBatchIdentityRejectsChangedPayloadAndKeepsOrder(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 	steps := func() []struct {
 		V0 string
 		V1 store.StartupStep
@@ -704,15 +686,15 @@ func TestStartupBatchIdentityRejectsChangedPayloadAndKeepsOrder(t *testing.T) {
 		}
 	}
 	group := "request"
-	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", steps(), &group, cancellation); err != nil {
+	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", steps(), &group); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", steps(), &group, cancellation); err != nil {
+	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", steps(), &group); err != nil {
 		t.Fatal(err)
 	}
 	changed := steps()
 	changed = changed[:len(changed)-1]
-	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", changed, &group, cancellation); err == nil {
+	if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", changed, &group); err == nil {
 		t.Fatal("a changed payload under the same group was accepted")
 	}
 	rows := loadedStartupDeliveries(t)
@@ -762,9 +744,8 @@ func TestWithdrawingAQueuedStartupPromptBeforeDeliveryCancelsIt(t *testing.T) {
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
 	seedThreeFindingRounds(t, "session-1")
-	cancellation := startupCancellation(t)
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("edit me"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("edit me")); err != nil {
 		t.Fatalf("queue the prompt: %v", err)
 	}
 	withdrawn, err := state.TerminalWithdrawStartupPrompt(t.Context(), "session-1", "startup-edit me")
@@ -783,7 +764,7 @@ func TestWithdrawingAQueuedStartupPromptBeforeDeliveryCancelsIt(t *testing.T) {
 	if !armedReviewChain(t, "session-1") {
 		t.Fatal("withdrawing a prompt checked the review chain in")
 	}
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("the edited prompt"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("the edited prompt")); err != nil {
 		t.Fatalf("queue the edited prompt: %v", err)
 	}
 	text, reply := nextSubmit(t, manager)
@@ -878,9 +859,8 @@ func TestWithdrawingAStartupPromptAfterDeliveryStartedIsRefused(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
 
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("already going"), cancellation); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", queuedPromptAction("already going")); err != nil {
 		t.Fatalf("queue the prompt: %v", err)
 	}
 	publishStartupView(t, manager, readyStartupView())

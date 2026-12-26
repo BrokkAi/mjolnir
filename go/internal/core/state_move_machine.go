@@ -610,6 +610,7 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 		operation.Queue = event.Queue
 		operation.CancellationRequested = false
 		operation.Error = nil
+		operation.Refusal = nil
 	case MoveMachineEventKindFailed:
 		if !(operation.InPlace && operation.Phase == MovePhaseDispatchReleased) {
 			if event.Cancelled {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,7 +183,7 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	for path, reason := range map[string]string{".mj/keep/s1/link/": linked, ".mj/keep/s1/": "", ".mj/": "not in a .mj/keep directory"} {
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		requireNoError(t, err)
-		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, nil, checkpoint.FetchMode{List: true, Keep: true}, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, "", []string{checkout}, nil, checkpoint.FetchMode{List: true, Keep: true}, payload)
 		if err == nil {
 			requireNoError(t, fetched.Close())
 		}
@@ -387,4 +388,44 @@ func TestFetchedCopiesNeverShareAPath(t *testing.T) {
 	if got, err := fetchSourceForStore(`C:\w/a\b.txt`, windows, windows); err != nil || got != `C:\w/a\b.txt` {
 		t.Errorf("an ordinary path changed: %q, %v", got, err)
 	}
+}
+
+func TestWorkerRefusalsPreserveRequestedPathsAndUnsignedLineNumbers(t *testing.T) {
+	root := filepath.Join(t.TempDir(), workerCommandTestSession)
+	requireNoError(t, os.Mkdir(root, 0700))
+	executable, err := os.Executable()
+	requireNoError(t, err)
+	requireNoError(t, os.Symlink(executable, filepath.Join(root, "hel")))
+	layout := localBareLayout(root)
+	layout.WorkspaceRoot = t.TempDir()
+	layout.ReportRoot = t.TempDir()
+	layout.PrimaryRepository = "app"
+	layout.Repositories = []checkpoint.CheckpointRepositorySpec{
+		{ID: "app", RelativeDestination: "app"},
+		{ID: "other", RelativeDestination: "other"},
+	}
+	for _, repo := range layout.Repositories {
+		requireNoError(t, os.Mkdir(filepath.Join(layout.WorkspaceRoot, repo.RelativeDestination), 0700))
+	}
+	check := func(args []string, want string) {
+		t.Helper()
+		_, err := workerCommand(t.Context(), layout, workerCommandTestSession, args, "read file")
+		if got, ok := exportErrorReason(t, err); !ok || got != want {
+			t.Errorf("%q: got %v, want refusal %q", args, err, want)
+		}
+	}
+	for _, path := range []string{"missing.txt", "../other/file", "--a % file"} {
+		want := path + " does not exist on the session's target"
+		fetch, err := fetchArguments(&layout, path, checkpoint.FetchMode{})
+		requireNoError(t, err)
+		check(fetch, want)
+		lines, err := readLinesArguments(&layout, path, &core.SubagentToolActionReadRemote{})
+		requireNoError(t, err)
+		check(lines, want)
+	}
+	requireNoError(t, os.WriteFile(filepath.Join(layout.WorkspaceRoot, "app", "file"), []byte("one\n"), 0600))
+	start := uint64(math.MaxUint64)
+	lines, err := readLinesArguments(&layout, "file", &core.SubagentToolActionReadRemote{StartLine: &start})
+	requireNoError(t, err)
+	check(lines, "start_line 18446744073709551615 is past the end of the file (total_lines=1)")
 }

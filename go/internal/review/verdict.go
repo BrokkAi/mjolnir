@@ -31,12 +31,15 @@ func ReviewOutputVerdict(text string) core.ReviewVerdict {
 		if reason == "" {
 			return core.ReviewFailureOf(l10n.Msg("the reviewer reported the review was blocked"))
 		}
-		return core.ReviewVerdictFailed{Reason: BoundTail(reason, SynthesisLimit, "review failure")}
+		return core.ReviewFailureOf(BoundTailOf(reason, SynthesisLimit, "…[review failure truncated]…").Words())
 	}
-	return core.ReviewVerdictFindings{
-		Synthesis: BoundTail(trimmed, SynthesisLimit, "review output"),
-		Evidence:  core.ReviewPassEvidence{},
+	report := BoundTailOf(trimmed, SynthesisLimit, "…[review output truncated]…")
+	verdict := core.ReviewVerdictFindings{Synthesis: report.Words().English()}
+	if report.Cut != "" {
+		cut := l10n.Msg(report.Cut)
+		verdict.Cut = &cut
 	}
+	return verdict
 }
 
 // extractBlockedReason is whether text says the review was blocked, and the

@@ -140,6 +140,68 @@ type DecisionCard struct {
 	HiddenInPriority bool `json:"hidden_in_priority,omitempty"`
 }
 
+// Drawn is the card as a terminal draws it: SanitizeTerminalText removes
+// escape sequences and other draw controls from every text a person reads.
+// An agent wrote those texts (the user's own questions too may be pasted),
+// and a sequence's payload would otherwise draw as visible text or reorder
+// what the person reads. IDs stay as received: they are answers and keys,
+// not labels. So does the review root: it is the path of a review chain, not
+// text an agent writes, and its header shows its name with VisiblePath,
+// which escapes rather than deletes so the name still names one directory.
+// The card itself stays raw, because the daemon and `mj api` serve it as
+// written.
+func (c *DecisionCard) Drawn() DecisionCard {
+	drawn := *c
+	drawn.ResponseNote = SanitizeTerminalText(c.ResponseNote)
+	drawn.Headline = SanitizeTerminalText(c.Headline)
+	drawn.Recommendation = SanitizeTerminalText(c.Recommendation)
+	drawn.Summary = SanitizeTerminalText(c.Summary)
+	drawn.UserQuestions = slices.Clone(c.UserQuestions)
+	for i := range drawn.UserQuestions {
+		drawn.UserQuestions[i].Question = SanitizeTerminalText(drawn.UserQuestions[i].Question)
+	}
+	drawn.Options = slices.Clone(c.Options)
+	for i := range drawn.Options {
+		option := &drawn.Options[i]
+		option.Label = SanitizeTerminalText(option.Label)
+		option.Consequence = SanitizeTerminalText(option.Consequence)
+	}
+	drawn.Evidence = slices.Clone(c.Evidence)
+	for i, block := range drawn.Evidence {
+		switch block := block.(type) {
+		case DecisionEvidenceTable:
+			block.Title = SanitizeTerminalText(block.Title)
+			block.Headers = sanitizeTerminalTexts(block.Headers)
+			block.Rows = slices.Clone(block.Rows)
+			for row := range block.Rows {
+				block.Rows[row] = sanitizeTerminalTexts(block.Rows[row])
+			}
+			block.Note = SanitizeTerminalText(block.Note)
+			drawn.Evidence[i] = block
+		case DecisionEvidenceMarkdown:
+			block.Title = SanitizeTerminalText(block.Title)
+			block.Text = SanitizeTerminalText(block.Text)
+			drawn.Evidence[i] = block
+		}
+	}
+	drawn.ContextQA = slices.Clone(c.ContextQA)
+	for i := range drawn.ContextQA {
+		qa := &drawn.ContextQA[i]
+		qa.Question = SanitizeTerminalText(qa.Question)
+		qa.Answer = SanitizeTerminalText(qa.Answer)
+		qa.Citation = SanitizeTerminalText(qa.Citation)
+	}
+	return drawn
+}
+
+func sanitizeTerminalTexts(texts []string) []string {
+	sanitized := slices.Clone(texts)
+	for i := range sanitized {
+		sanitized[i] = SanitizeTerminalText(sanitized[i])
+	}
+	return sanitized
+}
+
 func (p DecisionProposalInput) IsReviewCheckin() bool {
 	return p.ReviewCheckin || strings.TrimSpace(p.ReviewRoot) != ""
 }

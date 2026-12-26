@@ -18,8 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	acpschema "github.com/BrokkAi/acp-go/schema"
-
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -854,20 +852,9 @@ func replayArchivedQueue(ctx context.Context, relay *sessionruntime.StandaloneSe
 		// A queued configuration change is replayed as itself;
 		// rebuilding it as a prompt would send `/model x` to
 		// the agent as text.
-		var command core.RelayCommand
-		switch prompt.Kind.Kind {
-		case core.CanonicalQueuedCommandKindSetConfig:
-			command = core.RelayCommandSetConfig{Key: prompt.Kind.Key, Value: prompt.Kind.Value}
-		default:
-			blocks := make([]acpschema.ContentBlock, 0, len(prompt.Content))
-			for _, content := range prompt.Content {
-				var block acpschema.ContentBlock
-				if err := json.Unmarshal(content, &block); err != nil {
-					return err
-				}
-				blocks = append(blocks, block)
-			}
-			command = core.RelayCommandPrompt{Prompt: blocks}
+		command, err := prompt.RelayCommand()
+		if err != nil {
+			return err
 		}
 		if _, err := relay.Submit(ctx, prompt.CommandID, command); err != nil {
 			return err

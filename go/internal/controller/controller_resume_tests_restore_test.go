@@ -272,6 +272,11 @@ exit 0
 		session.NativeSessionID = &native
 	}
 	session.Checkpoint = &archiveMetadata
+	if resumedOnBare {
+		// Neither the directory checkout nor the worker uses a GitHub token.
+		session.NoGithubCredentials = true
+		config.Github.SessionTokenPath = ctlStr(t.TempDir())
+	}
 	// Claude has a size and a directory saved for a container, Codex a size.
 	savedSize := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 1024 * 1024 * 1024}
 	var savedMounts []core.AdditionalMount

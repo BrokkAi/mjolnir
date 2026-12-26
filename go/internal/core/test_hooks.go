@@ -109,6 +109,7 @@ func ReachTestHook(name string) error {
 	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
 		return fmt.Errorf("test hook directory %s does not exist", directory)
 	}
+	directory = ResolveParentSteps(directory)
 	reached := filepath.Join(directory, name+".reached")
 	if err := publishTestHookMarker(reached); err != nil {
 		return fmt.Errorf("publish test hook marker %s: %w", reached, err)

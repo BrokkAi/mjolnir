@@ -454,13 +454,13 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 		// Move and Resume plan this conversion before provisioning
 		// resolves credentials. Only the explicit override applies here,
 		// read when a GitHub HTTPS request needs it.
-		githubToken := githubTokenSource(func() (*string, error) {
+		githubToken := core.GithubTokenSource(func() (*string, error) {
 			token, configured, err := workerstaging.ConfiguredSessionGithubToken(&c.Config.Github)
 			if err != nil || !configured {
 				return nil, err
 			}
 			return &token, nil
-		}).once()
+		}).Once()
 		branch, start, err := managedCloneStartingBranch(executor, worktree.Target, source, session.LaunchBranch, githubToken)
 		if err != nil {
 			return workspaceToRawConversion{}, err
@@ -491,7 +491,7 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	}, nil
 }
 
-func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken githubTokenSource) (preparedManagedCheckout, bool, error) {
+func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource) (preparedManagedCheckout, bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return preparedManagedCheckout{}, false, fmt.Errorf("unknown session %s", sessionID)
@@ -739,7 +739,7 @@ type rawProjectInspection struct {
 // managedCloneStartingBranch is the branch a new managed clone starts on and
 // the ref in repository that holds its starting commit: the selected branch,
 // else origin's default branch, else the source's own branch.
-func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected *string, githubToken githubTokenSource) (string, string, error) {
+func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected *string, githubToken core.GithubTokenSource) (string, string, error) {
 	// Git resolves host aliases and mirrors here. Use the same endpoint
 	// for the fetch and, if needed, the default-branch lookup.
 	probe := managedGitCommand(core.SshTrafficClassControl, target, repository,
@@ -948,7 +948,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 // takes its starting commit from them, as a person fetches before branching.
 // The fetch lands in the source repository rather than the clone because
 // clone recovery requires the session's base commit there.
-func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken githubTokenSource) error {
+func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken core.GithubTokenSource) error {
 	// Sessions provision concurrently, and two fetches into one repository
 	// race on its ref locks. One fetch at a time per repository.
 	lock, releaseLock := sourceFetchLock(target, repository)
@@ -980,7 +980,7 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 // Try the configured transport first. Only GitHub HTTPS requests, including
 // the retry after a failed SSH command, can use the session token, so only
 // they look it up (#3021).
-func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken githubTokenSource, args []string, purpose string) (string, error) {
+func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken core.GithubTokenSource, args []string, purpose string) (string, error) {
 	commandFor := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
 		if githubHTTPS {
 			token, err := githubToken()
@@ -1262,7 +1262,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 	for id, source := range project.NetworkSources {
 		updated.NetworkSources[id] = source
 	}
-	updated.NetworkSources[conversion.repositoryID] = conversion.source
+	updated.NetworkSources[conversion.repositoryID] = conversion.source.Network
 	record.Project = &updated
 	record.ProjectDirectory = nil
 	record.ManagedWorktree = nil
@@ -1358,8 +1358,9 @@ type rawToWorkspaceConversion struct {
 	project core.ProjectBundleSnapshot
 	// The network source the workspace target will use, without URL
 	// credentials. Configured GitHub sources remain authoritative;
-	// local-source bundles use the live checkout's resolved remote.
-	source core.NetworkGitSource
+	// local-source bundles use the live checkout's resolved remote, and
+	// the preview asks that remote for its default branch.
+	source core.ResolvedGitSource
 	// Removed once the target holds the checkout, and only then.
 	retire *core.ManagedWorktree
 }
@@ -1509,13 +1510,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
 	}
-	return newRawToWorkspaceConversion(checkout, repository, project, source, retire), nil
+	return newRawToWorkspaceConversion(checkout, repository, project, core.ResolvedGitSource{Network: source}, retire), nil
 }
 
 // newRawToWorkspaceConversion is the conversion every raw-to-workspace
 // planner returns. Its source becomes the new workspace's remote, the
 // accepted project's network source and the move preview's URLs.
-func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.NetworkGitSource, retire *core.ManagedWorktree) rawToWorkspaceConversion {
+func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.ResolvedGitSource, retire *core.ManagedWorktree) rawToWorkspaceConversion {
 	return rawToWorkspaceConversion{
 		checkout:     checkout,
 		repositoryID: repository.ID,
@@ -1773,16 +1774,16 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	if repository == nil {
 		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
 	}
-	var source core.NetworkGitSource
+	var source core.ResolvedGitSource
 	var err error
 	switch {
 	case repository.Github != nil:
-		source, err = core.ResolveRepository(repository, executor)
+		source.Network, err = core.ResolveRepository(repository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
 	case originRepository != "":
-		source, err = core.ResolveRepositoryOrigin(originRepository, executor)
+		source.Network, err = core.ResolveRepositoryOrigin(originRepository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source in the origin remote of %s: %w", core.RustDebugString(repository.ID), originRepository, err)
 		}
@@ -1792,7 +1793,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
-	sourceIdentity := core.RepositoryIdentityFromRemote(source.FetchURL)
+	sourceIdentity := core.RepositoryIdentityFromRemote(source.Network.FetchURL)
 	if sourceIdentity == nil {
 		return rawToWorkspaceConversion{}, errors.New("resolved checkout source has no repository identity")
 	}
@@ -1936,7 +1937,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	defaultBranch, err := core.DefaultBranch(&conversion.source, executor)
+	defaultBranch, err := conversion.source.DefaultBranch(executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -1976,8 +1977,8 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 		Checkout:             checkoutPath,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
 		Branch:               position.branch,
-		FetchURL:             conversion.source.FetchURL,
-		PushURLs:             slices.Clone(conversion.source.PushURLs),
+		FetchURL:             conversion.source.Network.FetchURL,
+		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
 		UnpushedCommits:      unpushedCommits,
 		StagedFiles:          dirty.stagedFiles,

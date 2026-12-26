@@ -1299,14 +1299,14 @@ func validateMountSource(source string) error {
 // engine would split, and no destination is configured twice. A session
 // record is loaded with validateStoredAdditionalMounts instead, so a mount
 // saved before these checks cannot make its session unlistable; it is
-// refused here when the session next launches with it or its settings
-// change (ValidateRequestedAdditionalMounts).
+// checked on Resume, Move and Container Settings saves according to the
+// target (ValidateRequestedAdditionalMounts).
 func ValidateAdditionalMounts(mounts []AdditionalMount) error {
 	return validateAdditionalMounts(mounts, true)
 }
 
-// ValidateRequestedAdditionalMounts checks the directories a Resume or Move
-// of a session that has saved ones asks target to start with. Where target
+// ValidateRequestedAdditionalMounts checks the directories requested on Resume,
+// Move or a Container Settings save against the session's saved ones. Where target
 // attaches directories, the launch reads every one, so each gets the launch
 // checks. A Nitro sandbox attaches none: a directory the session has saved
 // stays on its record for a later launch that attaches it, and keeps only the

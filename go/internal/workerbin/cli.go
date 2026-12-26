@@ -978,6 +978,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("fetch", "Write a file, a zip archive of a directory, or a JSON listing of either to standard output, after one JSON line naming which it is and where it resolved", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &fetch.path, "path", "The file or directory to fetch")
+				optionalString(flags, &fetch.requested, "requested_path", "How the caller spelled the path, for refusals")
 				flag(flags, &fetch.encoded, "encoded", "The path is percent-encoded", false)
 				flag(flags, &fetch.mode.Keep, "keep", "Refuse a path outside a session keep directory, and a symlink in place of one", false)
 				repeated(flags, &fetch.roots, "roots", "root", "A directory the path may resolve inside; repeatable", true)
@@ -994,6 +995,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("read-lines", "Write one bounded text slice of a file, as JSON, to standard output, sliced on this target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &readLines.path, "path", "The text file to read")
+				optionalString(flags, &readLines.requested, "requested_path", "How the caller spelled the path, for refusals")
 				flag(flags, &readLines.encoded, "encoded", "The path is percent-encoded", false)
 				repeated(flags, &readLines.roots, "roots", "root", "A directory the path may resolve inside; repeatable", true)
 				flag(flags, &readLines.temp, "temp", "Also allow this machine's temporary directory", false)

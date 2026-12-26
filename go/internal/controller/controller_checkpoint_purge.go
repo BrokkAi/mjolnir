@@ -38,18 +38,19 @@ type PurgeSessionOutcome interface{ isPurgeSessionOutcome() }
 type PurgeSessionOutcomePurged struct {
 	BytesReclaimed      uint64
 	StashUntrackedNotes []checkpoint.StashUntrackedNote
-	Warnings            []string
+	Warnings            []l10n.Message
 }
 
 type PurgeSessionOutcomeDryRunWouldPurge struct {
 	BytesReclaimed      uint64
 	StashUntrackedNotes []checkpoint.StashUntrackedNote
-	Warnings            []string
+	Warnings            []l10n.Message
 }
 
 type PurgeSessionOutcomeSkipped struct {
 	// Reason is worded in the language of whoever reads the report.
-	Reason l10n.Message
+	Reason   l10n.Message
+	Warnings []l10n.Message
 }
 
 // Verification or rewriting stopped before the archive was replaced.
@@ -241,7 +242,7 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 		case checkpoint.ArchiveUntrackedPurgeKindAlreadyNewFormat:
 			return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("archive is already origin-delta format")}, nil
 		case checkpoint.ArchiveUntrackedPurgeKindAlreadyClean:
-			return PurgeSessionOutcomeSkipped{Reason: alreadyEmptyReason(report.StashUntrackedNotes, report.Warnings)}, nil
+			return PurgeSessionOutcomeSkipped{Reason: alreadyEmptyReason(report.StashUntrackedNotes), Warnings: report.Warnings}, nil
 		case checkpoint.ArchiveUntrackedPurgeKindDryRun:
 			if !dryRun {
 				return nil, errors.New("archive purge reported a dry run for a live purge")
@@ -265,7 +266,7 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 	panic(fmt.Sprintf("unknown prepared purge %T", prepared))
 }
 
-func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote, warnings []string) l10n.Message {
+func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote) l10n.Message {
 	reason := l10n.Msg("untracked payloads are already empty")
 	if len(notes) > 0 {
 		var listed strings.Builder
@@ -273,9 +274,6 @@ func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote, warnings []string
 			fmt.Fprintf(&listed, " %s %s (%s);", note.RepositoryID, note.Commit, note.Message)
 		}
 		reason = l10n.Msg("%s; stash entries still hold untracked files:%s", reason, listed.String())
-	}
-	if len(warnings) > 0 {
-		reason = l10n.Msg("%s; warnings: %s", reason, strings.Join(warnings, "; "))
 	}
 	return reason
 }
@@ -356,7 +354,7 @@ func commitReplacement(sessionID string, previous *core.CheckpointMetadata, dest
 			"session_id", sessionID,
 			"path", previous.ArchivePath,
 			"error", core.IOErrorDisplay(err))
-		warnings = append(warnings, fmt.Sprintf("purged archive committed, but old archive %s could not be deleted (%s); space will not be reclaimed until it is removed",
+		warnings = append(warnings, l10n.Msg("purged archive committed, but old archive %s could not be deleted (%s); space will not be reclaimed until it is removed",
 			previous.ArchivePath, core.IOErrorDisplay(err)))
 	}
 	return PurgeSessionOutcomePurged{

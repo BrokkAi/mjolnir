@@ -84,6 +84,10 @@ func (s *RelaySnapshot) ensureMaps() {
 //
 // Callers advance the event frontier separately via AdvanceFrontier.
 func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, ordinal uint64, recordedAtMs int64, digest string) error {
+	return s.applyStatefulObservation(stateful, ordinal, recordedAtMs, digest, currentQueueRules)
+}
+
+func (s *RelaySnapshot) applyStatefulObservation(stateful StatefulObservation, ordinal uint64, recordedAtMs int64, digest string, rules relayQueueRules) error {
 	s.ensureMaps()
 	switch observation := stateful.observation.(type) {
 	case RelayObservationManagedSubagentConfigured:
@@ -116,12 +120,12 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 	case RelayObservationSessionModesConfigured:
 		s.ApplySessionModesConfigured(observation.Modes)
 	case RelayObservationCommandQueued:
-		if err := s.ApplyCommandQueued(observation.CommandID, observation.Command, observation.CreatedAtMs,
-			observation.InsertAtFront, ordinal, recordedAtMs, observation.FinishedKeyPins); err != nil {
+		if err := s.applyCommandQueued(observation.CommandID, observation.Command, observation.CreatedAtMs,
+			observation.InsertAtFront, ordinal, recordedAtMs, observation.FinishedKeyPins, rules); err != nil {
 			return err
 		}
 	case RelayObservationCommandStarted:
-		if err := s.ApplyCommandStarted(observation.CommandID, observation.StartedAtMs, ordinal); err != nil {
+		if err := s.applyCommandStarted(observation.CommandID, observation.StartedAtMs, ordinal, rules); err != nil {
 			return err
 		}
 	case RelayObservationCommandCompleted:

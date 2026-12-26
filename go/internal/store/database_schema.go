@@ -990,10 +990,13 @@ func acquireStoreInitLock(key string) (*sync.RWMutex, func()) {
 // immediate parent directory may not exist yet, so canonicalize the nearest
 // existing ancestor and reattach any missing trailing segments; symlinked
 // temp roots (such as /var -> /private/var on macOS) then resolve to the same
-// key before and after directory creation.
+// key before and after directory creation. A `..` after a link is resolved
+// first, as the system resolves it, because the parent and the walk below
+// remove `name/..` as text.
 func schemaCacheKey(path string) string {
-	parent, ok := schemaPathParent(path)
-	name := filepath.Base(path)
+	resolved := core.ResolveParentSteps(path)
+	parent, ok := schemaPathParent(resolved)
+	name := filepath.Base(resolved)
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}
@@ -6776,6 +6779,28 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 	// Compatible: older readers and writers already accept credential-free Git URLs in these fields.
 	if version < projectOriginCredentialsRevision {
 		if err := migrateProjectOriginCredentials(connection); err != nil {
+			return err
+		}
+	}
+
+	// Breaking: older daemons strictly decode session_moves.operation_json
+	// and would treat a Move containing refusal as absent. O(1) metadata
+	// change only, since older rows already decode without the field.
+	if version < moveRefusalRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, moveRefusalRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
 			return err
 		}
 	}

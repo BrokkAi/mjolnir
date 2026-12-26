@@ -12,10 +12,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -577,4 +579,445 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 	if active := state.ActiveLifecycles(); len(active) != 0 {
 		t.Errorf("active lifecycles = %+v, want none", active)
 	}
+}
+
+// upgradeRetryRace holds upgrade A before it accepts, then sends retry B. It
+// releases A once B waits on A's acceptance, or once B has answered by itself,
+// and returns both answers. beforeAccept runs in A's work, as A's hold ends.
+type upgradeRetryRace struct {
+	t                *testing.T
+	state            *RuntimeState
+	id               string
+	request          core.ContainerUpgradeRequest
+	retryFromPreview bool
+
+	// cancelled has a person cancel the upgrade while A is held. B then
+	// cannot join A, and is released once it has reached admission.
+	cancelled bool
+	// bPassed counts the admission passes of B alone.
+	bPassed atomic.Int32
+	// bAnswered is B's answer when it came before A was released.
+	bAnswered *error
+	a, b      error
+}
+
+func (race *upgradeRetryRace) run(beforeAccept func()) {
+	t := race.t
+	t.Helper()
+	var passes atomic.Int32
+	lifecycleAdmissionPassStarted = func(sessionID string) {
+		// A's first pass is its own; every later one is B's.
+		if sessionID == race.id && passes.Add(1) > 1 {
+			race.bPassed.Add(1)
+		}
+	}
+	registered := make(chan *async.WatchSender[*async.Result[struct{}]], 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var started sync.Once
+	containerUpgradeBeforeAcceptance = func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]]) {
+		if sessionID != race.id {
+			return
+		}
+		started.Do(func() {
+			registered <- accepted
+			<-release
+			beforeAccept()
+		})
+	}
+	defer func() {
+		lifecycleAdmissionPassStarted = nil
+		containerUpgradeBeforeAcceptance = nil
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	aDone := make(chan error, 1)
+	go func() { aDone <- race.state.UpgradeContainer(ctx, race.request) }()
+	var accepted *async.WatchSender[*async.Result[struct{}]]
+	select {
+	case accepted = <-registered:
+	case err := <-aDone:
+		t.Fatalf("retry A answered before its work started: %v", err)
+	case <-ctx.Done():
+		t.Fatal("retry A never started its work")
+	}
+	// A registers its lifecycle and its receivers under the owner lock. Once
+	// the owner answers, every receiver A has is counted.
+	withOwner(race.state, func(*runtimeStateOwner) struct{} { return struct{}{} })
+	cancelDone := make(chan error, 1)
+	if race.cancelled {
+		// A cancel waits for the upgrade to end.
+		go func() { cancelDone <- race.state.CancelContainerUpgrade(ctx, race.id) }()
+		startupTestWaitUntil(t, daemonTestWait, "the cancel to be accepted", func() bool {
+			_, cancelAccepted := fencedActiveState(t, race.state, race.id, "retry A is not registered")
+			return cancelAccepted
+		})
+	}
+	before := accepted.ReceiverCount()
+	bDone := make(chan error, 1)
+	retry := race.request
+	if race.retryFromPreview {
+		preview, err := race.state.PreviewContainerUpgrade(ctx, race.id)
+		resumeMust(t, err)
+		if preview.Settings == nil || preview.Settings.MountHistory != nil || len(preview.Settings.Mounts) != 0 {
+			t.Fatalf("unexpected retained settings: %+v", preview.Settings)
+		}
+		preview.Settings.Mounts = []core.AdditionalMount{}
+		retry.Selection = preview
+	}
+	go func() { bDone <- race.state.UpgradeContainer(ctx, retry) }()
+	for race.bAnswered == nil && (race.bPassed.Load() == 0 || (!race.cancelled && accepted.ReceiverCount() <= before)) {
+		select {
+		case err := <-bDone:
+			race.bAnswered = &err
+		case <-time.After(5 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatal("retry B neither answered nor waited on A's acceptance")
+		}
+	}
+	unblock()
+	race.a = <-aDone
+	if race.cancelled {
+		if err := <-cancelDone; err != nil {
+			t.Errorf("cancel: %v", err)
+		}
+	}
+	if race.bAnswered != nil {
+		race.b = *race.bAnswered
+	} else {
+		race.b = <-bDone
+	}
+}
+
+// A person's retry of a recorded upgrade is answered as a join would answer
+// it: it succeeds only once the upgrade it matches has been accepted, and is
+// refused with the refusal that upgrade gets. Recovery has no unaccepted
+// state, so a retry that meets it succeeds at once.
+func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	// setup records a session whose upgrade is committed, on a host whose
+	// engine holds the upgrade's temporary image tag, and returns the retry.
+	setup := func(t *testing.T, id string, committed bool) (*RuntimeState, core.ContainerUpgradeRequest, string) {
+		t.Helper()
+		dir := t.TempDir()
+		// An upgrade that runs reaches the engine by tagging the new image.
+		// The engine holds there while the file "stall" exists, and fails the
+		// upgrade after, which is as far as these tests need it to go.
+		engine := "#!/bin/sh\ncd \"${0%/*}\" || exit 1\n" +
+			"case \"$*\" in \"image tag \"*) printf '%s\\n' \"$*\" >>log; touch inspected\n" +
+			"while [ -f stall ]; do sleep .02; done; echo \"tag refused\" >&2; exit 1 ;; esac\n" +
+			strings.TrimPrefix(pinTestEngine, "#!/bin/sh\n")
+		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(engine, "session-1", id))
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		for _, name := range []string{"pin", "backup"} {
+			resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
+		}
+		plan := targets.ContainerUpgradeTestPlan(id)
+		plan.ImagePinReserved = true
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		resumeMust(t, store.SaveSession(&session))
+		_, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
+		resumeMust(t, err)
+		if committed {
+			outcome, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil)
+			resumeMust(t, err)
+			if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+				t.Fatalf("commit = %#v", outcome)
+			}
+		}
+		intent, err := store.LoadSessionRestart(id)
+		resumeMust(t, err)
+		return testRuntimeStateLoadingTheStore(t), core.ContainerUpgradeRequest{
+			Selection:                    retainedUpgradePreview(intent.ContainerUpgrade, *resumeDurableRecord(t, id)),
+			AcknowledgeWritableLayerLoss: true,
+		}, dir
+	}
+	exists := func(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+
+	// A is refused after B has joined it, so B is refused the same way.
+	for _, refused := range []struct {
+		id, want  string
+		committed bool
+		final     bool
+		change    func(intent *store.SessionRestartIntent) error
+	}{
+		{"retry-changed", "Retry the upgrade.", false, false, func(intent *store.SessionRestartIntent) error {
+			return store.FinishSessionRestart(intent.SessionID, intent.OperationID)
+		}},
+		{"retry-destroyed", "`mj destroy --session retry-destroyed`", false, true, func(intent *store.SessionRestartIntent) error {
+			outcome, err := store.TryCommitContainerUpgrade(intent.SessionID, intent.OperationID, nil)
+			if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); err == nil && !ok {
+				err = errors.New("the upgrade did not commit")
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := store.BeginSessionDestroy(intent.SessionID); err != nil {
+				return err
+			}
+			session := resumeDurableRecord(t, intent.SessionID)
+			session.State = core.SessionStateDestroying
+			return store.SaveLifecycleSessionWithCloseKind(session, core.CloseKindClose)
+		}},
+	} {
+		t.Run(refused.id, func(t *testing.T) {
+			state, request, dir := setup(t, refused.id, refused.committed)
+			intent, err := store.LoadSessionRestart(refused.id)
+			resumeMust(t, err)
+			var changedRecord *core.SessionRecord
+			var changedIntent *store.SessionRestartIntent
+			race := &upgradeRetryRace{t: t, state: state, id: refused.id, request: request}
+			race.run(func() {
+				if err := refused.change(intent); err != nil {
+					t.Errorf("change the intent: %v", err)
+				}
+				changedRecord = resumeDurableRecord(t, refused.id)
+				changedIntent, err = store.LoadSessionRestart(refused.id)
+				resumeMust(t, err)
+			})
+			t.Logf("retry A answered %v; retry B answered %v", race.a, race.b)
+			if race.bAnswered != nil {
+				t.Errorf("retry B answered %v before A had accepted or been refused", *race.bAnswered)
+			}
+			if race.bPassed.Load() == 0 {
+				t.Error("retry B never reached admission")
+			}
+			for name, err := range map[string]error{"A": race.a, "B": race.b} {
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.IsFinal() != refused.final || !strings.Contains(refusal.Message(), refused.want) {
+					t.Errorf("retry %s error = %v, want a refusal containing %q with final = %v", name, err, refused.want, refused.final)
+				}
+			}
+			if exists(dir, "log") {
+				t.Error("a refused retry contacted the container engine")
+			}
+			if after := resumeDurableRecord(t, refused.id); !reflect.DeepEqual(changedRecord, after) {
+				t.Errorf("the refusals changed the record\nbefore %+v\n after %+v", changedRecord, after)
+			}
+			if after, err := store.LoadSessionRestart(refused.id); err != nil || !reflect.DeepEqual(changedIntent, after) {
+				t.Errorf("the refusals changed the upgrade intent to %+v, error %v", after, err)
+			}
+		})
+	}
+
+	// stalled holds the engine at the image tag, which is where an accepted or
+	// recovered upgrade waits, until the returned function ends it.
+	stalled := func(t *testing.T, dir string) (inspected func() bool, end func()) {
+		resumeMust(t, os.WriteFile(filepath.Join(dir, "stall"), nil, 0600))
+		end = func() { _ = os.Remove(filepath.Join(dir, "stall")) }
+		t.Cleanup(end)
+		return func() bool { return exists(dir, "inspected") }, end
+	}
+	// ended waits for the session's lifecycle to stop running. A failed upgrade
+	// stays listed, because its intent is retained for a retry.
+	ended := func(t *testing.T, state *RuntimeState, id string) {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the upgrade to end", func() bool { return !fencedLifecycleRunning(state, id) })
+	}
+
+	settingsRequest := func(t *testing.T, id string) (*RuntimeState, core.ContainerUpgradeRequest) {
+		t.Helper()
+		configureTopLevel(t, core.HarnessKindCodex)
+		fakeUpgradeEngine(t, id, "parked-running")
+		locator, template := upgradeTestTarget(t, id)
+		config, err := core.ConfigLoad()
+		resumeMust(t, err)
+		config.Targets["podman"] = template
+		resumeMust(t, config.Save())
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: []core.AdditionalMount{}}
+		session.Target, session.TargetTemplateID, session.TargetRuntime = locator, "podman", &runtime
+		resumeMust(t, store.SaveSession(&session))
+		state := testRuntimeStateLoadingTheStore(t)
+		selection, replaces, err := state.SetContainerSettings(t.Context(), id, core.ContainerSettingsChange{
+			ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+			MountHistory:       &[]string{t.TempDir()},
+		})
+		resumeMust(t, err)
+		if !replaces || selection.Settings.MountHistory == nil {
+			t.Fatal("wanted a replacement with mount history")
+		}
+		request := core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true}
+		return state, request
+	}
+	for _, duplicate := range []bool{false, true} {
+		id := "different-history"
+		if duplicate {
+			id = "same-history"
+		}
+		t.Run(id, func(t *testing.T) {
+			state, first := settingsRequest(t, id)
+			defer ended(t, state, id)
+			second := first
+			if !duplicate {
+				settings := *first.Selection.Settings
+				settings.MountHistory = &[]string{t.TempDir()}
+				second.Selection.Settings = &settings
+			}
+
+			// Both confirmations read no intent. Let the first record its
+			// selection before the second takes its turn at admission.
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			waiting := make(chan struct{})
+			admit := make(chan struct{})
+			var arrived atomic.Bool
+			lifecycleAdmissionPassStarted = func(sessionID string) {
+				if sessionID == id && !arrived.Swap(true) {
+					close(waiting)
+					select {
+					case <-admit:
+					case <-ctx.Done():
+					}
+				}
+			}
+			held := make(chan *async.WatchSender[*async.Result[struct{}]], 1)
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			containerUpgradeBeforeAcceptance = func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]]) {
+				if sessionID == id {
+					held <- accepted
+					<-release
+				}
+			}
+			defer func() { lifecycleAdmissionPassStarted = nil; containerUpgradeBeforeAcceptance = nil }()
+			bCtx, withdraw := context.WithCancel(ctx)
+			defer withdraw()
+			b := make(chan error, 1)
+			go func() { b <- state.UpgradeContainer(bCtx, second) }()
+			select {
+			case <-waiting:
+			case err := <-b:
+				t.Fatalf("second confirmation before admission: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			a := make(chan error, 1)
+			go func() { a <- state.UpgradeContainer(ctx, first) }()
+			var accepted *async.WatchSender[*async.Result[struct{}]]
+			select {
+			case accepted = <-held:
+			case err := <-a:
+				t.Fatalf("first confirmation before recording: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			before := accepted.ReceiverCount()
+			close(admit)
+			startupTestWaitUntil(t, daemonTestWait, "second confirmation to join or queue", func() bool {
+				return lifecycleRegistryIntents(state, id) > 0 || accepted.ReceiverCount() > before || len(b) > 0
+			})
+			if joined := accepted.ReceiverCount() > before; joined != duplicate || len(b) > 0 {
+				t.Errorf("second confirmation joined = %v, answered early = %v, identical history = %v", joined, len(b) > 0, duplicate)
+			}
+			if !duplicate {
+				withdraw()
+				if err := <-b; !errors.Is(err, context.Canceled) {
+					t.Errorf("withdrawn confirmation: %v", err)
+				}
+			}
+			unblock()
+			resumeMust(t, <-a)
+			if duplicate {
+				resumeMust(t, <-b)
+			}
+			history, err := store.LoadMountHistory()
+			resumeMust(t, err)
+			if !slices.Equal(history["local"], *first.Selection.Settings.MountHistory) {
+				t.Errorf("saved history = %v, want %v", history, *first.Selection.Settings.MountHistory)
+			}
+		})
+	}
+
+	t.Run("settings", func(t *testing.T) {
+		const id = "retry-settings"
+		state, request := settingsRequest(t, id)
+		race := &upgradeRetryRace{t: t, state: state, id: id, request: request, retryFromPreview: true}
+		defer ended(t, state, id)
+		race.run(func() {})
+		if race.bAnswered != nil || race.a != nil || race.b != nil {
+			t.Fatalf("upgrade answered %v, retry answered %v (early=%t), want both accepted together", race.a, race.b, race.bAnswered != nil)
+		}
+	})
+
+	// A is accepted after B has joined it, so both succeed. A retry that meets
+	// the accepted upgrade while it runs joins immediately.
+	t.Run("accepted", func(t *testing.T) {
+		const id = "retry-accepted"
+		state, request, dir := setup(t, id, true)
+		inspected, end := stalled(t, dir)
+		race := &upgradeRetryRace{t: t, state: state, id: id, request: request}
+		race.run(func() {})
+		if race.bAnswered != nil {
+			t.Errorf("retry B answered %v before A had accepted", *race.bAnswered)
+		}
+		if race.a != nil || race.b != nil {
+			t.Fatalf("retry A answered %v, retry B answered %v, want both to succeed", race.a, race.b)
+		}
+		startupTestWaitUntil(t, daemonTestWait, "the accepted upgrade to reach the engine", inspected)
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		if err := state.UpgradeContainer(ctx, request); err != nil {
+			t.Errorf("a retry of the running accepted upgrade answered %v", err)
+		}
+		end()
+		ended(t, state, id)
+	})
+
+	// Recovery has no unaccepted state: it registers with an acceptance that
+	// is already published. A person's retry succeeds at once and does not
+	// cancel it.
+	for _, committed := range []bool{true, false} {
+		id := "retry-recovery"
+		if !committed {
+			id += "-pending"
+		}
+		t.Run(id, func(t *testing.T) {
+			state, request, dir := setup(t, id, committed)
+			inspected, end := stalled(t, dir)
+			intent, err := store.LoadSessionRestart(id)
+			resumeMust(t, err)
+			if _, err := state.recoverRestarts(t.Context(), []store.SessionRestartIntent{*intent}); err != nil {
+				t.Fatal(err)
+			}
+			startupTestWaitUntil(t, daemonTestWait, "the recovery to reach the engine", inspected)
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			if err := state.UpgradeContainer(ctx, request); err != nil {
+				t.Errorf("a retry of the running recovery answered %v", err)
+			}
+			if running, cancelAccepted := fencedActiveState(t, state, id, "the recovery is not registered"); !running || cancelAccepted {
+				t.Errorf("after the retry the recovery is running = %v, cancel accepted = %v", running, cancelAccepted)
+			}
+			end()
+			ended(t, state, id)
+		})
+
+	}
+
+	// A cancelled upgrade cannot be joined, so a retry waits for it to end
+	// instead of succeeding.
+	t.Run("cancelled", func(t *testing.T) {
+		const id = "retry-cancelled"
+		state, request, _ := setup(t, id, false)
+		race := &upgradeRetryRace{t: t, state: state, id: id, request: request, cancelled: true}
+		race.run(func() {})
+		if race.bAnswered != nil {
+			t.Errorf("retry B answered %v while the cancelled upgrade still ran", *race.bAnswered)
+		}
+		if race.bPassed.Load() == 0 {
+			t.Error("retry B never reached admission")
+		}
+		if race.b == nil {
+			t.Errorf("retry A answered %v; retry B answered %v", race.a, race.b)
+		}
+		ended(t, state, id)
+	})
 }

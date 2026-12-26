@@ -712,9 +712,7 @@ func (r *RuntimeState) WikiSession2(ctx context.Context, wikiID string) (client.
 
 // Rust: `ExportRuntime::wiki_restore`.
 func (r *RuntimeState) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error) {
-	// The HTTP API has no request-scoped cancellation; the daemon's
-	// shutdown drain cancels the queue's own token directly.
-	return r.RestoreWikiSession(ctx, request, context.Background())
+	return r.RestoreWikiSession(ctx, request)
 }
 
 // Rust: `ExportRuntime::request_ui`.
@@ -979,10 +977,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 }) ([]struct {
 	V0 string
 	V1 core.HarnessKind
-}, []struct {
-	V0 string
-	V1 string
-}, error) {
+}, []accounts.UnavailableProfile, error) {
 	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, ids)
 	if err != nil {
 		return nil, nil, err
@@ -1027,10 +1022,7 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 }) (eligible []struct {
 	V0 string
 	V1 core.HarnessKind
-}, unavailable []struct {
-	V0 string
-	V1 string
-}, shared error, err error) {
+}, unavailable []accounts.UnavailableProfile, shared error, err error) {
 	check, err := a.candidatePlacement(host)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1039,10 +1031,6 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	type profileKind = struct {
 		V0 string
 		V1 core.HarnessKind
-	}
-	type profileReason = struct {
-		V0 string
-		V1 string
 	}
 	type pendingCheck struct {
 		profileID string
@@ -1056,12 +1044,12 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	refusedCount := 0
 	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
-	unverified := map[string]string{}
+	unverified := map[string]l10n.Message{}
 	func() {
 		reports := a.quotaReports.Lock()
 		defer a.quotaReports.Unlock()
 		for id, publication := range *reports {
-			if reason, found := publication.VerificationRefusal(id); found {
+			if reason, found := publication.VerificationRefusalWords(id); found {
 				unverified[id] = reason
 			}
 		}
@@ -1076,11 +1064,11 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 			// harness changed since the catalogue saw it is not drawn.
 			profile, enabled := placing.EnabledProfile(profileID)
 			if !enabled {
-				unavailable = append(unavailable, profileReason{profileID, "it is no longer an enabled profile"})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
 				continue
 			}
 			if profile.Kind != harness {
-				unavailable = append(unavailable, profileReason{profileID, fmt.Sprintf("its harness changed from %s to %s", harness, profile.Kind)})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
 				continue
 			}
 			if words, refused := check.launchRefusal(profile.Kind); refused {
@@ -1091,15 +1079,15 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 					launchErr = nil
 				}
 				refusedCount++
-				unavailable = append(unavailable, profileReason{profileID, english})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: words})
 				continue
 			}
-			if reason, found := rejected.Refusal(profileID); found {
-				unavailable = append(unavailable, profileReason{profileID, reason})
+			if reason, found := rejected.RefusalWords(profileID); found {
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
 				continue
 			}
 			if reason, found := unverified[profileID]; found {
-				unavailable = append(unavailable, profileReason{profileID, reason})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
 				continue
 			}
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
@@ -1111,14 +1099,14 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	type checkedProfile struct {
 		profileID string
 		harness   core.HarnessKind
-		missing   *string
+		missing   *l10n.Message
 	}
 	checked, err := core.SpawnBlockingIn(ctx, func() []checkedProfile {
 		out := make([]checkedProfile, 0, len(toCheck))
 		for _, pending := range toCheck {
-			var missing *string
+			var missing *l10n.Message
 			if err := pending.profile.RefusalAt(pending.profileID, site); err != nil {
-				reason := err.Error()
+				reason := l10n.Msg("%s", err)
 				missing = &reason
 			}
 			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})
@@ -1130,7 +1118,7 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	}
 	for _, profile := range checked {
 		if profile.missing != nil {
-			unavailable = append(unavailable, profileReason{profile.profileID, *profile.missing})
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profile.profileID, Reason: *profile.missing})
 		} else {
 			eligible = append(eligible, profileKind{profile.profileID, profile.harness})
 		}
@@ -1150,8 +1138,8 @@ func addCandidate(candidates *accounts.SubagentCandidates, reports accounts.Quot
 	}
 	var publication *accounts.QuotaReportPublication
 	if held, ok := reports[profileID]; ok {
-		if reason, refused := held.VerificationRefusal(profileID); refused {
-			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, reason})
+		if reason, refused := held.VerificationRefusalWords(profileID); refused {
+			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
 			return
 		}
 		publication = &held
@@ -1173,7 +1161,7 @@ func addCandidate(candidates *accounts.SubagentCandidates, reports accounts.Quot
 func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
-}, candidateKind string) (accounts.SubagentCandidates, error) {
+}, candidateKind candidateKind) (accounts.SubagentCandidates, error) {
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -1185,10 +1173,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	candidates := accounts.SubagentCandidates{}
-	for _, entry := range unavailable {
-		candidates.Unavailable = append(candidates.Unavailable, [2]string{entry.V0, entry.V1})
-	}
+	candidates := accounts.SubagentCandidates{Unavailable: unavailable}
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
@@ -1215,32 +1200,19 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 		profileID, harness := entry.V0, entry.V1
 		discovery := discoveries[index]
 		if discovery.err == nil && len(discovery.choices) == 0 {
-			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, "its discovery returned nothing"})
+			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its discovery returned nothing")})
 			continue
 		}
 		if discovery.err != nil {
 			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
-			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, errorChainText(discovery.err)})
+			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err)})
 			continue
 		}
 		choices := discovery.choices[len(discovery.choices)-1]
 		addCandidate(&candidates, *reports, &health.Health, &config, profileID, harness, choices)
 	}
 	if len(candidates.Offered) == 0 && len(candidates.Unavailable) != 0 {
-		reasons := make([]struct {
-			V0 string
-			V1 string
-		}, 0, len(candidates.Unavailable))
-		for _, entry := range candidates.Unavailable {
-			reasons = append(reasons, struct {
-				V0 string
-				V1 string
-			}{entry[0], entry[1]})
-		}
-		return accounts.SubagentCandidates{}, &server.NoAvailableProfilesError{
-			Unavailable: candidates.Unavailable,
-			Message:     fmt.Sprintf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons)),
-		}
+		return accounts.SubagentCandidates{}, noAvailableProfiles(candidateKind, candidates.Unavailable)
 	}
 	return candidates, nil
 }
@@ -1263,7 +1235,7 @@ func (a *ApiBackend) reviewerCandidates(ctx context.Context, host server.Candida
 			V1 core.HarnessKind
 		}{candidate.ID, candidate.Kind})
 	}
-	return a.discoverProfileCandidates(ctx, host, ids, "reviewer")
+	return a.discoverProfileCandidates(ctx, host, ids, reviewerPool)
 }
 
 func (a *ApiBackend) startFollowupWithID(ctx context.Context, sessionID string, followup store.StartFollowup, groupID string) error {
@@ -3437,19 +3409,19 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
-// Refuse an export that needs the target when the session no longer has
-// one. The record drops its locator on stop, so this is the honest answer
-// rather than a command that cannot be addressed anywhere.
+// Refuse a request that needs the session's checkout when the session has
+// none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
+// on a target that no longer holds its work or cannot be addressed at all.
 func (a *ApiBackend) requireLiveTarget(sessionID string) error {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if record.Target == nil {
+	if !record.HasLiveCheckout() {
 		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-			return server.ExportErrorRefused{Message: fmt.Sprintf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)}
+			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
-		return server.ExportErrorRefused{Message: fmt.Sprintf("session %s has no live target; resume it first", sessionID)}
+		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
 	}
 	return nil
 }
@@ -3467,7 +3439,7 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 	}
 	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
 	if running || snapshot.Materialized.ActiveTurn != nil {
-		return server.ExportErrorRefused{Message: "this session is running a turn; cancel or wait for it before pushing"}
+		return core.RefusalPreconditionf("this session is running a turn; cancel or wait for it before pushing")
 	}
 	return nil
 }
@@ -3538,18 +3510,6 @@ func livenessOf(view *client.ManagedSessionView) core.Liveness {
 		return core.Liveness{Known: true, Liveness: view.Snapshot.Operational.Get().WorkLiveness}
 	}
 	return core.Liveness{Known: false}
-}
-
-// Lists profiles that could not be checked, each with its reason.
-func formatUnavailableReasons(unavailable []struct {
-	V0 string
-	V1 string
-}) string {
-	parts := make([]string, 0, len(unavailable))
-	for _, entry := range unavailable {
-		parts = append(parts, fmt.Sprintf("%s (%s)", entry.V0, entry.V1))
-	}
-	return strings.Join(parts, "; ")
 }
 
 // Whether the parent turn that received a child's report has ended: the
@@ -4382,7 +4342,7 @@ func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProj
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
-			urls = append(urls, core.DisplayRepositoryURL(expanded))
+			urls = append(urls, core.DisplayURL(expanded))
 		}
 	}
 	return urls
@@ -4687,26 +4647,21 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 	} else {
 		root = agentDirectory
 	}
-	// Naming both only helps when they differ; for a single repository the
-	// boundary is the directory the path resolved in.
-	climbed := func() string {
-		if root == agentDirectory {
-			return fmt.Sprintf("%s climbs above %s, the directory the agent runs in", relative, agentDirectory)
-		}
-		return fmt.Sprintf("%s climbs above the session workspace %s; it was resolved in %s", relative, root, agentDirectory)
-	}
 	for _, component := range core.PathComponents(relative) {
 		switch {
 		case component == ".":
 		case component == "..":
 			if len(resolved) == 0 {
-				return "", "", server.ExportErrorRefused{Message: climbed()}
+				if len(layout.Repositories) == 1 {
+					return "", "", core.RefusalPreconditionf("%s climbs above the directory the agent runs in", relative)
+				}
+				return "", "", core.RefusalPreconditionf("%s climbs above the session workspace; it was resolved in %s", relative, primary.RelativeDestination)
 			}
 			resolved = resolved[:len(resolved)-1]
 		case pathComponentIsNormal(component):
 			resolved = append(resolved, component)
 		default:
-			return "", "", server.ExportErrorRefused{Message: fmt.Sprintf("%s must be relative to %s", relative, agentDirectory)}
+			return "", "", core.RefusalPreconditionf("%s must be relative to the directory the agent runs in", relative)
 		}
 	}
 	return root, strings.Join(resolved, "/"), nil
@@ -4722,13 +4677,13 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
 	// Resolving a `..` here would hide a link before it from the worker's check.
 	if mode.Keep && core.HasParentDirForSSH(layout.Backend.HostOS(), path) {
-		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))}
+		return nil, core.RefusalPreconditionf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))
 	}
 	root, targetPath, err := fetchTargetPath(layout, path)
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"fetch"}, pathArguments(targetPath)...)
+	arguments := append([]string{"fetch"}, pathArguments(targetPath, path)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if mode.Keep {
 		arguments = append(arguments, "--keep")
@@ -4756,7 +4711,7 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"read-lines"}, pathArguments(targetPath)...)
+	arguments := append([]string{"read-lines"}, pathArguments(targetPath, path)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if action.StartLine != nil {
 		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
@@ -4770,13 +4725,15 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	return arguments, nil
 }
 
-// pathArguments names path to the worker, always encoded. A container engine
-// takes the command as JSON, which would change a path that is not UTF-8. A
-// worker that takes `--encoded` also says exactly which path it read, which an
-// older one cannot, whatever the requested path was: it answers with a usage
-// failure, and the read is repeated through a staged worker.
-func pathArguments(path string) []string {
-	return []string{"--path", core.EncodePath(path), "--encoded"}
+// pathArguments names path to the worker, and requested, the path as the
+// caller spelled it, which the worker names in a refusal. Both are encoded: a
+// container engine takes the command as JSON, which would change a path that
+// is not UTF-8. requested is joined to its option so a leading dash cannot
+// start another one. A worker older than `--encoded` or `--requested-path`
+// answers with a usage failure, and the read is repeated through a staged
+// worker.
+func pathArguments(path, requested string) []string {
+	return []string{"--path", core.EncodePath(path), "--encoded", "--requested-path=" + core.EncodePath(requested)}
 }
 
 // fetchTargetPath resolves a caller path to the export root it resolves
@@ -4828,7 +4785,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	defer sessionAdmission.Release()
 	record, found := exports.SessionRecord(sessionID)
 	if !found {
-		return 0, server.ExportErrorRefused{Message: "unknown session"}
+		return 0, core.RefusalPreconditionf("unknown session")
 	}
 	handle, err := exports.WorkspaceSession(ctx, sessionID)
 	if err != nil {
@@ -4845,7 +4802,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		return 0, err
 	}
 	if cancelled.Load() {
-		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+		return 0, core.RefusalPreconditionf("file upload cancelled")
 	}
 	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, &handle, record.HarnessKind)
 	if err != nil {
@@ -4853,7 +4810,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	}
 	if cancelled.Load() {
 		lease.Drop()
-		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+		return 0, core.RefusalPreconditionf("file upload cancelled")
 	}
 	reader, uploadAbort := body.IntoParts()
 	if uploadAbort == nil {
@@ -5061,7 +5018,7 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// usage failure. That is not a failed export: resuming the session
 	// reinstalls the worker and the same call then works.
 	if launchfence.RejectedCommandLine(output) {
-		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("worker on this target does not support %s; resume the session to upgrade", purpose)}
+		return nil, core.RefusalPreconditionf("the worker on this target does not support this request; resume the session to upgrade it")
 	}
 	switch output.Status {
 	case 0:
@@ -5071,7 +5028,8 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// reason. That is the caller's to fix, so it is a refusal, not a
 	// failed export.
 	case checkpoint.ExportRefusedExitCode:
-		reason := refusalReason(output.Stdout, output.Stderr, purpose)
+		refusal := refusalReason(output.Stdout, output.Stderr)
+		reason := refusal.Message()
 		// A refusal whose standard error does not repeat its reason carries
 		// a diagnostic there instead, such as Git's output, which the caller
 		// does not read; this is its one log line. A refusal is expected, so
@@ -5079,7 +5037,7 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 		if detail := strings.TrimSpace(core.LossyUTF8(output.Stderr)); detail != "" && !strings.Contains(detail, reason) {
 			slog.Info("a worker command refused with a diagnostic", "purpose", purpose, "reason", reason, "detail", detail)
 		}
-		return nil, server.ExportErrorRefused{Message: reason}
+		return nil, refusal
 	}
 	return nil, server.ExportErrorFailed{Err: fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
 }
@@ -5088,17 +5046,27 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 // said nothing.
 //
 // A refusing worker prints its reason on standard output, where nothing else
-// is written once it has refused. Standard error also carries the worker's
-// log, so reading the reason from there put a DEBUG line in front of it
-// whenever `RUST_LOG` was set (F-13). A worker from before that change
-// prints the reason only on standard error, which is still read then.
-func refusalReason(stdout []byte, stderr []byte, purpose string) string {
-	for _, stream := range [][]byte{stdout, stderr} {
-		if reason := strings.TrimSpace(core.LossyUTF8(stream)); reason != "" {
-			return reason
+// is written once it has refused: the JSON object {"refusal": <l10n.Message>},
+// which each reader's language words. Only that whole object is read as
+// words; anything else is an older worker's English sentence, which stays as
+// it is. Standard error also carries the worker's log, so reading the reason
+// from there put a DEBUG line in front of it whenever `RUST_LOG` was set
+// (F-13). A worker from before that change prints the reason only on standard
+// error, which is still read then.
+func refusalReason(stdout, stderr []byte) core.Refusal {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(stdout, &envelope) == nil && len(envelope) == 1 {
+		var words l10n.Message
+		if json.Unmarshal(envelope["refusal"], &words) == nil && !words.IsZero() {
+			return core.RefusalPreconditionMsg(words)
 		}
 	}
-	return purpose + " was refused by the target"
+	for _, stream := range [][]byte{stdout, stderr} {
+		if reason := strings.TrimSpace(core.LossyUTF8(stream)); reason != "" {
+			return core.RefusalPrecondition(reason)
+		}
+	}
+	return core.RefusalPreconditionf("the target refused this request")
 }
 
 func (a *ApiBackend) viewerProjection() (wiretypes.RuntimeProjection, error) {
@@ -6113,7 +6081,7 @@ func (a *ApiBackend) SubagentCandidates(ctx context.Context, host server.Candida
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
 		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
 	})
-	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), "sub-agent")
+	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), subagentPool)
 }
 
 // Rust: `SubagentBackend::reviewer_candidates`.
@@ -6136,7 +6104,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	unavailablePairs := unavailableReasonPairs(unavailable)
+
 	stream, stop := a.capabilityStream(ctx, ids)
 	defer stop()
 	checkedWithoutMatch := false
@@ -6164,26 +6132,26 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server
 			ready.Offered = slices.DeleteFunc(ready.Offered, func(candidate accounts.SubagentCandidate) bool {
 				return slices.Contains(tried, candidate.ProfileID) || (choice != nil && choice.Harness != nil && candidate.Harness != *choice.Harness)
 			})
-			ready.Unavailable = slices.DeleteFunc(ready.Unavailable, func(entry [2]string) bool {
-				return slices.Contains(tried, entry[0])
+			ready.Unavailable = slices.DeleteFunc(ready.Unavailable, func(entry accounts.UnavailableProfile) bool {
+				return slices.Contains(tried, entry.ProfileID)
 			})
 			return ready, nil
 		case found.err == nil && len(found.choices) == 0:
-			unavailablePairs = append(unavailablePairs, [2]string{found.id, "its discovery returned nothing"})
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: found.id, Reason: l10n.Msg("its discovery returned nothing")})
 		case found.err == nil:
 			checkedWithoutMatch = true
 		default:
 			slog.Warn("reviewer profile left out of model selection", "profile_id", found.id, "error", errorChainText(found.err))
-			unavailablePairs = append(unavailablePairs, [2]string{found.id, errorChainText(found.err)})
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: found.id, Reason: discoveryFailureWords(found.err)})
 		}
 	}
-	if len(unavailablePairs) == 0 {
+	if len(unavailable) == 0 {
 		return accounts.SubagentCandidates{}, fmt.Errorf("no further enabled reviewer profile offers model %s", core.RustDebugString(model))
 	}
 	if len(tried) == 0 && !checkedWithoutMatch {
-		return accounts.SubagentCandidates{}, fmt.Errorf("no reviewer profile is available: %s", formatUnavailableReasons(unavailableReasons(unavailablePairs)))
+		return accounts.SubagentCandidates{}, noAvailableProfiles(reviewerPool, unavailable)
 	}
-	return accounts.SubagentCandidates{Offered: nil, Unavailable: unavailablePairs}, nil
+	return accounts.SubagentCandidates{Offered: nil, Unavailable: unavailable}, nil
 }
 
 // Rust: `SubagentBackend::reviewer_autoconfigure_candidates`.
@@ -6196,11 +6164,11 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailableReasonsList, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	unavailable := unavailableReasonPairs(unavailableReasonsList)
+
 	stream, stop := a.capabilityStream(ctx, ids)
 	defer stop()
 	deadline := time.NewTimer(20 * time.Second)
@@ -6220,7 +6188,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 		}
 		if found.err == nil && len(found.choices) == 0 {
 			failed = append(failed, found.id)
-			unavailable = append(unavailable, [2]string{found.id, "its discovery returned nothing"})
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: found.id, Reason: l10n.Msg("its discovery returned nothing")})
 		} else if found.err == nil {
 			for _, choice := range found.choices {
 				profiles = append(profiles, core.AutoconfigureProfileModels{
@@ -6236,19 +6204,19 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 		} else {
 			slog.Warn("reviewer profile left out of autoconfigure", "profile_id", found.id, "error", errorChainText(found.err))
 			failed = append(failed, found.id)
-			unavailable = append(unavailable, [2]string{found.id, errorChainText(found.err)})
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: found.id, Reason: discoveryFailureWords(found.err)})
 		}
 	}
 	stop()
 	if timedOut {
 		for _, entry := range ids {
 			if !slices.Contains(answered, entry.V0) && !slices.Contains(failed, entry.V0) {
-				unavailable = append(unavailable, [2]string{entry.V0, "capability discovery timed out"})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: entry.V0, Reason: l10n.Msg("capability discovery timed out")})
 			}
 		}
 	}
 	if len(answered) == 0 && len(unavailable) != 0 {
-		return accounts.SubagentCandidates{}, fmt.Errorf("no reviewer profile is available: %s", formatUnavailableReasons(unavailableReasons(unavailable)))
+		return accounts.SubagentCandidates{}, noAvailableProfiles(reviewerPool, unavailable)
 	}
 	answeredIDs := slices.DeleteFunc(slices.Clone(ids), func(entry struct {
 		V0 string
@@ -6256,12 +6224,12 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 	}) bool {
 		return !slices.Contains(answered, entry.V0)
 	})
-	discovered, err := a.discoverProfileCandidates(ctx, host, answeredIDs, "reviewer")
+	discovered, err := a.discoverProfileCandidates(ctx, host, answeredIDs, reviewerPool)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	for _, entry := range unavailable {
-		if !slices.ContainsFunc(discovered.Unavailable, func(known [2]string) bool { return known[0] == entry[0] }) {
+		if !slices.ContainsFunc(discovered.Unavailable, func(known accounts.UnavailableProfile) bool { return known.ProfileID == entry.ProfileID }) {
 			discovered.Unavailable = append(discovered.Unavailable, entry)
 		}
 	}
@@ -6304,7 +6272,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	health := accounts.ProfileHealthShared()
 	health.Lock()
 	defer health.Unlock()
-	ready := accounts.SubagentCandidates{Unavailable: unavailableReasonPairs(unavailable)}
+	ready := accounts.SubagentCandidates{Unavailable: unavailable}
 	for _, entry := range ids {
 		profileID, harness := entry.V0, entry.V1
 		profile, enabled := config.EnabledProfile(profileID)
@@ -6329,7 +6297,7 @@ func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.C
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
 		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
 	})
-	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), "configured")
+	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), configuredPool)
 }
 
 // Rust: `SubagentBackend::session_working_context`.
@@ -6656,9 +6624,9 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.ExportPatch{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if !controller.ExportReadsCheckpoint(&record) {
+	if record.HasLiveCheckout() {
 		layout, err := exportLayout(ctx, sessionID)
 		if err != nil {
 			return server.ExportPatch{}, err
@@ -6735,7 +6703,7 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 		return 0, server.ExportErrorFailed{Err: err}
 	}
 	if _, pending := status.(sessionruntime.StartStatusPending); pending {
-		return 0, server.ExportErrorRefused{Message: "session initialization is still running"}
+		return 0, core.RefusalPreconditionf("session initialization is still running")
 	}
 	// The supervised task owns the lease until the subprocess exits,
 	// even if the request is cancelled while stdin is streaming.
@@ -6866,11 +6834,11 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.BundleExport{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
 	// is rebuilt into a scratch checkout and bundled from there.
-	if controller.ExportReadsCheckpoint(&record) {
+	if !record.HasLiveCheckout() {
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
@@ -6926,7 +6894,7 @@ func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord,
 	if joined.err != nil {
 		var refused controller.CheckpointExportErrorRefused
 		if errors.As(joined.err, &refused) {
-			return zero, server.ExportErrorRefused{Message: refused.Value}
+			return zero, core.RefusalPreconditionMsg(refused.Words)
 		}
 		var failed controller.CheckpointExportErrorFailed
 		if errors.As(joined.err, &failed) {
@@ -7146,4 +7114,37 @@ func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) 
 		}
 		return history.Query(ctx, query, nil, pricing)
 	})
+}
+
+func discoveryFailureWords(err error) l10n.Message {
+	detail := errorChainText(err)
+	var worded l10n.Worded
+	if errors.As(err, &worded) {
+		if words := worded.Words(); !words.IsZero() && words.English() == detail {
+			return words
+		}
+	}
+	return l10n.Msg("%s", detail)
+}
+
+type candidateKind int
+
+const (
+	reviewerPool candidateKind = iota
+	subagentPool
+	configuredPool
+)
+
+func noAvailableProfiles(kind candidateKind, unavailable []accounts.UnavailableProfile) error {
+	list := accounts.UnavailableReasons(unavailable)
+	var words l10n.Message
+	switch kind {
+	case reviewerPool:
+		words = l10n.Msg("no reviewer profile is available: %s", list)
+	case subagentPool:
+		words = l10n.Msg("no sub-agent profile is available: %s", list)
+	case configuredPool:
+		words = l10n.Msg("no configured profile is available: %s", list)
+	}
+	return &server.NoAvailableProfilesError{Unavailable: unavailable, Message: words}
 }

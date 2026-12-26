@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -477,12 +478,12 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		setConfig := func(key, value string) core.RelayCommandSetConfig {
 			return core.RelayCommandSetConfig{Key: key, Value: value}
 		}
-		queuedConfig := func(id string, command core.RelayCommandSetConfig) core.CanonicalQueuedPrompt {
+		queuedConfig := func(id string, command core.RelayCommand) core.CanonicalQueuedPrompt {
 			content, err := transcript.QueuedCommandContent(id, command)
 			requireNoError(t, err)
 			return core.CanonicalQueuedPrompt{
 				CommandID: id, QueuedAtMs: 100, Content: content,
-				Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: command.Key, Value: command.Value},
+				Kind: core.QueueKind(command),
 			}
 		}
 		queuedPrompt := core.CanonicalQueuedPrompt{
@@ -526,6 +527,20 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 		}
 
+		{
+			id := "mode-settled-after-cut"
+			newSession(id)
+			mode := core.RelayCommandSetSessionMode{ModeID: "plan"}
+			off := core.RelayCommandRestoreExecutionMode{}
+			project(id, core.RelayObservationCommandQueued{CommandID: "mode-command", Command: mode, CreatedAtMs: 100})
+			project(id, core.RelayObservationCommandQueued{CommandID: "restore-command", Command: off, CreatedAtMs: 100})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "mode-command", StartedAtMs: 101})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "mode-command", Outcome: core.RelayCommandOutcomeSessionModeSet{}})
+			result := restore(id, cut, []core.CanonicalQueuedPrompt{queuedConfig("mode-command", mode), queuedConfig("restore-command", off)})
+			if q := result.Canonical.QueuedPrompts; len(q) != 1 || q[0].CommandID != "restore-command" || q[0].Kind != core.QueueKind(off) {
+				t.Fatalf("mode queue = %+v", q)
+			}
+		}
 		// #2936: model=opus has started at the cut, then completes; the
 		// queued prompt runs; the user sets model=sonnet, which completes;
 		// the host is lost.
@@ -599,7 +614,9 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 
 		// effort=high, queued at the cut, is removed from the queue after it
-		// while model=opus is still in flight when the host is lost.
+		// while model=opus is still in flight when the host is lost. Restore
+		// does not send effort again and keeps the removal's rejection, so
+		// its waiter returns.
 		{
 			id := "config-removed-after-cut"
 			newSession(id)
@@ -620,7 +637,15 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				t.Fatalf("%s: queue = %v, want %v", id, got, want)
 			}
 			requireConfigResult(id, "opus", false, false)
-			requireConfigResult(id, "effort", false, false)
+			rejection, done, err := store.LoadConfigResult(id, "effort")
+			requireNoError(t, err)
+			if want := "the queued configuration change was removed"; !done || rejection == nil || *rejection != want {
+				got := "none"
+				if rejection != nil {
+					got = strconv.Quote(*rejection)
+				}
+				t.Fatalf("%s: result of effort: done=%v rejection=%s, want the rejection %q", id, done, got, want)
+			}
 		}
 
 		// model=opus is still in flight at the cut. A restore that opens a

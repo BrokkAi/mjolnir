@@ -120,6 +120,36 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(s))
 }
 
+// ResolvedGitSource is the network source a repository resolves to and, for
+// a checkout on this machine, where it was read. Only Network is stored or
+// sent: a checkout's configuration applies only where the checkout is.
+type ResolvedGitSource struct {
+	Network NetworkGitSource
+	// Checkout and Remote name the checkout and the remote whose fetch URL
+	// Network holds. Both are empty when no checkout configures the source,
+	// as for a GitHub repository.
+	Checkout string
+	Remote   string
+}
+
+// DefaultBranch asks the server for the branch its symbolic `HEAD` names.
+//
+// A remote read from a checkout is asked by name inside that checkout, as a
+// fetch there asks it: with the checkout's configuration, such as an
+// `http.extraHeader` holding its credentials, and with its URL rewritten
+// once. Network's fetch URL has already been rewritten, and asking it again
+// would rewrite it again. A source without a checkout is asked by URL.
+//
+// This is the only network operation in this module. The supplied executor
+// owns its timeout, cancellation, and subprocess supervision; this function
+// only makes the command noninteractive and parses its bounded result.
+func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, error) {
+	if s.Checkout == "" || s.Remote == "" {
+		return probeDefaultBranch("", s.Network.FetchURL, s.Network.FetchURL, executor)
+	}
+	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
+}
+
 func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
 	clean := make([]string, len(pushes))
 	for i, push := range pushes {
@@ -133,11 +163,11 @@ func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
 //
 // GitHub's `owner/repository` shorthand is expanded to the HTTPS clone URL.
 // The default branch is intentionally not inferred here; callers that need
-// it must make the separate DefaultBranch request.
+// it must make the separate ResolvedGitSource.DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	source, err := resolveRepository(repository, executor)
 	if err == nil || repository.Local == nil || repository.Github != nil {
-		return source, err
+		return source.Network, err
 	}
 	// A checkout the person must fix, including tracking this caller cannot
 	// offer to repair, is refused so the reason travels to whoever asked for
@@ -156,38 +186,28 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 
 // resolveRepository is ResolveRepository with a local checkout's failures as
 // localCheckoutSource classifies them.
-func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	if repository.GitRef != nil {
-		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
 	switch {
 	case repository.Github != nil && repository.Local == nil:
 		fetchURL, err := ExpandGithubSource(*repository.Github)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
-		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
+		return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, []string{fetchURL})}, nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
-		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
-	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
+	return ResolvedGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
 }
 
 // githubCredentialHelper answers Git's credential request for github.com
 // from GH_TOKEN or GITHUB_TOKEN, then the GitHub CLI.
 const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [ "$1" = get ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then printf '%s\n' username=x-access-token "password=${GH_TOKEN:-$GITHUB_TOKEN}"; else gh auth git-credential "$@"; fi; }; f`
-
-// DefaultBranch asks the configured server for the branch its symbolic
-// `HEAD` names.
-//
-// This is the only network operation in this module. The supplied executor
-// owns its timeout, cancellation, and subprocess supervision; this function
-// only makes the command noninteractive and parses its bounded result.
-func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
-	return probeDefaultBranch("", source.FetchURL, source.FetchURL, executor)
-}
 
 // probeDefaultBranch asks repository, a URL, or the name of a remote of
 // checkout when checkout is not empty, for the branch its HEAD names.
@@ -211,14 +231,14 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 
 	output, err := executor.Execute(&command)
 	if err != nil {
-		detail := sanitizeDiagnostic(err.Error(), fetchURL)
+		detail := RedactGitDiagnostic(err.Error(), fetchURL)
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
-		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
+		detail := RedactGitDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
 		if detail == "" {
 			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(fetchURL), output.Status)
 		}
@@ -434,10 +454,37 @@ func asciiEqualFold(left, right string) bool {
 	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
-// DisplayURL returns a URL suitable for diagnostics or persistence in
-// user-visible state. Userinfo is removed from both URL and scp-style SSH
-// spellings.
+// DisplayURL is a Git URL for people to read: diagnostics, errors, previews
+// and links. It removes the userinfo of a URL or scp-style SSH spelling and
+// the query and fragment of an HTTP(S) URL, where a fetch URL can carry an
+// access token. Git passes a `?` or `#` in any other spelling to the server
+// as part of the path, so those are kept.
 func DisplayURL(url string) string {
+	display := withoutUserinfo(url)
+	if start := httpQueryStart(display); start >= 0 {
+		display = display[:start]
+	}
+	return display
+}
+
+// httpQueryStart is where the query or fragment of an HTTP(S) URL begins in
+// url, or -1 when url is not HTTP(S) or has neither.
+func httpQueryStart(url string) int {
+	scheme, rest, found := strings.Cut(url, "://")
+	if !found || (!asciiEqualFold(scheme, "http") && !asciiEqualFold(scheme, "https")) {
+		return -1
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		return len(scheme) + len("://") + end
+	}
+	return -1
+}
+
+// withoutUserinfo removes the userinfo of a URL, as the URL parser
+// serializes it, or of an scp-style SSH spelling. Stored repository identity
+// keys are built from it, so it keeps a URL's query and fragment; show
+// DisplayURL instead.
+func withoutUserinfo(url string) string {
 	if parsed, ok := parseRustURL(url); ok {
 		parsed.username = ""
 		parsed.password = nil
@@ -463,29 +510,34 @@ func DisplayURL(url string) string {
 	return url
 }
 
-// DisplayRepositoryURL is DisplayURL without a URL's query or fragment, for
-// a link that names a repository: a fetch URL can carry an access token in
-// its query. An scp-style SSH spelling has neither, and a `#` in its path is
-// part of the path.
-func DisplayRepositoryURL(url string) string {
-	schemeEnd := strings.Index(url, "://")
-	if schemeEnd < 0 {
-		return DisplayURL(url)
+// RedactGitDiagnostic is text from Git, or an error about running it, with
+// source shown as DisplayURL shows it. Git names a URL in its own messages
+// without the userinfo or the fragment and with `/` or `/info/refs`
+// appended, so the parts of an HTTP(S) URL's address, query and fragment are
+// each replaced wherever they appear.
+func RedactGitDiagnostic(text string, source string) string {
+	display := DisplayURL(source)
+	text = strings.ReplaceAll(text, source, display)
+	start := httpQueryStart(source)
+	if start < 0 {
+		return text
 	}
-	if parsed, ok := parseRustURL(url); ok {
-		parsed.username = ""
-		parsed.password = nil
-		parsed.query = nil
-		parsed.fragment = nil
-		return parsed.String()
+	if address := source[:start]; address != display {
+		text = strings.ReplaceAll(text, address, display)
 	}
-	display := DisplayURL(url)
-	if schemeEnd = strings.Index(display, "://"); schemeEnd >= 0 {
-		if end := strings.IndexAny(display[schemeEnd+3:], "?#"); end >= 0 {
-			display = display[:schemeEnd+3+end]
+	// A lone `?` or `#` is no secret, and removing it everywhere would garble the text.
+	remove := func(part string) {
+		if len(part) > 1 {
+			text = strings.ReplaceAll(text, part, "")
 		}
 	}
-	return display
+	tail := source[start:]
+	remove(tail)
+	if query, fragment, both := strings.Cut(tail, "#"); both {
+		remove(query)
+		remove("#" + fragment)
+	}
+	return text
 }
 
 func ExpandGithubSource(source string) (string, error) {
@@ -934,10 +986,6 @@ func isWindowsAbsolutePath(value string) bool {
 	first := value[0]
 	return ((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) &&
 		value[1] == ':' && (value[2] == '/' || value[2] == '\\')
-}
-
-func sanitizeDiagnostic(text string, source string) string {
-	return strings.ReplaceAll(text, source, DisplayURL(source))
 }
 
 // rustURL is a URL as Rust's `url` crate (the WHATWG URL standard) parses

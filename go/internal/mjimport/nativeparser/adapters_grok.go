@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // GrokBuild reads Grok Build sessions.
@@ -30,7 +32,7 @@ func GrokBuildDefault() *GrokBuild {
 	if home := os.Getenv("GROK_HOME"); home != "" {
 		return &GrokBuild{home: &home}
 	}
-	if home, ok := homeDir(); ok {
+	if home, ok := core.UserHome(); ok {
 		path := kgJoin(home, ".grok")
 		return &GrokBuild{home: &path}
 	}

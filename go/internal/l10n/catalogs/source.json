@@ -2547,6 +2547,10 @@
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
+        "internal/daemon/review_host_selection.go",
+        "internal/daemon/server_runtime_api.go",
+        "internal/l10n/message.go",
+        "internal/profilecatalog/profile_catalog.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -2555,6 +2559,7 @@
         "internal/server/server_actions.go",
         "internal/server/server_api_checkpoints.go",
         "internal/server/server_api_failure.go",
+        "internal/server/server_api_subagents.go",
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
@@ -2567,7 +2572,8 @@
     "%s\n\n%s": {
       "in": [
         "internal/core/decision.go",
-        "internal/core/elicitation.go"
+        "internal/core/elicitation.go",
+        "internal/review/driver.go"
       ]
     },
     "%s\n    %s": {
@@ -2580,7 +2586,10 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
+        "internal/core/review_verdict.go",
         "internal/core/transcript.go",
+        "internal/l10n/message.go",
+        "internal/review/driver.go",
         "internal/review/review.go"
       ]
     },
@@ -2602,12 +2611,13 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
-        "internal/controller/controller_move_session_finish.go",
+        "internal/controller/controller_move_session.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/server/server_api_subagents.go",
         "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
@@ -2638,6 +2648,12 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s (%s)": {
+      "in": [
+        "internal/accounts/profile_scheduler.go",
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "%s (%s, target %s, %s)": {
       "in": [
         "internal/setup/doctor.go"
@@ -2646,6 +2662,11 @@
     "%s (built-in `%s` target; the dashboard downloads its image when it starts)": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s (cancelled). %s The daemon log records the reason under reference %s": {
@@ -2761,6 +2782,7 @@
     },
     "%s Could not check: %s.": {
       "in": [
+        "internal/daemon/review_host_selection.go",
         "internal/server/server_api_subagents.go"
       ]
     },
@@ -2842,6 +2864,11 @@
     "%s No daemon is running, so the next session uses this file.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s Offered: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.": {
@@ -2990,6 +3017,16 @@
         "internal/client/settings_save.go"
       ]
     },
+    "%s climbs above the directory the agent runs in": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "%s climbs above the session workspace; it was resolved in %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "%s confirm": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -3081,6 +3118,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s does not exist on the session's target": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "%s does not offer the %s mode here": {
       "in": [
         "internal/worker/acp_session_config.go"
@@ -3125,6 +3167,11 @@
       "in": [
         "internal/core/profile_capabilities.go",
         "internal/tui/palette.go"
+      ]
+    },
+    "%s goes through a symbolic link, not a keep directory": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s has an incompatible value": {
@@ -3177,6 +3224,11 @@
         "internal/cli/dashboard_run.go"
       ]
     },
+    "%s is a binary file; use fetch to copy it": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "%s is a configured image: sessions run its worker when it is this Mjolnir's build (%s), and otherwise install the host worker. %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -3190,6 +3242,16 @@
     "%s is a directory project without a committed Git checkout; resume it on a local bare target": {
       "in": [
         "internal/client/target.go"
+      ]
+    },
+    "%s is a directory, not a file": {
+      "in": [
+        "internal/server/server_api_subagent_backend.go"
+      ]
+    },
+    "%s is a directory; use fetch with ls=true to list it, or fetch to copy it": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is already an attached directory destination.": {
@@ -3227,6 +3289,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s is larger than %d bytes": {
+      "in": [
+        "internal/checkpoint/archive.go"
+      ]
+    },
     "%s is missing base_url for model provider %s": {
       "in": [
         "internal/core/codex_provider.go"
@@ -3235,6 +3302,11 @@
     "%s is missing wire_api = \"responses\" for model provider %s": {
       "in": [
         "internal/core/codex_provider.go"
+      ]
+    },
+    "%s is neither a regular file nor a directory": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is no longer available.": {
@@ -3263,9 +3335,19 @@
         "internal/cli/go.go"
       ]
     },
+    "%s is not a regular file": {
+      "in": [
+        "internal/checkpoint/archive.go"
+      ]
+    },
     "%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "%s is not a valid branch name": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.": {
@@ -3281,6 +3363,17 @@
     "%s is not available.": {
       "in": [
         "internal/tui/availability.go"
+      ]
+    },
+    "%s is not in a .mj/keep directory": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go",
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "%s is not in the session workspace": {
+      "in": [
+        "internal/checkpoint/archive.go"
       ]
     },
     "%s is not installed on this computer": {
@@ -3312,6 +3405,11 @@
     "%s is on GitHub, but it could not be saved as a project: %s": {
       "in": [
         "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "%s is outside the directories a session shares": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is present and authentication is available": {
@@ -3364,6 +3462,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s leaves the session workspace": {
+      "in": [
+        "internal/checkpoint/archive.go"
+      ]
+    },
     "%s listed multiple containers named %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -3382,6 +3485,11 @@
     "%s must be an integer": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s must be relative to the directory the agent runs in": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "%s names model_provider %s, which is not a Codex built-in provider, and has no [model_providers.%s] custom-provider table": {
@@ -3412,6 +3520,16 @@
     "%s now allows %s inotify instances and %s kernel keys per user.": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "%s offers efforts: %s": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "%s offers efforts: none": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s on %s": {
@@ -3613,6 +3731,11 @@
     "%s uses the default (%s is not offered)": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "%s was created by instance %q, not this one, so the command also needs --all-instances.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "%s was not run: %s": {
@@ -3888,12 +4011,14 @@
     },
     "%s; %s": {
       "in": [
+        "internal/accounts/profile_scheduler.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/config_secrets.go",
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/review/driver.go",
+        "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go",
         "internal/worker/acp_launch.go"
@@ -3902,6 +4027,11 @@
     "%s; %s; %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s; choose one with `mj diff --base <commit>`": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "%s; it reported:\n%s": {
@@ -3942,11 +4072,6 @@
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
       "in": [
         "internal/client/daemon.go"
-      ]
-    },
-    "%s; warnings: %s": {
-      "in": [
-        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "'%s %s' exists": {
@@ -10584,6 +10709,11 @@
       ],
       "other": "Increase height to at least %d rows (currently %d)."
     },
+    "Independent reviewer reports may overlap. Check each finding against the source.\n\n%s": {
+      "in": [
+        "internal/review/driver.go"
+      ]
+    },
     "Index mismatch": {
       "in": [
         "internal/tui/resume.go"
@@ -12858,6 +12988,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "No runtime": {
       "in": [
         "internal/tui/setup_render.go"
@@ -14656,6 +14791,12 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Purge reported %d warning. See daemon logs for details.": {
+      "in": [
+        "internal/server/server_api_checkpoints.go"
+      ],
+      "other": "Purge reported %d warnings. See daemon logs for details."
+    },
     "Pursuing goal": {
       "in": [
         "internal/chat/chat_active_render.go",
@@ -15985,6 +16126,7 @@
     },
     "Review failed: %s": {
       "in": [
+        "internal/review/driver.go",
         "internal/reviewhost/review_host_reviewer.go"
       ]
     },
@@ -17023,7 +17165,8 @@
     },
     "Session %s: %s": {
       "in": [
-        "internal/cli/pollers.go"
+        "internal/cli/pollers.go",
+        "internal/tui/dashboard_standby.go"
       ]
     },
     "Session %s: transcript projection failed: %s": {
@@ -18643,7 +18786,8 @@
     },
     "Tab moves": {
       "in": [
-        "internal/chat/components_dialog.go"
+        "internal/chat/components_dialog.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Tab to Ask or Steer · Alt+1-9 choose": {
@@ -20608,6 +20752,7 @@
     },
     "This target cannot attach directories. The session starts without these: %s": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -22631,6 +22776,11 @@
         "internal/core/config_mcp.go"
       ]
     },
+    "an available effort": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -22834,6 +22984,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "branch %s on remote %s already has commits that are not in this session; choose a different branch name or reconcile the remote branch": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "browse": {
       "in": [
         "internal/chat/components_dialog.go"
@@ -22929,6 +23084,16 @@
         "internal/core/config_targets.go"
       ]
     },
+    "byte_offset %s falls inside a UTF-8 character of line %s": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "byte_offset %s is past the end of line %s, which has %s bytes": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "cached read %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -23007,6 +23172,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -23078,6 +23248,11 @@
     "cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
       "in": [
         "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "capability discovery timed out": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "capturing committed work…": {
@@ -23616,6 +23791,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "d removes · Tab moves": {
+      "in": [
+        "internal/tui/dialogs_container.go"
+      ]
+    },
     "d: dismiss failure": {
       "in": [
         "internal/tui/resume.go"
@@ -23807,6 +23987,11 @@
         "internal/review/driver.go"
       ]
     },
+    "destination is not a regular file": {
+      "in": [
+        "internal/checkpoint/archive_file_input.go"
+      ]
+    },
     "destination must be a non-empty relative path": {
       "in": [
         "internal/core/config_loading.go"
@@ -23865,6 +24050,21 @@
     "diagnosing session %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "diff base %s does not resolve to a commit": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "diff base must not be empty": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "diff paths must not be empty": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "direct host-to-host (or daemon stream fallback)": {
@@ -23983,6 +24183,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "effort %s": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "effort (%s): %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -24006,6 +24211,11 @@
     "enable unambiguous terminal key reporting: %w": {
       "in": [
         "internal/cli/terminal_guard.go"
+      ]
+    },
+    "end_line %s is before start_line %s": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "enter alternate screen and enable terminal input modes: %w": {
@@ -24161,9 +24371,24 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "file already exists; request overwrite explicitly": {
+      "in": [
+        "internal/checkpoint/archive_file_input.go"
+      ]
+    },
+    "file injection is unavailable": {
+      "in": [
+        "internal/server/server_api_subagent_backend.go"
+      ]
+    },
     "file is too large; files must be 5 MiB or smaller": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "file upload cancelled": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "find current mj executable: %w": {
@@ -24274,6 +24499,11 @@
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness default effort": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "harness requires a model": {
@@ -24452,6 +24682,11 @@
     "incomplete fetch download: expected %d bytes, received %d": {
       "in": [
         "internal/cli/api_client_fetch.go"
+      ]
+    },
+    "incomplete file upload: expected %s bytes, received %s": {
+      "in": [
+        "internal/checkpoint/archive_file_input.go"
       ]
     },
     "incomplete or no longer in AWS inventory": {
@@ -24731,9 +24966,24 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "it is no longer an enabled profile": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "its Codex config.toml could not be read (%s)": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "its discovery returned nothing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "its harness changed from %s to %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "its models were still being discovered after %d second": {
@@ -25314,6 +25564,11 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "model %s offers no effort choices; requested effort %s is unavailable.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "model %s offers no effort choices; spawn it without effort, not %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25523,6 +25778,17 @@
         "internal/tui/resume.go"
       ]
     },
+    "no commits beyond origin; use `mj export --kind patch` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go",
+        "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
     "no commits yet": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -25536,6 +25802,21 @@
     "no configured MCP servers": {
       "in": [
         "internal/cli/mcp.go"
+      ]
+    },
+    "no configured profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "no configured profile offers model %s with %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "no configured profile offers model %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
@@ -25583,9 +25864,24 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "no enabled profile is currently available": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "no enabled profile named %s is configured": {
       "in": [
         "internal/daemon/server_runtime_run.go"
+      ]
+    },
+    "no enabled profile offers model %s with %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "no enabled profile offers model %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "no enabled profiles": {
@@ -25691,9 +25987,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no profile in provider %s is currently available": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "no profile reports any models": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no push remote configured": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "no quota for provider %s, counted as 100%% left when choosing a sub-agent's profile": {
@@ -25726,6 +26032,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no reviewer profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "no reviewer profile offers model %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25749,6 +26060,21 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "no session base recorded": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "no session base recorded; choose one with `mj diff --base <commit>`": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "no session matched: no host %s; known hosts: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -25767,6 +26093,11 @@
     "no stoppable background tasks in %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no sub-agent profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "no target named %s is configured": {
@@ -26581,6 +26912,11 @@
         "internal/daemon/daemon_purge.go"
       ]
     },
+    "purged archive committed, but old archive %s could not be deleted (%s); space will not be reclaimed until it is removed": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "pushed %s to %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -27048,6 +27384,31 @@
     "repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session": {
       "in": [
         "internal/core/remote_git.go"
+      ]
+    },
+    "repository %s: could not inspect stash commit %s (%s) in the archived bundle; it may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not inspect stash entries (bundle payload missing); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not inspect stash entries for untracked files (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not read bundle prefix to inspect stash entries (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not read bundle to inspect stash entries (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
       ]
     },
     "repository configuration changed; check the repository again before repairing tracking": {
@@ -27557,6 +27918,16 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "session %s has no checkpoint to export from": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
+    "session %s has no live target; resume it first": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "session %s has no stored projection": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27575,6 +27946,11 @@
     "session %s was already adopted with %s %q; retry without --%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "session %s: task %s; parent %s; %s": {
@@ -27655,6 +28031,11 @@
     "session index daemon changed; reopen to sync again": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "session initialization is still running": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "session is %s": {
@@ -27963,6 +28344,16 @@
     "start a new conversation and clear pending mail, keeping workspace and history": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "start_line %s is past the end of the file (total_lines=%s)": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "start_line is 1-based; it must be at least 1": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "starting": {
@@ -28275,6 +28666,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -28541,6 +28937,11 @@
         "internal/reviewhost/review_host_dispatch.go"
       ]
     },
+    "the checkpoint archive for session %s is missing": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
     "the container daemon no longer has a matching daemon-container.json owner record": {
       "in": [
         "internal/cli/daemon.go"
@@ -28760,6 +29161,11 @@
         "internal/store/database_startup.go"
       ]
     },
+    "the destination's folder could not be opened or created; part of its path may be a file, a symbolic link or a folder the session cannot write": {
+      "in": [
+        "internal/checkpoint/archive_file_input.go"
+      ]
+    },
     "the destruction did not finish": {
       "in": [
         "internal/core/state.go"
@@ -28830,6 +29236,16 @@
         "internal/server/server_validation.go"
       ]
     },
+    "the instance has no address to reach it at": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "the live session is unavailable": {
       "in": [
         "internal/server/server_api_sessions.go"
@@ -28843,6 +29259,21 @@
     "the move did not finish": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "the ownership marker is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the ownership marker names session %q at version %d": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the ownership marker read failed with status %d: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "the pending turn cancellation to finish": {
@@ -28883,6 +29314,16 @@
     "the provider could not stop this background task": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile %s`, then spawn again": {
+      "in": [
+        "internal/core/subagent.go"
+      ]
+    },
+    "the provider requires account verification; run `mj quota --profile %s` for the link": {
+      "in": [
+        "internal/accounts/quota.go"
       ]
     },
     "the release's update manifest has no checksum for %s": {
@@ -29000,6 +29441,11 @@
         "internal/core/state.go"
       ]
     },
+    "the target refused this request": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "the target's permission mode decides it": {
       "in": [
         "internal/core/config_harness.go"
@@ -29023,6 +29469,11 @@
     "the worker": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker on this target does not support this request; resume the session to upgrade it": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "the worker's context reset (/clear) to finish": {
@@ -29185,6 +29636,11 @@
     "this mj build does not know its Git revision, so no image can be matched to it": {
       "in": [
         "internal/cli/daemon_container.go"
+      ]
+    },
+    "this older checkpoint holds several repositories and cannot be rebuilt for export; resume the session and export from there": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
       ]
     },
     "this older session's starting commit exists only in %s on %s; resume it there, push, then move it": {
@@ -29408,6 +29864,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session is running a turn; cancel or wait for it before pushing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "this session opens %s on %s; resume it on a bare target on that host": {
       "in": [
         "internal/client/target.go"
@@ -29441,6 +29902,26 @@
     "this session's agent offers no settings right now": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "this session's checkpoint covers a history-cutoff checkout, which cannot be rebuilt outside its workspace without fetching later history; resume the session and export from there": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
+    "this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
+    "this session's folder is not in a Git repository, so it has no Git changes to show or export": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "this session's project is a directory without a committed Git checkout, so its checkpoint holds no Git work to export": {
+      "in": [
+        "internal/controller/controller_checkpoint_export.go"
       ]
     },
     "this session's worker predates file attachments; restart the session to attach files": {
@@ -29637,6 +30118,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "unexpected ownership marker response %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "unexpected startup reply %s": {
       "in": [
         "internal/cli/daemon.go"
@@ -29753,6 +30239,7 @@
         "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
         "internal/daemon/daemon_views.go",
+        "internal/daemon/server_runtime_api.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
@@ -29761,7 +30248,8 @@
     "unknown session %s": {
       "in": [
         "internal/cli/api_commands.go",
-        "internal/daemon/daemon_purge.go"
+        "internal/daemon/daemon_purge.go",
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "unknown subagents mode %s; use native, mjolnir or none. Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings -> Sub-agents": {
@@ -29910,6 +30398,11 @@
     "untracked items staying in the raw checkout:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "untracked payloads are already empty": {
@@ -30355,9 +30848,19 @@
         "internal/review/review.go"
       ]
     },
+    "…[review failure truncated]…": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
     "…[review id truncated]…": {
       "in": [
         "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[review output truncated]…": {
+      "in": [
+        "internal/review/verdict.go"
       ]
     },
     "…[tree truncated]…": {

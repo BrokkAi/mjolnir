@@ -62,7 +62,7 @@ func (a *Dsh) homeDir() (string, bool) {
 		}
 		return cdaJoin(cwd, ".dsh-acp"), true
 	}
-	home, ok := homeDir()
+	home, ok := core.UserHome()
 	if !ok {
 		return "", false
 	}

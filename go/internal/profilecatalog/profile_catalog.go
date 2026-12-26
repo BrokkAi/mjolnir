@@ -1958,31 +1958,29 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 // or waits for the owner's next attempt. The refusal, when the failure
 // carries one, travels with it.
 func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time, servedFromCache bool) error {
-	base := message
-	if refusal != nil {
-		base = refusal.Message()
-	}
-	text := base
-	if servedFromCache && retryAt != nil {
-		remaining := max(int64(time.Until(*retryAt)/time.Second), 1)
-		text = fmt.Sprintf("%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)", base, remaining)
-	}
-	// With no retry due, none can help: say nothing about fixing it.
-	if refusal == nil {
-		return errors.New(text)
-	}
-	// A refusal nothing was added to keeps its words, so each client reads it in
-	// its own language; one with the cached-failure note is English.
-	kept := *refusal
-	if text != base {
-		switch refusal.Kind() {
-		case core.RefusalKindPrecondition:
-			kept = core.RefusalPrecondition(text)
-		case core.RefusalKindUnusable:
-			kept = core.RefusalUnusable(text)
-		default:
-			panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
+	if !servedFromCache || retryAt == nil {
+		if refusal != nil {
+			return *refusal
 		}
+		return errors.New(message)
+	}
+	var base any = message
+	if refusal != nil {
+		base = *refusal
+	}
+	remaining := max(int64(time.Until(*retryAt)/time.Second), 1)
+	words := l10n.Msg("%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)", base, remaining)
+	if refusal == nil {
+		return l10n.NewError("%s", words)
+	}
+	var kept core.Refusal
+	switch refusal.Kind() {
+	case core.RefusalKindPrecondition:
+		kept = core.RefusalPreconditionMsg(words)
+	case core.RefusalKindUnusable:
+		kept = core.RefusalUnusableMsg(words)
+	default:
+		panic(fmt.Sprintf("unclassified refusal kind %d", refusal.Kind()))
 	}
 	if code, ok := refusal.Code(); ok {
 		kept = kept.WithCode(code)

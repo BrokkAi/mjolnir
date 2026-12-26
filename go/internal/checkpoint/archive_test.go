@@ -1697,13 +1697,16 @@ func TestQueuedEntriesWrittenBeforeConfigChangesLoadAsPrompts(t *testing.T) {
 		Content:    []json.RawMessage{json.RawMessage(`{"type":"text","text":"/model sonnet"}`)},
 		QueuedAtMs: 6,
 	}
-	var decoded core.CanonicalQueuedPrompt
-	if err := json.Unmarshal(archiveMarshal(t, config), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	archiveAssertSameJSON(t, config, decoded)
-	if decoded.Kind != config.Kind {
-		t.Fatalf("kind = %+v", decoded.Kind)
+	for _, kind := range []core.CanonicalQueuedCommandKind{config.Kind, {Kind: core.CanonicalQueuedCommandKindSetSessionMode, ModeID: "plan"}, {Kind: core.CanonicalQueuedCommandKindRestoreExecutionMode}} {
+		config.Kind = kind
+		var decoded core.CanonicalQueuedPrompt
+		if err := json.Unmarshal(archiveMarshal(t, config), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		archiveAssertSameJSON(t, config, decoded)
+		if decoded.Kind != config.Kind {
+			t.Fatalf("kind = %+v", decoded.Kind)
+		}
 	}
 }
 
@@ -2163,7 +2166,7 @@ func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 				git(source, "stash", "push", "-q", "-m", content)
 			}
 			previous = gitLine(source, "rev-parse", "refs/stash")
-			// storeStash's hop before it adds a repeated entry.
+			// A manual update-ref of a tree over the stashes.
 			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
 			git(source, "update-ref", "refs/stash", tree)
 			repair = restore
@@ -3500,7 +3503,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(string(reason), "no commits beyond the session base") || !strings.Contains(string(reason), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond the session base") || !strings.Contains(reason.Error(), "mj export --kind patch") {
 		t.Fatalf("%s", reason)
 	}
 	git(work, "fetch", "-q", "origin")
@@ -3509,7 +3512,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(string(reason), "no commits beyond origin") || !strings.Contains(string(reason), "mj export --kind patch") {
+	if !strings.Contains(reason.Error(), "no commits beyond origin") || !strings.Contains(reason.Error(), "mj export --kind patch") {
 		t.Fatalf("%s", reason)
 	}
 }
@@ -3537,7 +3540,7 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
 	}
-	if !strings.Contains(string(reason), "no commits beyond the session base") {
+	if !strings.Contains(reason.Error(), "no commits beyond the session base") {
 		t.Fatalf("%s", reason)
 	}
 
@@ -3953,11 +3956,11 @@ func TestAPrunedSessionBaseIsRefusedWithAWayToProceed(t *testing.T) {
 	git(root, "gc", "-q", "--prune=now")
 
 	_, diffFailure := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
-	if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(string(refusal), "mj diff --base") {
+	if refusal, refused := diffFailure.(SessionExportErrorRefused); !refused || !strings.Contains(refusal.Error(), "mj diff --base") {
 		t.Fatalf("diff failure = %#v", diffFailure)
 	}
 	_, bundleFailure := SessionBundleBytes(SystemGit{}, root, &base, nil, true, nil)
-	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(string(refusal), "mj diff --base") {
+	if refusal, refused := bundleFailure.(SessionExportErrorRefused); !refused || strings.Contains(refusal.Error(), "mj diff --base") {
 		t.Fatalf("bundle failure = %#v", bundleFailure)
 	}
 }
@@ -4099,16 +4102,14 @@ func TestASessionFileReadStaysInsideTheWorkspace(t *testing.T) {
 	}
 }
 
-// A person who asked for the wrong path has to be able to see where the read
-// looked, because the directory differs per target kind (#1079).
-//
-// Hard-won: f870729d: a reported file-export lookup bug lacked the searched directory in its refusal.
-func TestAMissingSessionFileRefusalNamesTheDirectoryItSearched(t *testing.T) {
+func TestAMissingSessionFileRefusalOmitsTheWorkspaceRoot(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	_, err := ReadSessionFile(root, "secret.txt")
 	archiveAssertErrorContains(t, err, "secret.txt is not in the session workspace")
-	archiveAssertErrorContains(t, err, root)
+	if strings.Contains(err.Error(), root) {
+		t.Errorf("refusal reveals the workspace root: %s", err)
+	}
 }
 
 // Hard-won: c61f0d6fe: Git 2.25 echoed --path-format=absolute, so the capture started from HEAD instead of the real index.

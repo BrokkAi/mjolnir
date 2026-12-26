@@ -582,8 +582,14 @@ func AwsCredentialsState(home string) (CredentialSnapshot, error) {
 
 // userHome is the home directory of the user this process runs as, which a
 // relative profile path in the session's AWS configuration is relative to.
+// It is `$HOME`, as the configured command spells it, with a `..` after a
+// link resolved as the system resolves it (ResolveParentSteps).
 func userHome() (string, bool) {
-	return os.LookupEnv("HOME")
+	home, ok := os.LookupEnv("HOME")
+	if !ok {
+		return "", false
+	}
+	return ResolveParentSteps(home), true
 }
 
 // AwsCredentialsStateForUser is AwsCredentialsState for a user whose home

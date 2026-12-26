@@ -13,6 +13,12 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { containerSizeOf, hostTotals, readSizeEdit, sizeFields } from '../containerSize';
 import { displayGiBLimit } from '../gib';
+import {
+  activeMounts,
+  DirectoriesLeftOut,
+  MountDraftEditor,
+  mountDrafts,
+} from '../new-session/MountsEditor';
 import { ContainerUpgradeReview, upgradeContainerAction } from './ContainerUpgradeReview';
 import { DialogButton, ModalFrame } from './ModalFrame';
 
@@ -35,9 +41,11 @@ export function ContainerSettingsDialog({
   const pushToast = useUiStore(state => state.pushToast);
   const recordedSize = containerSizeOf(session.resource_allocation);
   const [sizeEdit, setSizeEdit] = useState(() => sizeFields(session.target_id, recordedSize));
-  const [mounts, setMounts] = useState(() =>
-    (session.additional_mounts ?? []).map(normalizeMountAccess),
+  const [drafts, setDrafts] = useState(() =>
+    mountDrafts((session.additional_mounts ?? []).map(normalizeMountAccess)),
   );
+  const removeOnly = !target?.offers_attached_directories;
+  const mounts = activeMounts(drafts, removeOnly);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ContainerUpgradePreview | null>(null);
@@ -48,8 +56,10 @@ export function ContainerSettingsDialog({
   const upgradeInFlight = Boolean(session.operation?.cancellable);
 
   const updateMount = (index: number, patch: Partial<{ source: string; destination: string; access: MountAccess }>) => {
-    setMounts(current =>
-      current.map((mount, mountIndex) => (mountIndex === index ? { ...mount, ...patch } : mount)),
+    setDrafts(current =>
+      current.map((draft, at) =>
+        at === index ? { ...draft, mount: { ...draft.mount, ...patch } } : draft,
+      ),
     );
   };
 
@@ -65,8 +75,7 @@ export function ContainerSettingsDialog({
       setError(typedSize.error);
       return;
     }
-    const normalized = mounts.map(normalizeMountAccess);
-    if (normalized.some(mount => !mount.source.trim() || !mount.destination.trim())) {
+    if (mounts.some(mount => !mount.source.trim() || !mount.destination.trim())) {
       setError(t('Every attached directory needs a source and a destination.'));
       return;
     }
@@ -76,7 +85,7 @@ export function ContainerSettingsDialog({
         action: 'set-container-settings',
         session_id: session.id,
         resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
-        mounts: normalized.map(serializeAdditionalMount),
+        mounts: mounts.map(serializeAdditionalMount),
       });
       if (result.preview) {
         setPreview(result.preview);
@@ -233,92 +242,104 @@ export function ContainerSettingsDialog({
                 : ''}
             </p>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted">
-                  {t('Attached directories')}
+            {removeOnly ? (
+              mounts.length > 0 && (
+                <fieldset disabled={busy} className="flex min-w-0 flex-col gap-2">
+                  <legend className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    {t('Attached directories')}
+                  </legend>
+                  <MountDraftEditor drafts={drafts} mounts={mounts} removeOnly onChange={setDrafts} />
+                  <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />
+                </fieldset>
+              )
+            ) : (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    {t('Attached directories')}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setDrafts(current => [
+                        ...current,
+                        { mount: { source: '', destination: '', access: 'cow' } },
+                      ])
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2 text-xs font-medium text-fg hover:bg-raised disabled:opacity-50"
+                  >
+                    <Plus className="size-3.5" aria-hidden /> {t('Add mount')}
+                  </button>
+                </div>
+                <p className="text-xs text-muted">
+                  {t("Source directories must exist on the selected target's host.")}
                 </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    setMounts(current => [
-                      ...current,
-                      { source: '', destination: '', access: 'cow' },
-                    ])
-                  }
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2 text-xs font-medium text-fg hover:bg-raised disabled:opacity-50"
-                >
-                  <Plus className="size-3.5" aria-hidden /> {t('Add mount')}
-                </button>
-              </div>
-              <p className="text-xs text-muted">
-                {t("Source directories must exist on the selected target's host.")}
-              </p>
-              {mounts.length === 0 ? (
-                <p className="text-xs text-muted">{t('No additional directories are attached.')}</p>
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {mounts.map((mount, index) => (
-                    <li
-                      key={index}
-                      className="flex flex-col gap-2 rounded-lg border border-line p-2.5"
-                    >
-                      <label className="flex flex-col gap-1 text-xs">
-                        <span className="text-muted">{t('Source')}</span>
-                        <input
-                          type="text"
-                          aria-label={tf('Mount %d source', index + 1)}
-                          value={mount.source}
-                          onChange={event => updateMount(index, { source: event.target.value })}
-                          className="h-9 rounded-lg border border-line bg-bg px-2 font-mono text-xs text-fg"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-xs">
-                        <span className="text-muted">{t('Destination')}</span>
-                        <input
-                          type="text"
-                          aria-label={tf('Mount %d destination', index + 1)}
-                          value={mount.destination}
-                          onChange={event => updateMount(index, { destination: event.target.value })}
-                          className="h-9 rounded-lg border border-line bg-bg px-2 font-mono text-xs text-fg"
-                        />
-                      </label>
-                      <div className="flex items-end gap-2">
-                        <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
-                          <span className="text-muted">{t('Access')}</span>
-                          <select
-                            aria-label={tf('Mount %d access', index + 1)}
-                            value={mount.access}
-                            onChange={event =>
-                              updateMount(index, { access: event.target.value as MountAccess })
-                            }
-                            className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg"
-                          >
-                            {(['ro', 'cow', 'rw'] as const).map(access => (
-                              <option key={access} value={access}>
-                                {ACCESS_LABEL[access]()}
-                              </option>
-                            ))}
-                          </select>
+                {mounts.length === 0 ? (
+                  <p className="text-xs text-muted">{t('No additional directories are attached.')}</p>
+                ) : (
+                  <ul className="flex flex-col gap-2">
+                    {mounts.map((mount, index) => (
+                      <li
+                        key={index}
+                        className="flex flex-col gap-2 rounded-lg border border-line p-2.5"
+                      >
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="text-muted">{t('Source')}</span>
+                          <input
+                            type="text"
+                            aria-label={tf('Mount %d source', index + 1)}
+                            value={mount.source}
+                            onChange={event => updateMount(index, { source: event.target.value })}
+                            className="h-9 rounded-lg border border-line bg-bg px-2 font-mono text-xs text-fg"
+                          />
                         </label>
-                        <button
-                          type="button"
-                          aria-label={tf('Remove mount %d', index + 1)}
-                          disabled={busy}
-                          onClick={() =>
-                            setMounts(current => current.filter((_, mountIndex) => mountIndex !== index))
-                          }
-                          className="grid size-9 place-items-center rounded-lg border border-line text-muted hover:bg-raised hover:text-danger disabled:opacity-50"
-                        >
-                          <Trash2 className="size-3.5" aria-hidden />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="text-muted">{t('Destination')}</span>
+                          <input
+                            type="text"
+                            aria-label={tf('Mount %d destination', index + 1)}
+                            value={mount.destination}
+                            onChange={event => updateMount(index, { destination: event.target.value })}
+                            className="h-9 rounded-lg border border-line bg-bg px-2 font-mono text-xs text-fg"
+                          />
+                        </label>
+                        <div className="flex items-end gap-2">
+                          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
+                            <span className="text-muted">{t('Access')}</span>
+                            <select
+                              aria-label={tf('Mount %d access', index + 1)}
+                              value={mount.access}
+                              onChange={event =>
+                                updateMount(index, { access: event.target.value as MountAccess })
+                              }
+                              className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg"
+                            >
+                              {(['ro', 'cow', 'rw'] as const).map(access => (
+                                <option key={access} value={access}>
+                                  {ACCESS_LABEL[access]()}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <button
+                            type="button"
+                            aria-label={tf('Remove mount %d', index + 1)}
+                            disabled={busy}
+                            onClick={() =>
+                              setDrafts(current => current.filter((_, mountIndex) => mountIndex !== index))
+                            }
+                            className="grid size-9 place-items-center rounded-lg border border-line text-muted hover:bg-raised hover:text-danger disabled:opacity-50"
+                          >
+                            <Trash2 className="size-3.5" aria-hidden />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             <p className="text-xs text-muted">
               {t(

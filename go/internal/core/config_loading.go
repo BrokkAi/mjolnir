@@ -452,7 +452,7 @@ func SessionIndexDBPath() (string, error) {
 	directory := ""
 	switch {
 	case hasExplicit:
-		directory = resolveParentSteps(explicit)
+		directory = ResolveParentSteps(explicit)
 	default:
 		if dir, ok := sessionIndexDirFor(nil, optional(override, hasOverride), defaultDir); ok {
 			directory = dir
@@ -505,13 +505,13 @@ func configDir() string {
 // an explicit MJ_CONFIG_DIR still wins.
 func configDirFor(instance string) string {
 	if path, ok := EnvOverride("CONFIG_DIR"); ok {
-		return resolveParentSteps(path)
+		return ResolveParentSteps(path)
 	}
 	root, err := os.UserConfigDir()
 	if err != nil {
 		root = ".config"
 	}
-	return withInstanceDir(filepath.Join(resolveParentSteps(root), ProductDir), instance)
+	return withInstanceDir(filepath.Join(ResolveParentSteps(root), ProductDir), instance)
 }
 
 // ConfigPathForInstance is the path of config.toml of the named instance, as
@@ -535,14 +535,14 @@ func dataDir() string {
 }
 
 // dataDirOverride is MJ_DATA_DIR, with its `..` resolved as the system
-// resolves it (resolveParentSteps), so the paths built under it name the
+// resolves it (ResolveParentSteps), so the paths built under it name the
 // directory the system reaches.
 func dataDirOverride() (string, bool) {
 	path, ok := EnvOverride("DATA_DIR")
 	if !ok {
 		return "", false
 	}
-	return resolveParentSteps(path), true
+	return ResolveParentSteps(path), true
 }
 
 // defaultDataDir is the default instance's data directory: no instance, no override.
@@ -568,16 +568,16 @@ func userDataLocalDir() (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		return filepath.Join(resolveParentSteps(home), "Library", "Application Support"), true
+		return filepath.Join(ResolveParentSteps(home), "Library", "Application Support"), true
 	default:
 		if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
-			return resolveParentSteps(dir), true
+			return ResolveParentSteps(dir), true
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", false
 		}
-		return filepath.Join(resolveParentSteps(home), ".local", "share"), true
+		return filepath.Join(ResolveParentSteps(home), ".local", "share"), true
 	}
 }
 

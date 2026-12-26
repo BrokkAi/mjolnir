@@ -592,7 +592,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			}
 			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts)
 			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
-			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0][0] != "muse" {
+			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0].ProfileID != "muse" {
 				t.Fatalf("pool = %+v, %v", pool, err)
 			}
 			got, err := state.startCreateSession(t.Context(), req)
@@ -814,7 +814,7 @@ func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
 			}
 			out := map[string]string{}
 			for _, entry := range none.Unavailable {
-				out[entry[0]] = entry[1]
+				out[entry.ProfileID] = entry.Reason.English()
 			}
 			return out
 		}
@@ -823,6 +823,19 @@ func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
 		setKind("muse-native", core.HarnessKindMuse)
 		_, err := backend.SubagentCandidates(t.Context(), host, nil)
 		got := reasons(err)
+		words := server.ApiFailureFromError(t.Context(), err).Words
+		for lang, parts := range map[l10n.Language][]string{
+			"en": {"no sub-agent profile is available: muse (Muse Code ACP supports one workspace root; use a single-repository bundle without attached directories); muse-native (its harness changed from muse-native to muse)"},
+			"fr": {"aucun profil de sous-agent", "son harness", "une seule racine"},
+			"es": {"ningún perfil de subagente", "su harness", "una sola raíz"},
+		} {
+			answer := words.In(l10n.For(lang))
+			for _, part := range parts {
+				if !strings.Contains(answer, part) {
+					t.Errorf("%s missing %s in %v (%v)", lang, part, answer, err)
+				}
+			}
+		}
 		if !strings.Contains(got["muse-native"], "harness changed") || !strings.Contains(got["muse"], "one workspace root") {
 			t.Fatalf("changed to Muse Code ACP: unavailable = %v", got)
 		}

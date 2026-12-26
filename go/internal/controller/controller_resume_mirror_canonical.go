@@ -68,7 +68,7 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.Mater
 	if fields.QueuedPrompts != nil {
 		queue = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
 		for _, queued := range queue {
-			if queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+			if !queued.Kind.IsPrompt() {
 				configIDs = append(configIDs, queued.CommandID)
 			}
 		}
@@ -79,7 +79,7 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.Mater
 	}
 	queue = slices.DeleteFunc(queue, func(queued core.CanonicalQueuedPrompt) bool {
 		_, done := settled[queued.CommandID]
-		return done && queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig
+		return done && !queued.Kind.IsPrompt()
 	})
 	return projection, generation, queue, nil
 }
@@ -436,7 +436,7 @@ func cloneCanonicalMailbox(mailbox core.CanonicalMailbox) core.CanonicalMailbox 
 func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt, activeCommandID string) {
 	queued := make(map[string]struct{}, len(queuedPrompts))
 	for i := range queuedPrompts {
-		if queuedPrompts[i].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig {
+		if queuedPrompts[i].Kind.IsPrompt() {
 			queued[queuedPrompts[i].CommandID] = struct{}{}
 		}
 	}
@@ -503,7 +503,7 @@ func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queue
 	}
 	renames := map[string]string{}
 	for i := range queuedPrompts {
-		if queuedPrompts[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+		if !queuedPrompts[i].Kind.IsPrompt() {
 			continue
 		}
 		oldID := queuedPrompts[i].CommandID
@@ -590,11 +590,11 @@ func selectConfirmedMirrorQueue(confirmed []core.MaterializedQueuedPrompt, queue
 	seen := make(map[string]struct{}, len(confirmed))
 	next := 0
 	for _, captured := range queued {
-		isConfig := captured.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig
+		isConfig := !captured.Kind.IsPrompt()
 		matches := false
 		if next < len(confirmed) {
 			confirmedID := confirmed[next].CommandID
-			_, confirmedConfig := confirmed[next].Kind.(core.QueuedCommandKindSetConfig)
+			confirmedConfig := !core.CanonicalQueueKind(confirmed[next].Kind).IsPrompt()
 			if isConfig {
 				matches = confirmedConfig && confirmedID == captured.CommandID
 			} else {
@@ -629,7 +629,7 @@ func selectConfirmedMirrorQueue(confirmed []core.MaterializedQueuedPrompt, queue
 func queuedRestartContinuationID(queued []core.CanonicalQueuedPrompt, commandID string) string {
 	root := core.CarriedCommand(commandID)
 	for i := range queued {
-		if queued[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+		if !queued[i].Kind.IsPrompt() {
 			continue
 		}
 		if queued[i].CommandID != commandID && core.CarriedCommand(queued[i].CommandID) == root {
@@ -746,7 +746,7 @@ func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fi
 	}
 	root := core.CarriedCommand(settledID)
 	for _, q := range canonical.QueuedPrompts {
-		if q.Kind.Kind != core.CanonicalQueuedCommandKindSetConfig && core.CarriedCommand(q.CommandID) == root {
+		if q.Kind.IsPrompt() && core.CarriedCommand(q.CommandID) == root {
 			return "", nil
 		}
 	}

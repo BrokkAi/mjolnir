@@ -3141,6 +3141,139 @@ func TestQueueChangesProjectOnlyFromTheirCompletionEvents(t *testing.T) {
 	}
 }
 
+// A configuration change removed from the queue never applies, so its waiter
+// reads a rejection row from api_config_results. Without the row the waiter
+// polls until its 60 second deadline (#3095).
+
+func projectionQueuedConfigurations() map[string]core.RelayCommand {
+	return map[string]core.RelayCommand{
+		"set-config":   core.RelayCommandSetConfig{Key: "model", Value: "gpt-9"},
+		"set-mode":     core.RelayCommandSetSessionMode{ModeID: "plan"},
+		"restore-mode": core.RelayCommandRestoreExecutionMode{},
+	}
+}
+
+func projectionQueueIDs(session *core.MaterializedSession) []string {
+	ids := []string{}
+	for _, queued := range session.QueuedPrompts {
+		ids = append(ids, queued.CommandID)
+	}
+	return ids
+}
+
+func projectionQueueChanged(removed ...string) core.RelayObservationCommandCompleted {
+	return core.RelayObservationCommandCompleted{
+		CommandID: "remove",
+		Outcome:   core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removed},
+	}
+}
+
+func projectionConfigRemoved(ids ...string) []core.MaterializedConfigResult {
+	reason := "the queued configuration change was removed"
+	results := []core.MaterializedConfigResult{}
+	for _, id := range ids {
+		results = append(results, core.MaterializedConfigResult{ConfigID: id, Value: &reason})
+	}
+	return results
+}
+
+func TestRemovingAQueuedConfigurationChangeRejectsOnlyThatChange(t *testing.T) {
+	for name, command := range projectionQueuedConfigurations() {
+		t.Run(name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("remove-config")
+			projectionApplyObservation(t, &session, projectionQueued("keep-prompt", projectionPrompt("keep"), 10))
+			projectionApplyObservation(t, &session, projectionQueued("removed-config", command, 11))
+			projectionApplyObservation(t, &session, projectionQueued("remove-prompt", projectionPrompt("remove"), 12))
+			projectionApplyObservation(t, &session, projectionQueued("keep-config", core.RelayCommandSetConfig{Key: "effort", Value: "high"}, 13))
+			projectionApplyObservation(t, &session, projectionQueued("remove", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "removed-config"}, 14))
+
+			mutation := projectionApply(t, &session, projectionEvent(t, &session, projectionQueueChanged("removed-config")))
+			if want := projectionConfigRemoved("removed-config"); !reflect.DeepEqual(mutation.ConfigResults, want) {
+				t.Fatalf("config results = %#v, want %#v", mutation.ConfigResults, want)
+			}
+			if got, want := projectionQueueIDs(&session), []string{"keep-prompt", "remove-prompt", "keep-config"}; !slices.Equal(got, want) {
+				t.Fatalf("queue = %v, want %v", got, want)
+			}
+
+			// Removing a queued prompt leaves the other entries' waiters alone.
+			mutation = projectionApply(t, &session, projectionEvent(t, &session, projectionQueueChanged("remove-prompt")))
+			if len(mutation.ConfigResults) != 0 {
+				t.Fatalf("removing a prompt wrote config results %#v", mutation.ConfigResults)
+			}
+		})
+	}
+}
+
+func TestClearingTheQueueRejectsEveryQueuedConfigurationChangeInQueueOrder(t *testing.T) {
+	events := func() ([]core.MaterializedConfigResult, []string) {
+		session := core.MaterializedSessionEmpty("clear-config")
+		configurations := projectionQueuedConfigurations()
+		projectionApplyObservation(t, &session, projectionQueued("prompt-a", projectionPrompt("a"), 10))
+		projectionApplyObservation(t, &session, projectionQueued("set-config", configurations["set-config"], 11))
+		projectionApplyObservation(t, &session, projectionQueued("prompt-b", projectionPrompt("b"), 12))
+		projectionApplyObservation(t, &session, projectionQueued("set-mode", configurations["set-mode"], 13))
+		projectionApplyObservation(t, &session, projectionQueued("restore-mode", configurations["restore-mode"], 14))
+		projectionApplyObservation(t, &session, projectionQueued("remove", core.RelayCommandClearQueuedPrompts{}, 15))
+		// The worker names the removed commands in its own order; a
+		// replayed projection must not depend on it.
+		mutation := projectionApply(t, &session, projectionEvent(t, &session, projectionQueueChanged("restore-mode", "prompt-b", "set-config", "prompt-a", "set-mode")))
+		return mutation.ConfigResults, projectionQueueIDs(&session)
+	}
+	results, queue := events()
+	if want := projectionConfigRemoved("set-config", "set-mode", "restore-mode"); !reflect.DeepEqual(results, want) {
+		t.Fatalf("config results = %#v, want %#v", results, want)
+	}
+	if len(queue) != 0 {
+		t.Fatalf("queue = %v", queue)
+	}
+	replayed, _ := events()
+	if !reflect.DeepEqual(replayed, results) {
+		t.Fatalf("replayed config results = %#v, want %#v", replayed, results)
+	}
+}
+
+func TestAQueueChangeNamingAnAppliedConfigurationChangeKeepsItsResult(t *testing.T) {
+	session := core.MaterializedSessionEmpty("applied-config")
+	projectionApplyObservation(t, &session, projectionQueued("applied", core.RelayCommandSetConfig{Key: "model", Value: "gpt-9"}, 10))
+	projectionApplyObservation(t, &session, projectionStarted("applied", 11))
+	mutation := projectionApply(t, &session, projectionEvent(t, &session, core.RelayObservationCommandCompleted{
+		CommandID: "applied",
+		Outcome:   core.RelayCommandOutcomeConfigured{},
+	}))
+	if want := []core.MaterializedConfigResult{{ConfigID: "applied"}}; !reflect.DeepEqual(mutation.ConfigResults, want) {
+		t.Fatalf("config results = %#v, want %#v", mutation.ConfigResults, want)
+	}
+
+	// A late or stale removal names a command that left the queue, and one
+	// that never was in it.
+	mutation = projectionApply(t, &session, projectionEvent(t, &session, projectionQueueChanged("applied", "unknown")))
+	if len(mutation.ConfigResults) != 0 {
+		t.Fatalf("a queue change overwrote the applied result: %#v", mutation.ConfigResults)
+	}
+}
+
+func TestASessionModeChangeResultIsReportedToItsWaiter(t *testing.T) {
+	kind := core.RelayCommandKindSetSessionMode
+	refused := "mode refused"
+	for name, test := range map[string]struct {
+		observation core.RelayObservation
+		result      *string
+	}{
+		"set":         {core.RelayObservationCommandCompleted{Command: &kind, CommandID: "set-mode", Outcome: core.RelayCommandOutcomeSessionModeSet{}}, nil},
+		"rejected":    {core.RelayObservationCommandRejected{CommandID: "set-mode", Command: kind, Message: refused}, &refused},
+		"interrupted": {core.RelayObservationCommandInterrupted{CommandID: "set-mode", Command: kind, Message: refused}, &refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("mode-result")
+			projectionApplyObservation(t, &session, projectionQueued("set-mode", core.RelayCommandSetSessionMode{ModeID: "plan"}, 10))
+			mutation := projectionApply(t, &session, projectionEvent(t, &session, test.observation))
+			if want := []core.MaterializedConfigResult{{ConfigID: "set-mode", Value: test.result}}; !reflect.DeepEqual(mutation.ConfigResults, want) {
+				t.Fatalf("config results = %#v, want %#v", mutation.ConfigResults, want)
+			}
+		})
+	}
+}
+
 func TestRejectedCloseRollsClosingProjectionBackToIdle(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionApplyObservation(t, &session, projectionQueued("close-1", core.RelayCommandClose{
@@ -4667,5 +4800,75 @@ func TestAPendingQuestionKeepsItsWords(t *testing.T) {
 	}
 	if held := session.PendingElicitations[0]; *held.Title != "Settings" || held.Message != message.English() {
 		t.Errorf("wording the question changed the session's own: %+v", held)
+	}
+}
+
+// The worker folds a command queued with InsertAtFront into the head of its
+// durable queue (a Move's quota continuation, submitted with SubmitFront).
+// The daemon's projection of the same events must list the queue in the
+// same order, prompts and configuration changes alike, or the dashboard
+// shows it wrong and order checks such as Move's queue confirmation fail.
+func TestTheProjectedQueueKeepsTheWorkerQueueOrder(t *testing.T) {
+	type queued struct {
+		commandID string
+		command   core.RelayCommand
+		front     bool
+	}
+	prompt := func(id string, front bool) queued { return queued{id, projectionPrompt(id), front} }
+	for _, check := range []struct {
+		name   string
+		queue  []queued
+		expect []string
+	}{
+		{"appended", []queued{prompt("a", false), prompt("b", false)}, []string{"a", "b"}},
+		{"one at the front", []queued{prompt("a", false), prompt("b", false), prompt("c", true)}, []string{"c", "a", "b"}},
+		{"each at the front", []queued{prompt("a", false), prompt("b", true), prompt("c", true)}, []string{"c", "b", "a"}},
+		{"configuration changes", []queued{
+			prompt("a", false),
+			{"model", core.RelayCommandSetConfig{Key: "model", Value: "large"}, true},
+			{"plan", core.RelayCommandSetSessionMode{ModeID: "plan"}, false},
+			{"restore", core.RelayCommandRestoreExecutionMode{}, true},
+			{"resume", core.RelayCommandResumeAfterQuota{}, true},
+		}, []string{"resume", "restore", "model", "a", "plan"}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			worker := core.NewRelaySnapshot("queue-order")
+			daemon := core.MaterializedSessionEmpty("queue-order")
+			for i, entry := range check.queue {
+				next := projectionEvent(t, &daemon, core.RelayObservationCommandQueued{
+					CommandID: entry.commandID, Command: entry.command, CreatedAtMs: int64(i + 1), InsertAtFront: entry.front,
+				})
+				next.CommandID = &entry.commandID
+				projectionRedigest(t, &next)
+				if err := core.ApplyRelayEvent(&worker, &next); err != nil {
+					t.Fatal(err)
+				}
+				projectionApply(t, &daemon, next)
+			}
+			// A resubmitted command ID is answered from the ledger and
+			// records no event, so it can never move a queued entry.
+			last := check.queue[len(check.queue)-1]
+			machine := core.DispatchMachineBorrowed(&worker)
+			effects := core.DispatchStep(&machine, core.DispatchEventSubmit{CommandID: last.commandID, Command: last.command})
+			if reply, ok := effects[len(effects)-1].(core.DispatchEffectReply); !ok || reply.Err != nil {
+				t.Fatalf("resubmit effects = %#v", effects)
+			} else if _, duplicate := reply.Result.(core.SubmitResultDuplicate); !duplicate {
+				t.Fatalf("resubmit result = %#v", reply.Result)
+			}
+			workerOrder := make([]string, 0, len(worker.QueuedPrompts))
+			for _, entry := range worker.QueuedPrompts {
+				workerOrder = append(workerOrder, entry.CommandID)
+			}
+			daemonOrder := make([]string, 0, len(daemon.QueuedPrompts))
+			for _, entry := range daemon.QueuedPrompts {
+				daemonOrder = append(daemonOrder, entry.CommandID)
+			}
+			if !slices.Equal(workerOrder, check.expect) {
+				t.Errorf("worker queue = %q, want %q", workerOrder, check.expect)
+			}
+			if !slices.Equal(daemonOrder, workerOrder) {
+				t.Errorf("projected queue = %q, worker queue = %q", daemonOrder, workerOrder)
+			}
+		})
 	}
 }

@@ -1645,12 +1645,17 @@ func DiscoverRepositories(git checkpoint.GitCommandRunner, roots []string) []str
 	return discovered
 }
 
+// Tests replace repositoryRootStat to stall the read.
+var repositoryRootStat = os.Stat
+
 // RepositoryRoot is the top level of the work tree that contains directory,
 // and false when there is none to review: directory does not exist, is not a
 // directory, is in no repository, or is in a repository without a work tree.
 // Any other failure is an error, because directory may be in a repository.
 func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, bool, error) {
-	info, err := os.Stat(directory)
+	info, err := checkpoint.LocalFileRead(git, "workspace directory", func() (fs.FileInfo, error) {
+		return repositoryRootStat(directory)
+	})
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
 		return "", false, nil
 	}

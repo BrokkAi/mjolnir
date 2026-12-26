@@ -131,3 +131,47 @@ func TestMoveAndResumeOntoNitroKeepASavedDirectoryTheLaunchChecksRefuse(t *testi
 		}
 	}
 }
+
+// A Container Settings save on Nitro keeps a saved directory the launch checks
+// refuse, so a size-only change or a removal is accepted, while a directory the
+// save adds still gets the launch checks. A target that attaches the saved
+// directory still refuses it (#3081).
+func TestContainerSettingsKeepLegacyDirectoryOnlyOnNitro(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_CONTAINER_SETTINGS_NITRO_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig(t)
+	docker := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: docker.SSH, ContainerTemplate: docker.ContainerTemplate}
+	saved := []core.AdditionalMount{{Source: "/srv/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
+	size := core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	for _, target := range []string{"docker", "nitro"} {
+		session := store.CheckpointTestSession(target)
+		session.TargetTemplateID = target
+		session.AdditionalMounts = saved
+		requireNoError(t, store.SaveSession(&session))
+		c := preflightController(config, session)
+		save := func(mounts []core.AdditionalMount) error {
+			return c.UpdateSessionContainerSettings(session.ID, size, mounts, nil, core.ProcessExecutor{})
+		}
+		if target == "docker" {
+			requireErrorContains(t, save(saved), "/srv/a,b")
+			continue
+		}
+		requireNoError(t, save(saved))
+		check := func(want []core.AdditionalMount) {
+			t.Helper()
+			state, err := store.LoadState()
+			requireNoError(t, err)
+			got := state.Sessions.Index(session.ID)
+			if got.ResourceAllocation != size || !slices.Equal(got.AdditionalMounts, want) {
+				t.Fatalf("stored size %#v, directories %v", got.ResourceAllocation, got.AdditionalMounts)
+			}
+		}
+		check(saved)
+		requireErrorContains(t, save(append(slices.Clone(saved), core.AdditionalMount{Source: "/srv/new,x", Destination: "/mnt/new", Access: core.MountAccessRo})), "/srv/new,x")
+		requireNoError(t, save(nil))
+		check(nil)
+	}
+}

@@ -850,7 +850,7 @@ func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", fixedGithubToken(nil))
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", core.FixedGithubToken(nil))
 		}()
 	}
 	wait.Wait()
@@ -896,7 +896,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
 		}
-		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, fixedGithubToken(token))
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, core.FixedGithubToken(token))
 		mu.Lock()
 		defer mu.Unlock()
 		return fetchResult{err, fetches}
@@ -1013,7 +1013,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, fixedGithubToken(token))
+			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, core.FixedGithubToken(token))
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}
@@ -1432,7 +1432,7 @@ func TestLaunchSnapshotAndRawConversionOmitRemoteCredentials(t *testing.T) {
 	session.Project = &project
 	conversion, err := planRawHistoryOnlyMirror(&session, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
-	source := conversion.source
+	source := conversion.source.Network
 	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
 		t.Fatalf("unexpected redacted source %+v", source)
 	}
@@ -1456,7 +1456,7 @@ func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
 	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
 	want := "ssh://git@github.com/owner/repo.git"
-	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+	if source := conversion.source.Network; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
 		t.Fatalf("unexpected planned source %+v", source)
 	}
 }
@@ -1469,7 +1469,7 @@ func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
 	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
 		t.Helper()
 		requireNoError(t, applyRawToWorkspace(session, conversion))
-		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+		for _, source := range []core.NetworkGitSource{conversion.source.Network, session.Project.NetworkSources["project"]} {
 			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
 				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
 			}

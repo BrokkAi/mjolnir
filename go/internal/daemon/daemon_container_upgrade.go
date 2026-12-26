@@ -214,6 +214,23 @@ func refuseUpgradeAfterTeardownBegan(sessionID string, intent *store.SessionRest
 	return core.RefusalPreconditionf("Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.", sessionID).Final()
 }
 
+// selectionForRetainedPreview is the selection without the settings dialog's
+// mount history, which a recorded intent cannot reproduce. Only the comparison
+// with the retained preview ignores it; the request key keeps it.
+func selectionForRetainedPreview(selection core.ContainerUpgradePreview) core.ContainerUpgradePreview {
+	if selection.Settings != nil {
+		settings := *selection.Settings
+		settings.MountHistory = nil
+		selection.Settings = &settings
+	}
+	return selection
+}
+
+// containerUpgradeBeforeAcceptance runs before validating an existing intent
+// or after recording a new one. It gets the acceptance sender,
+// so a test can count the requests that wait on the acceptance.
+var containerUpgradeBeforeAcceptance func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]])
+
 // Acceptance returns only after the selection is durable. The lifecycle
 // continues independently of the caller and of daemon handoff while idle.
 func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.ContainerUpgradeRequest) error {
@@ -221,11 +238,6 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		return errors.New("container upgrade requires acknowledgment that writable-layer state may be lost")
 	}
 	sessionID := request.Selection.SessionID
-	encodedSelection, err := core.SerdeJSON(request.Selection)
-	if err != nil {
-		return err
-	}
-	requestKey := string(encodedSelection)
 	type loadedRestart struct {
 		intent  store.SessionRestartIntent
 		session core.SessionRecord
@@ -244,29 +256,23 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		settings = &copied
 	}
 	var existing *store.SessionRestartIntent
+	var start lifecycleStart
+	var operationID string
 	if loaded.found {
-		selection := request.Selection
-		if selection.Settings != nil {
-			unconfirmed := *selection.Settings
-			unconfirmed.MountHistory = nil
-			selection.Settings = &unconfirmed
-		}
 		owned := loaded.intent.ContainerUpgrade != nil
 		var retained core.ContainerUpgradePreview
 		if owned {
 			retained = retainedUpgradePreview(loaded.intent.ContainerUpgrade, loaded.session)
 		}
+		selection := selectionForRetainedPreview(request.Selection)
 		if !owned || !containerUpgradePreviewsEqual(&retained, &selection) {
 			return errors.New("another Restart or upgrade already owns this environment")
 		}
-		running := withOwner(r, func(owner *runtimeStateOwner) bool {
-			active, ok := owner.lifecycle[sessionID]
-			return ok && active.kind == lifecycleKindUpgradeContainer && active.isRunning()
-		})
-		if running {
-			return nil
-		}
 		existing = &loaded.intent
+		start = lifecycleStartRequest(restartIntentRequestKey(existing.OperationID), nil, nil)
+		if existing.Phase == store.SessionRestartPhaseRecreatingContainer {
+			start.phase = lifecyclePhaseRetiringContainer{}
+		}
 	} else {
 		if settings == nil && !request.Selection.Available {
 			return errors.New("this container already uses the selected image")
@@ -304,20 +310,28 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		}); err != nil {
 			return err
 		}
-	}
-	var phase lifecyclePhase = lifecyclePhaseExecuting{}
-	if existing != nil && existing.Phase == store.SessionRestartPhaseRecreatingContainer {
-		phase = lifecyclePhaseRetiringContainer{}
+		encodedSelection, err := core.SerdeJSON(request.Selection)
+		if err != nil {
+			return err
+		}
+		operationID, err = core.NewCommandID("container-upgrade")
+		if err != nil {
+			return err
+		}
+		start = lifecycleStartRequest(string(encodedSelection), nil, nil)
+		key := restartIntentRequestKey(operationID)
+		start.upgradeRetryKey = &key
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
-	start := lifecycleStartRequest(requestKey, nil, nil)
-	start.phase = phase
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindUpgradeContainer, start, acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The acceptance sender ends with the work: a callback that fails
 			// before acceptance publishes its failure through the lifecycle's
 			// result watch.
 			defer accepted.Close()
+			if existing != nil && containerUpgradeBeforeAcceptance != nil {
+				containerUpgradeBeforeAcceptance(sessionID, accepted)
+			}
 			cancelled := control.Cancelled
 			// A new upgrade must not record an intent it cannot carry out. One
 			// already recorded owns the environment and is retried, unless a
@@ -371,10 +385,6 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if recorded != nil {
 					return *recorded, nil
 				}
-				operationID, err := core.NewCommandID("container-upgrade")
-				if err != nil {
-					return store.SessionRestartIntent{}, err
-				}
 				current, err := controller.ControllerLoad()
 				if err != nil {
 					return store.SessionRestartIntent{}, err
@@ -402,6 +412,9 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if err != nil {
 				return nil, err
 			}
+			if existing == nil && containerUpgradeBeforeAcceptance != nil {
+				containerUpgradeBeforeAcceptance(sessionID, accepted)
+			}
 			if err := state.bindRestartIntent(sessionID, intent.OperationID); err != nil {
 				return nil, err
 			}
@@ -409,17 +422,26 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return state.restartAdmitted(ctx, &sessionAdmission, sessionID, control, intent)
 		})
 	if err != nil {
+		accepted.Close()
+		acceptance.Close()
 		return err
 	}
-	runtime := r
-	result := operation.result.Clone()
-	goLogged("container upgrade result", func() {
-		defer result.Close()
-		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-			slog.Warn("container upgrade retained its environment and recovery intent", "error", errorChainText(err))
-		}
-		runtime.removeCompletedLifecycle(result)
-	})
+	defer operation.result.Close()
+	defer operation.acceptance.Close()
+	if operation.acceptance.SameChannel(acceptance) {
+		// Only the request that registered the work monitors its result.
+		result := operation.result.Clone()
+		goLogged("container upgrade result", func() {
+			defer result.Close()
+			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+				slog.Warn("container upgrade retained its environment and recovery intent", "error", errorChainText(err))
+			}
+			r.removeCompletedLifecycle(result)
+		})
+	} else {
+		accepted.Close()
+		acceptance.Close()
+	}
 	_, err = operation.confirmAcceptance(ctx)
 	return err
 }

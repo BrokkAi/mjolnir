@@ -2261,20 +2261,41 @@ func (c *dashboardContext) loadResumePreview() {
 }
 
 // reportedSessionNotice is the newest runtime notice about sessionID the
-// dashboard has already shown, as it showed it.
-func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+// dashboard has already shown, with the daemon incarnation that published it.
+func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
 	if c.runtimeNotices == nil {
-		return "", false
+		return "", wiretypes.RuntimeNotice{}, false
 	}
 	published := c.runtimeNotices.Latest()
 	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
 		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
-			return c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text), true
+			return published.Incarnation, notice, true
 		}
 	}
-	return "", false
+	return "", wiretypes.RuntimeNotice{}, false
+}
+
+// showRuntimeNotice shows a notice that incarnation published, under the
+// key that keeps it one entry in Recent messages however often it is shown.
+func (c *dashboardContext) showRuntimeNotice(incarnation string, notice wiretypes.RuntimeNotice) {
+	c.dashboard.SetSessionNotice(notice.SessionID, notice.Text, chat.NoticeKey{Incarnation: incarnation, ID: notice.ID})
+}
+
+// showLaunchStatus is what the footer says as a launch registers or
+// finishes: what the daemon reported creation changed for sessionID (a
+// profile fallback, a folder edited directly), else status. The change
+// replaces the status instead of leading it, because the one-row footer
+// cuts an overflowing notice short to point to Recent messages, and that
+// would cut the change. The session row still shows the launch's progress,
+// and Recent messages names the session the change is about.
+func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
+	if incarnation, changed, ok := c.reportedSessionNotice(sessionID); ok {
+		c.showRuntimeNotice(incarnation, changed)
+		return
+	}
+	c.dashboard.SetNotice(status)
 }
 
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
@@ -2305,14 +2326,8 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			create.ProviderOfProfile = ""
 			action = create
 		}
-		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
-		// The daemon publishes what creation changed (a profile fallback, a
-		// delegation downgrade) before it answers. Lead with that change so a
-		// narrow single-line footer does not clip it behind the launch status.
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			launching = changed + " " + launching
-		}
-		c.dashboard.SetNotice(launching)
+		c.showLaunchStatus(sessionID,
+			tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName)))
 		if stillLaunching {
 			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 				cancelled:   registered.cancelled,
@@ -2411,11 +2426,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		ready := l10n.F("Session %s is ready", name)
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			ready = changed + " " + ready
-		}
-		c.dashboard.SetNotice(ready)
+		c.showLaunchStatus(sessionID, l10n.F("Session %s is ready", name))
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.

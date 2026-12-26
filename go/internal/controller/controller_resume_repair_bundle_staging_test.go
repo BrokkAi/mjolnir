@@ -1,0 +1,207 @@
+//go:build !windows
+
+package controller
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// bundleRecoveryExecutor runs an SSH-bare target's commands on this
+// computer, except that the worker's restore-checkpoint step runs in this
+// process and the liveness probe that follows it ends the recovery.
+type bundleRecoveryExecutor struct {
+	core.ProcessExecutor
+	workerRan bool
+	workerErr error
+}
+
+func (e *bundleRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	script := ""
+	if len(command.Args) > 0 {
+		script = command.Args[len(command.Args)-1]
+	}
+	if spec := regexp.MustCompile(`'restore-checkpoint' '--spec' '([^']+)' '--missing-checkout'`).FindStringSubmatch(script); spec != nil {
+		// ssh starts the command in the remote home directory.
+		e.workerRan = true
+		e.workerErr = worker.RestoreCheckoutFromSpecFile(filepath.Join(os.Getenv("HOME"), spec[1]))
+		if e.workerErr != nil {
+			return core.CommandOutput{Status: 1, Stderr: []byte(e.workerErr.Error())}, nil
+		}
+		return core.CommandOutput{}, nil
+	}
+	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		return core.CommandOutput{Status: 1, Stderr: []byte("liveness is not part of this test")}, nil
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+// A bundle's destinations are paths inside the session's workspace. One that
+// names the worker's ready marker in the staging directory must still be
+// recovered, not mistaken for the marker (#2795).
+func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMarker(t *testing.T) {
+	const child = "MJ_BUNDLE_MARKER_DESTINATION_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::repair::bundle_staging_tests", t.Name())).
+			Env(child, "1").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	// The primary checkout and the other checkouts are staged by separate
+	// code, so each case puts the marker's name on one of them.
+	for index, test := range []struct{ name, primary, second string }{
+		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub"},
+		{"the marker for the primary repository", ".mj-checkouts-restored", "second"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sessionID := strings.Repeat(string("ab"[index]), 32)
+			temp := t.TempDir()
+			type repository struct {
+				id, destination, origin, source, head string
+			}
+			repositories := []repository{{id: "project", destination: test.primary}, {id: "second", destination: test.second}}
+			bundle := core.ProjectBundle{PrimaryRepo: "project"}
+			for i := range repositories {
+				r := &repositories[i]
+				r.origin = filepath.Join(temp, r.id+".git")
+				r.source = filepath.Join(temp, r.id+"-source")
+				repairGit(t, temp, "init", "--bare", r.origin)
+				repairGit(t, temp, "clone", "-c", "core.autocrlf=false", r.origin, r.source)
+				repairGit(t, r.source, "config", "user.email", "test@example.com")
+				repairGit(t, r.source, "config", "user.name", "Test")
+				requireNoError(t, os.WriteFile(filepath.Join(r.source, "tracked"), []byte("base\n"), 0o666))
+				repairGit(t, r.source, "add", "tracked")
+				repairGit(t, r.source, "commit", "-m", "base")
+				repairGit(t, r.source, "push", "origin", "HEAD")
+				// A bundle's repositories are cloned from network remotes; this one
+				// is reached through the ssh stand-in below.
+				repairGit(t, r.source, "remote", "set-url", "origin", "git@builder.invalid:"+r.origin)
+				requireNoError(t, os.WriteFile(filepath.Join(r.source, "tracked"), []byte(r.id+" commit\n"), 0o666))
+				repairGit(t, r.source, "commit", "-am", "unpushed")
+				r.head = repairGit(t, r.source, "rev-parse", "HEAD")
+				requireNoError(t, os.WriteFile(filepath.Join(r.source, "tracked"), []byte(r.id+" edited\n"), 0o666))
+				local := r.source
+				bundle.Repositories = append(bundle.Repositories, core.ProjectRepository{ID: r.id, Local: &local, Destination: r.destination})
+			}
+
+			// A bundle session on an SSH-bare target whose workspace is gone.
+			home := filepath.Join(temp, "profile")
+			requireNoError(t, os.MkdirAll(home, 0o777))
+			requireNoError(t, os.WriteFile(filepath.Join(home, "settings.json"), []byte("{}"), 0o666))
+			requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o666))
+			// The target is this computer, reached through an ssh that runs the
+			// command line in HOME, so the worker's root and the workspace are
+			// directories of this test.
+			bin, ssh := filepath.Join(temp, "bin"), filepath.Join(temp, "ssh-home")
+			requireNoError(t, os.MkdirAll(ssh, 0o777))
+			requireNoError(t, os.MkdirAll(bin, 0o777))
+			core.InstallScriptOnlyFake(bin, "ssh", "for last; do :; done\ncd \"$HOME\" && exec sh -c \"$last\"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("HOME", ssh)
+			core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+			t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+			workspace := filepath.Join(temp, "workspace", sessionID)
+			// The installed worker is the test dispatcher, which runs this script
+			// for every command the recovery gives it other than the ones the
+			// executor answers.
+			workerRoot := filepath.Join(ssh, core.SshBareWorkerRoot(core.SshHostOsPosix, sessionID))
+			requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+			requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "hel.script"), []byte("exit 0\n"), 0o666))
+			session := store.CheckpointTestSession(sessionID)
+			session.State = core.SessionStateError
+			session.Checkpoint = nil
+			session.TargetTemplateID = "ssh-bare"
+			session.Target = core.TargetLocatorSshBare{Host: "builder.invalid", Workspace: workspace}
+			config := core.DefaultConfig()
+			config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+			config.Targets["ssh-bare"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder.invalid"}}
+			config.Bundles[session.BundleID] = bundle
+			requireNoError(t, store.SaveSession(&session))
+
+			// The mirror holds both repositories as the session last left them.
+			root := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+			requireNoError(t, os.MkdirAll(root, 0o777))
+			var files []checkpoint.ManifestFile
+			var covered []string
+			for _, r := range repositories {
+				pack := filepath.Join(root, r.id+"-pack")
+				snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, r.source, pack, nil, nil)
+				requireNoError(t, err)
+				snapshot.Metadata.OriginURL = ctlStr("https://example.com/" + r.id + ".git")
+				metadata, err := core.SerdeJSON(snapshot.Metadata)
+				requireNoError(t, err)
+				for name, data := range map[string][]byte{
+					"metadata.json": metadata,
+					"checkout.json": []byte(`{"checkout_subdirectory":null}`),
+				} {
+					requireNoError(t, os.WriteFile(filepath.Join(root, r.id+"-"+name), data, 0o666))
+					files = append(files, repairManifestFile("git/"+r.id+"/"+name, core.SyncTypeWholeFile, r.id+"-"+name, uint64(len(data)), ctlStr(repairSha256Hex(data)), []string{}))
+				}
+				if snapshot.Pack == nil {
+					t.Fatalf("%s: the snapshot has no pack", r.id)
+				}
+				packBytes, err := os.ReadFile(*snapshot.Pack)
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(pack, packBytes, 0o666))
+				files = append(files, repairManifestFile("git/"+r.id+"/pack", core.SyncTypeWholeFile, r.id+"-pack", uint64(len(packBytes)), ctlStr(repairSha256Hex(packBytes)), []string{}))
+				covered = append(covered, r.id)
+			}
+			publishTestGeneration(t, sessionID, 1, "build", mustMarshalManifest(t, &checkpoint.Manifest{
+				Files:               files,
+				RepositoriesCovered: covered,
+				Trigger:             "test",
+				Git:                 core.GitCaptureCaptured{},
+				GitOrdinals:         map[string]uint64{},
+				RetainedCheckouts:   map[string]string{},
+				GitNotices:          []string{},
+			}))
+
+			state := core.NewStateState()
+			state.EnvironmentOwners.Insert(sessionID, sessionID)
+			state.Sessions.Insert(sessionID, session)
+			controller := &Controller{Config: config, State: state}
+			selection, err := selectRestoreSource(&session, &controller.Config, restoreScopeGitOnly, nil)
+			requireNoError(t, err)
+			requireNoError(t, os.MkdirAll(workspace, 0o777))
+
+			executor := &bundleRecoveryExecutor{}
+			err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+				_, err := controller.recoverMissingCheckout(ctx, sessionID, false, executor, &selection, nil, LifecycleWorker{})
+				return err
+			})
+			// The recovery ends at the liveness probe that follows the worker.
+			if !executor.workerRan {
+				t.Fatalf("the worker's recovery step never ran; the recovery ended with: %v", err)
+			}
+			if executor.workerErr != nil {
+				t.Fatalf("the worker's recovery step failed: %v", executor.workerErr)
+			}
+			if err != nil {
+				t.Logf("recovery ended with: %v", err)
+			}
+			for _, r := range repositories {
+				checkout := filepath.Join(workspace, r.destination)
+				if got := repairGit(t, checkout, "rev-parse", "HEAD"); got != r.head {
+					t.Errorf("%s: HEAD = %s, want %s", r.id, got, r.head)
+				}
+				tracked, err := os.ReadFile(filepath.Join(checkout, "tracked"))
+				requireNoError(t, err)
+				if string(tracked) != r.id+" edited\n" {
+					t.Errorf("%s: tracked = %q", r.id, tracked)
+				}
+			}
+		})
+	}
+}

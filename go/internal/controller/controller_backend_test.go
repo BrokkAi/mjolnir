@@ -176,7 +176,8 @@ func TestGithubTokenIsInheritedOnlyByManagedContainers(t *testing.T) {
 			WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{},
 		},
 	}
-	if !configureGithubTokenEnvironment(&podman) {
+	source := core.FixedGithubToken(ctlStr("token"))
+	if token, err := configureGithubTokenEnvironment(&podman, source); err != nil || token == nil {
 		t.Fatal("a managed container inherits the token")
 	}
 	container := podman.Container
@@ -196,7 +197,7 @@ func TestGithubTokenIsInheritedOnlyByManagedContainers(t *testing.T) {
 	}
 
 	bare := core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}
-	if configureGithubTokenEnvironment(&bare) {
+	if token, err := configureGithubTokenEnvironment(&bare, source); err != nil || token != nil {
 		t.Fatal("a bare target does not inherit the token")
 	}
 	if !reflect.DeepEqual(bare, core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalBare}) {

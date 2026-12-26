@@ -58,6 +58,10 @@ type PurgeUntrackedSession struct {
 	// ReasonWords is Reason in pieces, when the daemon made it in pieces:
 	// purgeUntracked words it in the language of the request it answers.
 	ReasonWords *l10n.Message `json:"-"`
+	// WarningWords is Warnings as the daemon made them: purgeUntracked words
+	// them in the language of a loopback request and counts them for any
+	// other caller.
+	WarningWords []l10n.Message `json:"-"`
 }
 
 // PurgeUntrackedResponse is the purge the daemon finished, including a dry
@@ -156,6 +160,24 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 	localizer := requestLocalizer(ctx)
 	for index := range report.Value.Sessions {
 		row := &report.Value.Sessions[index]
+		// A warning's detail (host paths, Git and I/O errors) is for a
+		// terminal as well; the daemon logged each one at WARN, so any other
+		// caller reads how many there were.
+		count := len(row.WarningWords)
+		if count == 0 {
+			count = len(row.Warnings)
+		}
+		switch {
+		case count > 0 && !direct:
+			row.Warnings = []string{localizer.Count(int64(count),
+				"Purge reported %d warning. See daemon logs for details.",
+				"Purge reported %d warnings. See daemon logs for details.", count)}
+		case row.WarningWords != nil:
+			row.Warnings = make([]string, len(row.WarningWords))
+			for warningIndex, warning := range row.WarningWords {
+				row.Warnings[warningIndex] = warning.In(localizer)
+			}
+		}
 		switch {
 		case row.Status == PurgeUntrackedStatusFailed && !direct:
 			reason := localizer.T("the controller could not purge untracked payloads")

@@ -144,10 +144,11 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		l := l10n.For(language)
 		return TranscriptDisclosures(core.ChatRoleSystem, rustLines(core.SanitizeTerminalText(cut.In(l))), &cut)[0].In(l).Summary
 	}
-	oldSummary := func(finding string, limit int) string {
-		return "- " + strings.Join(strings.Fields(review.BoundTail(finding, limit, "finding")), " ")
-	}
-	if got, want := summary(l10n.English), []string{oldSummary(longFinding, 64), oldSummary(quoted, 2*1024), oldSummary(quotedCut, len(quoted)+len("\n…[finding truncated]…"))}; !slices.Equal(got, want) {
+	if got, want := summary(l10n.English), []string{
+		"- [P2] Keep the queue order across a liv …[finding truncated]…",
+		"- [P3] As before: …[finding truncated]… still applies",
+		"- [P3] As before: …[finding truncated]… still applies …[finding truncated]…",
+	}; !slices.Equal(got, want) {
 		t.Fatalf("the English summary is %q, want %q", got, want)
 	}
 	if got, want := summary("fr"), []string{

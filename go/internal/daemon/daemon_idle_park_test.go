@@ -438,7 +438,7 @@ func TestAPromptQueuedDuringAParkIsDeliveredOnce(t *testing.T) {
 	gate := state.startupDeliveryGate(record.ID)
 	gate.Lock()
 	request := queuedPromptAction("parked-once")
-	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
 		t.Fatal(err)
 	}
 	close(stop)
@@ -479,7 +479,7 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		state := testRuntimeStateLoadingTheStore(t)
 		request := queuedPromptAction("return to draft")
 		request.CommandID = "queued-" + id
-		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request, startupCancellation(t)); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request); err != nil {
 			t.Fatal(err)
 		}
 		return state, request
@@ -496,15 +496,21 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		})
 	})
 	t.Run("handoff", func(t *testing.T) {
+		logs := startupRetryLogs(t)
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
 		state, request := queue(t, "handed-over")
-		waitForStartupPause(t, state)
+		pollDaemonTest(t, daemonTestWait, "the queue to wait for the handoff", func() bool {
+			return startupLogLines(logs, "DEBUG", "startup delivery waits for a daemon upgrade handoff") > 0
+		})
 		if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if pending, err := store.NextStartupDelivery("handed-over"); err != nil || pending == nil || pending.CommandID != request.CommandID {
 			t.Fatalf("the queued prompt = %+v, %v; want it kept", pending, err)
+		}
+		if texts := noticeTexts(state); len(texts) != 0 {
+			t.Errorf("notices = %q, want none", texts)
 		}
 	})
 }

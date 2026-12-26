@@ -715,6 +715,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		printNoninteractiveWelcome()
 		return nil
 	}
+	// Resolve the home before any screen is drawn; later calls read the
+	// remembered answer (core.UserHome).
+	core.UserHome()
 	_, daemonRun := parsed.command.(commandDaemonRun)
 	if daemonRun {
 		// Set this before starting work: the launcher's session checkout can
@@ -2151,8 +2154,8 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.Count(len(queued), "Queued work (%d command):", "Queued work (%d commands):", len(queued)))
 			for index, command := range queued {
 				kind, text := l10n.Tc("queued command kind", "prompt"), queuedContentText(command.Content)
-				if setConfig, ok := command.Kind.(core.QueuedCommandKindSetConfig); ok {
-					kind, text = l10n.Tc("queued command kind", "config"), core.ConfigCommandText(setConfig.Key, setConfig.Value)
+				if config := core.CanonicalQueueKind(command.Kind); !config.IsPrompt() {
+					kind, text = l10n.Tc("queued command kind", "config"), config.ConfigText()
 				}
 				text = strings.ReplaceAll(text, "\n", " ")
 				if runes := []rune(text); len(runes) > 180 {

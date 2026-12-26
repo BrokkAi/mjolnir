@@ -364,7 +364,7 @@ type RuntimeState struct {
 	// Work waiting for one session's harness to become ready: the prompts a
 	// person typed while it started, and the hand-off a restored session
 	// carries. One ordered queue per session, each drained by one task.
-	startupPrompts async.Mutex[map[string]startupQueue]
+	startupPrompts async.Mutex[startupQueues]
 	startupEnqueue async.Mutex[struct{}]
 	// Orders worker admission against Move source sealing, independently per session.
 	startupDeliveryGates async.Mutex[map[string]weak.Pointer[async.Mutex[struct{}]]]
@@ -733,6 +733,15 @@ func durableSessionState(controllerArg *controller.Controller, sessionID string)
 	return session.State, true
 }
 
+// startupQueues is every running startup queue. Each one runs under stop, so
+// firing it ends them all, and once it has fired no queue registers again:
+// their rows stay in SQLite for the next daemon.
+type startupQueues struct {
+	running map[string]startupQueue
+	stop    context.Context
+	stopAll context.CancelFunc
+}
+
 // One supervised drain per session. Pending payloads stay in SQLite.
 type startupQueue struct {
 	identity *arcIdentity
@@ -793,6 +802,7 @@ type activeLifecycle struct {
 	resumeDestination *[2]string
 	notice            *string
 	requestKey        *string
+	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
@@ -840,7 +850,8 @@ func (a *activeLifecycle) isJoinable() bool {
 }
 
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool, permanentClose bool) error {
-	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
+	sameRequest := optionalStringsEqual(a.requestKey, key) ||
+		(a.upgradeRetryKey != nil && key != nil && *a.upgradeRetryKey == *key)
 	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
 	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, !permanentClose || a.permanentClose) {
 	case core.JoinDecisionDifferentRequest:

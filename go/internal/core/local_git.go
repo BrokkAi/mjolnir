@@ -735,8 +735,9 @@ func localStatus(path string) (*string, error) {
 // Git rewrites URLs while answering `remote get-url`. The resolver strips
 // embedded credentials from those endpoints before returning them
 // for the target checkout. The local checkout may be dirty or have commits
-// that are not published; neither affects endpoint selection.
-func ResolveLocalRepository(path string, executor CommandExecutor) (NetworkGitSource, error) {
+// that are not published; neither affects endpoint selection. The result
+// names the checkout and the remote it read the fetch URL from.
+func ResolveLocalRepository(path string, executor CommandExecutor) (ResolvedGitSource, error) {
 	return resolveLocalRepositoryWithRemote(path, executor, nil)
 }
 
@@ -924,8 +925,8 @@ func (r LocalRemoteRepair) Equal(other LocalRemoteRepair) bool {
 // configuration. When a checkout's tracking can be repaired it returns every
 // proposal and no sources; otherwise the sources are in bundle order. Every
 // other error names its repository.
-func ResolveBundleRepositories(bundle *ProjectBundle, executor CommandExecutor) ([]NetworkGitSource, []LocalRemoteRepair, error) {
-	sources := make([]NetworkGitSource, 0, len(bundle.Repositories))
+func ResolveBundleRepositories(bundle *ProjectBundle, executor CommandExecutor) ([]ResolvedGitSource, []LocalRemoteRepair, error) {
+	sources := make([]ResolvedGitSource, 0, len(bundle.Repositories))
 	var repairs []LocalRemoteRepair
 	for i := range bundle.Repositories {
 		repository := &bundle.Repositories[i]
@@ -955,19 +956,19 @@ func ResolveBundleRepositories(bundle *ProjectBundle, executor CommandExecutor) 
 // returns; a repair proposal is returned as it is. A filesystem or Git
 // failure, cancellation included, is not the person's and stays unmarked.
 // Every error but a repair proposal names the repository.
-func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	// A cancelled request must not read a checkout it can no longer find
 	// as the person's missing directory.
 	if executor.CancellationRequested() {
-		return NetworkGitSource{}, OperationCancelled("repository check cancelled")
+		return ResolvedGitSource{}, OperationCancelled("repository check cancelled")
 	}
 	path := *repository.Local
 	info, err := os.Stat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+		return ResolvedGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 	}
 	if err != nil || !info.IsDir() {
-		return NetworkGitSource{}, RefusalPreconditionf(
+		return ResolvedGitSource{}, RefusalPreconditionf(
 			"Project %s: the directory %s does not exist.", debugString(repository.ID), path,
 		)
 	}
@@ -978,11 +979,11 @@ func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor
 	case err == nil, errors.As(err, &repair):
 		return source, err
 	case errors.As(err, &absent):
-		return NetworkGitSource{}, RefusalPreconditionf(
+		return ResolvedGitSource{}, RefusalPreconditionf(
 			"Project %s is not a Git repository. Restore the checkout or choose another directory.", debugString(repository.ID),
 		).Wrap(err)
 	}
-	return NetworkGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
+	return ResolvedGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 }
 
 // ApplyRepositoryRemoteRepairs applies only reviewed proposals belonging to
@@ -1070,10 +1071,10 @@ func defaultFetchRemote(remotes []string) (string, error) {
 	return "", RefusalUnusablef("The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.")
 }
 
-func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, replacement *string) (NetworkGitSource, error) {
+func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, replacement *string) (ResolvedGitSource, error) {
 	branchText, err := gitText(path, []string{"branch", "--show-current"}, executor, "read current branch")
 	if err != nil {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	var branch *string
 	if trimmed := strings.TrimSpace(branchText); trimmed != "" {
@@ -1082,11 +1083,11 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 
 	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
 	if err != nil {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
 	if err != nil {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	var branchRemote *string
 	var fetchSetting string
@@ -1094,7 +1095,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		fetchSetting = fmt.Sprintf("branch.%s.remote", *branch)
 		branchRemote, err = gitConfig(path, fetchSetting, executor)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 	}
 
@@ -1106,33 +1107,33 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	if selected != nil {
 		remote := *selected
 		if err := ensureRemoteName(remote, fetchSetting); err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 		if !containsString(remotes, remote) {
 			if replacementRemote, err := defaultFetchRemote(remotes); err == nil {
 				source, err := resolveLocalRepositoryWithRemote(path, executor, &replacementRemote)
 				if err != nil {
-					return NetworkGitSource{}, err
+					return ResolvedGitSource{}, err
 				}
 				if branch == nil {
-					return NetworkGitSource{}, errors.New("missing branch for remote tracking repair")
+					return ResolvedGitSource{}, errors.New("missing branch for remote tracking repair")
 				}
-				return NetworkGitSource{}, LocalRemoteRepair{
+				return ResolvedGitSource{}, LocalRemoteRepair{
 					Path:              path,
 					Branch:            *branch,
 					MissingRemote:     remote,
 					ReplacementRemote: replacementRemote,
-					FetchURL:          DisplayNetworkURL(source.FetchURL),
-					PushURLs:          DisplayNetworkURLs(source.PushURLs),
+					FetchURL:          DisplayNetworkURL(source.Network.FetchURL),
+					PushURLs:          DisplayNetworkURLs(source.Network.PushURLs),
 				}
 			}
-			return NetworkGitSource{}, missingRemote(fetchSetting, remote)
+			return ResolvedGitSource{}, missingRemote(fetchSetting, remote)
 		}
 		fetchRemote = remote
 	} else {
 		fetchRemote, err = defaultFetchRemote(remotes)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 	}
 
@@ -1142,24 +1143,24 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 		pushSetting = fmt.Sprintf("branch.%s.pushRemote", *branch)
 		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 	}
 	if configured == nil {
 		pushSetting = "remote.pushDefault"
 		configured, err = gitConfig(path, pushSetting, executor)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 	}
 	pushRemote := fetchRemote
 	if configured != nil {
 		pushRemote = *configured
 		if err := ensureRemoteName(pushRemote, pushSetting); err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
 		if !containsString(remotes, pushRemote) {
-			return NetworkGitSource{}, missingRemote(pushSetting, pushRemote)
+			return ResolvedGitSource{}, missingRemote(pushSetting, pushRemote)
 		}
 	}
 
@@ -1184,19 +1185,21 @@ func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitS
 	case !containsString(remotes, "origin"):
 		return NetworkGitSource{}, RefusalUnusablef("The project's Git repository has no remote named origin, and a managed checkout takes its network remote from origin. Rename the remote to clone from, for example `git remote rename <name> origin`.")
 	}
-	return remoteNetworkSource(path, "origin", "origin", executor)
+	source, err := remoteNetworkSource(path, "origin", "origin", executor)
+	return source.Network, err
 }
 
 // remoteNetworkSource reads the fetch URL of fetchRemote and the push URLs of
 // pushRemote, and refuses any that a target cannot reach over the network.
-func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandExecutor) (NetworkGitSource, error) {
+// The result names the checkout and fetchRemote.
+func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandExecutor) (ResolvedGitSource, error) {
 	fetchURL, err := remoteURL(path, fetchRemote, false, executor)
 	if err != nil {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	pushURLs, err := remoteURLs(path, pushRemote, true, executor)
 	if err != nil {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	// The refusals name the settings Git takes the URL from and how to find
 	// where each is set, and never the URL, which can name a private path or
@@ -1205,18 +1208,18 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
 		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return NetworkGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
+		return ResolvedGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
 	}
 	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
 			detail := fmt.Errorf("push URL %s for Git remote %s: %w", DisplayURL(pushURL), debugString(pushRemote), err)
 			if len(pushURLs) == 1 {
-				return NetworkGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.", pushRemote, pushRemote, pushRemote).Wrap(detail)
+				return ResolvedGitSource{}, RefusalUnusablef("The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.", pushRemote, pushRemote, pushRemote).Wrap(detail)
 			}
-			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
+			return ResolvedGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return resolvedNetworkSource(fetchURL, pushURLs), nil
+	return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, pushURLs), Checkout: path, Remote: fetchRemote}, nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
