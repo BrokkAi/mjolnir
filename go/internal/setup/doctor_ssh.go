@@ -601,10 +601,10 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			}
 			home, filesystems = measuredHome, measured
 		} else {
-			if len(target.Probes) == 0 {
+			if len(target.StorageProbes) == 0 {
 				return DoctorCheck{}, false
 			}
-			probe := target.Probes[0]
+			probe := target.StorageProbes[0]
 			output, err := executor.Execute(&probe)
 			switch {
 			case err != nil:

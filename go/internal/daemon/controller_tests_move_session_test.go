@@ -366,7 +366,8 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	requestedSelection := slicesClone(requestedMounts)
 	operation.Selection.AdditionalMounts = &requestedSelection
 	for attempt := range 2 {
-		operation.CaptureContainerSettings(ctl.State.Sessions.Index(session.ID))
+		captured := ctl.State.Sessions.Index(session.ID)
+		operation.CaptureContainerSettings(captured, ctl.State.MoveInheritedSettings(captured))
 		moveSessionMust(t, store.AcceptMoveOperation(&operation, attempt == 0, nil))
 		current := ctl.State.Sessions.GetMut(session.ID)
 		current.ResourceAllocation = requestedSize
@@ -388,7 +389,8 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	}
 	operation.Selection.ResourceAllocation = nil
 	operation.Selection.AdditionalMounts = nil
-	operation.CaptureContainerSettings(ctl.State.Sessions.Index(session.ID))
+	captured := ctl.State.Sessions.Index(session.ID)
+	operation.CaptureContainerSettings(captured, ctl.State.MoveInheritedSettings(captured))
 	if !reflect.DeepEqual(operation.InheritedResourceAllocation, requestedSize) {
 		t.Fatalf("inherited resource allocation = %+v, want %+v", operation.InheritedResourceAllocation, requestedSize)
 	}

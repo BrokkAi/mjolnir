@@ -2930,3 +2930,32 @@ func TestGlideAnswerLatchDecisionLogRecordsAppliedCutoff(t *testing.T) {
 		t.Fatalf("answer = %v, want false", got)
 	}
 }
+
+func TestGlideResumedReplyAfterForm(t *testing.T) {
+	for _, count := range []int{1, 32} {
+		t.Run(fmt.Sprintf("%d intervening replies", count), func(t *testing.T) {
+			r := ratingRelay(t, t.TempDir())
+			defer r.Shutdown()
+			r.setAcpReady(true)
+			journalTestSessionConfigured(t, r)
+			submitRelay(r, "first-turn", prompt("Fix it."))
+			journalTestClaim(t, r)
+			journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form"}})
+			settledAnswerElicitation(t, r)
+			settledReplyWithID(t, r, settledID("A"), "Shall I ")
+			for i := range count {
+				settledReplyWithID(t, r, settledID(fmt.Sprintf("B%d", i)), "Report.")
+			}
+			settledReplyWithID(t, r, settledID("A"), "commit?")
+			finishPrompt(r, "first-turn")
+			verdictPrepare(t, r)
+			evidence := verdictPending(t, r).Evidence
+			if evidence.AssistantTextTail != "Shall I commit?" {
+				t.Errorf("post-form tail = %q", evidence.AssistantTextTail)
+			}
+			if ids := core.Build(evidence.Authorization).MessageIDs; !slices.Contains(ids, "A") {
+				t.Errorf("locator omitted resumed question: %q", ids)
+			}
+		})
+	}
+}

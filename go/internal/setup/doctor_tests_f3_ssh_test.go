@@ -242,8 +242,7 @@ func TestSSHPodmanCheckReportsTheSharedSSHRemediationBeforeProbingPodman(t *test
 func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	full := output("home=/home/dev\n" +
 		"storage=0\t491134172\t467026656\t/\t.local/share/hel/workers\n" +
-		"storage=41943040\t976762584\t900000000\t/home/dev/Projects\t/home/dev/Projects\n" +
-		"cpu.percent=3\nmemory.current=1\nmemory.max=2\nlogical.cores=8\n")
+		"storage=41943040\t976762584\t900000000\t/home/dev/Projects\t/home/dev/Projects\n")
 	roomy := output("home=/home/dev\nstorage=41943040\t491134172\t100000000\t/\t/tmp\n")
 	executor := newFakeExecutor(respond(full))
 	config := sshBareConfig()

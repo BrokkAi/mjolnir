@@ -361,12 +361,12 @@ type TranscriptHistoryBackend interface {
 	TranscriptHistory(ctx context.Context, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error)
 }
 
-// GithubTokenBackend is the optional SessionHandleBackend method that
-// replaces the worker's ephemeral GitHub token before a controller-owned
-// operation that needs the newest installation credential. Without it the
-// refresh is unavailable.
+// GithubTokenBackend is the optional SessionHandleBackend method that makes
+// the worker hold the GitHub token a controller-owned operation resolved, or
+// no token when it is nil, before that operation needs the newest
+// credential. Without it the refresh is unavailable.
 type GithubTokenBackend interface {
-	InstallGithubToken(ctx context.Context, token string) error
+	SyncGithubToken(ctx context.Context, token *string) error
 }
 
 // SubagentClaimBackend is the optional SessionHandleBackend method that
@@ -593,9 +593,9 @@ func (h SessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID 
 	return h.backend.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
-func (h SessionHandle) InstallGithubToken(ctx context.Context, token string) error {
+func (h SessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
 	if github, ok := h.backend.(GithubTokenBackend); ok {
-		return github.InstallGithubToken(ctx, token)
+		return github.SyncGithubToken(ctx, token)
 	}
 	return errors.New("GitHub token refresh is unavailable")
 }

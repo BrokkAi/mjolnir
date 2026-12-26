@@ -147,7 +147,7 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 	hosts = append(hosts, live.uncoveredHosts(hosts, config)...)
 	for index := range hosts {
 		host := &hosts[index]
-		host.Probes, host.LocalStoragePaths = []core.CommandSpec{}, []string{}
+		host.Probes, host.StorageProbes, host.LocalStoragePaths = []core.CommandSpec{}, []core.CommandSpec{}, []string{}
 		switch {
 		case host.Kind == core.DeploymentCapacityKindAwsFleet:
 			addFleetProbes(host, config, state)
@@ -349,9 +349,11 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 	host.LocalStoragePaths = sortedDedup(append(paths, sessionPaths...))
 }
 
-// addSSHHostProbes gives an SSH host one probe per connection, each measuring
-// the paths of the targets that use that connection and every live session's
-// on the host (live, by the storage board's name for it).
+// addSSHHostProbes gives an SSH host one capacity probe and one storage probe
+// per connection, each storage probe measuring the paths of the targets that
+// use that connection and every live session's on the host (live, by the
+// storage board's name for it). A host no configured target reaches publishes
+// no CPU and memory, so it gets storage probes only.
 func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, live map[string][]string, measured func(targetID string) bool) {
 	connections := host.StableIdentity.Connections
 	for _, targetID := range host.TargetIDs {
@@ -367,11 +369,14 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 		connection.Paths = sortedDedup(connection.Paths)
 		// A session's project or clone can sit on a filesystem of its own.
 		paths := sortedDedup(append(slices.Clone(connection.Paths), live[core.SSHHostName(connection.SSH.Destination)]...))
-		if connection.Nitro {
-			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH, paths))
-		} else {
-			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH, paths))
+		switch {
+		case len(host.TargetIDs) == 0:
+		case connection.Nitro:
+			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
+		default:
+			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))
 		}
+		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&connection.SSH, paths))
 	}
 }
 

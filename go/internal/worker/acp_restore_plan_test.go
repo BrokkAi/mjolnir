@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -53,14 +54,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 			}
 			if tc.commands[0] == codexPlan {
 				harness = core.HarnessKindCodex
-				// Codex exposes an independent agent permission mode alongside Plan.
-				source = strings.NewReplacer(
-					"'id':'mode','name':'Mode','category':'mode'", `'id':'mode','name':'Permissions','category':'mode','type':'select','currentValue':'agent',
-       'options':[{'value':'agent','name':'Agent'}]},
-      {'id':'collaboration_mode','name':'Collaboration'`,
-					"key == 'mode'", "key == 'collaboration_mode'",
-					"elif key == 'model':", "elif key == 'mode': assert value == 'agent'\n        elif key == 'model':",
-				).Replace(source)
+				source = codexPlanSource(source)
 			}
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "plan.py", source), core.AcceptedSessionConfig{})
 			spec.Harness = harness
@@ -398,6 +392,198 @@ func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
 			}
 			if boot.Model == nil || *boot.Model != "m" || core.FindSessionConfigOption(relay.snapshot.ConfigOptions, "model") == nil {
 				t.Fatalf("forgetting the mode dropped the model: %+v %+v", boot.AcceptedSessionConfig, relay.snapshot.ConfigOptions)
+			}
+		})
+	}
+}
+
+func codexPlanSource(source string) string {
+	// Codex exposes an independent agent permission mode alongside Plan.
+	return strings.NewReplacer(
+		"'id':'mode','name':'Mode','category':'mode'", `'id':'mode','name':'Permissions','category':'mode','type':'select','currentValue':'agent',
+       'options':[{'value':'agent','name':'Agent'}]},
+      {'id':'collaboration_mode','name':'Collaboration'`,
+		"key == 'mode'", "key == 'collaboration_mode'",
+		"elif key == 'model':", "elif key == 'mode': assert value == 'agent'\n        elif key == 'model':",
+	).Replace(source)
+}
+
+// A restart must honor even a mode change answered just before exit.
+// The prompt waits in the relay until the next bridge is configured.
+func TestPlanAcrossBridgeRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		harness                              core.HarnessKind
+		boot, refuse, leave, used, immediate bool
+	}{
+		{name: "EnterThenExit", harness: core.HarnessKindCodex, immediate: true},
+		{name: "LeaveThenExit", harness: core.HarnessKindCodex, immediate: true, leave: true},
+		{name: "User", harness: core.HarnessKindCodex},
+		{name: "Boot", harness: core.HarnessKindCodex, boot: true},
+		{name: "Leave", harness: core.HarnessKindCodex, leave: true},
+		{name: "Refused", harness: core.HarnessKindCodex, boot: true, refuse: true},
+		{name: "MissingClaude", harness: core.HarnessKindClaude},
+		{name: "Used", harness: core.HarnessKindCodex, used: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			exit := filepath.Join(root, "exit")
+			log := filepath.Join(root, "requests")
+			key := tc.harness.PlanSelectorKey()
+			source := strings.NewReplacer("__REFUSE_AUTO__", "False", "__RESUME_PLAN__", map[bool]string{true: "True", false: "False"}[tc.used],
+				"def options():", fmt.Sprintf(`import os, time, threading
+exit_file = %q
+first = not os.path.exists(exit_file)
+def crash():
+    while not os.path.exists(exit_file): time.sleep(0.01)
+    os._exit(1)
+if first: threading.Thread(target=crash,daemon=True).start()
+if first or RESUME_PLAN: session = 'original'
+def record(message):
+    with open(%q,'a') as f: print(message,file=f)
+def options():`, exit, log),
+				"if RESUME_PLAN:", "record('load ' + params['sessionId'])\n        if RESUME_PLAN:",
+				"key, value = params['configId'], params['value']", fmt.Sprintf(`key, value = params['configId'], params['value']
+        if key == %q and value != 'auto': record(params['sessionId'] + ' ' + value)`, key),
+				"elif method == 'session/prompt':", `elif method == 'session/prompt':
+        record(params['sessionId'] + ' prompt ' + mode)`,
+			).Replace(sessionConfigClaudeModeSource)
+			if tc.harness == core.HarnessKindCodex {
+				source = codexPlanSource(source)
+			}
+			if tc.immediate {
+				value := "plan"
+				if tc.leave {
+					value = "default"
+				}
+				source += fmt.Sprintf(`    if first and method == 'session/set_config_option' and value == %q:
+        open(exit_file, 'w').close()
+        os._exit(1)
+`, value)
+			}
+			if tc.refuse {
+				source = strings.Replace(source, "value == 'auto' and REFUSE_AUTO", "value == 'plan' and first", 1)
+			}
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			defer relay.Shutdown()
+			if tc.boot {
+				relay.snapshot.Config[key] = "plan"
+			}
+			config := core.WorkerLaunchConfig{Harness: tc.harness}
+			boot := acceptedConfigForBoot(&config, relay, nil)
+			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "restart.py", source), boot.AcceptedSessionConfig)
+			spec.Harness = tc.harness
+			spec.ResumeSession = nil
+			spec.RestorePlan = boot.restorePlan
+			cell := NewRelayCell(relay)
+			defer cell.Close()
+			owner := weak.Make(cell)
+			spec.TerminalOwner = &owner
+			configuration := sessionConfigurationReady
+			runtime := acpFeaturesStart(spec)
+			defer runtime.stop(t)
+			inFlight := map[string]core.RelayCommand{}
+			submit := func(id string, c core.RelayCommand) {
+				refusal, err := RelayWriteResult(cell, func(r *DurableRelay) (*core.RelayProtocolError, error) {
+					_, refusal, err := r.submitCommand(id, c)
+					return refusal, err
+				})
+				if err != nil || refusal != nil {
+					t.Fatalf("%v %v", err, refusal)
+				}
+			}
+			dispatch := func() {
+				claimed, err := RelayWriteResult(cell, func(r *DurableRelay) ([]core.ClaimedRelayCommand, error) { return r.ClaimPendingCommands(true) })
+				if err != nil || len(claimed) != 1 {
+					t.Fatalf("claims %v: %v", claimed, err)
+				}
+				inFlight[claimed[0].CommandID] = claimed[0].Command
+				sendTestCommand(runtime.commands, acpCommand(&claimed[0]))
+			}
+			opened := 0
+			warned := false
+			wait := func(id string) {
+				t.Helper()
+				for {
+					event := sessionConfigNext(t, runtime.events)
+					_, err := observeAndRecord(t.Context(), cell, inFlight, event, nil, nil, &configuration, nil, &taskMonitors{}, nil, nil, nil)
+					runtimeRelayMust(t, err)
+					switch e := event.(type) {
+					case core.RuntimeEventSessionStarted:
+						opened++
+						if opened == 2 && (e.Resumed != tc.used || e.PlanCarried != (!tc.used && !tc.leave && !tc.refuse)) {
+							t.Errorf("replacement resumed=%v PlanCarried=%v", e.Resumed, e.PlanCarried)
+						}
+					case core.RuntimeEventWarning:
+						if e.Words != nil && strings.HasPrefix(e.Words.English(), "Could not restore Plan mode") {
+							warned = true
+						}
+					case core.RuntimeEventSessionConfigured:
+						if id == "" {
+							return
+						}
+					case core.RuntimeEventConfigApplied:
+						if e.RequestID == id {
+							return
+						}
+					case core.RuntimeEventPromptFinished:
+						if e.RequestID == id {
+							return
+						}
+					case core.RuntimeEventStopped, core.RuntimeEventCommandRejected:
+						t.Fatalf("unexpected %+v", event)
+					default:
+					}
+				}
+			}
+			wait("")
+			if warned != tc.refuse {
+				t.Fatalf("restore warning = %v", warned)
+			}
+			change := func(value string) {
+				submit("change-"+value, core.RelayCommandSetConfig{Key: key, Value: value})
+				dispatch()
+				if !tc.immediate || tc.leave && value == "plan" {
+					wait("change-" + value)
+				}
+			}
+			if !tc.boot {
+				change("plan")
+			}
+			want := "original plan\n"
+			if tc.leave {
+				change("default")
+				want += "original default\n"
+			}
+			prompt := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued-turn")}}
+			if tc.used {
+				submit("first-turn", prompt)
+				dispatch()
+				wait("first-turn")
+				want += "original prompt plan\n"
+			}
+			submit("queued-turn", prompt)
+			if !tc.immediate {
+				runtimeRelayMust(t, os.WriteFile(exit, nil, 0600))
+			}
+			wait("")
+			dispatch()
+			wait("queued-turn")
+			if tc.used || tc.harness == core.HarnessKindClaude {
+				want += "load original\n"
+			}
+			switch {
+			case tc.used:
+				want += "original prompt plan\n"
+			case tc.leave || tc.refuse:
+				want += "replacement prompt default\n"
+			default:
+				want += "replacement plan\nreplacement prompt plan\n"
+			}
+			got, err := os.ReadFile(log)
+			runtimeRelayMust(t, err)
+			if string(got) != want {
+				t.Errorf("bridge requests:\n%sWant:\n%s", got, want)
 			}
 		})
 	}

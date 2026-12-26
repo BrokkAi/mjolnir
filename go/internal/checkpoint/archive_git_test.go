@@ -3,9 +3,12 @@
 package checkpoint
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +111,15 @@ func TestSessionStartScopeCancelsDuringStalledReviewRead(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancellation waited for the stalled read")
+	}
+}
+
+// A commondir larger than Git's .git file limit with no NUL is not read
+// into memory but left to Git.
+func TestGitCommonFolderLeavesAnOversizedCommondirToGit(t *testing.T) {
+	gitDir := t.TempDir()
+	snapMustDo(os.WriteFile(filepath.Join(gitDir, "commondir"), bytes.Repeat([]byte("a"), gitFileMaxBytes+1), 0o644))
+	if common, ok, err := gitCommonFolder(gitDir); ok || err != nil {
+		t.Errorf("got %q, %v, %v, want it left to Git", common, ok, err)
 	}
 }

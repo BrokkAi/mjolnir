@@ -286,18 +286,6 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			if item == "" && chunk.MessageID != nil {
 				item = "agent:" + string(*chunk.MessageID)
 			}
-			if s.continueReplyText(item, chunk.Content.Text.Text) && s.Execution != RelayExecutionStateIdle {
-				if event.RatingItem != "" {
-					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
-				} else if chunk.MessageID != nil {
-					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
-						s.LastReplyItemOrdinal = ordinal
-					}
-					s.LastReplyItemID, s.LastReplyItemKnown = item, true
-				} else {
-					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
-				}
-			}
 			var messageID *string
 			if event.RatingItem != "" {
 				// Keep the raw provider ID for question lookup. For an
@@ -309,9 +297,43 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 				messageID = &id
 			}
 			text := chunk.Content.Text.Text
-			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				context.Assistant(messageID, ordinal, text)
-			})
+			// The history keeps each listed reply's open escape and decides
+			// whether the chunk draws. The relay keeps the last reply's,
+			// which outlives the history's open replies, as the transcript
+			// joins a named reply's fragments across turns. Unrated text
+			// that names no reply is a reply of its own to the relay, whose
+			// escape a tool call or turn start ends, while the history
+			// continues the reply that wrote last; until both name it the
+			// same way (#3147), the relay decides for itself.
+			carried := ""
+			if s.ReplyEscapeItem == item {
+				carried = s.ReplyEscape
+			}
+			draws, open := replyChunkDraws(carried, text)
+			if s.AssessmentContext != nil {
+				editAssessmentContext(snapshot, func(context *ContextHistory) {
+					historyDraws, historyOpen := context.Assistant(messageID, ordinal, text, carried)
+					if item != "" {
+						draws, open = historyDraws, historyOpen
+					}
+				})
+			}
+			s.ReplyEscapeItem, s.ReplyEscape = item, open
+			if open == "" {
+				s.ReplyEscapeItem = ""
+			}
+			if draws && s.Execution != RelayExecutionStateIdle {
+				if event.RatingItem != "" {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+				} else if chunk.MessageID != nil {
+					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
+						s.LastReplyItemOrdinal = ordinal
+					}
+					s.LastReplyItemID, s.LastReplyItemKnown = item, true
+				} else {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
+				}
+			}
 		}
 	}
 
@@ -323,19 +345,14 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
 }
 
-// continueReplyText adds a text chunk of reply item ("" when it has no name)
-// and reports whether the chunk draws anything (VisibleTextBlank). An escape
-// sequence the reply's text left open continues into the chunk, so a reply is
-// judged the same however it was split into chunks.
-func (s *RelaySnapshot) continueReplyText(item, text string) bool {
-	if s.ReplyEscapeItem == item {
-		text = s.ReplyEscape + text
-	}
-	s.ReplyEscapeItem, s.ReplyEscape = item, trailingOpenEscape(text)
-	if s.ReplyEscape == "" {
-		s.ReplyEscapeItem = ""
-	}
-	return !VisibleTextBlank(text)
+// replyChunkDraws says whether a text chunk of a reply draws anything
+// (VisibleTextBlank) when the reply's text so far leaves escape sequence open
+// open ("" when none), and which sequence the reply leaves open after it.
+// The open sequence continues into the chunk, so a reply is judged the same
+// however it was split into chunks.
+func replyChunkDraws(open, text string) (bool, string) {
+	text = open + text
+	return !VisibleTextBlank(text), trailingOpenEscape(text)
 }
 
 // closeUnnamedReplyEscape ends a reply without a name: the transcript starts
