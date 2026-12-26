@@ -5774,13 +5774,16 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		t.Fatalf("preserved row = %q", got)
 	}
 	for _, tc := range []struct {
-		query string
-		want  []string
+		query     string
+		want      []string
+		arguments []any
 	}{
-		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}},
-		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}},
+		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}, nil},
+		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}, nil},
+		{startupStepPageEndSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id>?)"}, []any{"", 0, 1}},
+		{pruneOrphanedStartupStepsSQL, []string{"SEARCH step USING COVERING INDEX startup_steps_session_sequence (session_id>? AND session_id<?)"}, []any{"", 0, "", 0}},
 	} {
-		rows, err := connection.Query("EXPLAIN QUERY PLAN " + tc.query)
+		rows, err := connection.Query("EXPLAIN QUERY PLAN "+tc.query, tc.arguments...)
 		schemaTestMust(t, err)
 		var details []string
 		for rows.Next() {

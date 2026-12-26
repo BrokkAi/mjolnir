@@ -14,22 +14,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// startupStepCleanupBatch keeps one write to about 30 ms, measured on a store
-// with 264,336 leftover steps.
+// startupStepCleanupBatch is how many steps one write reads. Removing all of
+// them takes about 30 ms, measured on a store with 264,336 leftover steps.
 const startupStepCleanupBatch = 500
 
 func storeCleanupRun(ctx context.Context, cancellation context.Context) {
 	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
 		return
 	}
+	var steps store.StartupStepCursor
 	for _, cleanup := range []struct {
 		// name is also the label of the handoff admission each batch holds.
 		name  string
 		batch func() (removed int, more bool, err error)
 	}{
 		{"startup steps of deleted sessions cleanup", func() (int, bool, error) {
-			removed, err := store.PruneOrphanedStartupSteps(startupStepCleanupBatch)
-			return removed, removed > 0, err
+			next, removed, err := store.PruneOrphanedStartupSteps(steps, startupStepCleanupBatch)
+			if next != nil {
+				steps = *next
+			}
+			return removed, next != nil, err
 		}},
 		{"API activity history cleanup", func() (int, bool, error) {
 			_, removed, more, err := store.PruneAPIActivityEvents()

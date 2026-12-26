@@ -74,10 +74,19 @@ func TestStepsLeftByDeletedSessionsAreRemovedInBatches(t *testing.T) {
                     ('live',NULL,'live-receipt','{"Prompt":{"prompt":[]}}','failed'),
                     ('gone-2',NULL,'gone-receipt','{"Prompt":{"prompt":[]}}','done'),
                     ('gone-2','c','gone-pending','{}','pending')`))
-	for _, want := range []int{2, 1, 0} {
-		if removed := dtMust(PruneOrphanedStartupSteps(2)); removed != want {
-			t.Fatalf("a batch removed %d steps, want %d", removed, want)
+	// In index order the steps are gone-1 (2), gone-2 (2) and live (2). The last
+	// batch reads only steps to keep, and still ends.
+	var after StartupStepCursor
+	for batch, want := range []int{2, 1, 0} {
+		next, removed, err := PruneOrphanedStartupSteps(after, 2)
+		dtOK(t, err)
+		if next == nil || removed != want {
+			t.Fatalf("batch %d removed %d steps and continues at %v, want %d removed", batch, removed, next, want)
 		}
+		after = *next
+	}
+	if next, removed, err := PruneOrphanedStartupSteps(after, 2); err != nil || next != nil || removed != 0 {
+		t.Fatalf("after the last step: next %v, removed %d, %v", next, removed, err)
 	}
 	// An unfinished step is recovery's to settle, whatever its session.
 	dtEqual(t, startupTestRemaining(t), []string{"live-done", "live-receipt", "gone-pending"})
