@@ -319,6 +319,12 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
 }
 
+// noRecoveryCopyRefusal: recorded data shows that the session has no
+// recovery copy and that none failed to verify, so a retry cannot help.
+func noRecoveryCopyRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+}
+
 func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -349,7 +355,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return nil, err
 	}
 	if _, none := source.(restoreSourceNone); none {
-		return nil, core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+		return nil, noRecoveryCopyRefusal()
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {

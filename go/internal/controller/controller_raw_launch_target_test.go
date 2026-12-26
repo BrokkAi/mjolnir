@@ -135,7 +135,7 @@ func TestWindowsLaunchControlAndDestroyKeepAPercentPath(t *testing.T) {
 		{"stop", control(targets.StopWorkerDaemonScript(root)), []string{hel, "worker", "stop", "--root", root}},
 		{"kill", control(targets.KillWorkerDaemonScript(root)), []string{hel, "worker", "stop", "--kill", "--root", root}},
 		{"directory check", func() error {
-			_, err := targets.OperationsFor(&locator, workerstaging.ControlWorker{}).DirectoryExists(executor, id, checkout)
+			_, err := targets.OperationsFor(&locator, workerstaging.ControlWorker{}).WindowsDirectoryExists(executor, checkout)
 			return err
 		}, []string{pinned, "worker", "--hel-run", "windows-probe", "--root", checkout, "--mode", "directory"}},
 		{"destroy", func() error {

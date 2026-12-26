@@ -101,7 +101,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 	runtime := core.TargetRuntimeSettingsFromTemplate(template)
 	config := core.DefaultConfig()
 	config.Targets["windows"] = template
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	project := `C:\work\repo`
 	record := func(id string) core.SessionRecord {
 		session := store.CheckpointTestSession(id)

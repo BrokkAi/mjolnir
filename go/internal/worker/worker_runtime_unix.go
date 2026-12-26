@@ -597,6 +597,25 @@ type runningHarness struct {
 	projectTools *backgroundInstall
 }
 
+// finishAfterBridge ends what the harness started beside its bridge, once the
+// bridge and the coordinator have stopped: the project tools install, the
+// shells, the sub-agent socket, the utility MCP service and the garbage
+// collector. Callers that own the harness call it on every way out, so none
+// of it can touch the relay after the worker closes it.
+func (h *runningHarness) finishAfterBridge() {
+	if h.projectTools != nil {
+		h.projectTools.stop(context.Background())
+	}
+	h.shellCleanup.Wait()
+	if h.subagentSocketGuard != nil {
+		h.subagentSocketGuard.Release()
+	}
+	h.utilMCPGuard.Shutdown()
+	if h.harnessGC != nil {
+		h.harnessGC()
+	}
+}
+
 // releaseLeases drops the runtime leases the running harness holds (Rust:
 // the fields' Drop).
 func (h *runningHarness) releaseLeases() {
@@ -1255,21 +1274,6 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 	return task, eventAbort
 }
 
-// abortTaskOnDrop aborts a task when closed (Rust's Drop) and waits for it to
-// return. An aborted tokio task drops its future, and with it the guards the
-// task owns; a Go task releases them only by returning, so Close waits for
-// that and the caller never returns while the task still holds them (the
-// accept loop's control socket).
-type abortTaskOnDrop struct {
-	abort context.CancelFunc
-	done  <-chan struct{}
-}
-
-func (a abortTaskOnDrop) Close() {
-	a.abort()
-	<-a.done
-}
-
 // cancelPreparationOnDrop cancels a preparation when closed (Rust's Drop).
 type cancelPreparationOnDrop context.CancelFunc
 
@@ -1801,34 +1805,13 @@ func acceptStopped(result error, joinErr error) error {
 	return errors.New("worker proxy accept task stopped")
 }
 
-// clientsSlot holds the accept task's cancellation until the daemon's
-// wrapper closes it (Rust: AbortSlotOnDrop).
-type clientsSlot struct {
-	abort context.CancelFunc
-	done  <-chan struct{}
-}
-
-func (c *clientsSlot) set(abort context.CancelFunc, done <-chan struct{}) {
-	c.abort, c.done = abort, done
-}
-
-// close aborts the accept task and waits for it, so the control socket is
-// gone before the daemon's caller sees the result.
-func (c *clientsSlot) close() {
-	if c.abort != nil {
-		abortTaskOnDrop{abort: c.abort, done: c.done}.Close()
-	}
-}
-
 // RunDaemonOwned runs the worker daemon in a root it owns.
 func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) error {
 	// Clients watch their connection for the worker's death and then read its
 	// exit record, so the record is written before they are disconnected. The
-	// body never disconnects them on a failure; closing the slot does, after
-	// recording on an ordinary error.
-	var clients clientsSlot
-	defer clients.close()
-	err := runDaemonBody(ctx, owner, config, &clients)
+	// body disconnects its clients on every return, after recording its error;
+	// this records the errors of returns before the body has any client.
+	err := runDaemonBody(ctx, owner, config)
 	if err != nil {
 		owner.RecordExitError(err)
 	}
@@ -1881,7 +1864,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
-func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
+func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) (runErr error) {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
@@ -2084,11 +2067,12 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// exit record is written and the root's ownership is released: every
 	// queued operation, the detached ones a guard queued while the worker was
 	// being torn down included, has run and the database is closed by then.
-	// The defers below run last in, first out: the goroutines of this
-	// function that write to the cell are joined first, then the teardown
-	// hook of the tests runs, then the cell is closed, which runs what is
-	// queued and joins the writer. The cell is closed only after every writer
-	// is joined: a write after the close panics, as it would in Rust.
+	// The defers below run last in, first out: the client connections end
+	// first, then the other goroutines of this function that write to the
+	// cell are joined, then the teardown hook of the tests runs, then the cell
+	// is closed, which runs what is queued and joins the writer. The cell is
+	// closed only after every writer is joined: a write after the close
+	// panics, as it would in Rust.
 	defer relay.Close()
 	defer func() {
 		if hook := runDaemonTeardownTestHook; hook != nil {
@@ -2286,9 +2270,21 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	clientTask := core.Spawn(func() error {
 		return acceptWorkerClients(clientContext, listener, guard, relay, dispatchWake, sharedCredentials, runtime, fatal)
 	})
-	// Every return below removes control.sock before the daemon's caller
-	// sees the result: the accept loop's socket guard ends with it.
-	clients.set(abortClients, clientTask.Done())
+	// Every return below ends the clients before the relay is closed, and
+	// removes control.sock before the daemon's caller sees the result: the
+	// accept loop's socket guard ends with it. Clients watch their connection
+	// for the worker's death and then read its exit record, so the error is
+	// recorded first. The accept task joins every connection, so none can
+	// reach the relay afterwards. This runs before the preparation writers,
+	// the session terminal and the relay are closed: cancelling the
+	// connections first lets a request that holds one of them let go.
+	defer func() {
+		if runErr != nil {
+			owner.RecordExitError(runErr)
+		}
+		abortClients()
+		<-clientTask.Done()
+	}()
 	clientStopped := func() error {
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
@@ -2362,24 +2358,24 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	case report := <-fatal:
 		stopSuspendWait()
 		relay.quiesceShutdown.close()
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
 		stopSuspendWait()
 		// Joined on this path too, so the preparation has taken its writer
 		// before the deferred close of the gate, and the close joins it.
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		if suspended.err != nil {
 			return suspended.err
 		}
 		return finishAcceptedSuspend(suspended.request)
 	case <-clientTask.Done():
 		stopSuspendWait()
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		return clientStopped()
 	case <-stopping:
 		stopSuspendWait()
-		return finishSignalShutdown(func() { stopPreparation(ctx, preparationCancel, prepTask) })
+		return finishSignalShutdown(func() { stopPreparation(preparationCancel, prepTask) })
 	}
 
 	var running *runningHarness
@@ -2413,7 +2409,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		select {
 		case suspended := <-suspendRequests:
 			if suspended.err != nil {
-				abortClients()
 				return suspended.err
 			}
 			return finishAcceptedSuspend(suspended.request)
@@ -2429,7 +2424,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
 			return finishAcceptedSuspend(*accepted)
 		}
-		abortClients()
 		return fmt.Errorf("harness preparation task stopped: unknown outcome %T", outcome)
 	}
 	defer running.releaseLeases()
@@ -2467,15 +2461,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
 				return stopPeerAndReturn(running.acpTask, running.acpShutdown, report, "relay durable state became unwritable")
 			case <-clientTask.Done():
-				result, joinErr := clientTask.Join(context.Background())
-				if joinErr != nil {
-					return fmt.Errorf("worker proxy accept task stopped: %w", joinErr)
-				}
-				if result == nil {
-					result = errors.New("worker proxy accept task stopped")
-				}
+				// A panicked accept task stops the harness the same way an
+				// ordinary accept failure does.
+				stopped := clientStopped()
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
-				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result, "accept worker proxy")
+				return stopPeerAndReturn(running.acpTask, running.acpShutdown, stopped, "accept worker proxy")
 			case <-coordinatorDone:
 				result, joinErr := running.eventTask.Join(context.Background())
 				switch {
@@ -2531,24 +2521,13 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return failure
 	}()
 
-	if suspendErr != nil {
-		abortClients()
-		return suspendErr
-	}
-	closed := executionClosed()
+	closed := suspendErr == nil && executionClosed()
 	// The install belongs to the harness: a closed relay stays attachable
 	// for checkpointing, which must not see an installer still writing
-	// files.
-	if running.projectTools != nil {
-		running.projectTools.stop(context.Background())
-	}
-	running.shellCleanup.Wait()
-	if running.subagentSocketGuard != nil {
-		running.subagentSocketGuard.Release()
-	}
-	running.utilMCPGuard.Shutdown()
-	if running.harnessGC != nil {
-		running.harnessGC()
+	// files. A failed suspend wait ends it too, before the relay is closed.
+	running.finishAfterBridge()
+	if suspendErr != nil {
+		return suspendErr
 	}
 	if suspendRequest != nil {
 		return finishAcceptedSuspend(*suspendRequest)
@@ -4385,31 +4364,24 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 
 // stopPreparation stops a preparation the worker no longer wants, including
 // a harness it started just before the stop.
-func stopPreparation(ctx context.Context, cancel context.CancelFunc, task *core.JoinHandle[preparationOutcome]) {
+func stopPreparation(cancel context.CancelFunc, task *core.JoinHandle[preparationOutcome]) {
 	cancel()
 	outcome, err := task.Join(context.Background())
 	if err != nil {
 		return
 	}
 	if started, ok := outcome.(preparationOutcomeStarted); ok {
-		shutdownRunningHarness(ctx, started.Value)
+		shutdownRunningHarness(started.Value)
 	}
 }
 
-func shutdownRunningHarness(ctx context.Context, running *runningHarness) {
+func shutdownRunningHarness(running *runningHarness) {
 	running.acpShutdown()
 	stopFailedCoordinator(running.eventAbort, running.eventTask)
 	if _, err := running.acpTask.Join(context.Background()); err != nil {
 		slog.Warn("ACP runtime stopped while cancelling harness preparation", "error", err)
 	}
-	running.shellCleanup.Wait()
-	if running.subagentSocketGuard != nil {
-		running.subagentSocketGuard.Release()
-	}
-	running.utilMCPGuard.Shutdown()
-	if running.harnessGC != nil {
-		running.harnessGC()
-	}
+	running.finishAfterBridge()
 	running.releaseLeases()
 }
 

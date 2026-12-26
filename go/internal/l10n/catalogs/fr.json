@@ -4300,6 +4300,7 @@
     "The store is not fenced.": "Aucune barrière n'est posée sur le stockage.",
     "The sub-agent is still parked on its previous profile. Retry Move when ready.": "Le sous-agent est toujours en veille sur son profil précédent. Relancez Déplacer quand vous serez prêt.",
     "The sub-agent's current target is no longer configured.": "La cible actuelle du sous-agent n'est plus configurée.",
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": "La cible est confirmée absente et cette session n'a aucun point de contrôle à restaurer. Exécutez `mj destroy --session %s` pour nettoyer ses ressources restantes.",
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": "Les paramètres de connexion de la cible ont changé depuis la suspension de la session ; restaurez-les pour la reprendre, ou détruisez la session",
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": "La politique d'autorisations de la cible définit ce paramètre. Utilisez le mode plan pour entrer dans Plan ou en sortir.",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "La politique d'autorisations de la cible définit ce paramètre ; utilisez /plan pour passer en mode plan",

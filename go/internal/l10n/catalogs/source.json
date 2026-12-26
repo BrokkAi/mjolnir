@@ -19680,6 +19680,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
