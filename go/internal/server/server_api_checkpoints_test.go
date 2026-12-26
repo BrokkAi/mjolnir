@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.T) {
@@ -129,7 +131,7 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 
 	missing := roundTrip(`{"session_id": "missing01"}`,
 		PurgeUntrackedRequest{SessionID: sessionID("missing01")},
-		InnerErr[PurgeUntrackedResponse, PurgeUntrackedFailure](PurgeUntrackedFailureNotFound{Message: "unknown session missing01"}))
+		InnerErr[PurgeUntrackedResponse, PurgeUntrackedFailure](PurgeUntrackedFailureNotFound{Words: l10n.Msg("unknown session %s", "missing01")}))
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", missing.Code)
 	}
@@ -137,7 +139,7 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 
 	busy := roundTrip(`{"session_id": "busybusy"}`,
 		PurgeUntrackedRequest{SessionID: sessionID("busybusy")},
-		InnerErr[PurgeUntrackedResponse, PurgeUntrackedFailure](PurgeUntrackedFailureConflict{Message: "lifecycle operation in progress for session busybusy"}))
+		InnerErr[PurgeUntrackedResponse, PurgeUntrackedFailure](PurgeUntrackedFailureConflict{Words: l10n.Msg("lifecycle operation in progress for session %s", "busybusy")}))
 	if busy.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409", busy.Code)
 	}
@@ -156,7 +158,8 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 	// A purge the controller could not finish reaches a browser as just that,
 	// in its language, without a host path or Git's output, and a terminal,
 	// which authenticates over loopback, as the failure itself. A handoff
-	// keeps the marks a browser asks again after.
+	// keeps the marks a browser asks again after. Every other refusal is
+	// worded in the request's language.
 	const diagnostic = "inventory repository /home/private/project: git status failed"
 	server.options.SetLoopbackToken("terminal-token")
 	handler := serve(server.options)
@@ -172,8 +175,14 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 			http.StatusServiceUnavailable, `{"error":"le contrôleur n'a pas pu purger les données non suivies"}`, ""},
 		{"terminal", "Bearer terminal-token", PurgeUntrackedFailureInternal{Message: diagnostic},
 			http.StatusInternalServerError, `{"error":"` + diagnostic + `"}`, ""},
-		{"handoff", apiBearer["Authorization"], PurgeUntrackedFailureUnavailable{Message: "the Mjolnir daemon is being replaced by an upgrade; ask again", Handoff: true},
+		{"handoff", apiBearer["Authorization"], PurgeUntrackedFailureUnavailable{Words: l10n.Msg("the Mjolnir daemon is being replaced by an upgrade; ask again"), Handoff: true},
 			http.StatusServiceUnavailable, `{"error":"le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande","code":"daemon_handoff"}`, "pending"},
+		{"not found", "Bearer terminal-token", PurgeUntrackedFailureNotFound{Words: l10n.Msg("unknown session %s", "missing01")},
+			http.StatusNotFound, `{"error":"session inconnue missing01"}`, ""},
+		{"busy", apiBearer["Authorization"], PurgeUntrackedFailureConflict{Words: l10n.Msg("lifecycle operation in progress for session %s", "busybusy")},
+			http.StatusConflict, `{"error":"opération de cycle de vie en cours pour la session busybusy"}`, ""},
+		{"cancelled", apiBearer["Authorization"], PurgeUntrackedFailureUnavailable{Words: l10n.Msg("purge untracked was cancelled")},
+			http.StatusServiceUnavailable, `{"error":"la purge des données non suivies a été annulée"}`, ""},
 	} {
 		inFlight := spawnRequest(func() *httptest.ResponseRecorder {
 			return postJSON(handler, "/api/v1/checkpoints/purge-untracked",
@@ -190,17 +199,28 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 		}
 	}
 
+	// The handler's own refusal of a session ID is in the request's language.
+	invalidFrench := postJSON(handler, "/api/v1/checkpoints/purge-untracked",
+		map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}, `{"session_id": "bad id"}`)
+	if invalidFrench.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", invalidFrench.Code)
+	}
+	requireJSONEqual(t, invalidFrench.Body.String(),
+		`{"error":"l'identifiant de session doit comporter de 8 à 128 lettres ASCII, chiffres, '-' ou '_'"}`)
+
 	// A batch row whose purge failed tells a browser only that, in its
-	// language; the rest of the report, the other rows' reasons and every
+	// language, and a skip reason the daemon made in pieces is in the
+	// request's language for every caller; the rest of the report and every
 	// warning stay as the daemon wrote them. A terminal reads the row's
 	// failure itself.
 	batch := func() PurgeUntrackedResponse {
-		busy, failure := "lifecycle operation in progress", diagnostic
+		busyWords := l10n.Msg("lifecycle operation in progress")
+		busy, failure := busyWords.English(), diagnostic
 		return PurgeUntrackedResponse{
 			Sessions: []PurgeUntrackedSession{
 				{SessionID: "aaaaaaaa", Status: PurgeUntrackedStatusPurged, BytesReclaimed: 4096, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{"could not read one stash"}},
 				{SessionID: "bbbbbbbb", Status: PurgeUntrackedStatusFailed, Reason: &failure, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
-				{SessionID: "cccccccc", Status: PurgeUntrackedStatusSkipped, Reason: &busy, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
+				{SessionID: "cccccccc", Status: PurgeUntrackedStatusSkipped, Reason: &busy, ReasonWords: &busyWords, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
 			},
 			TotalBytesReclaimed: 4096,
 		}
@@ -209,7 +229,7 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 		return `{"sessions":[` +
 			`{"session_id":"aaaaaaaa","status":"purged","bytes_reclaimed":4096,"reason":null,"stash_untracked_notes":[],"warnings":["could not read one stash"]},` +
 			`{"session_id":"bbbbbbbb","status":"failed","bytes_reclaimed":0,"reason":"` + failed + `","stash_untracked_notes":[],"warnings":[]},` +
-			`{"session_id":"cccccccc","status":"skipped","bytes_reclaimed":0,"reason":"lifecycle operation in progress","stash_untracked_notes":[],"warnings":[]}` +
+			`{"session_id":"cccccccc","status":"skipped","bytes_reclaimed":0,"reason":"opération de cycle de vie en cours","stash_untracked_notes":[],"warnings":[]}` +
 			`],"total_bytes_reclaimed":4096,"dry_run":false}`
 	}
 	for _, test := range []struct {

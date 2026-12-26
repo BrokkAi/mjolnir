@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // cookiePair is the `name=value` part of a Set-Cookie header.
@@ -178,23 +180,30 @@ func TestLogoutReportsPersistenceFailureAndRevokesInMemory(t *testing.T) {
 	}
 }
 
-func TestProjectDiscoveryReturnsActionableFailuresAndClosesAbandonedReplies(t *testing.T) {
+func TestProjectDiscoveryWordsFailuresForBrowsersAndClosesAbandonedReplies(t *testing.T) {
 	app := newPlainViewerApp(t)
-	headers := map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}
+	headers := map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": "fr"}
 	const body = `{"kind":"github","query":""}`
 	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/projects/discover", headers, body)
 	call := receiveCall(t, app.preflights, "the discovery")
 	if call.discover == nil {
 		t.Fatalf("expected a discovery, got %+v", call)
 	}
-	const message = "GitHub login is unavailable or expired. Run gh auth login on the machine running discovery, then retry."
-	call.discover.reply.Send(InnerErr[core.ProjectDiscovery, string](message))
+	// A failure the controller could not complete reads as a fixed sentence
+	// in the browser's language; its detail stays in the daemon log.
+	const private = "exec: /home/private/bin/gh: permission denied"
+	call.discover.reply.Send(InnerErr[core.ProjectDiscovery](PreflightFailureController{Message: private}))
 	response := awaitResponse(t, done)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", response.Code)
 	}
-	if !strings.Contains(response.Body.String(), message) {
-		t.Fatalf("body %s does not carry the failure", response.Body)
+	want := l10n.Msg("the controller could not look for projects")
+	var answer map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if french := want.In(l10n.For("fr")); french == want.English() || len(answer) != 1 || answer["error"] != french {
+		t.Fatalf("body %s is not the fixed French sentence %q", response.Body, french)
 	}
 
 	// A client that goes away abandons the request: the controller's pending
@@ -224,6 +233,30 @@ func TestProjectDiscoveryReturnsActionableFailuresAndClosesAbandonedReplies(t *t
 	case <-time.After(within):
 		t.Fatal("the abandoned request did not finish")
 	}
+
+	// A discovery the upgrade gate refused is the handoff failure, worded for
+	// the browser and carrying the marks its client retries on.
+	handoff := newViewerApp(t, nil, nil, &handoffDiscoveryBackend{})
+	response = request(handoff.handler, http.MethodPost, "/api/v1/projects/discover", headers, body)
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || response.Header().Get(UpgradeHeader) != "pending" {
+		t.Fatalf("handoff answered %d with headers %v", response.Code, response.Header())
+	}
+	clear(answer)
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	words := l10n.Msg("the Mjolnir daemon is being replaced by an upgrade; ask again")
+	if french := words.In(l10n.For("fr")); french == words.English() || len(answer) != 2 || answer["error"] != french || answer["code"] != DaemonHandoffCode {
+		t.Fatalf("body %s is not the French handoff failure %q", response.Body, french)
+	}
+}
+
+// handoffDiscoveryBackend answers every discovery as the upgrade gate does
+// while a handoff closes it.
+type handoffDiscoveryBackend struct{ viewerTestBackend }
+
+func (*handoffDiscoveryBackend) DiscoverProjects(context.Context, core.ProjectDiscoveryRequest, bool) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error) {
+	return InnerResult[core.ProjectDiscovery, PreflightFailureController]{}, core.UpgradeHandoffWaitingRefusal()
 }
 
 func TestBundleEndpointRejectsConflictingEmptyOrOversizedSourceSets(t *testing.T) {
