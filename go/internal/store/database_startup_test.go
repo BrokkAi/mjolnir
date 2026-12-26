@@ -446,29 +446,38 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		if test.phase != core.MovePhaseCancelled {
 			continue
 		}
-		owed := dtMust(LoadSessionNotices(record.ID))
+		first := dtMust(LoadSessionNotices(record.ID))
 		returnLate := func(id string) {
 			t.Helper()
 			step := string(dtMust(json.Marshal(StartupStepPrompt{Text: id, MoveOperationID: &origin})))
 			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: id, StepJSON: step}}))
 		}
 		// A prompt queued late for the same Move is returned by the lifecycle
-		// while the first line is still owed; the conversation is told once.
+		// while the first line is still undelivered. It is its own return, told
+		// by its own line.
 		returnLate("late")
 		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
 		if saved := dtMust(LoadSessionRecord(record.ID)); !strings.Contains(saved.DraftInput, "late") {
 			t.Fatalf("draft %q, want the late prompt in it", saved.DraftInput)
 		}
-		dtEqual(t, dtMust(LoadSessionNotices(record.ID)), owed)
-		// Once that line is recorded, a retry of the same Move that fails again
-		// is told again, under a new identity.
-		dtOK(t, DeleteSessionNotice(owed[0].CommandID))
+		both := dtMust(LoadSessionNotices(record.ID))
+		if len(both) != 2 || both[0].CommandID != first[0].CommandID || both[1].CommandID == first[0].CommandID || both[1].Words.In(l10n.For("fr")) != test.notice {
+			t.Fatalf("notices after the late return = %+v, want the first and one new %q", both, test.notice)
+		}
+		// Once those lines are recorded, a retry of the same Move that fails
+		// again is told again, under a new identity.
+		for _, notice := range both {
+			dtOK(t, DeleteSessionNotice(notice.CommandID))
+		}
 		returnLate("retry")
 		dtOK(t, SaveMoveOperation(&operation))
 		retold := dtMust(LoadSessionNotices(record.ID))
-		if len(retold) != 1 || retold[0].CommandID == owed[0].CommandID || retold[0].Words.In(l10n.For("fr")) != test.notice {
+		if len(retold) != 1 || retold[0].CommandID == both[0].CommandID || retold[0].CommandID == both[1].CommandID || retold[0].Words.In(l10n.For("fr")) != test.notice {
 			t.Fatalf("notices after the retry = %+v, want one new %q", retold, test.notice)
 		}
+		// A return with nothing left to return tells nothing.
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+		dtEqual(t, dtMust(LoadSessionNotices(record.ID)), retold)
 	}
 	dtEqual(t, startupTestRemaining(t), []string{"failed-unreadable", "failed-other", "cancelled-unreadable", "cancelled-other"})
 }

@@ -551,20 +551,19 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
 }
 
-// movePromptsReturnedNotice prefixes the command ID of the conversation's
-// line about prompts a Move returned to the draft.
-const movePromptsReturnedNotice = "move-prompts-returned-notice"
-
 // refusePendingMoveStartupPromptsWith returns the Move's pending prompts to
-// the draft. It is the one place that tells the conversation so, in the same
-// transaction: a returned prompt cannot go untold, and the notice reaches
-// every reader, in their language, once a worker records it. While that line
-// is still owed, further returns add none. A prompt saved as a detached draft
-// has its own notice instead.
+// the draft. It is the one place that tells the conversation so: each return
+// that puts a prompt in the draft stores one notice in the same transaction,
+// so no return goes untold, and the notice reaches every reader, in their
+// language, once a worker records it. A prompt saved as a detached draft has
+// its own notice instead.
 //
-// The line's ID is fresh each time rather than the Move's: a retry keeps the
+// Each notice has a fresh ID, not one made from the Move's: a retry keeps the
 // Move's ID, and the relay and transcript would take a reused ID as a line
-// already recorded.
+// already recorded. Two returns are not merged into one notice here either:
+// delivery records a notice before it deletes the row, so a store that
+// skipped its insert while a row remains would leave a return made in that
+// window, or after a failed delete, untold.
 //
 // The notice names no reason. reason and words may hold the Move's raw
 // diagnostic, which only the terminal that queued the prompt reads; the
@@ -595,18 +594,8 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 	if !inDraft {
 		return nil
 	}
-	prefix := movePromptsReturnedNotice + "-"
-	var owed bool
-	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM session_notices WHERE session_id=?1 AND substr(command_id,1,?2)=?3)",
-		sessionID, len(prefix), prefix).Scan(&owed); err != nil || owed {
-		return err
-	}
-	commandID, err := core.NewCommandID(movePromptsReturnedNotice)
-	if err != nil {
-		return err
-	}
 	notice := l10n.Msg("A Move did not deliver your queued prompts; they were returned to your draft.")
-	_, err = insertSessionNoticeAs(conn, commandID, sessionID, notice.English(), &notice)
+	_, err = insertSessionNotice(conn, sessionID, notice.English(), &notice)
 	return err
 }
 
