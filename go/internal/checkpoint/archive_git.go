@@ -2866,8 +2866,8 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		if directory == topLevel {
 			continue
 		}
-		// A .git that Git cannot read hides whether the worktree is ours.
-		info, err := openGitEntry(filepath.Join(directory, ".git"))
+		// A .git file that Git cannot read hides whether the worktree is ours.
+		info, err := openGitFile(filepath.Join(directory, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
 			// Reached past a link Git does not follow, so hidingWorktreeFolder
 			// did not see it, or the .git file cannot be read. Only a worktree
@@ -2961,53 +2961,52 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	return found, nil
 }
 
-// openGitEntry looks up the .git at path, following a link, and makes the
-// reads Git makes before it takes the folder holding it for a checkout: it
-// opens a .git file, and in a .git folder opens HEAD and searches objects and
-// refs, as Git's is_git_directory does. Git cannot tell what a .git it cannot
-// read holds, so a refused read is returned, wrapping fs.ErrPermission, with
-// the metadata of the .git. Any other failure of those reads is left to the
-// Git command that follows. Only a regular file is opened, so a pipe cannot
-// block the check.
-func openGitEntry(path string) (fs.FileInfo, error) {
+// openGitFile looks up the .git at path, following a link, and opens it when
+// it is a regular file, as Git does before it reads the folder the file
+// names. It returns the metadata of the .git, with the error when the open
+// fails. A .git folder is not opened.
+func openGitFile(path string) (fs.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	opened := path
-	var searched []string
-	switch {
-	case info.Mode().IsRegular():
-	case info.IsDir():
-		opened = filepath.Join(path, "HEAD")
-		head, err := os.Stat(opened)
-		if errors.Is(err, fs.ErrPermission) {
-			return info, err
-		}
-		if err != nil || !head.Mode().IsRegular() {
-			opened = ""
-		}
-		searched = []string{filepath.Join(path, "objects"), filepath.Join(path, "refs")}
-	default:
-		return info, nil
-	}
-	if opened != "" {
-		file, err := os.Open(opened)
+	if info.Mode().IsRegular() {
+		file, err := os.Open(path)
 		if err == nil {
 			err = file.Close()
 		}
-		if errors.Is(err, fs.ErrPermission) {
-			return info, err
-		}
-	}
-	for _, folder := range searched {
-		// Looking up "." in a folder needs only search permission, which
-		// is what Git asks for.
-		if _, err := os.Stat(folder + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+		if err != nil {
 			return info, err
 		}
 	}
 	return info, nil
+}
+
+// gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
+// those Git makes before it takes the .git folder at path for a repository:
+// it opens HEAD and searches objects and refs, as Git's is_git_directory
+// does. Any other failure is left to the Git command that follows. Only a
+// regular HEAD is opened, so a pipe cannot block the check.
+func gitFolderRefusal(path string) error {
+	head := filepath.Join(path, "HEAD")
+	info, err := os.Stat(head)
+	if err == nil && info.Mode().IsRegular() {
+		var file *os.File
+		if file, err = os.Open(head); err == nil {
+			err = file.Close()
+		}
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	for _, folder := range []string{"objects", "refs"} {
+		// Looking up "." in a folder needs only search permission, which
+		// is what Git asks for.
+		if _, err := os.Stat(filepath.Join(path, folder) + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	return nil
 }
 
 // hidingWorktreeFolder names the folder of the checkout that refuses the
@@ -4171,6 +4170,9 @@ type unreadableCheckoutError struct {
 	Folders  []string
 	Checkout string
 	Problems string
+	// gitFile is whether every folder is a submodule whose .git file Git
+	// cannot open, which also stops Git's scans of the checkout.
+	gitFile bool
 }
 
 func (e *unreadableCheckoutError) Error() string {
@@ -4263,12 +4265,16 @@ type trackedChange struct {
 // file it cannot open, even one it is told to ignore. A failed scan reports
 // such a submodule as unreadable instead.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
-	output, err := gitScanWorktree(runner, checkout, command, action)
-	if err != nil && output.Status != 0 {
-		if unreadable := unreadableGitFiles(runner, checkout); unreadable != nil {
-			err = unreadable
+	run := func(command *GitCommand) (GitOutput, error) {
+		output, err := gitScanWorktree(runner, checkout, command, action)
+		if err != nil && output.Status != 0 {
+			if unreadable := unreadableGitFiles(runner, checkout, command.Env); unreadable != nil {
+				err = unreadable
+			}
 		}
+		return output, err
 	}
+	output, err := run(command)
 	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
 		return scan, err
@@ -4276,12 +4282,7 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	// --stage lists every index entry once per stage, and --modified adds a
 	// record tagged C. The change check can run a filter, so only the output
 	// counts.
-	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env}, action)
-	if err != nil && listing.Status != 0 {
-		if unreadable := unreadableGitFiles(runner, checkout); unreadable != nil {
-			err = unreadable
-		}
-	}
+	listing, err := run(&GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env})
 	if err != nil {
 		return trackedScan{}, err
 	}

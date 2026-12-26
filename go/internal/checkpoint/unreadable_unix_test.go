@@ -1664,3 +1664,41 @@ func TestASubmoduleGitFolderWhoseHEADIsAPipeIsCheckedPromptly(t *testing.T) {
 		})
 	}
 }
+
+// A linked worktree's .git is a file, so an independent repository that now
+// stands at a registered worktree's path is not the worktree, even when Git
+// cannot read its .git folder: it does not block capture as unreadable.
+func TestAnUnreadableRepositoryAtAStaleWorktreePathIsNotUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, locked := range []string{"", "HEAD", "objects", "refs"} {
+		t.Run("locked "+locked, func(t *testing.T) {
+			r := newSnapRepo(t)
+			worktree := filepath.Join(r.checkout, "wt")
+			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
+			snapMustDo(os.RemoveAll(worktree))
+			snapMustDo(os.Mkdir(worktree, 0o755))
+			snapGit(worktree, "init", "-q")
+			path := filepath.Join(worktree, ".git", locked)
+			t.Cleanup(func() { snapMustDo(os.Chmod(path, 0o755)) })
+			snapMustDo(os.Chmod(path, 0))
+			if _, err := discoverLinkedWorktrees(fileGit{}, r.checkout); errors.As(err, new(*unreadableCheckoutError)) {
+				t.Errorf("discovery: %v", err)
+			}
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			for _, blocker := range inv.Blockers {
+				if blocker.Kind.refusedKind() == "unreadable_checkout" {
+					t.Errorf("inventory blocker %v", blocker)
+				}
+			}
+			if !slices.ContainsFunc(inv.Worktrees, func(nested NestedInventory) bool { return nested.Path == "ok" }) {
+				t.Errorf("worktrees %v, want ok inventoried", inv.Worktrees)
+			}
+		})
+	}
+}
