@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,21 @@ type syncSwapExecutor struct {
 	stops    int
 	tooEarly bool
 	unheld   bool
+	// cancelAfterSync cancels the operation once the wait for the sync is over.
+	cancelAfterSync bool
+	cancelled       atomic.Bool
 }
+
+func (e *syncSwapExecutor) EndResumableWork(label string) error {
+	if e.cancelAfterSync && label == syncHeldAdmissionLabel {
+		e.cancelled.Store(true)
+	}
+	return e.suspendHandoffExecutor.EndResumableWork(label)
+}
+
+func (e *syncSwapExecutor) CancellationRequested() bool { return e.cancelled.Load() }
+
+func (e *syncSwapExecutor) CancellationRequestedWithoutDeadline() bool { return e.cancelled.Load() }
 
 func (e *syncSwapExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose != "stop Mjolnir worker daemon" {
@@ -153,4 +168,18 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			requireNoError(t, store.FinishWorkerRestart(owner.Scope(ctx), id, pending.OperationID))
 		})
 	}
+	t.Run("restart cancelled as the sync ends", func(t *testing.T) {
+		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot, cancelAfterSync: true}
+		requireNoError(t, executor.EndResumableWork("lifecycle"))
+		defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+		admission := store.SessionAdmission(id)
+		defer admission.Release()
+		worker := preparedRestart(t, ctx, controller, executor)
+		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a cancelled restart") }, worker)
+		if !errors.Is(err, core.ErrOperationCancelled) || executor.stops != 0 {
+			t.Fatalf("a cancelled restart returned %v and stopped the worker %d times", err, executor.stops)
+		}
+		// The slot is free again for the sync that the restart cancelled.
+		requireNoError(t, slot.WaitAvailable(ctx))
+	})
 }

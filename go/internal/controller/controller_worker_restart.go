@@ -854,6 +854,11 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if holdErr != nil {
 			return holdErr
 		}
+		// The slot can become free just as the user cancels, and the wait then
+		// succeeds. Nothing has changed yet, so this is the last place to stop.
+		if executor.CancellationRequested() {
+			return core.OperationCancelled("cancelled before the worker was replaced")
+		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
 			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {
