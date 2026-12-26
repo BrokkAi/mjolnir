@@ -1621,7 +1621,9 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		// objects and refs to .git/common, which the commondir file in
 		// .git/modules/sub names, as in a linked worktree's Git directory;
 		// with linkedCommondir that file is a link to one in .git/linked.
-		gitdir, commondir, linkedCommondir bool
+		// hop moves the Git directory outside and names it through a link
+		// followed by "..", which the system resolves where the link leads.
+		gitdir, commondir, linkedCommondir, hop bool
 		// stopsScans is whether Git stops at the submodule even in a scan
 		// that does not look into it, as at a commondir file it cannot read.
 		stopsScans bool
@@ -1652,6 +1654,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "common directory whose objects cannot be searched", gitdir: true, commondir: true, locked: "../../common/objects"},
 		{name: "unreadable commondir file", gitdir: true, commondir: true, locked: "commondir", stopsScans: true},
 		{name: "commondir linked through a folder that cannot be searched", gitdir: true, commondir: true, linkedCommondir: true, locked: "../../linked", stopsScans: true},
+		{name: "Git directory named through a link and then ..", gitdir: true, hop: true},
 		{name: "dangling .git link", dangling: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1682,6 +1685,17 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 					snapMustDo(os.WriteFile(commondir, []byte("../../common\n"), 0o644))
 				}
 				switch {
+				case tc.hop:
+					// Read without the link, the path names .git/sub, which
+					// does not exist.
+					outside := t.TempDir()
+					snapMustDo(os.Mkdir(filepath.Join(outside, "hop"), 0o755))
+					snapMustDo(os.Symlink(filepath.Join(outside, "hop"), filepath.Join(r.checkout, ".git", "hop")))
+					moved := filepath.Join(outside, "sub")
+					snapMustDo(os.Rename(gitDir, moved))
+					snapGit(r.checkout, "config", "--file", filepath.Join(moved, "config"), "--unset", "core.worktree")
+					snapMustDo(os.WriteFile(gitFile, []byte("gitdir: ../.git/hop/../sub\n"), 0o644))
+					gitDir = moved
 				case tc.link:
 					// Git reads the relative gitdir from the folder holding
 					// the link, not from the folder holding the file.

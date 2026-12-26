@@ -3028,7 +3028,9 @@ func gitFileRefusal(folder string, contents []byte) (bool, error) {
 // command that follows. Only a regular HEAD and commondir file are read, so
 // a pipe cannot block the check.
 func gitFolderRefusal(path string) (stopsScans bool, err error) {
-	head := filepath.Join(path, "HEAD")
+	// path can hold a link followed by "..", which the system resolves where
+	// the link leads, as it does for Git, so it is joined without cleaning.
+	head := gitJoin(path, "HEAD")
 	info, err := os.Stat(head)
 	if err == nil && info.Mode().IsRegular() {
 		var file *os.File
@@ -3040,7 +3042,7 @@ func gitFolderRefusal(path string) (stopsScans bool, err error) {
 		return false, err
 	}
 	common := path
-	commondir := filepath.Join(path, "commondir")
+	commondir := gitJoin(path, "commondir")
 	if info, err := os.Stat(commondir); err == nil && info.Mode().IsRegular() {
 		raw, err := os.ReadFile(commondir)
 		if errors.Is(err, fs.ErrPermission) {
@@ -3059,7 +3061,7 @@ func gitFolderRefusal(path string) (stopsScans bool, err error) {
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(filepath.Join(common, folder) + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+		if _, err := os.Stat(gitJoin(gitJoin(common, folder), ".")); errors.Is(err, fs.ErrPermission) {
 			return false, err
 		}
 	}
