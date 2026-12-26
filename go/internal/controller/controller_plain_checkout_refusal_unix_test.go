@@ -38,12 +38,13 @@ func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T
 		branch        *string
 		base          *string
 		refused       bool
+		want          string
 	}{
-		{name: "plain worktree", directory: plain, create: &yes, refused: true},
-		{name: "unborn worktree", directory: unborn, create: &yes, refused: true},
-		{name: "plain branch", directory: plain, branch: ctlStr("feature"), refused: true},
+		{name: "plain worktree", directory: plain, create: &yes, refused: true, want: "Run `git init`"},
+		{name: "unborn worktree", directory: unborn, create: &yes, refused: true, want: "has no commit yet"},
+		{name: "plain branch", directory: plain, branch: ctlStr("feature"), refused: true, want: "Run `git init`"},
 		{name: "unborn direct branch", directory: unborn, create: &no, branch: ctlStr("feature"), refused: true},
-		{name: "unborn base", directory: unborn, base: ctlStr("HEAD"), refused: true},
+		{name: "unborn base", directory: unborn, base: ctlStr("HEAD"), refused: true, want: "has no commit yet"},
 		{name: "plain direct", directory: plain, create: &no},
 		{name: "unborn automatic", directory: unborn},
 		{name: "committed worktree", directory: committed, create: &yes},
@@ -85,6 +86,9 @@ func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T
 				}
 			}
 			continue
+		}
+		if tc.want != "" {
+			requireErrorContains(t, err, tc.want)
 		}
 		var refusal core.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable {

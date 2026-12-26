@@ -764,7 +764,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.ProjectDirectory = &workspace
 	registration, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if registration.ReviewNotice == nil || *registration.ReviewNotice != core.PlainDirectoryReviewOff {
+	if registration.ReviewNotice == nil || *registration.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository) {
 		t.Fatalf("review notice = %v", registration.ReviewNotice)
 	}
 	id := registration.ID
@@ -784,8 +784,8 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	if project == nil {
 		t.Fatal("plain project was recorded")
 	}
-	if !project.PrimaryIsPlainDirectory() {
-		t.Fatal("the project is not a plain directory")
+	if reason, ok := project.PrimaryPlainDirectory(); !ok || reason != core.PlainDirectoryNoRepository {
+		t.Fatalf("plain reason = %q", reason)
 	}
 	if got := project.Bundle.Repositories[0].Local; got == nil || *got != expected {
 		t.Fatalf("local = %v, want %q", got, expected)
