@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -205,7 +206,20 @@ func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
 		for _, kind := range kinds {
 			paths := core.SessionStoragePathsOf(test.state, id, kind, nil)
 			home := TargetProfileHomeForKind(&test.wire, id, kind)
+			// A local path keeps this controller's spelling; a remote host's
+			// is POSIX on every controller.
+			spelled := func(path string) string { return path }
+			if test.name == "local bare" {
+				spelled = filepath.ToSlash
+			} else {
+				for _, path := range append(paths.All(), home) {
+					if strings.Contains(path, `\`) {
+						t.Errorf("%s, %s: the remote path %s is not POSIX", test.name, kind, path)
+					}
+				}
+			}
 			within := func(base string) bool {
+				home, base := spelled(home), spelled(base)
 				return home == base || strings.HasPrefix(home, strings.TrimRight(base, "/")+"/")
 			}
 			if !slices.ContainsFunc(paths.All(), within) {
@@ -216,8 +230,8 @@ func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
 
 	// The profiles directory on a full filesystem of its own.
 	full := core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{
-		{Mount: "/srv/hel/profiles", AvailableBytes: 0, TotalBytes: 10 << 30, Paths: []string{layout.ProfilesDir()}},
-		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 500 << 30, Paths: []string{layout.WorkersDir(), "/tmp"}},
+		{Mount: "/srv/hel/profiles", AvailableBytes: 0, TotalBytes: 10 << 30, Paths: []string{core.Text(layout.ProfilesDir())}},
+		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 500 << 30, Paths: []string{core.Text(layout.WorkersDir()), "/tmp"}},
 	}}
 	RecordSamples([]core.HostStorageSample{full}, nowEpochSeconds())
 	for _, kind := range kinds {

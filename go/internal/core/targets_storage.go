@@ -327,11 +327,13 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, kind Harness
 	case TargetLocatorSshHostBare:
 		layout := DataLayoutAt(locator.DataRoot)
 		paths.Host = SSHHostName(locator.Host)
-		paths.WorkerRoot = layout.WorkerRoot(sessionID)
+		// The host is POSIX: spell its paths with `/` on any controller, as
+		// the profile staging does (targets.removableProfileRootForKind).
+		paths.WorkerRoot = Text(layout.WorkerRoot(sessionID))
 		if projectDirectory != nil {
 			paths.Others = append(paths.Others, *projectDirectory)
 		}
-		paths.Others = append(paths.Others, layout.BareProfileRoot(paths.WorkerRoot, sessionID, kind), TemporaryDirectory)
+		paths.Others = append(paths.Others, Text(layout.BareProfileRoot(paths.WorkerRoot, sessionID, kind)), TemporaryDirectory)
 	case TargetLocatorSshBare:
 		paths.Host = SSHHostName(locator.Host)
 		worker := sessionID
