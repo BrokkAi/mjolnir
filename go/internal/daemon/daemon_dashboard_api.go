@@ -46,9 +46,8 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		source   *core.SessionRecord
 		previous *core.MoveOperation
 		state    core.StateState
-		// Workspace roots of the retained environment.
-		bundle   *core.ProjectBundle
-		attached bool
+		// Workspace bundle of the retained environment.
+		bundle *core.ProjectBundle
 	}
 	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
 		ctl := owner.controller()
@@ -76,7 +75,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if committed := owner.committed(); committed != nil {
 			result.previous = committed.Moves.GetShared(session.ID)
 		}
-		result.bundle, result.attached = candidateWorkspace(session, checkout, &ctl.Config)
+		result.bundle, _ = candidateWorkspace(session, checkout, &ctl.Config)
 		return result, nil
 	})
 	if err != nil {
@@ -84,10 +83,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
-	host := server.CandidateHost{HasAdditionalMounts: request.HasAdditionalMounts}
-	if request.MoveSessionID == nil {
-		host.BundleID = request.BundleID
-	}
+	var host server.CandidateHost
 	if id := current.targetID; id != "" {
 		target, configured := config.Targets[id]
 		if !configured {
@@ -97,8 +93,8 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		host.TargetTemplateID = id
 	}
 	bare := destination != nil && core.IsBareProjectTarget(destination)
-	if bare && request.MoveSessionID == nil {
-		host.BundleID, host.HasAdditionalMounts = "", false
+	if !bare && request.MoveSessionID == nil {
+		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
 	}
 	// A Move is decided from the selection preparation seals, by the one
 	// function preparation uses: whether it keeps the session's environment
@@ -120,24 +116,16 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
 			return "", err
 		}
-		inPlace := resolved.InPlace
-		if request.AdditionalMounts != nil {
-			mounts := resolved.Selection.AdditionalMounts
-			host.HasAdditionalMounts = mounts != nil && len(*mounts) > 0
-		} else {
-			// Older clients only say whether any directories remain attached.
-			inPlace = inPlace && request.HasAdditionalMounts == current.attached
-		}
-		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, inPlace)
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, resolved.InPlace)
 		if err != nil {
 			return "", err
 		}
-		bundle := host.Bundle(&config)
-		if inPlace {
-			bundle, host.HasAdditionalMounts = current.bundle, current.attached
-		}
-		if bare {
-			bundle, host.HasAdditionalMounts = nil, false
+		var bundle *core.ProjectBundle
+		if !bare {
+			host.HasAdditionalMounts = len(resolved.Mounts) != 0
+			if resolved.InPlace {
+				bundle = current.bundle
+			}
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)

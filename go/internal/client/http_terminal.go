@@ -73,16 +73,14 @@ type ProviderProfileSelectionRequest struct {
 	TargetTemplateID *string            `json:"target_template_id"`
 	MoveSessionID    *string            `json:"move_session_id,omitempty"`
 	// BundleID and HasAdditionalMounts describe a new session's workspace, so
-	// the draw leaves out a harness that cannot open it. A Move ignores BundleID
-	// and sets HasAdditionalMounts when it keeps attached directories.
+	// the draw leaves out a harness that cannot open it. A Move ignores both fields.
 	BundleID            string `json:"bundle_id,omitempty"`
 	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
 	// AdditionalMounts, ResourceAllocation and ClearResourceAllocation are
 	// the Move's container settings, named and encoded as core.MoveSelection
 	// names them, so the draw decides from the selection preparation seals.
-	// Omitted, each keeps the session's own, and HasAdditionalMounts says
-	// whether the Move attaches directories. They mean nothing without
-	// MoveSessionID.
+	// Omitting AdditionalMounts keeps the session's directories. An empty
+	// list detaches them. These settings apply only with MoveSessionID.
 	AdditionalMounts        *[]core.AdditionalMount        `json:"additional_mounts,omitempty"`
 	ResourceAllocation      core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
 	ClearResourceAllocation bool                           `json:"clear_resource_allocation,omitempty"`

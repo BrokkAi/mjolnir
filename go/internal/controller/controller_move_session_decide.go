@@ -472,6 +472,8 @@ type MoveEnvironment struct {
 	// removed and the destination's size resolved, which is what preparation
 	// seals.
 	Selection core.MoveSelection
+	// Mounts includes inherited directories even when Selection omits them.
+	Mounts []core.AdditionalMount
 	// InPlace is whether the Move keeps the session's environment.
 	InPlace bool
 	// ResolvedByDefault is whether the size applied is the destination's
@@ -536,7 +538,13 @@ func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selectio
 	if previous != nil && !previous.QueueAdmissionStarted && !previous.IsResolved() && previous.RecoverySession != nil {
 		sourceRecord = previous.RecoverySession
 	}
-	return MoveEnvironment{LaunchSource: sourceRecord, Selection: selection, InPlace: inPlace, ResolvedByDefault: resolvedByDefault}, nil
+	return MoveEnvironment{
+		LaunchSource:      sourceRecord,
+		Selection:         selection,
+		Mounts:            mounts,
+		InPlace:           inPlace,
+		ResolvedByDefault: resolvedByDefault,
+	}, nil
 }
 
 // What a Move applies where its selection names no size, or where it clears

@@ -321,7 +321,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		decision = append(decision, "obstacle", obstacle)
 	}
 	slog.Info("move environment decision at preparation", decision...)
-	requestedMounts := moveRequestedMounts(source, &selection)
+	requestedMounts := resolved.Mounts
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
 	}

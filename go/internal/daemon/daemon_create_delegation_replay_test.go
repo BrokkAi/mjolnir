@@ -554,6 +554,8 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := runtimeTestSession("selection-single", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "podman"
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
 	session.BundleID = "single"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
 	if err := store.SaveSession(&session); err != nil {
@@ -640,9 +642,18 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	kind := core.HarnessKindMuse
 	_, err = server.ResolvePrimarySessionSelection(t.Context(), server.CandidateHost{BundleID: "project"}, &backend, nil, []core.SubagentChoice{{Model: "available-model", Harness: &kind}}, nil)
 	checkRefusal(t, err, 400)
-	for _, target := range []string{"podman", "nitro", "localhost"} {
-		t.Run("move-"+target, func(t *testing.T) {
-			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+	for _, tc := range []struct {
+		name, target string
+		size         core.SessionResourceAllocation
+	}{
+		{name: "podman", target: "podman"},
+		{name: "nitro", target: "nitro"},
+		{name: "localhost", target: "localhost"},
+		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+	} {
+		t.Run("move-"+tc.name, func(t *testing.T) {
+			target := tc.target
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
 				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
 					t.Errorf("move draw = %q, %v", got, err)
@@ -1181,7 +1192,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		{name: "named target on Windows", session: &onWindows, target: &win, want: "codex-windows"},
 		{name: "omitted target in place", session: &running, want: "codex-proxy"},
 		{name: "named target in place", session: &running, target: &box, want: "codex-proxy"},
-		{name: "attaching directories", session: &running, target: &box, mounts: true},
+		{name: "mount flag alone does not attach directories", session: &running, target: &box, mounts: true, want: "codex-proxy"},
 		{name: "stopped session", session: &stopped, target: &box},
 		{name: "another target without the key", session: &running, target: &other},
 		{name: "another target with the key", session: &running, target: &keyedID, want: "codex-proxy"},
@@ -1197,10 +1208,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		{name: "swapping a directory of a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &swapped, size: size},
 		{name: "swapping a directory of a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &swapped, size: size, want: "codex-proxy"},
 		{name: "detaching directories of a container whose template has the key", session: &templateKey, target: &keyedID, attached: &[]core.AdditionalMount{}, size: size, want: "codex-proxy"},
-		// A client that does not name them says only whether directories are
-		// attached, as before.
-		{name: "older client keeping directories", session: &recordedKey, target: &box, mounts: true, want: "codex-proxy"},
-		{name: "older client changing whether directories are attached", session: &recordedKey, target: &box},
+		// Omitted directories are inherited even when the size changes.
+		{name: "omitted mounts keep the recorded key", session: &recordedKey, target: &box, want: "codex-proxy"},
+		{name: "omitted mounts keep the runtime without a key", session: &templateKey, target: &keyedID},
+		{name: "same size alone keeps the recorded key", session: &recordedKey, target: &box, size: size, want: "codex-proxy"},
+		{name: "same size alone keeps the runtime without a key", session: &templateKey, target: &keyedID, size: size},
+		{name: "resizing alone uses the template key", session: &templateKey, target: &keyedID, size: bigger, want: "codex-proxy"},
 	} {
 		profile := tc.want
 		if profile == "" {
