@@ -4433,6 +4433,11 @@
         "internal/core/jev_provider.go"
       ]
     },
+    "A Move did not deliver your queued prompts; they were returned to your draft.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -12267,11 +12272,6 @@
     "Move confirmation expired; prepare the move again.": {
       "in": [
         "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s": {
-      "in": [
-        "internal/store/database_startup.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {

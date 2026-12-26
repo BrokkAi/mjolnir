@@ -556,6 +556,10 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 // transaction: a returned prompt cannot be told twice or not at all, and the
 // notice reaches every reader, in their language, once a worker records it. A
 // prompt saved as a detached draft has its own notice instead.
+//
+// The notice names no reason. reason and words may hold the Move's raw
+// diagnostic, which only the terminal that queued the prompt reads; the
+// conversation learns why a Move failed from the Move's own public notice.
 func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) error {
 	pending, err := valuesQueryMap(conn, "SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='pending' ORDER BY sequence",
 		[]any{sessionID}, scanStartupDeliveryRows)
@@ -582,7 +586,7 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 	if !inDraft {
 		return nil
 	}
-	notice := l10n.Msg("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
+	notice := l10n.Msg("A Move did not deliver your queued prompts; they were returned to your draft.")
 	_, err = insertSessionNotice(conn, sessionID, notice.English(), &notice)
 	return err
 }

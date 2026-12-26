@@ -401,7 +401,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
 			l10n.For("fr").F("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "decode composer draft envelope: jsonvalue: not a JSON value serde_json accepts")},
 		{"cancelled", "", core.MovePhaseCancelled,
-			l10n.For("fr").F("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", l10n.For("fr").F("Move was cancelled: %s", l10n.For("fr").T("the destination was not ready")))},
+			l10n.For("fr").T("A Move did not deliver your queued prompts; they were returned to your draft.")},
 	} {
 		record := session(test.id, "project")
 		record.DraftInput = test.draft
@@ -417,6 +417,10 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
 		}
 		operation.Phase = test.phase
+		// The Move's error is its raw diagnostic, which the conversation is
+		// never shown.
+		raw := "ssh: exit status 255: /var/lib/mjolnir/workers/" + test.id
+		operation.Error = &raw
 		for range 2 {
 			dtOK(t, SaveMoveOperation(&operation))
 			// Saving the failure already returned the prompt; nothing is left.
