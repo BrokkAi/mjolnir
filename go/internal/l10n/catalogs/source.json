@@ -15935,6 +15935,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "Resume the existing goal with its remaining budget, or keep it paused.": {
       "in": [
         "internal/worker/acp_goal.go"

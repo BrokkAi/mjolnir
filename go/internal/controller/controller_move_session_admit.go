@@ -575,10 +575,10 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	if preparation == nil {
 		preparation = operation.AcceptedPreparation
 	}
-	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
+	return c.validateMoveCheckpoint(ctx, &validation, preparation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
+func (c *Controller) validateMoveCheckpoint(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()
@@ -682,7 +682,8 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 		return err
 	}
 	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
-		preflight, err := c.preflightRepositorySources(id, *operation.Selection.TargetTemplateID, true, githubToken, executor)
+		targetID := *operation.Selection.TargetTemplateID
+		preflight, err := c.preflightRepositorySources(id, targetID, true, githubToken, c.resumeEnvironmentProbe(ctx, session, targetID, executor), executor)
 		if err != nil {
 			return err
 		}

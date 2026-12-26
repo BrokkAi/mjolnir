@@ -7210,7 +7210,7 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
-    "This session cannot resume on that target.": {
+    "This session cannot resume with these settings.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
       ]

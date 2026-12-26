@@ -75,7 +75,7 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 
 		preflight, err := controller.PreflightResumeRepositorySources(
 			context.Background(),
-			preflightSessionID,
+			preflightSessionID, nil,
 			"localhost",
 			&RefusingExecutor{Value: "raw in-place preflight"},
 		)
@@ -106,11 +106,11 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		controller := preflightController(config, session)
 		ctx := context.Background()
 
-		preflight, err := controller.PreflightResumeRepositorySources(ctx, preflightSessionID, "podman", core.ProcessExecutor{})
+		preflight, err := controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, "podman", core.ProcessExecutor{})
 		requireNoError(t, err)
 		preflightReady(t, preflight)
 
-		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, "local-bare", core.ProcessExecutor{})
+		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, "local-bare", core.ProcessExecutor{})
 		requireNoError(t, err)
 		moved, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved)
 		if !ok {
@@ -135,7 +135,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		container, err := core.ResourceName(preflightSessionID)
 		requireNoError(t, err)
 		row.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-		preflight, err = controller.PreflightResumeRepositorySourcesWithToken(preflightSessionID, "local-bare", nil, missingTarget)
+		preflight, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), preflightSessionID, nil, "local-bare", nil, missingTarget)
 		requireNoError(t, err)
 		if _, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); !ok {
 			t.Fatalf("preflight = %#v, want repository moved", preflight)

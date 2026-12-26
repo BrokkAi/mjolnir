@@ -2812,12 +2812,12 @@ func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID 
 	return api.DestroyRecovery(ctx, sessionID, targetID, resource, confirmation, allInstances)
 }
 
-func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {
+func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, request ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return api.ResumeRepositoryPreflight(ctx, sessionID, targetID)
+	return api.ResumeRepositoryPreflight(ctx, request)
 }
 
 func (c *DaemonClient) ReplaceResumeRepositoryOrigin(

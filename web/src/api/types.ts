@@ -1693,6 +1693,7 @@ export interface MoveSessionRequest {
 
 /** `POST /api/v1/preflight/resume` request. */
 export interface PreflightResumeRequest {
+  profile_id?: string;
   session_id: string;
   target_id: string;
 }

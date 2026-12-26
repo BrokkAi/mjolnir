@@ -1321,26 +1321,18 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	})
 }
 
-// resumeLaunchDestination is the session and target of a resume launch.
-func resumeLaunchDestination(action tui.DashboardAction) (sessionID string, targetID string, err error) {
-	if resume, ok := action.(tui.DashboardActionResumeSession); ok {
-		return resume.SessionID, resume.TargetTemplateID, nil
-	}
-	return "", "", errors.New("repository preflight did not receive a resume launch") //l10n:ignore internal invariant that never reaches a person
-}
-
 func startResumeRepositoryPreflight(c *dashboardContext, launch tui.DashboardAction) error {
 	generation := c.dashboard.SessionPreflightGeneration()
-	sessionID, targetID, err := resumeLaunchDestination(launch)
-	if err != nil {
-		return err
+	resume, ok := launch.(tui.DashboardActionResumeSession)
+	if !ok {
+		return errors.New("repository preflight did not receive a resume launch") //l10n:ignore internal invariant that never reaches a person
 	}
 	progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking checkpoint repository history…"))}
 	spawnIO("checking checkpoint repositories", c.dashboardIoTx,
 		func() (resumeRepositoryPreflightApply, error) {
 			ctx := context.Background()
 			preflight, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ResumeRepositorySourcePreflight, error) {
-				return daemonClient.ResumeRepositoryPreflight(ctx, sessionID, targetID)
+				return daemonClient.ResumeRepositoryPreflight(ctx, client.ResumeRepositoryPreflightRequest{SessionID: resume.SessionID, ProfileID: &resume.ProfileID, TargetID: resume.TargetTemplateID})
 			})
 			if err != nil {
 				return resumeRepositoryPreflightApply{}, err

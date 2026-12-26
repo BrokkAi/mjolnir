@@ -68,7 +68,11 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // to choose another target, add a remote or commit a submodule. Any other
 // failure means the controller could not check, which is no reason for the
 // person to change anything.
-func runResumePreflight(config core.Config, state core.StateState, sessionID string, targetID string, cancelled *atomic.Bool) resumePreflightResult {
+func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, cancelled *atomic.Bool) resumePreflightResult {
+	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
+}
+
+func runResumePreflightWithExecutor(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) resumePreflightResult {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
 		return resumeUnavailable(l10n.Msg("This session is no longer available."))
@@ -81,12 +85,19 @@ func runResumePreflight(config core.Config, state core.StateState, sessionID str
 	if err != nil {
 		return resumeUnavailable(server.ResumeRefusalWords(err))
 	}
+	controllerArg := controller.Controller{Config: config, State: state}
+	// The preflight is synchronous; its cancellation arrives through the
+	// executor, so these checks have no context of their own.
+	ctx := context.Background()
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
+		if err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
-	executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
-	controllerArg := controller.Controller{Config: config, State: state}
-	preflight, err := controllerArg.PreflightResumeRepositorySourcesWithToken(sessionID, targetID, nil, executor)
+	// One call applies the placement rule and the repository check, so they
+	// share a single probe of the environment.
+	preflight, err := controllerArg.PreflightResumeRepositorySourcesWithToken(ctx, sessionID, profileID, targetID, nil, executor)
 	if err != nil {
 		return resumePreflightFailure(sessionID, err)
 	}

@@ -128,7 +128,7 @@ func (r *RuntimeState) ResumeRepositoryPreflight(ctx context.Context, request cl
 			return nil, err
 		}
 		cancellable := executor.WithCancellation(cancelled)
-		preflight, err := loaded.PreflightResumeRepositorySources(cancelled, request.SessionID, request.TargetID, &cancellable)
+		preflight, err := loaded.PreflightResumeRepositorySources(cancelled, request.SessionID, request.ProfileID, request.TargetID, &cancellable)
 		if err != nil && cancelled.Err() != nil {
 			return nil, errors.New("resume repository preflight cancelled")
 		}

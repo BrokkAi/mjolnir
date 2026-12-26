@@ -5474,7 +5474,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 
 // Rust: `SubagentBackend::preflight_resume`.
 // Rust: `SubagentBackend::preflight_resume`.
-func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
+func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
 	slot, err := a.preflightSlot(ctx)
 	if err != nil {
 		return server.InnerResult[server.PreflightResume, server.PreflightFailure]{}, err
@@ -5490,7 +5490,7 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targ
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		return runResumePreflight(config, state, sessionID, targetID, cancelled)
+		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
