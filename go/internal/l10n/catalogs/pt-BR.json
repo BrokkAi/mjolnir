@@ -2468,6 +2468,7 @@
       "one": "Aumente a altura para pelo menos %d linha (atualmente %d).",
       "other": "Aumente a altura para pelo menos %d linhas (atualmente %d)."
     },
+    "Independent reviewer reports may overlap. Check each finding against the source.\n\n%s": "Os relatórios dos revisores independentes podem se sobrepor. Confira cada achado no código-fonte.\n\n%s",
     "Index mismatch": "Índice incompatível",
     "Index native sessions for search without creating managed sessions (requires --all)": "Indexar sessões nativas para pesquisa sem criar sessões gerenciadas (requer --all)",
     "Index sync failed: %s": "A sincronização do índice falhou: %s",
@@ -6531,7 +6532,9 @@
     "…[overrides truncated]…": "…[exceções truncadas]…",
     "…[repositories truncated]…": "…[repositórios truncados]…",
     "…[repository path truncated]…": "…[caminho do repositório truncado]…",
+    "…[review failure truncated]…": "…[motivo da falha da revisão truncado]…",
     "…[review id truncated]…": "…[ID da revisão truncado]…",
+    "…[review output truncated]…": "…[relatório da revisão truncado]…",
     "…[tree truncated]…": "…[árvore truncada]…",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ abas · ↑/↓ sessões · Enter abrir · Esc fechar"
   },

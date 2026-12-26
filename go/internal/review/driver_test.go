@@ -618,3 +618,45 @@ func TestAFailedGroupKeepsTheWordsOfEveryFailure(t *testing.T) {
 		t.Fatalf("the status in Spanish: %q", got)
 	}
 }
+
+// A daemon restart can leave one old role report beside one new one. Only
+// the author of a heading or cut line knows whether it was part of the reply.
+func TestRestoredReviewWordsOnlyRecordedReportFraming(t *testing.T) {
+	const old = `{"verdict":"findings","synthesis":"Reviewer 1 (session alpha)\nlost update\n…[review output truncated]…","evidence":{}}`
+	legacy, err := core.UnmarshalReviewVerdict([]byte(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr := l10n.For("fr")
+	const oldReport = "Reviewer 1 (session alpha)\nlost update\n…[review output truncated]…"
+	if got := core.ReviewVerdictIn(legacy, fr).(core.ReviewVerdictFindings).Synthesis; got != oldReport {
+		t.Fatalf("legacy report changed: %q", got)
+	}
+	const preamble = "Independent reviewer reports may overlap. Check each finding against the source."
+	const literal = preamble + "\n\n" + oldReport
+	for _, older := range []bool{false, true} {
+		driver, _ := TurnReviewDriverStart(driverTestSeed(), "restored", 2)
+		requests := driver.DeltaCaptured(driverTestChangedDelta())
+		first := prompted(t, requests, "reviewer-1")
+		second := prompted(t, requests, "reviewer-2")
+		report := "lost update" + strings.Repeat("x", 32*1024)
+		driver.RoleTurnCompleted(first, "alpha", report)
+		const marker = "\n…[review output truncated]…"
+		head := report[:32*1024-len(marker)]
+		english := "Reviewer 1 (session alpha)\n" + head + marker
+		french := "Relecteur 1 (session alpha)\n" + head + "\n…[rapport de relecture tronqué]…"
+		if older {
+			driver.roles[0].Outcome = legacy
+			english, french = oldReport, oldReport
+		}
+		driver = roundTrip(t, driver)
+		driver.RoleTurnCompleted(second, "beta", literal)
+		want := preamble + "\n\n" + english + "\n\nReviewer 2 (session beta)\n" + literal
+		if got := driver.LastVerdict().(core.ReviewVerdictFindings).Synthesis; got != want {
+			t.Errorf("legacy=%v: changed English synthesis", older)
+		}
+		if got := driver.SynthesisWords().In(fr); !strings.HasSuffix(got, "\n\n"+french+"\n\nRelecteur 2 (session beta)\n"+literal) {
+			t.Errorf("legacy=%v: changed quoted report or lost framing", older)
+		}
+	}
+}

@@ -37,7 +37,8 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 	case core.ReviewVerdictClean:
 		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindClean, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFindings:
-		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Allowed: []core.Resolution{}}
+		words := s.Driver.SynthesisWords()
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Words: &words, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFailed:
 		reason := last.Message()
 		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: last.Reason, Words: &reason, Allowed: []core.Resolution{}}

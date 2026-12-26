@@ -4336,7 +4336,7 @@ func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProj
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
-			urls = append(urls, core.DisplayRepositoryURL(expanded))
+			urls = append(urls, core.DisplayURL(expanded))
 		}
 	}
 	return urls
