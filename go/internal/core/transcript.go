@@ -28,6 +28,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -1777,9 +1778,27 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 // sequences and every other draw control (see visible_text.go), turns a lone
 // carriage return into a line break, and keeps line feeds, tabs and all other
 // text, including the invisible runes emoji and translations need.
+//
+// It reads text rune by rune as []rune(text) would: an invalid byte is one
+// U+FFFD.
 func SanitizeTerminalText(text string) string {
-	sanitized, _ := sanitizeTerminalText(text)
-	return sanitized
+	var sanitized strings.Builder
+	sanitized.Grow(len(text))
+	for i := 0; i < len(text); {
+		ch, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		switch {
+		case ch == '\x1b':
+			i, _ = consumeEscape(text, i)
+		case ch == '\r':
+			if i >= len(text) || text[i] != '\n' {
+				sanitized.WriteByte('\n')
+			}
+		case ch == '\n' || ch == '\t' || !drawControl(ch):
+			sanitized.WriteRune(ch)
+		}
+	}
+	return sanitized.String()
 }
 
 // trailingOpenEscape is the escape sequence text leaves open at its end, as
@@ -1787,51 +1806,21 @@ func SanitizeTerminalText(text string) string {
 // after it as after all of text: no sequence depends on the bytes before its
 // terminator.
 //
-// Only the text from the first ESC after the last character that ends every
-// sequence (endsEscape) is read, so plain text and earlier lines cost no
-// copy. It must be the first ESC, not the last: a CSI consumes an ESC inside
-// it without starting a new sequence ("\x1b[1\x1b0" leaves the CSI open).
+// Outside a sequence only an ESC changes what follows means, so it skips
+// from one ESC to the next and copies nothing: a long message costs one pass
+// and no allocation.
 func trailingOpenEscape(text string) string {
-	if last := strings.LastIndexAny(text, "\n\r\x18\x1a"); last >= 0 {
-		text = text[last+1:]
-	}
-	esc := strings.IndexByte(text, '\x1b')
-	if esc < 0 {
-		return ""
-	}
-	_, open := sanitizeTerminalText(text[esc:])
-	return open
-}
-
-func sanitizeTerminalText(text string) (string, string) {
-	var sanitized strings.Builder
-	sanitized.Grow(len(text))
-	chars := []rune(text)
-	open := ""
-	for i := 0; i < len(chars); {
-		ch := chars[i]
-		i++
-		switch {
-		case ch == '\x1b':
-			// One escape can end at the ESC introducing the next one, so keep
-			// consuming rather than recursing: transcript text is untrusted
-			// and may nest these arbitrarily deep.
-			for {
-				var more bool
-				i, more, open = consumeEscapeBody(chars, i)
-				if !more {
-					break
-				}
-			}
-		case ch == '\r':
-			if i >= len(chars) || chars[i] != '\n' {
-				sanitized.WriteByte('\n')
-			}
-		case ch == '\n' || ch == '\t' || !drawControl(ch):
-			sanitized.WriteRune(ch)
+	for i := 0; i < len(text); {
+		esc := strings.IndexByte(text[i:], '\x1b')
+		if esc < 0 {
+			return ""
+		}
+		var open string
+		if i, open = consumeEscape(text, i+esc+1); open != "" {
+			return open
 		}
 	}
-	return sanitized.String(), open
+	return ""
 }
 
 // VisibleTextBlank says whether text draws nothing but white space: it is
@@ -1848,53 +1837,74 @@ func SanitizeTerminalLine(text string) string {
 	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
 }
 
+// consumeEscape consumes the escape sequences that follow an ESC ending at
+// byte i of text. It returns the next index and the introducer of the
+// sequence text ends inside ("" when none is open).
+//
+// One escape can end at the ESC introducing the next one, so it keeps
+// consuming rather than recursing: transcript text is untrusted and may nest
+// these arbitrarily deep.
+func consumeEscape(text string, i int) (int, string) {
+	for {
+		next, more, open := consumeEscapeBody(text, i)
+		if !more {
+			return next, open
+		}
+		i = next
+	}
+}
+
 // consumeEscapeBody consumes one escape sequence's body, after its
-// introducing ESC, from chars starting at index i. It returns the next index,
+// introducing ESC, from text starting at byte i. It returns the next index,
 // whether the body ended at another ESC, which introduces the next sequence,
-// and the sequence's introducer when chars end before it does.
+// and the sequence's introducer when text ends before it does.
+//
+// Every character that ends or shapes a sequence is ASCII, which never occurs
+// inside a multi-byte rune, so the bodies are read byte by byte. The one
+// character after ESC, and after a two-byte introducer, is a whole rune.
 //
 // Dropping the ESC alone is not enough: an OSC payload (a build tool setting
 // the window title) or the second byte of a charset selection would
 // otherwise reach the transcript as visible text.
-func consumeEscapeBody(chars []rune, i int) (int, bool, string) {
-	if i >= len(chars) {
+func consumeEscapeBody(text string, i int) (int, bool, string) {
+	if i >= len(text) {
 		// A trailing ESC with nothing after it yet.
 		return i, false, "\x1b"
 	}
-	if endsEscape(chars[i]) {
+	ch, size := utf8.DecodeRuneInString(text[i:])
+	if endsEscape(ch) {
 		// An ESC a line ends.
 		return i, false, ""
 	}
-	ch := chars[i]
-	i++
+	i += size
 	switch ch {
 	// CSI: parameter and intermediate bytes up to a final byte.
 	case '[':
-		for i < len(chars) && !endsEscape(chars[i]) {
-			final := chars[i]
+		for i < len(text) && !endsEscape(rune(text[i])) {
+			final := text[i]
 			i++
 			if final >= '@' && final <= '~' {
 				return i, false, ""
 			}
 		}
-		if i >= len(chars) {
+		if i >= len(text) {
 			return i, false, "\x1b["
 		}
 		return i, false, ""
 	// OSC, DCS, SOS, PM, and APC all carry a string payload.
 	case ']', 'P', 'X', '^', '_':
-		next, more, ended := consumeStringBody(chars, i)
+		next, more, ended := consumeStringBody(text, i)
 		if !ended {
 			return next, more, "\x1b" + string(ch)
 		}
 		return next, more, ""
 	// Two-byte sequences: charset selection (ESC ( B), ESC # 8, ESC SP F.
 	case '(', ')', '*', '+', '-', '.', '/', '#', '%', ' ':
-		if i >= len(chars) {
+		if i >= len(text) {
 			return i, false, "\x1b" + string(ch)
 		}
-		if !endsEscape(chars[i]) {
-			i++
+		if second, size := utf8.DecodeRuneInString(text[i:]); !endsEscape(second) {
+			i += size
 		}
 		return i, false, ""
 	}
@@ -1913,15 +1923,15 @@ func endsEscape(ch rune) bool {
 // consumeStringBody consumes a string payload, which ends at BEL or at ST
 // (ESC \). A line break or a cancel control aborts it instead, so one
 // malformed OSC cannot swallow the rest of a transcript. It reports whether
-// the payload ended before chars did.
-func consumeStringBody(chars []rune, i int) (int, bool, bool) {
-	for i < len(chars) {
+// the payload ended before text did.
+func consumeStringBody(text string, i int) (int, bool, bool) {
+	for i < len(text) {
 		switch {
-		case endsEscape(chars[i]):
+		case endsEscape(rune(text[i])):
 			return i, false, true
-		case chars[i] == '\x07':
+		case text[i] == '\x07':
 			return i + 1, false, true
-		case chars[i] == '\x1b':
+		case text[i] == '\x1b':
 			return i + 1, true, true
 		}
 		i++

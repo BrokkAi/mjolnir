@@ -329,8 +329,8 @@ func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
 				}
 				before, after := text[:split], text[split:]
 				open := trailingOpenEscape(before)
-				if _, read := sanitizeTerminalText(before); open != read || len(open) > 2 || !VisibleTextBlank(open) {
-					t.Fatalf("trailingOpenEscape(%q) = %q, reading the whole text leaves %q", before, open, read)
+				if len(open) > 2 || !VisibleTextBlank(open) {
+					t.Fatalf("trailingOpenEscape(%q) = %q", before, open)
 				}
 				if blank := VisibleTextBlank(before) && VisibleTextBlank(open+after); blank != whole {
 					t.Errorf("%q split at %d: blank %t, whole blank %t", text, split, blank, whole)
@@ -343,35 +343,47 @@ func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
 	}
 }
 
-// trailingOpenEscape reads only the text after the last character that ends
-// every sequence, from its first ESC: it leaves what reading the whole text
-// leaves, and plain text or escapes on earlier lines cost no allocation
-// however long the text is.
-func TestTrailingOpenEscapeReadsOnlyTheLastLineFromItsFirstEscape(t *testing.T) {
+// The escape grammar reads text as []rune(text) would: the character after
+// ESC, and after a two-byte introducer, is a whole rune, and an invalid byte
+// is one U+FFFD. A CSI consumes an ESC inside it without starting a new
+// sequence.
+func TestEscapeSequencesReadNonASCIIAndInvalidBytesAsRunes(t *testing.T) {
+	for _, c := range []struct{ text, drawn, open string }{
+		{"a\x1b\u00e9b", "ab", ""},
+		{"a\x1b(\u00e9b", "ab", ""},
+		{"a\x1b[\u00e9mb", "ab", ""},
+		{"a\x1b]\u00e9\x07b", "ab", ""},
+		{"a\x1b\xffb", "ab", ""},
+		{"a\x1b(\xffb", "ab", ""},
+		{"a\xffb", "a\ufffdb", ""},
+		{"a\x1b(\xe2\x82b", "a\ufffdb", ""},
+		{"a\x1b[1\xff", "a", "\x1b["},
+		{"a\x1b]0;\xe2\x82", "a", "\x1b]"},
+		{"a\x1b\u00e9", "a", ""},
+		{"\x1b[1\x1b0", "", "\x1b["},
+		{"\x1b[1\x1b0m\x1b_x", "", "\x1b_"},
+		{"\x1b]0;t\x1b", "", "\x1b"},
+		{"\x1b]0;open\x1ax\x1b(", "x", "\x1b("},
+	} {
+		if drawn, open := SanitizeTerminalText(c.text), trailingOpenEscape(c.text); drawn != c.drawn || open != c.open {
+			t.Errorf("%q draws %q and leaves %q open, want %q and %q", c.text, drawn, open, c.drawn, c.open)
+		}
+	}
+}
+
+// trailingOpenEscape runs on the whole discarded part of every long message
+// a trim cuts (trimmedTail): it must not copy it, whatever the text holds
+// before the cut.
+func TestTrailingOpenEscapeAllocatesNothing(t *testing.T) {
 	plain := strings.Repeat("plain text without escapes ", 40000)
-	earlier := strings.Repeat("\x1b]0;title\x07line\x1b[0m\n", 20000) + "last line"
-	texts := map[string]string{
-		plain: "", earlier: "",
-		"\x1b]0;open\nx":               "",
-		"\x1b]0;open\rx":               "",
-		"\x1b]0;open\x18x":             "",
-		"\x1b]0;open\x1ax\x1b]0;again": "\x1b]",
-		"\x1b[1\x1b0":                  "\x1b[",
-		"\x1b[1\x1b0m\x1b_x":           "\x1b_",
-		"a\nb\x1b]0;t\x1b":             "\x1b",
-		earlier + "\x1bP1$q":           "\x1bP",
-	}
-	for text, want := range texts {
-		if _, read := sanitizeTerminalText(text); read != want {
-			t.Fatalf("reading %.40q leaves %q, want %q", text, read, want)
-		}
-		if got := trailingOpenEscape(text); got != want {
-			t.Fatalf("trailingOpenEscape(%.40q) = %q, want %q", text, got, want)
-		}
-	}
-	for _, text := range []string{plain, earlier} {
+	for _, text := range []string{
+		plain,
+		strings.Repeat("\x1b]0;title\x07line\x1b[0m\n", 20000) + "last line",
+		"\x1b[0m" + plain,
+		"\x1b]0;" + plain + "\x07Done.",
+	} {
 		if allocs := testing.AllocsPerRun(10, func() { trailingOpenEscape(text) }); allocs != 0 {
-			t.Fatalf("trailingOpenEscape(%.40q) allocates %v times", text, allocs)
+			t.Errorf("trailingOpenEscape(%.40q) allocates %v times", text, allocs)
 		}
 	}
 }
