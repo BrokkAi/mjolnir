@@ -1057,13 +1057,13 @@ func TestAFailingLocalFreeSpaceProbeIsReportedOnce(t *testing.T) {
 		f := newOutageFixture(t)
 		local := &core.DeploymentCapacityTarget{ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost}
 		for range 3 {
-			f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"))
+			f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"), true)
 		}
 		f.expectLogs("failing", f.takeLogs(), `level=WARN msg="free-space probe failed" target_id=local error="deadline has elapsed"`)
-		f.probes.settleFreeSpace(local, nil)
-		f.probes.settleFreeSpace(local, nil)
+		f.probes.settleFreeSpace(local, nil, true)
+		f.probes.settleFreeSpace(local, nil, true)
 		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="free-space probe answered again" target_id=local`)
-		f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"))
+		f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"), true)
 		f.expectLogs("failing again", f.takeLogs(), `level=WARN msg="free-space probe failed" target_id=local error="deadline has elapsed"`)
 	})
 }
@@ -1081,10 +1081,12 @@ type sshStorageFixture struct {
 	run     capacityResourceRunner
 	began   time.Time
 	// mu guards what the probes share with the test, including logs.
-	mu     sync.Mutex
-	hangs  bool
-	starts map[string][]int
-	logs   bytes.Buffer
+	mu    sync.Mutex
+	hangs bool
+	// capacityFails is the capacity probe's error, empty when it answers.
+	capacityFails string
+	starts        map[string][]int
+	logs          bytes.Buffer
 }
 
 const sshStorageHost = "build.example"
@@ -1101,9 +1103,11 @@ func newSSHStorageFixture(t *testing.T) *sshStorageFixture {
 		}
 		f.mu.Lock()
 		f.starts[kind] = append(f.starts[kind], int(time.Since(f.began)/time.Second))
-		hangs := f.hangs
+		hangs, capacityFails := f.hangs, f.capacityFails
 		f.mu.Unlock()
 		switch {
+		case !storage && capacityFails != "":
+			return core.CommandOutput{}, errors.New(capacityFails)
 		case !storage:
 			return core.CommandOutput{Stdout: []byte("cpu.percent=30\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n")}, nil
 		case hangs:
@@ -1174,6 +1178,12 @@ func (f *sshStorageFixture) hang(hangs bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hangs = hangs
+}
+
+func (f *sshStorageFixture) failCapacity(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.capacityFails = text
 }
 
 func (f *sshStorageFixture) publish(generation uint64, target core.DeploymentCapacityTarget) {
@@ -1310,6 +1320,42 @@ func TestAHungFreeSpaceProbesWaitEndsWhenItsInputsChangeOrItAnswers(t *testing.T
 			f.at(660)
 			f.expectStarts("a second outage", "storage", 540, 570, 630)
 		})
+	})
+}
+
+// A launch restarts the wait of a host whose CPU and memory fail, so every
+// round probes it again; its hung free-space probe keeps a wait of its own,
+// reported by the capacity probe's failure alone.
+func TestAHungFreeSpaceProbeKeepsItsWaitWhileCPUAndMemoryFail(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		f.failCapacity("microvm engine info failed")
+		host := sshStorageTarget(true, ".cache/mjolnir")
+		f.publish(0, host)
+		for second := 16; second <= 226; second += 30 {
+			f.at(second)
+			f.probes.restartWait(host.ID)
+		}
+		f.at(229)
+		f.expectStarts("failing", "capacity", everyRound(0, 210)...)
+		f.expectStarts("failing", "storage", 0, 30, 90, 210)
+		logs := f.takeLogs()
+		if strings.Count(logs, `level=WARN msg="capacity probe failed" target_id=ssh:build.example error="microvm engine info failed"`) != 1 ||
+			strings.Contains(logs, `level=WARN msg="free-space probe failed"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
+
+		// Storage that answers after failures nobody was told of is not
+		// news either.
+		f.failCapacity("")
+		f.hang(false)
+		f.at(450)
+		f.expectStarts("recovered", "storage", 450)
+		if logs := f.takeLogs(); strings.Contains(logs, "free-space probe") || !strings.Contains(logs, `level=INFO msg="capacity probe answered again"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
 	})
 }
 

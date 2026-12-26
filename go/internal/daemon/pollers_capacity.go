@@ -259,16 +259,22 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 }
 
 // settleFreeSpace records how the free-space probe of target ended, and
-// reports it. A failing SSH host waits longer before its next timer round
-// measures storage; CPU and memory keep their rounds.
-func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarget, err error) {
+// reports it unless report is false: a host whose CPU and memory failed too is
+// reported by that failure. A failing SSH host waits longer before its next
+// timer round measures storage; CPU and memory keep their rounds.
+func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarget, err error, report bool) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	outage := s.freeSpace[target.ID]
 	if err == nil {
 		if outage != nil {
 			delete(s.freeSpace, target.ID)
-			slog.Info("free-space probe answered again", "target_id", target.ID)
+			if outage.log.Succeeded() {
+				slog.Info("free-space probe answered again", "target_id", target.ID)
+			}
 		}
 		return
 	}
@@ -283,6 +289,9 @@ func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarg
 	}
 	if len(target.StorageProbes) != 0 {
 		outage.failed()
+	}
+	if !report {
+		return
 	}
 	text := errorChainText(err)
 	slog.Log(context.Background(), outage.log.Level(text), "free-space probe failed", "target_id", target.ID, "error", text,
@@ -433,7 +442,7 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		storage, err := collectLocalStorage(ctx, &target)
 		// A probe stopped by its caller says nothing about the disk.
 		if ctx.Err() == nil {
-			s.settleFreeSpace(&target, err)
+			s.settleFreeSpace(&target, err, true)
 		}
 		usage.Storage = storage
 		return usage, true, nil
@@ -487,13 +496,14 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		}
 		measured = joined
 	}
-	if err != nil {
-		// The failed capacity probe is the host's report; its storage
-		// still counts if it answered.
-		return core.DeploymentCapacityUsage{Storage: measured.value}, false, err
-	}
 	if storage != nil && ctx.Err() == nil {
-		s.settleFreeSpace(&target, measured.err)
+		// The storage keeps its own wait whatever CPU and memory did. When
+		// they failed too, that failure is the host's report.
+		s.settleFreeSpace(&target, measured.err, err == nil)
+	}
+	if err != nil {
+		// Its storage still counts if it answered.
+		return core.DeploymentCapacityUsage{Storage: measured.value}, false, err
 	}
 	sampled.usage.Storage = measured.value
 	return sampled.usage, sampled.found, nil
