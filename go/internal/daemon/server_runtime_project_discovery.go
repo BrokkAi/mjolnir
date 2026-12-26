@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -13,23 +12,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 )
 
-// discoveryFailure is one of the fixed sentences Rust returns as a
-// `&'static str`; the caller shows `Error()` to the person who asked.
-type discoveryFailure string
-
-func (d discoveryFailure) Error() string { return string(d) }
-
 // Rust's `discover` is an `async fn`, so a call whose future is dropped before
 // it is first polled does nothing and releases `slot`. ctx stands for that
 // future: a call under a context that has already ended does the same here.
+// A failure is mjimport's refusal, the gate's handoff refusal, or an error
+// controllerAnswer keeps out of the browser.
 func discover(ctx context.Context, slot *async.SemaphorePermit, request core.ProjectDiscoveryRequest) (core.ProjectDiscovery, error) {
 	return discoverWith(ctx, slot, request, core.UpgradeGate(), func(request core.ProjectDiscoveryRequest, cancelled *atomic.Bool) (core.ProjectDiscovery, error) {
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(15 * time.Second)
-		discovery, err := mjimport.Discover(request, executor)
-		if err != nil {
-			return core.ProjectDiscovery{}, discoveryFailure(mjimport.ErrorMessage(err))
-		}
-		return discovery, nil
+		return mjimport.Discover(request, executor)
 	})
 }
 
@@ -41,7 +32,7 @@ func discoverWith(ctx context.Context, slot *async.SemaphorePermit, request core
 	admission, err := gate.Enter("project discovery")
 	if err != nil {
 		slot.Release()
-		return core.ProjectDiscovery{}, discoveryFailure("Mjolnir is completing an upgrade. Retry shortly.")
+		return core.ProjectDiscovery{}, err
 	}
 	result, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) discoveryOutcome {
 		defer admission.Release()
@@ -49,11 +40,7 @@ func discoverWith(ctx context.Context, slot *async.SemaphorePermit, request core
 		return discoveryOutcome{discovery: discovery, err: err}
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return core.ProjectDiscovery{}, err
-		}
-		slog.Warn("project discovery task failed", "error", err)
-		return core.ProjectDiscovery{}, discoveryFailure("Project discovery failed. Retry the request.")
+		return core.ProjectDiscovery{}, err
 	}
 	return result.discovery, result.err
 }
