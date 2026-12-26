@@ -951,6 +951,22 @@ type registeredDashboardSession struct {
 	// Only the loop reads or writes it. A registration applied after the
 	// answer has nothing left to follow, so it records no local operation.
 	ended bool
+	// archiveClaimReleased is set when this launch released its archive
+	// restore's claim, at its registration or its answer, whichever the loop
+	// applies first. Only the loop reads or writes it. Claims are kept by
+	// archive, so the launch's other event must not release the claim a
+	// later restore of the same archive took in between.
+	archiveClaimReleased bool
+}
+
+// releaseLaunchArchiveRestore releases the archive claim of the restore
+// that launch follows, once; nothing for a create.
+func (c *dashboardContext) releaseLaunchArchiveRestore(launch *registeredDashboardSession) {
+	if launch.archiveClaimReleased {
+		return
+	}
+	launch.archiveClaimReleased = true
+	c.dashboard.FinishArchiveRestore(launch.retryLaunch)
 }
 
 //sumtype:decl
@@ -2320,7 +2336,7 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		sessionID := registered.session.ID
 		// A restore has its session now; the archive may be restored again
 		// from here on.
-		c.dashboard.FinishArchiveRestore(registered.retryLaunch)
+		c.releaseLaunchArchiveRestore(registered)
 		if remembered := registered.rememberedContainerSize; remembered != nil {
 			c.controller.State.RememberContainerSize(remembered.First, remembered.Second)
 		}

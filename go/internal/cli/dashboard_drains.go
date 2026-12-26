@@ -893,7 +893,7 @@ func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) 
 	// even while the registration still waits for the feed or has expired.
 	if launch := update.launch; launch != nil {
 		launch.ended = true
-		c.dashboard.FinishArchiveRestore(launch.retryLaunch)
+		c.releaseLaunchArchiveRestore(launch)
 	}
 	completion := takeLifecycleCompletion(c.lifecycleOperations, &update)
 	if completion.superseded {

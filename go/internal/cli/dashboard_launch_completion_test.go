@@ -274,3 +274,57 @@ func TestARegistrationDoesNotReplaceANewerOperation(t *testing.T) {
 		t.Fatalf("after the launch's answer: local operation %+v, want the destroy's", operation)
 	}
 }
+
+// claimRestore retries restore from a Launch failed dialog, which claims
+// its archive, and reports whether the claim was free.
+func (l *launchLoop) claimRestore(restore tui.DashboardActionRestoreArchivedSession) bool {
+	l.c.dashboard.ShowLaunchFailure("an earlier failure", restore)
+	return reflect.DeepEqual(l.secondButton(), restore)
+}
+
+// Each restore releases its archive claim once, at its registration or at
+// its answer, whichever the loop applies first. Its other event must leave
+// alone the claim a later restore of the same archive took in between,
+// whichever event that is.
+func TestALaunchReleasesItsArchiveClaimOnlyOnce(t *testing.T) {
+	restore := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"}
+	for _, order := range []struct {
+		name string
+		// run takes the first restore through its first event, then lets
+		// claimAgain take the archive, then applies the first restore's
+		// other event.
+		run func(l *launchLoop, first *registeredDashboardSession, claimAgain func())
+	}{
+		{"registration, then the answer", func(l *launchLoop, first *registeredDashboardSession, claimAgain func()) {
+			l.feed("first", core.SessionStateProvisioning)
+			l.register(first)
+			claimAgain()
+			l.feed("first", core.SessionStateRunning)
+			l.deliver(l.answer(first, nil))
+		}},
+		{"the answer, then a delayed registration", func(l *launchLoop, first *registeredDashboardSession, claimAgain func()) {
+			l.register(first)
+			l.answer(first, errors.New("provisioning failed"))
+			claimAgain()
+			l.c.drainDashboardIo()
+			if len(l.c.pendingRuntimeUpdates) != 0 {
+				l.t.Fatal("the delayed registration was not applied")
+			}
+		}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			l := newLaunchLoop(t)
+			if !l.claimRestore(restore) {
+				t.Fatal("the first restore could not claim the archive")
+			}
+			order.run(l, launchRegistration("first", restore), func() {
+				if !l.claimRestore(restore) {
+					t.Fatal("the first restore did not release the archive")
+				}
+			})
+			if l.claimRestore(restore) {
+				t.Fatal("the first restore released the second restore's claim")
+			}
+		})
+	}
+}
