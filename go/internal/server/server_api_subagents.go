@@ -1047,10 +1047,11 @@ type candidateRefusal struct {
 	unchecked []accounts.UnavailableProfile
 	status    int
 	code      *string
+	final     bool
 }
 
 func candidateRefusalFromFailure(f *ApiFailure) *candidateRefusal {
-	return &candidateRefusal{base: f.words(), status: f.Status, code: f.Code}
+	return &candidateRefusal{base: f.words(), status: f.Status, code: f.Code, final: f.Final}
 }
 
 func (r *candidateRefusal) Error() string { return r.failure().Error() }
@@ -1075,7 +1076,9 @@ func (r *candidateRefusal) failure() *ApiFailure {
 			words = l10n.Msg("%s. Could not check: %s.", words, list)
 		}
 	}
-	return NewApiFailureMsg(r.status, words).WithCode(r.code)
+	failure := NewApiFailureMsg(r.status, words).WithCode(r.code)
+	failure.Final = r.final
+	return failure
 }
 
 // ResolvePinnedReviewerModelProfileSelection: a pinned reviewer still runs

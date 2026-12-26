@@ -19852,6 +19852,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "The session command queue could not accept the resend; try again": {
       "in": [
         "internal/chat/chat_remote.go"

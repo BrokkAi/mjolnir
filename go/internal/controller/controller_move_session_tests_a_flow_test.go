@@ -374,6 +374,160 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	}
 }
 
+// A sub-agent in its parent's container moves only in place, so a Move that
+// names no size or directories keeps that environment, whatever Container
+// Settings saved on the sub-agent's record for a later container (#3066).
+// The saved settings stay out of the sealed selection, so accepting the Move
+// leaves them saved. A request that names a different environment is still
+// refused, and the draw of the Move's account and capacity admission decide
+// the same environment as preparation.
+func TestASubagentMoveWithoutSettingsKeepsItsEnvironment(t *testing.T) {
+	if !taInChild(t, "MJ_SUBAGENT_KEEPS_ENVIRONMENT_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	home := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600))
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	template := core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	config.Targets["docker"] = template
+	config.Targets["bare"] = lifecycleDSSHBareTemplate("builder", "agent")
+	parent := store.CheckpointTestSession("keeps-parent")
+	requireNoError(t, store.SaveSession(&parent))
+	applied := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	appliedMounts := []core.AdditionalMount{{Source: "/applied", Destination: "/applied", Access: core.MountAccessRo}}
+	savedSize := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	savedMounts := []core.AdditionalMount{{Source: "/saved", Destination: "/saved", Access: core.MountAccessRo}}
+	other := core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	otherMounts := []core.AdditionalMount{{Source: "/other", Destination: "/other", Access: core.MountAccessRo}}
+	profile := "source"
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, fmt.Errorf("an in-place Move of a sub-agent runs no command, but ran %q", command.Purpose)
+	}}
+	cases := []struct {
+		name        string
+		bare        bool
+		savedSize   core.SessionResourceAllocation
+		appliedSize core.SessionResourceAllocation
+		size        core.SessionResourceAllocation
+		mounts      *[]core.AdditionalMount
+		clear       bool
+		refusal     string
+	}{
+		{name: "nothing named", appliedSize: applied},
+		{name: "nothing named, applied size unknown", appliedSize: nil},
+		// A bare environment has no size or directories, and the saved ones
+		// are not its to drop.
+		{name: "nothing named on a bare target", bare: true},
+		// A bare target refuses an inherited EC2 size, but a sub-agent
+		// inherits none.
+		{name: "nothing named on a bare target, saved EC2 size", bare: true,
+			savedSize: core.SessionResourceAllocationAwsEc2{InstanceType: "m7i.xlarge", Vcpus: 4, MemoryBytes: 16 << 30}},
+		{name: "the applied settings named", appliedSize: applied, size: applied, mounts: &appliedMounts},
+		{name: "the saved size named", appliedSize: applied, size: savedSize, refusal: "resource allocation changed"},
+		{name: "another size named", appliedSize: applied, size: other, refusal: "resource allocation changed"},
+		{name: "other directories named", appliedSize: applied, mounts: &otherMounts, refusal: "attached mounts changed"},
+		{name: "size cleared, applied size unknown", appliedSize: nil, clear: true, refusal: "resource allocation changed"},
+	}
+	var relation core.SubagentRecord
+	requireNoError(t, json.Unmarshal(taSubagentJSON("keeps-child", parent.ID, "keeps", "keeps", parent.CreatedAt), &relation))
+	for i, tc := range cases {
+		session := store.CheckpointTestSession("keeps-child")
+		session.HarnessKind = core.HarnessKindCodex
+		session.LastProfile = profile
+		session.State = core.SessionStateRunning
+		target := "docker"
+		session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: "parent-container", BorrowedFrom: &parent.ID}
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: appliedMounts, ResourceAllocation: tc.appliedSize}
+		environmentMounts := appliedMounts
+		if tc.bare {
+			target = "bare"
+			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: ".local/share/hel/workspaces/" + session.ID}
+			runtime = core.TargetRuntimeSettingsFromTemplate(config.Targets[target])
+			environmentMounts = nil
+		}
+		session.TargetTemplateID = target
+		session.TargetRuntime = &runtime
+		session.ResourceAllocation = savedSize
+		if tc.savedSize != nil {
+			session.ResourceAllocation = tc.savedSize
+		}
+		session.AdditionalMounts = savedMounts
+		session.Subagents = nil
+		session.OracleChoice = nil
+		if i == 0 {
+			requireNoError(t, store.SaveSubagentSession(&session, &relation))
+		} else {
+			requireNoError(t, store.SaveSession(&session))
+		}
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.Sessions.Insert(parent.ID, parent)
+		controller.State.Sessions.Insert(session.ID, session)
+		controller.State.EnvironmentOwners.Insert(parent.ID, parent.ID)
+		controller.State.EnvironmentOwners.Insert(session.ID, parent.ID)
+		controller.State.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&relation))
+		selection := core.MoveSelection{
+			SessionID:               session.ID,
+			ProfileID:               &profile,
+			ResourceAllocation:      tc.size,
+			AdditionalMounts:        tc.mounts,
+			ClearResourceAllocation: tc.clear,
+			SkipKeepPaths:           []string{},
+		}
+		prepared, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
+		if tc.refusal != "" {
+			if err == nil || !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: "+tc.refusal) {
+				t.Errorf("%s: got %v, want the refusal %q", tc.name, err, tc.refusal)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %s", tc.name, alternateErrorText(err))
+			continue
+		}
+		if !prepared.InPlace {
+			t.Errorf("%s: the sub-agent did not move in place", tc.name)
+		}
+		if tc.size == nil && tc.mounts == nil && (prepared.Selection.ResourceAllocation != nil || prepared.Selection.AdditionalMounts != nil || prepared.Selection.ClearResourceAllocation) {
+			t.Errorf("%s: the sealed selection names settings that accepting it would save: %+v", tc.name, prepared.Selection)
+		}
+		if prepared.DroppedSettings != "" {
+			t.Errorf("%s: the Move says it drops saved settings: %s", tc.name, prepared.DroppedSettings)
+		}
+		// A retained Move shows its destination from what acceptance
+		// captured, so recovery shows the environment a retry keeps.
+		accepted := core.MoveOperation{Selection: prepared.Selection}
+		accepted.CaptureContainerSettings(&session, controller.State.MoveInheritedSettings(&session))
+		environment := core.AppliedContainerSettingsOf(&session)
+		if destination := accepted.DestinationContainerSettings(); !reflect.DeepEqual(destination.ResourceAllocation, environment.ResourceAllocation) || !slices.Equal(destination.AdditionalMounts, environment.AdditionalMounts) {
+			t.Errorf("%s: recovery would show the destination %v with %v", tc.name, destination.ResourceAllocation, destination.AdditionalMounts)
+		}
+		if tc.size == nil && tc.mounts == nil {
+			requireNoError(t, store.AcceptUnchangedMove(prepared.OperationID, &prepared.Selection, nil))
+			accepted, err := store.LoadSessionRecord(session.ID)
+			requireNoError(t, err)
+			if !reflect.DeepEqual(accepted.ResourceAllocation, session.ResourceAllocation) || !slices.Equal(accepted.AdditionalMounts, savedMounts) {
+				t.Errorf("%s: accepting the Move changed the saved settings to %v and %v", tc.name, accepted.ResourceAllocation, accepted.AdditionalMounts)
+			}
+		}
+		draw := selection
+		draw.TargetTemplateID = &target
+		resolved, err := controller.ResolveMoveEnvironment(&session, draw, nil, nil)
+		requireNoError(t, err)
+		if !resolved.InPlace || !slices.Equal(resolved.Mounts, environmentMounts) {
+			t.Errorf("%s: the draw decided in place %v with directories %v", tc.name, resolved.InPlace, resolved.Mounts)
+		}
+		admitted, err := MoveInPlaceForRecord(&controller.State, &session, &prepared.Selection, controller.Config.Targets, nil)
+		requireNoError(t, err)
+		if !admitted {
+			t.Errorf("%s: capacity admission decided a new environment", tc.name)
+		}
+	}
+}
+
 // The Resume wizard says that a session starts without its saved directories on
 // a bare target, not that it loses them. That holds only while accepting a
 // Resume without a list leaves the stored ones alone.
@@ -454,7 +608,9 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 
 // A session on a bare target can keep a size and directories for a later
 // container. They are not part of what runs there, so a Move that stays on the
-// target stays in place. A Move to a container still takes them over.
+// target stays in place. A Move to a container still takes them over. A
+// sub-agent inherits the bare environment it runs in, which has nothing to
+// drop, so its saved settings stay saved (#3066).
 func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_BARE_SAVED_SETTINGS_CHILD", core.TestWorkerExecutable()) {
@@ -522,11 +678,14 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 					"both":        "This Move drops this session's saved size and attached directories " + dir + ", which don't apply on a bare target.",
 					"ec2":         "This Move drops this session's saved size, which doesn't apply on a bare target.",
 				}[name]
+				if child {
+					want = ""
+				}
 				clear := core.MoveSelection{TargetTemplateID: &bare, ClearResourceAllocation: true}
 				selections := []core.MoveSelection{{}, clear, {AdditionalMounts: &[]core.AdditionalMount{}}}
 				// A bare target refuses an inherited EC2 size, so only a
 				// Move that clears it reaches the target.
-				if name == "ec2" {
+				if name == "ec2" && !child {
 					selections = []core.MoveSelection{clear}
 				}
 				for _, selection := range selections {
@@ -553,7 +712,7 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 					return
 				}
 				operation := core.MoveOperation{Selection: core.MoveSelection{TargetTemplateID: &container}}
-				operation.CaptureContainerSettings(&session)
+				operation.CaptureContainerSettings(&session, controller.State.MoveInheritedSettings(&session))
 				if operation.SourceResourceAllocation != nil || len(operation.SourceAdditionalMounts) != 0 {
 					t.Fatalf("the bare source is recorded with %v and %v", operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
 				}

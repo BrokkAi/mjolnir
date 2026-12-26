@@ -287,7 +287,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
-		} else if found, ok := moveEnvironmentObstacle(source, &selection, c.Config.Targets); ok {
+		} else if found, ok := moveEnvironmentObstacle(&c.State, source, &selection, c.Config.Targets); ok {
 			detail = found
 		}
 		return none, core.RefusalPreconditionf("sub-agent sessions can only move in place on their current target: %s", detail)
@@ -297,7 +297,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// destination record -- so it is never put back to the unresolved
 	// request.
 	sizedByDestinationDefault := moveSizeIsDestinationDefault(resolvedByDefault, previous)
-	requested := moveRequestedAllocation(source, &selection)
+	requested := MoveRequestedAllocation(&c.State, source, &selection)
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(target), requested); err != nil {
 		return none, err
 	}
@@ -317,7 +317,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		"source_state", string(source.State),
 		"retained_checkpoint", retry,
 	}
-	if obstacle, ok := moveEnvironmentObstacle(source, &selection, c.Config.Targets); ok {
+	if obstacle, ok := moveEnvironmentObstacle(&c.State, source, &selection, c.Config.Targets); ok {
 		decision = append(decision, "obstacle", obstacle)
 	}
 	slog.Info("move environment decision at preparation", decision...)
@@ -328,7 +328,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
-	if err := core.ValidateRequestedAdditionalMounts(target, source.AdditionalMounts, requestedMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
 	var containerUpgrade *core.ContainerUpgradePreview
@@ -336,7 +336,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// the profile that this Move may be leaving.
 	if !retry && targetID == source.TargetTemplateID && !inPlace && source.State != core.SessionStateParked {
 		settings := core.ContainerSettingsChange{
-			ResourceAllocation: moveRequestedAllocation(source, &selection),
+			ResourceAllocation: MoveRequestedAllocation(&c.State, source, &selection),
 			Mounts:             slices.Clone(requestedMounts),
 			MountHistory:       nil,
 		}
@@ -388,7 +388,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// profile), a Move that changes nothing, and a retry that only finishes
 	// admitting queued work on a destination that already runs.
 	launches := containerUpgrade == nil &&
-		!(!retry && moveChangesNothing(source, &selection)) &&
+		!(!retry && moveChangesNothing(&c.State, source, &selection)) &&
 		!(previous != nil && previous.QueueAdmissionIncomplete())
 	if launches {
 		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
@@ -516,7 +516,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		Fingerprint:               fingerprint,
 		OperationID:               operationID,
 	}
-	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), source).movePreviewNotice(); ok {
+	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), c.State.MoveInheritedSettings(source)).movePreviewNotice(); ok {
 		preparation.DroppedSettings = notice.English()
 		preparation.DroppedSettingsMessage = &notice
 	}
@@ -674,8 +674,8 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
-		dropped := moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
-		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
+		dropped := c.moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
+		if retry == nil && moveChangesNothing(&c.State, &source, &checked.Selection) {
 			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)
 			}); err != nil {
@@ -762,7 +762,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				return none, err
 			}
 		}
-		operation.CaptureContainerSettings(&source)
+		operation.CaptureContainerSettings(&source, c.State.MoveInheritedSettings(&source))
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
 		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 			if retry != nil {
@@ -782,7 +782,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		if operation.InPlace {
 			reason = "environment unchanged"
 		}
-		if change, ok := moveEnvironmentChangeFor(&source, &checked.Selection, c.Config.Targets); ok {
+		if change, ok := moveEnvironmentChangeFor(&c.State, &source, &checked.Selection, c.Config.Targets); ok {
 			reason = change
 		}
 		slog.Info("move environment decision",

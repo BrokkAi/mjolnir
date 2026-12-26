@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/andybalholm/brotli"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func echoHandler(label string) Handler {
@@ -187,6 +189,7 @@ func TestErrorsRenderAsTheirOwnResponse(t *testing.T) {
 	}{
 		{apiErrorBadRequest("nope").withCode(&code), 400, `{"error":"nope","code":"some_code"}`},
 		{ApiFailureConflict("busy"), 409, `{"error":"busy"}`},
+		{core.RefusalUnusablef("gone").Final(), 400, `{"error":"gone","final":true}`},
 		{errors.New("disk on fire"), 500, `{"error":"disk on fire"}`},
 		{&Rejection{Status: 422, Message: "bad"}, 422, "bad"},
 	} {
