@@ -3429,15 +3429,15 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
-// Refuse an export that needs the target when the session no longer has
-// one. The record drops its locator on stop, so this is the honest answer
-// rather than a command that cannot be addressed anywhere.
+// Refuse a request that needs the session's checkout when the session has
+// none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
+// on a target that no longer holds its work or cannot be addressed at all.
 func (a *ApiBackend) requireLiveTarget(sessionID string) error {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if record.Target == nil {
+	if !record.HasLiveCheckout() {
 		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
 			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
@@ -6658,7 +6658,7 @@ func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.
 	if !found {
 		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if !controller.ExportReadsCheckpoint(&record) {
+	if record.HasLiveCheckout() {
 		layout, err := exportLayout(ctx, sessionID)
 		if err != nil {
 			return server.ExportPatch{}, err
@@ -6870,7 +6870,7 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 	}
 	// A session with no checkout has only its stored checkpoint, which
 	// is rebuilt into a scratch checkout and bundled from there.
-	if controller.ExportReadsCheckpoint(&record) {
+	if !record.HasLiveCheckout() {
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
