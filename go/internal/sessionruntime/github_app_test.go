@@ -337,22 +337,34 @@ func TestRepositoryAppTokenScopesTheTargetRepository(t *testing.T) {
 // The App not covering a repository means the App has no token for it: a
 // watch falls back to the controller's token, and a session holds none, so a
 // bare session's gh and Git use the target's own login (#2938). A provider
-// failure stays an error everywhere. Admission still refuses a bundle the App
-// does not cover, naming the repository; it looks installations up and mints
-// nothing.
+// failure, or an exchange GitHub refuses while the repository is still in
+// the installation, stays an error everywhere. Admission still refuses a
+// bundle the App does not cover, naming the repository; it looks
+// installations up and mints nothing.
 // Hard-won: review round 2: transient App failures must leave cross-repo watches retryable.
 func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *testing.T) {
 	for _, test := range []struct {
-		lookupStatus, mintStatus int
-		expectError              bool
+		name string
+		// pinned is acme's installation in [github.app.installations]; 0
+		// for none. GitHub's installation of the repository is 77331.
+		pinned uint64
+		// permissions asks for session permissions, so the installation's
+		// details are read before the exchange.
+		permissions                             bool
+		lookupStatus, detailsStatus, mintStatus int
+		expectError                             bool
 		// admission is text the bundle's admission refusal contains;
 		// empty when admission accepts it.
 		admission string
 	}{
-		{http.StatusServiceUnavailable, http.StatusOK, true, "acme/external"},
-		{http.StatusOK, http.StatusBadGateway, true, ""},
-		{http.StatusNotFound, http.StatusOK, false, "acme/external: no GitHub App installation was found"},
-		{http.StatusOK, http.StatusUnprocessableEntity, false, ""},
+		{name: "lookup unavailable", lookupStatus: http.StatusServiceUnavailable, mintStatus: http.StatusOK, expectError: true, admission: "acme/external"},
+		{name: "exchange unavailable", lookupStatus: http.StatusOK, mintStatus: http.StatusBadGateway, expectError: true},
+		{name: "not installed", lookupStatus: http.StatusNotFound, mintStatus: http.StatusOK, admission: "acme/external: no GitHub App installation was found"},
+		{name: "invalid exchange of a covered repository", lookupStatus: http.StatusOK, mintStatus: http.StatusUnprocessableEntity, expectError: true},
+		{name: "repository left the pinned installation", pinned: 77331, lookupStatus: http.StatusNotFound, mintStatus: http.StatusUnprocessableEntity},
+		{name: "repository moved to another installation", pinned: 99, lookupStatus: http.StatusOK, mintStatus: http.StatusUnprocessableEntity},
+		{name: "coverage check unavailable", pinned: 77331, lookupStatus: http.StatusServiceUnavailable, mintStatus: http.StatusUnprocessableEntity, expectError: true},
+		{name: "installation removed", permissions: true, lookupStatus: http.StatusOK, detailsStatus: http.StatusNotFound, mintStatus: http.StatusOK},
 	} {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
@@ -361,6 +373,10 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 			_, _ = w.Write([]byte(`{"id":77331}`))
 		})
 		mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
+			if test.detailsStatus != 0 {
+				w.WriteHeader(test.detailsStatus)
+				return
+			}
 			githubAppWriteJSON(w, map[string]any{"id": 77331, "permissions": map[string]string{"contents": "write"}})
 		})
 		mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +386,17 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 		base, err := url.Parse(server.URL + "/")
 		if err != nil {
 			t.Fatal(err)
+		}
+		testApp := func(id uint64) core.GithubAppConfig {
+			app := githubAppTestConfig()
+			app.AppID += id // a shared provider of its own
+			if test.pinned != 0 {
+				app.Installations = map[string]uint64{"acme": test.pinned}
+			}
+			if test.permissions {
+				app.SessionPermissions = &core.GithubPermissionSet{"contents": core.GithubPermissionLevelRead}
+			}
+			return app
 		}
 		lookups := []struct {
 			name   string
@@ -385,29 +412,27 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 				return AppTokenForSession(context.Background(), &config, &state, "s")
 			}},
 		}
-		for _, lookup := range lookups {
-			app := githubAppTestConfig()
-			app.AppID += uint64(len(lookup.name)) // a shared provider of its own
+		for index, lookup := range lookups {
+			app := testApp(uint64(index + 1))
 			token, err := lookup.lookup(&app)
 			if test.expectError {
 				if err == nil {
-					t.Errorf("%s: lookup=%d, mint=%d: no error", lookup.name, test.lookupStatus, test.mintStatus)
+					t.Errorf("%s: %s: no error", test.name, lookup.name)
 				}
 			} else if err != nil || token != nil {
-				t.Errorf("%s: lookup=%d, mint=%d: got %v, %v; want None", lookup.name, test.lookupStatus, test.mintStatus, token, err)
+				t.Errorf("%s: %s: got %v, %v; want None", test.name, lookup.name, token, err)
 			}
 		}
-		app := githubAppTestConfig()
-		app.AppID += 100
+		app := testApp(100)
 		installSharedTestProvider(t, &app, seededProvider(t, app, base, fixedClock(1_800_000_000)))
 		config, _ := uncoveredSessionConfig(&app)
 		refusal := ValidateBundleInstallations(context.Background(), &config, "b")
 		server.Close()
 		switch {
 		case test.admission == "" && refusal != nil:
-			t.Errorf("lookup=%d: admission refused: %v", test.lookupStatus, refusal)
+			t.Errorf("%s: admission refused: %v", test.name, refusal)
 		case test.admission != "" && (refusal == nil || !strings.Contains(refusal.Error(), test.admission)):
-			t.Errorf("lookup=%d: admission = %v, want %q", test.lookupStatus, refusal, test.admission)
+			t.Errorf("%s: admission = %v, want %q", test.name, refusal, test.admission)
 		}
 	}
 }

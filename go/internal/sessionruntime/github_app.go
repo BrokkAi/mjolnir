@@ -496,7 +496,8 @@ func (p *GithubAppTokenProvider) TokenForInstallation(ctx context.Context, insta
 	if err != nil {
 		var grant permissionGrantError
 		var uncovered repositoryNotCoveredByApp
-		if errors.As(err, &grant) || errors.As(err, &uncovered) {
+		var rejected exchangeRejected
+		if errors.As(err, &grant) || errors.As(err, &uncovered) || errors.As(err, &rejected) {
 			return "", err
 		}
 		if cache.entry != nil && cache.entry.expiresAt.After(now) {
@@ -547,9 +548,11 @@ func (p *GithubAppTokenProvider) mintInstallationToken(ctx context.Context, inst
 		return tokenEntry{}, fmt.Errorf("reach the GitHub App access-token API: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound ||
-		(len(repositories) > 0 && response.StatusCode == http.StatusUnprocessableEntity) {
+	if response.StatusCode == http.StatusNotFound {
 		return tokenEntry{}, repositoryNotCoveredByApp{}
+	}
+	if len(repositories) > 0 && response.StatusCode == http.StatusUnprocessableEntity {
+		return tokenEntry{}, exchangeRejected{}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return tokenEntry{}, fmt.Errorf("GitHub App access-token exchange failed with HTTP %d", response.StatusCode)
@@ -594,6 +597,10 @@ func (p *GithubAppTokenProvider) installationDetails(ctx context.Context, instal
 		return installationResponse{}, fmt.Errorf("reach the GitHub App installation details API: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		// The installation is gone, so the App covers nothing there.
+		return installationResponse{}, repositoryNotCoveredByApp{}
+	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return installationResponse{}, fmt.Errorf("GitHub App installation details lookup failed with HTTP %d", response.StatusCode)
 	}
@@ -853,7 +860,34 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 	if err != nil {
 		return noTokenWhenUncovered("", err)
 	}
-	return noTokenWhenUncovered(provider.TokenForInstallation(ctx, id, []string{asciiLower(repo)}, app.SessionPermissions))
+	return provider.mintedOrUncovered(ctx, id, []core.GithubRepository{{Owner: owner, Repository: repo}}, app.SessionPermissions)
+}
+
+// mintedOrUncovered is a token of installationID for repositories, or nil
+// when the App does not cover one of them. GitHub refuses a repository the
+// installation does not include with the same HTTP 422 as any other invalid
+// exchange, so a 422 is checked against each repository's installation,
+// asked of GitHub directly: the configured installations and the per-owner
+// cache name an owner's installation, not the repositories it includes.
+func (p *GithubAppTokenProvider) mintedOrUncovered(ctx context.Context, installationID uint64, repositories []core.GithubRepository, permissions *core.GithubPermissionSet) (*string, error) {
+	names := make([]string, len(repositories))
+	for index, repository := range repositories {
+		names[index] = repository.Repository
+	}
+	token, err := p.TokenForInstallation(ctx, installationID, names, permissions)
+	var rejected exchangeRejected
+	if errors.As(err, &rejected) {
+		for _, repository := range repositories {
+			id, lookupErr := p.lookupInstallation(ctx, []string{"repos", repository.Owner, repository.Repository, "installation"})
+			if lookupErr != nil && !lookupErr.NotFound {
+				return nil, fmt.Errorf("%w; check whether the App still covers %s/%s: %w", err, repository.Owner, repository.Repository, lookupErr.Err)
+			}
+			if lookupErr != nil || id != installationID {
+				return nil, nil
+			}
+		}
+	}
+	return noTokenWhenUncovered(token, err)
 }
 
 // noTokenWhenUncovered is a minted token, or nil when the App is not
@@ -915,7 +949,7 @@ func SessionAppToken(ctx context.Context, app *core.GithubAppConfig, bundleID st
 	if scope == nil {
 		return nil, nil
 	}
-	return noTokenWhenUncovered(provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions))
+	return provider.mintedOrUncovered(ctx, scope.InstallationID, repositories, app.SessionPermissions)
 }
 
 func GithubTokenForSession(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
@@ -1002,6 +1036,16 @@ type repositoryNotCoveredByApp struct{}
 
 func (repositoryNotCoveredByApp) Error() string {
 	return "no GitHub App installation was found for this owner or repository"
+}
+
+// exchangeRejected is GitHub refusing a repository-scoped access-token
+// exchange with HTTP 422: a repository may have left the installation, or
+// the request is invalid for another reason (mintedOrUncovered tells them
+// apart).
+type exchangeRejected struct{}
+
+func (exchangeRejected) Error() string {
+	return "GitHub App access-token exchange failed with HTTP 422"
 }
 
 func (e *installationLookupError) intoError() error {
