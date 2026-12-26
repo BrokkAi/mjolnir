@@ -2235,14 +2235,6 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 			return core.SessionRecord{}, err
 		}
 	}
-	var consentJSON any
-	if consent != nil {
-		encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: acceptedOrigins})
-		if err != nil {
-			return core.SessionRecord{}, err
-		}
-		consentJSON = string(encoded)
-	}
 	return submitDatabaseWrite("save suspension intent", func(connection *Connection) (core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -2432,6 +2424,27 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				return core.SessionRecord{}, err
 			}
 		}
+		var consentJSON any
+		if consent != nil {
+			// The acceptance that moved the session to Closing decided its
+			// origins; a repeated Suspend keeps them whatever it passes.
+			origins := acceptedOrigins
+			if previous.State == core.SessionStateClosing {
+				stored, err := loadClosingConsentRecordWith(tx, record.ID)
+				if err != nil {
+					return core.SessionRecord{}, err
+				}
+				origins = nil
+				if stored != nil {
+					origins = stored.AcceptedOrigins
+				}
+			}
+			encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: origins})
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			consentJSON = string(encoded)
+		}
 		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", record.ID, consentJSON); err != nil {
 			return core.SessionRecord{}, err
 		}
@@ -2544,6 +2557,24 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 	})
 }
 
+// loadClosingConsentRecordWith reads sessions.closing_consent; nil when the
+// session or its consent is absent.
+func loadClosingConsentRecordWith(q Queryer, sessionID string) (*closingConsentRecord, error) {
+	var raw *string
+	err := q.QueryRow("SELECT closing_consent FROM sessions WHERE session_id=?1", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record, err := decodeClosingConsent(*raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode sessions.closing_consent: %w", err)
+	}
+	return &record, nil
+}
+
 // LoadClosingConsent reads the persisted suspend consent for a session
 // currently in Closing.
 func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
@@ -2552,17 +2583,9 @@ func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	var raw *string
-	err = connection.QueryRow("SELECT closing_consent FROM sessions WHERE session_id = ?1", sessionID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil || raw == nil {
+	record, err := loadClosingConsentRecordWith(connection, sessionID)
+	if err != nil || record == nil {
 		return nil, err
-	}
-	record, err := decodeClosingConsent(*raw)
-	if err != nil {
-		return nil, fmt.Errorf("decode sessions.closing_consent: %w", err)
 	}
 	return &record.Consent, nil
 }
@@ -2575,19 +2598,11 @@ func LoadClosingAcceptedOrigins(sessionID string) (map[string]core.AcceptedOrigi
 		return nil, err
 	}
 	defer connection.Close()
-	var raw *string
-	err = connection.QueryRow("SELECT closing_consent FROM sessions WHERE session_id=?1", sessionID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == nil) {
-		return map[string]core.AcceptedOrigin{}, nil
-	}
+	record, err := loadClosingConsentRecordWith(connection, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	record, err := decodeClosingConsent(*raw)
-	if err != nil {
-		return nil, err
-	}
-	if record.AcceptedOrigins == nil {
+	if record == nil || record.AcceptedOrigins == nil {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	return record.AcceptedOrigins, nil

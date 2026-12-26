@@ -847,7 +847,7 @@ func (q *quotaWait) wait(ctx context.Context) error {
 // for capabilities.
 func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, core.LaunchSite, error) {
 	config, record, found := a.exports.CandidatePlacement(host)
-	if host == (server.CandidateHost{}) {
+	if host.SessionID == "" && host.TargetTemplateID == "" {
 		return config, core.ProfileOnlySite(core.ThisMachineOS()), nil
 	}
 	site, err := resolveCandidateSite(host, record, found, &config)
@@ -937,6 +937,9 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		harness   core.HarnessKind
 		profile   core.HarnessProfile
 	}
+	bundle := host.Bundle(&placing)
+	var workspaceErr error
+	refusedCount := 0
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
 	var toCheck []pendingCheck
@@ -955,6 +958,12 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		defer a.rejectedLogins.Unlock()
 		for _, id := range ids {
 			profileID, harness := id.V0, id.V1
+			if words, refused := core.WorkspaceLaunchRefusal(harness, bundle, host.HasAdditionalMounts); refused {
+				workspaceErr = core.RefusalUnusableMsg(words)
+				refusedCount++
+				unavailable = append(unavailable, profileReason{profileID, words.English()})
+				continue
+			}
 			if reason, found := rejected.Refusal(profileID); found {
 				unavailable = append(unavailable, profileReason{profileID, reason})
 				continue
@@ -973,6 +982,9 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
 		}
 	}()
+	if workspaceErr != nil && refusedCount == len(ids) {
+		return nil, nil, workspaceErr
+	}
 	type checkedProfile struct {
 		profileID string
 		harness   core.HarnessKind
@@ -5626,9 +5638,28 @@ func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID strin
 }
 
 // Rust: `SubagentBackend::suspend_preflight`.
-// Rust: `SubagentBackend::suspend_preflight`.
-func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (server.InnerResult[core.SuspendPreflight, string], error) {
-	return alternateInner(a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)), nil
+//
+// The request answers the error itself, as new-session preflight decides
+// (newPreflightFailure), when it is direct (loopback-authenticated), when its
+// caller went away, when it is a refusal the person can act on, whose words
+// each reader's language words, and when it is a handoff refusal, which keeps
+// its retry marks. Any other failure means the controller could not check: its
+// detail (host paths, Git output, SSH diagnostics) goes to the log, not to the
+// browser.
+func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, direct bool) (server.InnerResult[core.SuspendPreflight, server.PreflightFailureController], error) {
+	type result = server.InnerResult[core.SuspendPreflight, server.PreflightFailureController]
+	preflight, err := a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	if err == nil {
+		return server.InnerOk[core.SuspendPreflight, server.PreflightFailureController](preflight), nil
+	}
+	if direct || ctx.Err() != nil || isUpgradeHandoffRefusal(err) || server.IsCallerFailure(err) {
+		return result{}, err
+	}
+	message := errorChainText(err)
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		slog.Warn("suspend preflight could not check the session", "session_id", sessionID, "error", message)
+	}
+	return server.InnerErr[core.SuspendPreflight](server.PreflightFailureController{Message: message}), nil
 }
 
 // Rust: `SubagentBackend::purge_untracked`.

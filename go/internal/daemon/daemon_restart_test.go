@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -85,13 +86,13 @@ func TestRestartRecoveryRequiresTheCheckpointBoundToItsIntent(t *testing.T) {
 
 func TestRestartRecoveryDiscardsIntentsSupersededBySuspendOrDestroy(t *testing.T) {
 	stopped, destroying := core.SessionStateStopped, core.SessionStateDestroying
-	if !restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseStopping) {
+	if !restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseStopping, false) {
 		t.Fatal("a stopped session supersedes a Stopping intent")
 	}
-	if !restartIntentWasSuperseded(&destroying, store.SessionRestartPhaseFallback) {
+	if !restartIntentWasSuperseded(&destroying, store.SessionRestartPhaseFallback, false) {
 		t.Fatal("a destroying session supersedes a Fallback intent")
 	}
-	if restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseFallback) {
+	if restartIntentWasSuperseded(&stopped, store.SessionRestartPhaseFallback, true) {
 		t.Fatal("a stopped session does not supersede a Fallback intent")
 	}
 }
@@ -283,8 +284,9 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 // Older daemons persisted the Fallback phase for restart recovery at startup.
 // Its refusal offers Resume only where Resume can go on: from a recovery copy
 // of the session's own environment, or in a failed session's container that is
-// still there. An engine that
-// cannot answer gets no advice, because the container may or may not exist.
+// still there. Where the session admits a new Restart, the refusal offers that
+// instead. An engine that cannot answer gets no advice, because the container
+// may or may not exist.
 func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -341,6 +343,11 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 		{"still there after a failure", false, core.SessionStateError, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
 		{"still there suspended with copy", false, core.SessionStateStopped, 0, stopped, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
 		{"still there suspended without copy", false, core.SessionStateStopped, 0, stopped, nil, "Start a new session"},
+		{"still there while provisioning", false, core.SessionStateProvisioning, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
+		{"still there lost with copy", false, core.SessionStateLost, 0, stopped, recoveryCopy, "`mj resume --session session-1`"},
+		{"still there lost without copy", false, core.SessionStateLost, 0, stopped, nil, "Mjolnir kept its container. Start a new session"},
+		{"borrowed still there lost with copy", true, core.SessionStateLost, 0, stopped, recoveryCopy, borrowedAdvice},
+		{"still there after data loss", false, core.SessionStateDestroyedWithDataLoss, 0, stopped, recoveryCopy, "This session cannot be resumed. Mjolnir kept its container."},
 		{"removal interrupted with copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
 		{"removal interrupted without copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
 	} {
@@ -362,7 +369,7 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 			}
 			message := err.Error()
 			if tc.borrowed {
-				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || strings.Contains(message, "Resume") {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || strings.Contains(message, "Resume") || strings.Contains(message, "mj resume") {
 					t.Fatalf("a sub-agent in its parent's container was told to resume: %v", err)
 				}
 				return
@@ -398,7 +405,9 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 // is refused with guidance that replaces a retry, it is retired: the refusal
 // stays on the session, and the next daemon start has nothing to replay. One
 // that fails without such a refusal is kept for the next start, and so is one
-// whose daemon shut down before it saved the refusal.
+// whose daemon shut down before it saved the refusal. Where a later owner has
+// the session, startup discards the intent without telling anyone, and leaves
+// the session to that owner.
 func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testing.T) {
 	const thereAdvice = "Restart cannot continue in it. Resume the session to continue."
 	if !isolatedTestStore(t, daemonTestsModule) {
@@ -408,28 +417,50 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	// container, and nothing is left to resume from. "session-there" stopped
 	// while closing and kept its container, which Restart cannot replace.
 	// "session-kept" has a target that is not a container, which the fallback
-	// cannot inspect.
-	there, err := core.ResourceName("session-there")
-	if err != nil {
-		t.Fatal(err)
+	// cannot inspect. "session-starting" was provisioning and "session-lost"
+	// was lost, and both kept their containers too. So did "session-offline",
+	// which is disconnected and whose relay actor reconnects it, and
+	// "session-cleanup", which failed to start and whose startup cleanup owns
+	// its container.
+	keptStates := map[string]core.SessionState{
+		"session-there":    core.SessionStateClosing,
+		"session-offline":  core.SessionStateDisconnected,
+		"session-starting": core.SessionStateProvisioning,
+		"session-lost":     core.SessionStateLost,
+		"session-cleanup":  core.SessionStateStartupCleanup,
 	}
+	containers := map[string]string{}
+	inspect := "for argument in \"$@\"; do name=$argument; done\ncase \"$name\" in\n"
+	for id := range keptStates {
+		name, err := core.ResourceName(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		containers[id] = name
+		inspect += fmt.Sprintf("  %s) id=%s;;\n", name, id)
+	}
+	inspect += "  *) exit 1;;\nesac\n" + fmt.Sprintf("printf '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"%%s\"}},\"State\":{\"Status\":\"exited\"}}]' \"$id\"\n", core.ManagedLabel, core.SessionLabel)
 	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "docker", fmt.Sprintf("printf '%%s' '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"session-there\"}},\"State\":{\"Status\":\"exited\"}}]'\n", core.ManagedLabel, core.SessionLabel))
+	core.InstallFakeCommand(bin, "docker", inspect)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, id := range []string{"session-gone", "session-kept", "session-there"} {
-		state := core.SessionStateStopped
-		if id == "session-there" {
-			state = core.SessionStateClosing
+	for _, id := range []string{"session-gone", "session-kept", "session-there", "session-offline", "session-starting", "session-lost", "session-cleanup"} {
+		state, keptContainer := keptStates[id]
+		if !keptContainer {
+			state = core.SessionStateStopped
 		}
 		session := runtimeTestSession(id, core.DefaultWorkspaceID, state)
 		session.TargetTemplateID = "docker"
 		native := "native-" + id
 		session.NativeSessionID = &native
-		switch id {
-		case "session-kept":
+		if id == "session-cleanup" {
+			startupFailure := "the harness exited before it was ready"
+			session.LastError = &startupFailure
+		}
+		switch {
+		case id == "session-kept":
 			session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
-		case "session-there":
-			session.Target = core.TargetLocatorLocalDocker{ContainerID: there}
+		case keptContainer:
+			session.Target = core.TargetLocatorLocalDocker{ContainerID: containers[id]}
 		}
 		if err := store.SaveSession(&session); err != nil {
 			t.Fatal(err)
@@ -445,9 +476,13 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	if err != nil || kept == nil {
 		t.Fatalf("kept intent = %+v (%v)", kept, err)
 	}
-	stillThere, err := store.LoadSessionRestart("session-there")
-	if err != nil || stillThere == nil {
-		t.Fatalf("still-there intent = %+v (%v)", stillThere, err)
+	stillThere := []store.SessionRestartIntent{}
+	for id := range keptStates {
+		intent, err := store.LoadSessionRestart(id)
+		if err != nil || intent == nil {
+			t.Fatalf("still-there intent of %s = %+v (%v)", id, intent, err)
+		}
+		stillThere = append(stillThere, *intent)
 	}
 	// startDaemon runs the restart recovery of one daemon start, waits for it,
 	// and returns the sessions it recovered and the daemon that recovered
@@ -493,7 +528,9 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	if refusal, ok := core.RefusalOf(stoppedErr); !ok || !refusal.IsFinal() {
 		t.Fatalf("stopped Restart error = %v, want the final refusal", stoppedErr)
 	}
-	assertRestartIntents(t, []store.SessionRestartIntent{*legacy, *kept, *stillThere})
+	before := append([]store.SessionRestartIntent{*legacy, *kept}, stillThere...)
+	slices.SortFunc(before, func(a, b store.SessionRestartIntent) int { return strings.Compare(a.SessionID, b.SessionID) })
+	assertRestartIntents(t, before)
 	if saved, err := store.LoadSessionRecord("session-gone"); err != nil || saved == nil || saved.LastError != nil {
 		t.Fatalf("record after shutdown = %+v (%v), want no recorded failure", saved, err)
 	}
@@ -501,20 +538,46 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		t.Fatalf("notices after shutdown = %+v (%v), want none", notices, err)
 	}
 
-	all := map[string]struct{}{"session-gone": {}, "session-kept": {}, "session-there": {}}
+	untouched := map[string]*core.SessionRecord{}
+	for _, id := range []string{"session-offline", "session-cleanup"} {
+		record, err := store.LoadSessionRecord(id)
+		if err != nil || record == nil {
+			t.Fatalf("record of %s = %+v (%v)", id, record, err)
+		}
+		untouched[id] = record
+	}
+	all := map[string]struct{}{"session-gone": {}, "session-kept": {}, "session-there": {}, "session-starting": {}, "session-lost": {}}
 	recovered, first := startDaemon()
 	if !reflect.DeepEqual(recovered, all) {
 		t.Fatalf("the first start recovered %v, want %v", recovered, all)
 	}
+	// Startup left those sessions to their owners: no lifecycle claimed them,
+	// and their records, the startup failure included, are as they were.
+	for id, want := range untouched {
+		if after, err := store.LoadSessionRecord(id); err != nil || !reflect.DeepEqual(after, want) {
+			t.Fatalf("the first start changed the record of %s\nbefore %+v\n after %+v (%v)", id, want, after, err)
+		}
+		if notices, err := store.LoadSessionNotices(id); err != nil || len(notices) != 0 {
+			t.Fatalf("notices of %s = %+v (%v), want none", id, notices, err)
+		}
+	}
 	// The recovery's waiter forgets the retired Restart only after it has
 	// seen the refusal. By then the refusal is told once, in last_error and
 	// the conversation notice below, and not again as a passing notice.
-	refusals := map[string]string{"session-gone": "Start a new session", "session-there": thereAdvice}
+	refusals := map[string]string{
+		"session-gone":     "Start a new session",
+		"session-there":    thereAdvice,
+		"session-starting": thereAdvice,
+		"session-lost":     "Mjolnir kept its container. Start a new session",
+	}
 	lifecycleRegistryWait(t, "the recovery's waiter", func() bool {
 		return withOwner(first, func(owner *runtimeStateOwner) bool {
-			_, gone := owner.lifecycle["session-gone"]
-			_, there := owner.lifecycle["session-there"]
-			return !gone && !there
+			for id := range refusals {
+				if _, waiting := owner.lifecycle[id]; waiting {
+					return false
+				}
+			}
+			return true
 		})
 	})
 	surface := first.notices.Lock()
@@ -548,7 +611,7 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 				}
 			}
 		}
-		if id == "session-there" && !refused.HasResumeSource(nil) {
+		if advice == thereAdvice && !refused.HasResumeSource(nil) {
 			t.Errorf("the refusal advises Resume, but %+v has nothing to resume from", refused)
 		}
 		records[id], noticesOf[id] = refused, notices

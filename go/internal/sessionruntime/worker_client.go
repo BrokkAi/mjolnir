@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -162,7 +163,7 @@ type RelayClient struct {
 	// Close closes the pipes, which ends them, and waits for them.
 	inflight             sync.WaitGroup
 	requestTimeout       time.Duration
-	adoptionWaitProgress *async.WatchSender[*[]string]
+	adoptionWaitProgress *async.WatchSender[*[]l10n.Message]
 	// abandoned is why this connection can no longer be used, once a call
 	// gave up on a reply that is still in flight. See RelayClient.exchange.
 	abandoned       *string

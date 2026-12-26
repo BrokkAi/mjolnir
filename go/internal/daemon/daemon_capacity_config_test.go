@@ -553,3 +553,48 @@ func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T
 		t.Fatal("no publication held a reading")
 	}
 }
+
+// The poller measures a switched-off runtime's own storage only while a
+// session still runs there (#2949). It must see that session through the
+// daemon's own projection, which carries session records but no
+// environment-owner bindings.
+func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *testing.T) {
+	isolateTestStore(t)
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"box": core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "example.invalid/box"}},
+	})
+	config.DisabledTargets = map[string]struct{}{"box": {}}
+	fixture := newCapacityConfigFixture(t, config, nil)
+	storage := core.ContainerStorageDocker.Path()
+	measured := func(when string, want bool) {
+		t.Helper()
+		refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+		for _, target := range fixture.probes.Borrow().targets {
+			if target.Local {
+				if got := slices.Contains(target.LocalStoragePaths, storage); got != want {
+					t.Fatalf("%s: %s measured = %v, want %v: %v", when, storage, got, want, target.LocalStoragePaths)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: no local host", when)
+	}
+	setSession := func(state core.SessionState) {
+		session := podmanSource("running")
+		session.TargetTemplateID = "box"
+		session.Target = core.TargetLocatorLocalDocker{ContainerID: "container"}
+		session.State = state
+		withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+			owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+				sessions.Insert(session.ID, session)
+				return nil
+			})
+			return struct{}{}
+		})
+	}
+	measured("idle", false)
+	setSession(core.SessionStateRunning)
+	measured("a session running", true)
+	setSession(core.SessionStateStopped)
+	measured("the session stopped", false)
+}

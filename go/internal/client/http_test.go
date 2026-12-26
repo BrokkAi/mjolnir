@@ -272,6 +272,7 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 // client cannot write it.
 func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
 	for _, body := range []string{
+		`{"provider":"OpenAI","unknown":true,"profile_id":null,"target_template_id":null}`,
 		`{"provider":null,"profile_id":null,"target_template_id":null}`,
 		`{"profile_id":"codex-2","target_template_id":null}`,
 	} {
@@ -288,7 +289,7 @@ func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
 		t.Fatalf("%#v", selection)
 	}
 	encoded, err := json.Marshal(selection)
-	if err != nil || strings.Contains(string(encoded), "move_session_id") {
+	if err != nil || string(encoded) != `{"provider":"OpenAI","profile_id":null,"target_template_id":null}` {
 		t.Fatalf("legacy request = %s, %v", encoded, err)
 	}
 	id := "reviewer"

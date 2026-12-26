@@ -577,9 +577,7 @@ func TestInterruptedWindowsClosePreparationFailureCanBeDestroyed(t *testing.T) {
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", "#!/bin/sh\nexit 1\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
 	session.TargetRuntime = &settings
@@ -946,11 +944,7 @@ func TestWindowsSuspendPreflightStaysReadOnly(t *testing.T) {
 			}})
 			bin := t.TempDir()
 			marker := filepath.Join(bin, "ssh-called")
-			script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			installWindowsCleanupPreparationProbe(t, bin, marker)
 			state := testRuntimeStateLoadingTheStore(t)
 			if _, err := state.SuspendPreflight(t.Context(), session.ID, tc.dryRun, tc.withoutCheckpoint, tc.historyOnly); err != nil {
 				t.Fatal(err)

@@ -3,6 +3,7 @@ package targets
 import (
 	"fmt"
 	"iter"
+	"os"
 	"slices"
 	"strings"
 
@@ -121,10 +122,44 @@ func hasActiveSession(activeRecords iter.Seq[*core.SessionRecord], targetID stri
 	return false
 }
 
+// StoredTargets is the configuration whose runtimes' own storage is measured:
+// every enabled runtime (core.Config.OfferedTargets), less a standard local
+// one whose engine is not installed here (RuntimeMissingOnHost, the answer
+// the daemon's availability reads). Doctor's free-space check and the
+// daemon's capacity poller both ask this.
+//
+// Where an engine keeps its data depends on whether it is installed, not on
+// whether it works: a full disk can be why Docker or Podman does not start
+// (#2934), so a failing engine's storage is still measured. A missing one's
+// is not, because the probe would measure the nearest existing ancestor
+// (`/var/lib` for `/var/lib/docker`) instead. A switched-off runtime takes no
+// new work (core.Config.EnsureTargetEnabled); the daemon still measures it
+// while a session runs there (DeploymentCapacityTargets).
+func StoredTargets(config *core.Config) core.Config {
+	path, pathOK := os.LookupEnv("PATH")
+	local := config.WithLocalTargets()
+	return local.OfferedTargets(func(id string) bool {
+		return RuntimeMissingOnHost(local.Targets[id], path, pathOK)
+	})
+}
+
 // DeploymentCapacityTargets adds the probes and storage paths to CapacityHosts.
 // readLocalStoragePaths supplies the local mbx paths and must not be nil.
+//
+// Every host CapacityHosts groups keeps its own paths. A runtime's own paths
+// (engine storage, worker roots, workspace prefix, build cache) are measured
+// while StoredTargets keeps it or a session still runs on it: a switched-off
+// runtime's sessions keep writing there. That is the session-record input
+// CapacityHosts reads for a Nitro host's memory. The first session on a
+// switched-off runtime and the end of its last change the schedule identity
+// once; the reading survives, because SameSource ignores paths.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	hosts := CapacityHosts(config, state.Sessions.Values())
+	stored := StoredTargets(config)
+	measured := func(targetID string) bool {
+		_, offered := stored.Targets[targetID]
+		return offered || hasActiveSession(state.Sessions.Values(), targetID)
+	}
 	for index := range hosts {
 		host := &hosts[index]
 		host.Probes, host.LocalStoragePaths = []core.CommandSpec{}, []string{}
@@ -132,9 +167,9 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 		case host.Kind == core.DeploymentCapacityKindAwsFleet:
 			addFleetProbes(host, config, state)
 		case host.Local:
-			addLocalStoragePaths(host, config, state, readLocalStoragePaths)
+			addLocalStoragePaths(host, config, state, measured, readLocalStoragePaths)
 		default:
-			addSSHHostProbes(host, config, state)
+			addSSHHostProbes(host, config, state, measured)
 		}
 	}
 	return hosts
@@ -163,7 +198,7 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, st
 // addLocalStoragePaths names the paths to measure on this machine. CPU and
 // memory come from sysinfo; storage is measured over the paths by
 // MeasureLocalStorage.
-func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) {
+func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, measured func(targetID string) bool, readLocalStoragePaths func() ([]string, error)) {
 	mbxPaths, err := readLocalStoragePaths()
 	if err != nil {
 		// The caller reports StorageWarning: only it knows whether this
@@ -173,8 +208,11 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 		host.StorageWarning = &warning
 	}
 	paths, sessionPaths := []string{}, []string{}
+	pushUnique(&paths, localHostStoragePaths(mbxPaths))
 	for _, targetID := range host.TargetIDs {
-		pushUnique(&paths, localStoragePaths(config.Targets[targetID], mbxPaths))
+		if measured(targetID) {
+			pushUnique(&paths, localRuntimeStoragePaths(config.Targets[targetID]))
+		}
 		sessionPaths = append(sessionPaths, sessionStoragePaths(state, targetID)...)
 	}
 	paths = sortedDedup(paths)
@@ -185,13 +223,16 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 
 // addSSHHostProbes gives an SSH host one probe per connection, each measuring
 // the paths of the targets that use that connection.
-func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState) {
+func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, measured func(targetID string) bool) {
 	connections := host.StableIdentity.Connections
 	sessionPaths := make([][]string, len(connections))
 	for _, targetID := range host.TargetIDs {
 		template := config.Targets[targetID]
 		index := connectionIndex(host.StableIdentity, template)
-		pushUnique(&connections[index].Paths, sshStoragePaths(template))
+		pushUnique(&connections[index].Paths, sshHostStoragePaths())
+		if measured(targetID) {
+			pushUnique(&connections[index].Paths, sshRuntimeStoragePaths(template))
+		}
 		// Each live session's own directories: a project or clone can sit
 		// on a filesystem of its own.
 		sessionPaths[index] = append(sessionPaths[index], sessionStoragePaths(state, targetID)...)
@@ -241,16 +282,22 @@ func sortedDedup(paths []string) []string {
 	return slices.Compact(sorted)
 }
 
-// The directories Mjolnir writes to on an SSH host for one target, relative
-// to the SSH user's home where they live there: worker roots, the upload
-// staging and binary caches, and the workspace prefix or the container
-// engine's storage. Each is measured at its nearest existing ancestor.
-func sshStoragePaths(template core.TargetTemplate) []string {
-	paths := []string{
+// The directories Mjolnir writes to on an SSH host whatever runs there,
+// relative to the SSH user's home where they live there: the upload staging
+// and binary caches. Each is measured at its nearest existing ancestor.
+func sshHostStoragePaths() []string {
+	return []string{
 		core.RemoteCacheDirectory,
 		core.DefaultBuildCacheDirectory,
 		core.TemporaryDirectory,
 	}
+}
+
+// The directories one runtime writes to on its SSH host, relative to the SSH
+// user's home where they live there: worker roots and the workspace prefix,
+// or the container engine's storage, and its mbx cache.
+func sshRuntimeStoragePaths(template core.TargetTemplate) []string {
+	paths := []string{}
 	switch template := template.(type) {
 	case core.TargetTemplateSshBare:
 		paths = append(paths, core.RemoteWorkersDirectory)
@@ -283,13 +330,18 @@ func buildCacheDirectory(template core.TargetTemplate) (string, bool) {
 	return *container.BuildCache.Directory, true
 }
 
-// The paths the local probe measures for one local target.
-func localStoragePaths(template core.TargetTemplate, mbxPaths []string) []string {
+// The paths the local probe measures whatever runs here.
+func localHostStoragePaths(mbxPaths []string) []string {
 	paths := []string{
 		core.CurrentDataLayout().Root(),
 		core.TemporaryDirectory,
 	}
-	paths = append(paths, mbxPaths...)
+	return append(paths, mbxPaths...)
+}
+
+// The paths the local probe measures for one local runtime.
+func localRuntimeStoragePaths(template core.TargetTemplate) []string {
+	paths := []string{}
 	switch template.(type) {
 	case core.TargetTemplateLocalPodman:
 		paths = append(paths, core.LocalHomePath(core.ContainerStoragePodman.Path()))
