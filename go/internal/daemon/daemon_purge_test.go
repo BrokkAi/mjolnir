@@ -179,7 +179,7 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	<-started
 	dry, err := state.purgeUntracked(ctx, server.PurgeUntrackedRequest{All: true, DryRun: true}, new(atomic.Bool))
 	requireNoError(t, err)
-	if !dry.DryRun || len(dry.Sessions) != 2 || dry.Sessions[0].SessionID != busy || dry.Sessions[0].Status != server.PurgeUntrackedStatusSkipped || dry.Sessions[0].Reason == nil || *dry.Sessions[0].Reason != lifecycleBusy || dry.Sessions[1].SessionID != purge || dry.Sessions[1].Status != server.PurgeUntrackedStatusDryRun {
+	if !dry.DryRun || len(dry.Sessions) != 2 || dry.Sessions[0].SessionID != busy || dry.Sessions[0].Status != server.PurgeUntrackedStatusSkipped || dry.Sessions[0].Reason == nil || *dry.Sessions[0].Reason != lifecycleBusy.English() || dry.Sessions[1].SessionID != purge || dry.Sessions[1].Status != server.PurgeUntrackedStatusDryRun {
 		t.Fatalf("dry: %+v", dry)
 	}
 	inspected, err := checkpoint.VerifyArchiveStreaming(b.ArchivePath)
@@ -206,7 +206,7 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	_, err = state.purgeUntracked(ctx, server.PurgeUntrackedRequest{SessionID: &busy}, new(atomic.Bool))
 	if e, ok := err.(*PurgeUntrackedError); !ok {
 		t.Fatalf("conflict: %v", err)
-	} else if _, ok := e.Failure.(server.PurgeUntrackedFailureConflict); !ok || !strings.Contains(err.Error(), busy) || !strings.Contains(err.Error(), lifecycleBusy) {
+	} else if _, ok := e.Failure.(server.PurgeUntrackedFailureConflict); !ok || !strings.Contains(err.Error(), busy) || !strings.Contains(err.Error(), lifecycleBusy.English()) {
 		t.Fatalf("conflict: %v", err)
 	}
 	_, err = state.purgeUntracked(ctx, server.PurgeUntrackedRequest{SessionID: &unknown}, new(atomic.Bool))
@@ -217,7 +217,7 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	}
 	live, err := state.purgeUntracked(ctx, server.PurgeUntrackedRequest{All: true}, new(atomic.Bool))
 	requireNoError(t, err)
-	if live.DryRun || len(live.Sessions) != 2 || live.Sessions[0].Status != server.PurgeUntrackedStatusSkipped || live.Sessions[0].Reason == nil || *live.Sessions[0].Reason != lifecycleBusy || live.Sessions[1].Status != server.PurgeUntrackedStatusPurged || live.Sessions[1].BytesReclaimed == 0 || live.Sessions[1].BytesReclaimed >= excess {
+	if live.DryRun || len(live.Sessions) != 2 || live.Sessions[0].Status != server.PurgeUntrackedStatusSkipped || live.Sessions[0].Reason == nil || *live.Sessions[0].Reason != lifecycleBusy.English() || live.Sessions[1].Status != server.PurgeUntrackedStatusPurged || live.Sessions[1].BytesReclaimed == 0 || live.Sessions[1].BytesReclaimed >= excess {
 		t.Fatalf("live: %+v", live)
 	}
 	if _, err := os.Stat(b.ArchivePath); !os.IsNotExist(err) {

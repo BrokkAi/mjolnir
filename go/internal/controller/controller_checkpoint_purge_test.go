@@ -191,7 +191,7 @@ func purgeSkippedReason(t *testing.T, outcome PurgeSessionOutcome) string {
 	if !ok {
 		t.Fatalf("expected a skip, got %#v", outcome)
 	}
-	return skipped.Reason
+	return skipped.Reason.English()
 }
 
 // purgeUncompressedExcess is the bytes the untracked tars of an archive hold
