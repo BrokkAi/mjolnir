@@ -1427,7 +1427,10 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			if moveDestination != nil {
 				boot.MoveOperationID = moveDestination.V1.OperationID
 			}
-			_, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
+			outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
+			if outcome == failedWakeSettled && err != nil {
+				err = settledWakeFailure{err}
+			}
 			return struct{}{}, err
 		}
 		// Rust keeps the observing connection until the closure ends.
@@ -1473,6 +1476,20 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 		}
 	}
 }
+
+// ErrWakeFailureSettled marks a failed wake whose failure the store already
+// holds as final: the session is Parked again or in Error, and its boot intent
+// is gone. No later daemon takes such a wake over, so a shutdown that arrives
+// after the store commit does not make it a handoff (#2937).
+var ErrWakeFailureSettled = errors.New("wake failure settled")
+
+// settledWakeFailure is a settled wake's error, unchanged in its text, that
+// also matches ErrWakeFailureSettled.
+type settledWakeFailure struct{ err error }
+
+func (s settledWakeFailure) Error() string { return s.err.Error() }
+
+func (s settledWakeFailure) Unwrap() []error { return []error{s.err, ErrWakeFailureSettled} }
 
 // failedWakeBoot is the boot of a wake that failed.
 type failedWakeBoot struct {

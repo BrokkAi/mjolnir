@@ -313,6 +313,10 @@ func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("wake error = %v", err)
 	}
+	// The daemon reports a settled failure even when shutdown follows it.
+	if !errors.Is(err, ErrWakeFailureSettled) {
+		t.Fatalf("settled wake error is not marked settled: %v", err)
+	}
 	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
 	if record.State != core.SessionStateParked {

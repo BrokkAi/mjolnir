@@ -1315,7 +1315,11 @@ func (t *lifecycleTask) run() {
 		// launch holds no admission: shutdown ends it with whatever error it
 		// returns, while the worker may be starting, and the next daemon's
 		// actor attaches that worker (#2937). Either way the wake did not fail.
-		handedOff = result.Err != nil && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) || stoppedForShutdown())
+		// A failure the store already settled is final, even when shutdown
+		// arrived after that commit: the store, not the timing, decides.
+		failure, failed := lifecycleFailureOfResult(result)
+		handedOff = failed && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) ||
+			(!failure.wakeFailureSettled && stoppedForShutdown()))
 	default:
 	}
 	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
@@ -1466,7 +1470,7 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelled:
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case stopped:
+		case stopped && !outcomeFailure.wakeFailureSettled:
 			// Daemon exit stopped the work. Whatever the work returned is
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).

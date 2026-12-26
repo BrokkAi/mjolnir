@@ -9,6 +9,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -846,7 +847,9 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 // daemon's actor attaches it, so the conversation must not hear that the wake
 // failed: not after a graceful stop, which leaves the gate open and the
 // notice's row writable, nor after a handoff, which closes the gate and would
-// send the notice straight to the attached worker.
+// send the notice straight to the attached worker. A wake whose failure the
+// store had already settled when shutdown arrived failed for good, and is
+// reported.
 func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -862,10 +865,11 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 	}
 	const (
 		stoppedChild   = "66666666666666666666666666666666"
+		settledChild   = "88888888888888888888888888888888"
 		handedOffChild = "77777777777777777777777777777777"
 	)
 	// The work below never runs the worker, so the children need no target.
-	for _, id := range []string{stoppedChild, handedOffChild} {
+	for _, id := range []string{stoppedChild, settledChild, handedOffChild} {
 		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
 		subagent := runtimeTestSubagent(id, parkTestParent)
 		if err := store.SaveSubagentSession(&child, &subagent); err != nil {
@@ -873,21 +877,23 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 		}
 	}
 	// Each child already has an actor, as one does once its worker attaches.
-	state, manager, _ := storeRuntimeWithManager(t, stoppedChild, handedOffChild)
-	logs := &lifecycleLogBuffer{}
+	state, manager, _ := storeRuntimeWithManager(t, stoppedChild, settledChild, handedOffChild)
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	// The handoff closes the gate, so it runs last.
 	for _, spec := range []struct {
 		name    string
 		id      string
+		settled bool
 		handoff bool
 	}{
-		{"daemon stop", stoppedChild, false},
-		{"handoff", handedOffChild, true},
+		{"daemon stop", stoppedChild, false, false},
+		{"settled failure", settledChild, true, false},
+		{"handoff", handedOffChild, false, true},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
+			logs := &lifecycleLogBuffer{}
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 			ctx, cancel := context.WithTimeout(t.Context(), parkTestTimeout)
 			defer cancel()
 			launched := make(chan struct{})
@@ -904,6 +910,11 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 				}
 				close(launched)
 				control.shutdownStopped(ctx)
+				if spec.settled {
+					// The worker exited and the store settled the wake before
+					// shutdown reached it.
+					return nil, fmt.Errorf("worker exited before it was ready: %w", controller.ErrWakeFailureSettled)
+				}
 				return nil, errors.New("check whether the failed unpark worker exited: interrupted")
 			})
 			if err != nil {
@@ -917,9 +928,6 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 					t.Fatalf("gate still held: %v", core.UpgradeGate().ActiveLabels())
 				}
 			}
-			answered := make(chan []acceptedSubmission, 1)
-			done := make(chan struct{})
-			go func() { answered <- manager.answerSubmissionsUntil(nil, done) }()
 			if err := state.cancelAndWaitLifecycles(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -927,17 +935,25 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 				t.Fatal("interrupted wake reported success")
 			}
 			// The notice's row is written, or refused, before the result is
-			// published.
-			if notices, err := store.LoadSessionNotices(spec.id); err != nil || len(notices) != 0 {
-				t.Errorf("notices = %v, %v", notices, err)
+			// published, and nothing removes it before a worker accepts it.
+			want := 0
+			if spec.settled {
+				want = 1
 			}
-			close(done)
-			for _, submission := range <-answered {
-				if _, isNotice := submission.command.(core.RelayCommandRecordNotice); isNotice {
+			if notices, err := store.LoadSessionNotices(spec.id); err != nil || len(notices) != want {
+				t.Errorf("notices = %v, %v; want %d", notices, err, want)
+			}
+			for _, submission := range manager.answerSubmissions(nil) {
+				if _, isNotice := submission.command.(core.RelayCommandRecordNotice); isNotice && submission.sessionID == spec.id && !spec.settled {
 					t.Errorf("the attached worker was told: %+v", submission.command)
 				}
 			}
-			if text := logs.String(); strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") {
+			text := logs.String()
+			if spec.settled {
+				if !strings.Contains(text, `level=ERROR msg="lifecycle operation failed" session_id=`+spec.id+" kind=wake") {
+					t.Errorf("the settled failure was not logged as one:\n%s", text)
+				}
+			} else if strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") {
 				t.Errorf("shutdown produced a failure log:\n%s", text)
 			}
 		})
