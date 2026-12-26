@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"time"
@@ -161,6 +162,10 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 		return
 	}
 	installIsolatedWriter(t)
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	busy, purge, unknown := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
 	a := daemonPurgeSave(t, busy)
 	b := daemonPurgeSave(t, purge, func(repo *checkpoint.RepositorySnapshot) {
@@ -273,6 +278,22 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	for _, r := range []server.PurgeUntrackedSession{dry.Sessions[1], live.Sessions[1], row} {
 		if len(r.WarningWords) != 1 || len(r.Warnings) != 1 || r.Warnings[0] != r.WarningWords[0].English() || !strings.HasPrefix(r.WarningWords[0].In(l10n.For("fr")), "dépôt project : impossible de vérifier") {
 			t.Fatalf("warnings: %+v", r)
+		}
+	}
+	// A browser reads only how many warnings a row had, so the daemon log
+	// names the session of each one, once per purge that reported it.
+	var logged []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "repository project") {
+			logged = append(logged, line)
+		}
+	}
+	if len(logged) != 3 {
+		t.Fatalf("logged warnings = %q, want one for each of the dry run, the purge and the clean skip", logged)
+	}
+	for _, line := range logged {
+		if !strings.Contains(line, `level=WARN msg="purge untracked reported a warning" session_id=`+purge+` warning="repository project: could not`) {
+			t.Fatalf("logged warning = %q", line)
 		}
 	}
 }

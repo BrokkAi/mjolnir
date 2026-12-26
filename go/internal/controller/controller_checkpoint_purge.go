@@ -171,7 +171,17 @@ func ensureAdmission(admission *core.SessionAdmission, sessionID string) error {
 	return nil
 }
 
-func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool, loaded *core.StateState, recovery map[string]struct{}, cancelled checkpoint.ArchivePurgeCancel) (PurgeSessionOutcome, error) {
+func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool, loaded *core.StateState, recovery map[string]struct{}, cancelled checkpoint.ArchivePurgeCancel) (outcome PurgeSessionOutcome, err error) {
+	// Every warning is logged here, once, with the session it belongs to: a
+	// caller that is not a terminal reads only how many there were.
+	defer func() {
+		if err != nil {
+			return
+		}
+		for _, warning := range outcomeWarnings(outcome) {
+			slog.Warn("purge untracked reported a warning", "session_id", sessionID, "warning", warning.English())
+		}
+	}()
 	if err := ensureAdmission(admission, sessionID); err != nil {
 		return nil, err
 	}
@@ -266,6 +276,20 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 	panic(fmt.Sprintf("unknown prepared purge %T", prepared))
 }
 
+func outcomeWarnings(outcome PurgeSessionOutcome) []l10n.Message {
+	switch outcome := outcome.(type) {
+	case PurgeSessionOutcomePurged:
+		return outcome.Warnings
+	case PurgeSessionOutcomeDryRunWouldPurge:
+		return outcome.Warnings
+	case PurgeSessionOutcomeSkipped:
+		return outcome.Warnings
+	case PurgeSessionOutcomeAborted:
+		return nil
+	}
+	panic(fmt.Sprintf("unclassified purge outcome %T", outcome))
+}
+
 func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote) l10n.Message {
 	reason := l10n.Msg("untracked payloads are already empty")
 	if len(notes) > 0 {
@@ -350,10 +374,6 @@ func commitReplacement(sessionID string, previous *core.CheckpointMetadata, dest
 	}
 	warnings := report.Warnings
 	if err := os.Remove(previous.ArchivePath); err != nil {
-		slog.Warn("purged checkpoint committed but the old archive could not be deleted",
-			"session_id", sessionID,
-			"path", previous.ArchivePath,
-			"error", core.IOErrorDisplay(err))
 		warnings = append(warnings, l10n.Msg("purged archive committed, but old archive %s could not be deleted (%s); space will not be reclaimed until it is removed",
 			previous.ArchivePath, core.IOErrorDisplay(err)))
 	}
