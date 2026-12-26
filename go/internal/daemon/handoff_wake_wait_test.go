@@ -206,6 +206,10 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	if code, _ := d.failure.refusal.Code(); code != core.HandoffRefusalCode {
 		t.Fatalf("action refusal is not the handoff refusal: %+v", d.failure.refusal)
 	}
+	// The detail the dispatcher logs and records names the refusal once (#3023).
+	if n := strings.Count(d.failure.detail, d.failure.refusal.Error()); n != 1 {
+		t.Fatalf("action failure detail names its refusal %d times, want once: %q", n, d.failure.detail)
+	}
 	requireHandoffRefusalReply(t, ctx, answer)
 	// The wake was refused at launch, so no worker ever took the input.
 	startupTestWaitUntil(t, daemonTestWait, "wake end", func() bool { return !fencedLifecycleRunning(state, id) })
