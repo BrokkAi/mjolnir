@@ -1961,6 +1961,24 @@ func (s *ChatState) transcriptDayChanged() bool {
 }
 
 func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
+	var trackedSeq uint64
+	var oldToolStart, trackedOffset int
+	tracked := false
+	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < len(s.renderCache.entries) && anchor.Entry < s.entries.Len() {
+		if cached := s.renderCache.entries[anchor.Entry]; cached != nil && len(cached.tools) > 0 {
+			entrySeq := s.entries.At(anchor.Entry).StartSeq
+			for _, item := range cached.tools {
+				if !item.toggle && item.startSeq == entrySeq && anchor.Row >= item.start && anchor.Row < item.end {
+					tracked = true
+					trackedSeq = entrySeq
+					oldToolStart = item.start
+					trackedOffset = anchor.Row - item.start
+					break
+				}
+			}
+		}
+	}
+	prevVersion := s.renderCache.rowsVersion
 	prepareRenderCache(
 		s.entries,
 		&s.renderCache,
@@ -1971,6 +1989,26 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 		s.expandedToolCalls, s.expandedToolGroups,
 		s.expandedDisclosures,
 	)
+	if !tracked || s.renderCache.rowsVersion == prevVersion || s.renderCache.width == 0 {
+		return
+	}
+	anchor, ok := s.anchor.(TranscriptAnchorRow)
+	if !ok || anchor.Entry >= s.entries.Len() || s.entries.At(anchor.Entry).StartSeq != trackedSeq {
+		return
+	}
+	lines := cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
+	if newCached := s.renderCache.entries[anchor.Entry]; newCached != nil && len(newCached.tools) > 0 {
+		for _, item := range newCached.tools {
+			if !item.toggle && item.startSeq == trackedSeq {
+				if item.start != oldToolStart {
+					s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(item.start+trackedOffset, max(item.end-1, item.start))}
+				}
+				return
+			}
+		}
+	} else if len(lines) > 0 && oldToolStart > 0 {
+		s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(trackedOffset, len(lines)-1)}
+	}
 }
 
 // entryRows is the rendered row count for one entry after prepareEntryRows.
@@ -1987,12 +2025,13 @@ func (s *ChatState) resolvedAnchor() TranscriptAnchor {
 	if s.renderCache.width == 0 || s.entries.Len() == 0 {
 		return nil
 	}
-	switch anchor := s.anchor.(type) {
+	switch s.anchor.(type) {
 	case TranscriptAnchorRestoring:
 		return nil
 	case TranscriptAnchorRow:
-		if anchor.Entry < s.entries.Len() {
-			return anchor
+		s.prepareEntryRows()
+		if updated, ok := s.anchor.(TranscriptAnchorRow); ok && updated.Entry < s.entries.Len() {
+			return updated
 		}
 	default:
 	}
@@ -2055,13 +2094,13 @@ func (s *ChatState) jumpToUserMessage(forward bool) bool {
 }
 
 func (s *ChatState) scrollHistoryUp(rows int) bool {
-	before := s.anchor
 	current, ok := s.resolvedAnchor().(TranscriptAnchorRow)
 	if !ok {
 		// Either no draw has happened yet, or the transcript is shorter than
 		// the viewport and has nothing above it.
 		return false
 	}
+	before := s.anchor
 	s.prepareEntryRows()
 	entry, row := current.Entry, current.Row
 	remaining := rows
@@ -2082,11 +2121,11 @@ func (s *ChatState) scrollHistoryUp(rows int) bool {
 }
 
 func (s *ChatState) scrollHistoryDown(rows int) bool {
-	before := s.anchor
 	current, ok := s.resolvedAnchor().(TranscriptAnchorRow)
 	if !ok {
 		return false
 	}
+	before := s.anchor
 	s.prepareEntryRows()
 	entry, row := current.Entry, current.Row
 	remaining := rows

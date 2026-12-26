@@ -2619,3 +2619,72 @@ func TestSingleRowDownScrollAdvancesPastMultiToolGroup(t *testing.T) {
 		t.Fatalf("single-row Down scroll did not advance past the two-tool group onto reply-line 01; anchor=%#v", chat.anchor)
 	}
 }
+
+func TestHeadToolStaysAnchoredWhenLeadingThoughtStreams(t *testing.T) {
+	chat := newTranscriptChat()
+	first := completedTool(1, "head-tool")
+	first.ToolContent = []core.ToolDetail{{Text: numberedDetail("T1-line", 18)}}
+	chat.entries.Append(
+		first,
+		completedTool(2, "second-tool"),
+		core.ChatEntryPlain(3, core.ChatRoleAgent, numberedDetail("reply-line", 25)),
+	)
+	chat.expandedToolCalls = map[uint64]struct{}{1: {}}
+
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
+	drawnTranscript(chat, 60, 14)
+	targetRow := -1
+	for rowIdx, line := range chat.renderCache.entries[0].lines {
+		if strings.Contains(line.String(), "T1-line 06") {
+			targetRow = rowIdx
+			break
+		}
+	}
+	if targetRow < 0 {
+		t.Fatal("could not locate T1-line 06 in head tool")
+	}
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: targetRow}
+	before := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(before[1], "T1-line 06") {
+		t.Fatalf("expected T1-line 06 at top row before thought, got %q", before[1])
+	}
+
+	// A thought streams into the streak after the tools and renders above head-tool.
+	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+		reply := es[len(es)-1]
+		reply.StartSeq = 4
+		return append(es[:len(es)-1], core.ChatEntryPlain(3, core.ChatRoleThought, numberedDetail("thought-line", 4)), reply)
+	})
+	afterThought := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(afterThought[1], "T1-line 06") {
+		t.Fatalf("expected T1-line 06 to stay at top row after thought appears, got %q (%#v)", afterThought[1], afterThought)
+	}
+
+	// The thought grows further, then the reader scrolls down one row before the next draw.
+	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+		es[2].Text = numberedDetail("thought-line", 9)
+		return es
+	})
+	if !chat.scrollHistoryDown(1) {
+		t.Fatal("expected single-row Down scroll to succeed after thought growth")
+	}
+	afterScroll := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(afterScroll[1], "T1-line 07") {
+		t.Fatalf("expected T1-line 07 at top row after thought growth + Down scroll, got %q (%#v)", afterScroll[1], afterScroll)
+	}
+
+	// Scrolling inside the thought itself stays inside the thought when it grows again.
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 1}
+	inThought := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(inThought[1], "thought-line 01") {
+		t.Fatalf("expected thought-line 01 at top row, got %q", inThought[1])
+	}
+	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+		es[2].Text = numberedDetail("thought-line", 12)
+		return es
+	})
+	stillInThought := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(stillInThought[1], "thought-line 01") {
+		t.Fatalf("expected thought-line 01 to stay anchored when scrolled inside thought, got %q", stillInThought[1])
+	}
+}
