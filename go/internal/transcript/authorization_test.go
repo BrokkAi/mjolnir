@@ -236,36 +236,101 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 }
 
-// Evidence reads items by when each was last written (TranscriptItem.Seq),
-// as the store reads them by update_ordinal. An agent message stored without
-// a content ordinal, which no current projection writes, reads at its
-// position.
-func TestEvidenceReadsRepliesByWhenEachWasLastWritten(t *testing.T) {
-	agent := func(text string) core.TranscriptBodyAgent {
-		return core.TranscriptBodyAgent{Chunks: []json.RawMessage{
-			transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": text}}),
-		}}
+func evidenceUserItem(position uint64, text string) *core.TranscriptItem {
+	return &core.TranscriptItem{StableID: fmt.Sprintf("user:%d", position), Position: position, Body: core.TranscriptBodyUser{Content: []json.RawMessage{
+		transcriptTestJSON(map[string]any{"type": "text", "text": text}),
+	}}}
+}
+
+// evidenceAgentItem is reply id begun at position and last written at
+// latest (nil: unknown).
+func evidenceAgentItem(id string, position uint64, latest *uint64, text string) *core.TranscriptItem {
+	return &core.TranscriptItem{StableID: "agent:" + id, Position: position, LatestContentEventOrdinal: latest, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{
+		transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": text}}),
+	}}}
+}
+
+func evidenceIDs(e core.ContinuationEvidence) []string {
+	var ids []string
+	for _, m := range e.Messages {
+		ids = append(ids, m.ID)
 	}
+	return ids
+}
+
+// The budget keeps the replies written last (TranscriptItem.Seq), as the
+// store reads them by update_ordinal, and each kept message stays where its
+// item began. An agent message stored without a content ordinal, which no
+// current projection writes, ranks by its position.
+func TestEvidenceKeepsTheRepliesWrittenLastWhereEachBegan(t *testing.T) {
 	ordinal := func(n uint64) *uint64 { return &n }
+	reply := func(c string) string { return strings.Repeat(c, 6000) }
 	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
 	s.Transcript = []*core.TranscriptItem{
-		{StableID: "user:1", Position: 1, Body: core.TranscriptBodyUser{Content: []json.RawMessage{
-			transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
-		}}},
-		{StableID: "agent:A", Position: 2, LatestContentEventOrdinal: ordinal(6), Body: agent("Shall I commit?")},
-		{StableID: "agent:B", Position: 3, Body: agent("Unknown ordinal.")},
-		{StableID: "agent:C", Position: 4, LatestContentEventOrdinal: ordinal(5), Body: agent("Tests pass.")},
+		evidenceUserItem(1, "Fix it."),
+		evidenceAgentItem("A", 2, ordinal(6), reply("a")),
+		evidenceAgentItem("B", 3, nil, reply("b")),
+		evidenceAgentItem("C", 4, ordinal(5), reply("c")),
 	}
 	e, err := Evidence(&s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
-	for _, m := range e.Messages {
-		ids = append(ids, m.ID)
+	if want := []string{"user:1", "agent:A", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
 	}
-	if want := []string{"user:1", "agent:B", "agent:C", "agent:A"}; !reflect.DeepEqual(ids, want) {
-		t.Fatalf("evidence order %q, want %q", ids, want)
+}
+
+// A reply begun before the context was cleared and resumed after it belongs
+// to the cleared context: it goes, and it is no omitted history.
+func TestEvidenceDropsAReplyResumedAcrossAContextBoundary(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	for name, boundary := range map[string]*core.TranscriptItem{
+		"/clear":          evidenceUserItem(3, "/clear"),
+		"context-cleared": {StableID: core.ContextBoundaryPrefix + "3", Position: 3, Body: core.TranscriptBodySystem{Text: "Context cleared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+			s.Transcript = []*core.TranscriptItem{
+				evidenceUserItem(1, "Old request"),
+				evidenceAgentItem("A", 2, ordinal(5), "Shall I delete the branch? Deleted."),
+				boundary,
+				evidenceUserItem(4, "New request"),
+				evidenceAgentItem("B", 6, ordinal(6), "Done."),
+			}
+			e, err := Evidence(&s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"user:4", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || e.AssistantHistoryOmitted {
+				t.Fatalf("evidence %q omitted %t, want %q not omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+			}
+		})
+	}
+}
+
+// A reply that began before the oldest user message the budget keeps
+// answered an evicted one, even when it resumed later: it goes with that
+// message and the history is marked as omitting replies.
+func TestEvidenceDropsAReplyResumedBeforeTheUserWindow(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	s.Transcript = []*core.TranscriptItem{
+		evidenceUserItem(1, "Old request"),
+		evidenceAgentItem("A", 2, ordinal(100), "Resumed reply to the old request."),
+	}
+	// Six user messages of 6000 bytes overflow the 32 KiB user budget, so
+	// the oldest kept is the second of them.
+	for position := uint64(3); position <= 8; position++ {
+		s.Transcript = append(s.Transcript, evidenceUserItem(position, strings.Repeat("u", 6000)))
+	}
+	s.Transcript = append(s.Transcript, evidenceAgentItem("B", 9, ordinal(9), "Done."))
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"user:4", "user:5", "user:6", "user:7", "user:8", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"math"
 	"slices"
 	"strings"
 
@@ -32,28 +33,44 @@ func Evidence(session *core.MaterializedSession) (core.ContinuationEvidence, err
 
 // newestWrittenFirst orders items by when each was last written (Seq),
 // newest first, as the store reads them (update_ordinal DESC, position
-// DESC, stable_id DESC). A reply that resumed after later ones is read
-// first, so it is the evidence's last reply and gives nothing up to the
-// budget, as the worker keeps the reply that last drew last (#3149).
+// DESC, stable_id DESC).
 func newestWrittenFirst(a, b *core.TranscriptItem) int {
 	return cmp.Or(cmp.Compare(b.Seq(), a.Seq()), cmp.Compare(b.Position, a.Position), strings.Compare(b.StableID, a.StableID))
+}
+
+// evidenceEntry is an admitted message and where its item began.
+type evidenceEntry struct {
+	position uint64
+	message  core.EvidenceMessage
 }
 
 // EvidenceFromItems reads transcript items newest written first
 // (newestWrittenFirst); an error from the sequence ends the read with that
 // error.
+//
+// The write order only decides which replies the budget keeps: a reply that
+// began early and resumed after others is the turn's reply and ranks ahead of
+// them (#3149). Each kept message is then placed where its item began. The
+// transcript joins every fragment of a message ID into one item, so neither
+// the text a reply wrote before a later prompt nor which of its chunks last
+// drew can be told apart; placing it by its start keeps text written before
+// a prompt before that prompt, as the worker's history does.
 func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.ContinuationEvidence, error) {
-	messages := []core.EvidenceMessage{}
+	entries := []evidenceEntry{}
 	userBytes := 0
 	assistantBytes := 0
 	assistantHistoryOmitted := false
-	// Where the window ends when the budget stops it: replies older than the
-	// oldest kept user message answered an evicted one and go with it.
-	window := 0
 	// Whole recent assistant messages and the newest whole real user
 	// messages that fit the budget, the same window the worker keeps live.
-	// Reverse then restore chronological order; never turn a clipped
-	// instruction into consent.
+	// Never turn a clipped instruction into consent.
+	//
+	// When the read stops early, floor is where the window begins: entries
+	// whose items began before it go. At a context boundary or /clear they
+	// belong to the context before it and are not omitted history. At the
+	// budget or the entry cap, replies older than the oldest kept user
+	// message answered an evicted one and go with it.
+	var floor *uint64
+	boundary := false
 	var failure error
 	for item, err := range items {
 		if err != nil {
@@ -61,6 +78,7 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 			break
 		}
 		if core.IsContextBoundary(item.StableID) {
+			floor, boundary = &item.Position, true
 			break
 		}
 		var role, text string
@@ -81,6 +99,7 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 				break
 			}
 			if command, _, ok := core.ContextCommandText(text); ok && command == core.ContextCommandClear {
+				floor, boundary = &item.Position, true
 				stop = true
 				break
 			}
@@ -91,8 +110,7 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 			}
 			text = core.TrimMiddle(text)
 			if userBytes+len(text) > core.UserBytes {
-				assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
-				messages = messages[:min(window, len(messages))]
+				floor = oldestUserPosition(entries)
 				stop = true
 				break
 			}
@@ -122,25 +140,49 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 		if failure != nil || stop {
 			break
 		}
-		if len(messages) >= core.MaxMessages {
-			assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
-			messages = messages[:min(window, len(messages))]
+		if len(entries) >= core.MaxMessages {
+			floor = oldestUserPosition(entries)
 			break
 		}
-		messages = append(messages, core.EvidenceMessage{ID: item.StableID, Role: role, Text: text})
-		if role == "user" {
-			window = len(messages)
-		}
+		entries = append(entries, evidenceEntry{item.Position, core.EvidenceMessage{ID: item.StableID, Role: role, Text: text}})
 	}
 	if failure != nil {
 		return core.ContinuationEvidence{}, failure
 	}
-	slices.Reverse(messages)
+	if floor != nil {
+		kept := entries[:0]
+		for _, e := range entries {
+			if e.position > *floor || !boundary && e.position == *floor {
+				kept = append(kept, e)
+			}
+		}
+		assistantHistoryOmitted = assistantHistoryOmitted || !boundary && len(kept) < len(entries)
+		entries = kept
+	}
+	slices.SortFunc(entries, func(a, b evidenceEntry) int {
+		return cmp.Or(cmp.Compare(a.position, b.position), strings.Compare(a.message.ID, b.message.ID))
+	})
+	messages := make([]core.EvidenceMessage, 0, len(entries))
+	for _, e := range entries {
+		messages = append(messages, e.message)
+	}
 	evidence := core.ContinuationEvidence{Messages: messages, AssistantHistoryOmitted: assistantHistoryOmitted}
 	if err := evidence.Validate(); err != nil {
 		return core.ContinuationEvidence{}, err
 	}
 	return evidence, nil
+}
+
+// oldestUserPosition is where the oldest kept user message began; past
+// every position when none is kept, so every entry goes.
+func oldestUserPosition(entries []evidenceEntry) *uint64 {
+	oldest := uint64(math.MaxUint64)
+	for _, e := range entries {
+		if e.message.Role == "user" {
+			oldest = min(oldest, e.position)
+		}
+	}
+	return &oldest
 }
 
 // transcriptParseValue reads a stored JSON value in jsonvalue form; nil
