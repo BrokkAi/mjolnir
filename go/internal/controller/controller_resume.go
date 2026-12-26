@@ -213,7 +213,7 @@ func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessi
 	if err != nil {
 		return nil, err
 	}
-	githubToken := fixedGithubToken(nil)
+	githubToken := core.FixedGithubToken(nil)
 	if _, raw := checkout.ProjectDirectory(); !raw {
 		githubToken = c.lazySessionGithubToken(ctx, sessionID)
 	}
@@ -223,7 +223,7 @@ func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessi
 // Preflight when the caller already resolved the session's token and must
 // keep the remaining repository checks synchronous.
 func (c *Controller) PreflightResumeRepositorySourcesWithToken(sessionID string, targetID string, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	return c.preflightRepositorySources(sessionID, targetID, true, fixedGithubToken(githubToken), executor)
+	return c.preflightRepositorySources(sessionID, targetID, true, core.FixedGithubToken(githubToken), executor)
 }
 
 // Retained placements can repair without repository credentials or an
@@ -277,7 +277,7 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, e
 // checkout and a question to its remote. The resume itself only needs to
 // know whether a configured source moved, and the person has already
 // confirmed by then, so it asks for the cheap answer.
-func (c *Controller) preflightRepositorySources(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightRepositorySources(sessionID string, targetID string, describeConversion bool, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
@@ -340,7 +340,7 @@ func lostRawLegacyRepository(manifest *core.ArchiveManifest) (*core.RepositoryMa
 	return repository, nil
 }
 
-func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken core.GithubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
@@ -710,7 +710,7 @@ type preflightRepositorySourcesWithSourceCapturedCheckout struct {
 	CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 }
 
-func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken githubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
@@ -883,7 +883,7 @@ type VerifiedResumeOrigin struct {
 	replacement  core.ProjectRepository
 	project      *core.ProjectBundleSnapshot
 	verified     resumeRepositoryBundles
-	githubToken  *string
+	githubToken  core.GithubTokenSource
 }
 
 func (v *VerifiedResumeOrigin) Save(controller *Controller) (SavedResumeOrigin, error) {
@@ -894,7 +894,7 @@ type SavedResumeOrigin struct {
 	sessionID    string
 	repositoryID string
 	verified     resumeRepositoryBundles
-	githubToken  *string
+	githubToken  core.GithubTokenSource
 }
 
 func (s *SavedResumeOrigin) CheckRemaining(controller *Controller, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
@@ -1105,6 +1105,6 @@ func replacementRepositorySource(id string, replacement string) (core.ProjectRep
 	return replacementRepositorySourceBody(id, replacement)
 }
 
-func checkpointSourceMissingCommit(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken githubTokenSource) (string, bool, error) {
+func checkpointSourceMissingCommit(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken core.GithubTokenSource) (string, bool, error) {
 	return checkpointSourceMissingCommitBody(configured, acceptedSource, archived, executor, githubToken)
 }

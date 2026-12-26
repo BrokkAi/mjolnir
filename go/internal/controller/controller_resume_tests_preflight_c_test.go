@@ -531,8 +531,16 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if want := []core.GithubRepository{{Owner: "archived", Repository: "project"}}; !slices.Equal(repositories, want) {
 			t.Fatalf("repositories = %v, want %v", repositories, want)
 		}
+		// A missing signing key reports which repository the deferred
+		// lookup used, without contacting GitHub.
+		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: filepath.Join(temp, "missing.pem")}
+		source := snapshotSessionGithubToken(ctx, config, credentialState, id)
+		config.Github.App = nil
 		converted := *current
 		requireNoError(t, applyRawToWorkspace(&converted, &conversion))
+		if _, err := source(); err == nil || !strings.Contains(alternateErrorText(err), "archived/project") {
+			t.Fatalf("credential lookup after conversion = %v", err)
+		}
 		if converted.ProjectDirectory != nil {
 			t.Fatalf("project directory = %q", *converted.ProjectDirectory)
 		}
