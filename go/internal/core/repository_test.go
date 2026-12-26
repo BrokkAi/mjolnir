@@ -124,6 +124,16 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 		t.Fatalf("ambiguous error = %v", err)
 	}
 
+	// An orphan branch has no commit while the repository still has some on
+	// other branches; the reason names the branch, not the repository.
+	orphan := t.TempDir()
+	runTestGit(t, orphan, "init", "-q")
+	runTestGit(t, orphan, "-c", "user.name=Repository Test", "-c", "user.email=repository@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	runTestGit(t, orphan, "checkout", "-q", "--orphan", "fresh")
+	if resolved, err := ResolveLocalDirectory(orphan, executor); err != nil || resolved.Plain != PlainDirectoryNoCommit {
+		t.Fatalf("orphan branch = %#v, %v", resolved, err)
+	}
+
 	// A plain local session must not require the Git executable itself.
 	missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
 		return CommandOutput{}, &fs.PathError{Op: "exec", Path: "git", Err: fs.ErrNotExist}
@@ -239,7 +249,7 @@ func TestADirectoryWhoseRepositoryIsGoneIsUsedAsAPlainOne(t *testing.T) {
 	}
 
 	resolved, err := ResolveLocalDirectory(directory, ProcessExecutor{})
-	if err != nil || resolved.Plain != PlainDirectoryRepositoryGone || resolved.CheckoutRoot != directory {
+	if err != nil || resolved.Plain != PlainDirectoryRepositoryUnusable || resolved.CheckoutRoot != directory {
 		t.Errorf("project = %#v, %v", resolved, err)
 	}
 	keep, err := InstallSessionKeepDir(below, "gone", map[string]string{})

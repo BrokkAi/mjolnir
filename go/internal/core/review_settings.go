@@ -190,9 +190,9 @@ func PlainDirectoryReviewOff(reason PlainDirectoryReason) string {
 	case PlainDirectoryNoRepository:
 		return "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history."
 	case PlainDirectoryNoCommit:
-		return "Code review is off for this session: its folder's Git repository has no commit, and review finds changes through Git history."
-	case PlainDirectoryRepositoryGone:
-		return "Code review is off for this session: its folder's .git file names a repository Mjolnir could not find, and review finds changes through Git history."
+		return "Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history."
+	case PlainDirectoryRepositoryUnusable:
+		return "Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history."
 	case PlainDirectoryGitUnavailable:
 		return "Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history."
 	default:

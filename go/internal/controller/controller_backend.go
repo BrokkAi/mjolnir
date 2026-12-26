@@ -27,8 +27,8 @@ func plainBranch(reason core.PlainDirectoryReason) string {
 	switch reason {
 	case core.PlainDirectoryNoCommit:
 		return notAGitCheckout + ": no commit"
-	case core.PlainDirectoryRepositoryGone:
-		return notAGitCheckout + ": repository missing"
+	case core.PlainDirectoryRepositoryUnusable:
+		return notAGitCheckout + ": repository unusable"
 	case core.PlainDirectoryGitUnavailable:
 		return notAGitCheckout + ": Git not found"
 	default:

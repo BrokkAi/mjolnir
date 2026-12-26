@@ -1909,8 +1909,8 @@ func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
 		return l10n.Msg("No Git repo: this conversation edits the folder directly.")
 	case core.PlainDirectoryNoCommit:
 		return l10n.Msg("No Git commit yet: this conversation edits the folder directly.")
-	case core.PlainDirectoryRepositoryGone:
-		return l10n.Msg("Missing Git repo: this conversation edits the folder directly.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.Msg("Unusable Git repo: this conversation edits the folder directly.")
 	case core.PlainDirectoryGitUnavailable:
 		return l10n.Msg("Git not found: this conversation edits the folder directly.")
 	default:

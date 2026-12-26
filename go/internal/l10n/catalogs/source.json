@@ -11510,6 +11510,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Making a commit, or checking out a branch that has one, gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
     "Manage agent profiles": {
       "in": [
         "internal/tui/actions.go"
@@ -11653,11 +11658,6 @@
     "Missing Git origin": {
       "in": [
         "internal/core/suspend_consent.go"
-      ]
-    },
-    "Missing Git repo: this conversation edits the folder directly.": {
-      "in": [
-        "internal/daemon/daemon_create.go"
       ]
     },
     "Mistral API key": {
@@ -13154,6 +13154,11 @@
       ]
     },
     "Once Mjolnir can run Git, a folder with a commit gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
+    "Once that repository is restored or repaired, the next conversation gets its own checkout.": {
       "in": [
         "internal/tui/go.go"
       ]
@@ -20124,12 +20129,12 @@
         "internal/tui/go.go"
       ]
     },
-    "This conversation edits the folder directly: its .git file named a missing repository when it started.": {
+    "This conversation edits the folder directly: its .git file named a missing or damaged repository when it started.": {
       "in": [
         "internal/tui/go.go"
       ]
     },
-    "This conversation edits the folder directly: its Git repository had no commit when it started.": {
+    "This conversation edits the folder directly: its checked-out Git branch had no commit when it started.": {
       "in": [
         "internal/tui/go.go"
       ]
@@ -20179,12 +20184,12 @@
         "internal/controller/controller_worktree.go"
       ]
     },
-    "This folder's .git file names a Git repository that is missing, so the session cannot have a managed worktree, `branch` or `base`. Restore or mount that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+    "This folder's .git file names a Git repository that is missing or damaged, so the session cannot have a managed worktree, `branch` or `base`. Restore, mount or repair that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
     },
-    "This folder's Git repository has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+    "This folder's checked-out Git branch has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make a commit or check out a branch that has one, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -20874,6 +20879,11 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Unusable Git repo: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Up to %d at once": {
       "in": [
         "internal/client/settings_schema.go"
@@ -21506,11 +21516,6 @@
     "With no --profile, include disabled profiles in the aggregate": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "With that repository back, the next conversation gets its own checkout.": {
-      "in": [
-        "internal/tui/go.go"
       ]
     },
     "Withhold GitHub credentials from this session and its children": {

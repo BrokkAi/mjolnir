@@ -78,9 +78,9 @@ func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, r
 	case core.PlainDirectoryNoRepository:
 		return core.RefusalUnusablef("This folder is not in a Git repository, so the session cannot have a managed worktree, `branch` or `base`. Run `git init` and make a first commit, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
 	case core.PlainDirectoryNoCommit:
-		return core.RefusalUnusablef("This folder's Git repository has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
-	case core.PlainDirectoryRepositoryGone:
-		return core.RefusalUnusablef("This folder's .git file names a Git repository that is missing, so the session cannot have a managed worktree, `branch` or `base`. Restore or mount that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+		return core.RefusalUnusablef("This folder's checked-out Git branch has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make a commit or check out a branch that has one, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return core.RefusalUnusablef("This folder's .git file names a Git repository that is missing or damaged, so the session cannot have a managed worktree, `branch` or `base`. Restore, mount or repair that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
 	case core.PlainDirectoryGitUnavailable:
 		return core.RefusalUnusablef("Mjolnir could not run Git, so the session cannot have a managed worktree, `branch` or `base`. Install Git on the computer that runs the Mjolnir daemon or put it on the daemon's PATH, then retry; or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
 	default:

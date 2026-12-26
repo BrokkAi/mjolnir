@@ -386,9 +386,9 @@ func plainDirectoryHeader(reason core.PlainDirectoryReason) string {
 	case core.PlainDirectoryNoRepository:
 		return l10n.T("This conversation edits the folder directly: Mjolnir found no Git repository for it when it started.")
 	case core.PlainDirectoryNoCommit:
-		return l10n.T("This conversation edits the folder directly: its Git repository had no commit when it started.")
-	case core.PlainDirectoryRepositoryGone:
-		return l10n.T("This conversation edits the folder directly: its .git file named a missing repository when it started.")
+		return l10n.T("This conversation edits the folder directly: its checked-out Git branch had no commit when it started.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.T("This conversation edits the folder directly: its .git file named a missing or damaged repository when it started.")
 	case core.PlainDirectoryGitUnavailable:
 		return l10n.T("This conversation edits the folder directly: Mjolnir could not run Git when it started.")
 	default:
@@ -398,10 +398,12 @@ func plainDirectoryHeader(reason core.PlainDirectoryReason) string {
 
 func plainDirectoryHint(reason core.PlainDirectoryReason) string {
 	switch reason {
-	case core.PlainDirectoryNoRepository, core.PlainDirectoryNoCommit:
+	case core.PlainDirectoryNoRepository:
 		return l10n.T("A first Git commit gives the next conversation its own checkout.")
-	case core.PlainDirectoryRepositoryGone:
-		return l10n.T("With that repository back, the next conversation gets its own checkout.")
+	case core.PlainDirectoryNoCommit:
+		return l10n.T("Making a commit, or checking out a branch that has one, gives the next conversation its own checkout.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.T("Once that repository is restored or repaired, the next conversation gets its own checkout.")
 	case core.PlainDirectoryGitUnavailable:
 		return l10n.T("Once Mjolnir can run Git, a folder with a commit gives the next conversation its own checkout.")
 	default:

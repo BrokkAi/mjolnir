@@ -105,7 +105,7 @@ func (s *ProjectBundleSnapshot) PrimaryIsPlainDirectory() bool {
 
 func (r PlainDirectoryReason) stored() bool {
 	switch r {
-	case PlainDirectoryNoRepository, PlainDirectoryNoCommit, PlainDirectoryRepositoryGone, PlainDirectoryGitUnavailable:
+	case PlainDirectoryNoRepository, PlainDirectoryNoCommit, PlainDirectoryRepositoryUnusable, PlainDirectoryGitUnavailable:
 		return true
 	default:
 		return false
@@ -535,10 +535,14 @@ func LocalIdentity(path string, executor CommandExecutor) (RepositoryIdentity, e
 type PlainDirectoryReason string
 
 const (
-	PlainDirectoryNoRepository   PlainDirectoryReason = "no_repository"
-	PlainDirectoryNoCommit       PlainDirectoryReason = "no_commit"
-	PlainDirectoryRepositoryGone PlainDirectoryReason = "repository_gone"
-	PlainDirectoryGitUnavailable PlainDirectoryReason = "git_unavailable"
+	PlainDirectoryNoRepository PlainDirectoryReason = "no_repository"
+	// PlainDirectoryNoCommit: the checked-out branch has no commit yet. The
+	// repository may still have commits on other branches (an orphan branch).
+	PlainDirectoryNoCommit PlainDirectoryReason = "no_commit"
+	// PlainDirectoryRepositoryUnusable: a .git file names a repository that
+	// is missing or damaged.
+	PlainDirectoryRepositoryUnusable PlainDirectoryReason = "repository_unusable"
+	PlainDirectoryGitUnavailable     PlainDirectoryReason = "git_unavailable"
 	// PlainDirectoryUnrecorded is for legacy records and inconclusive probes only.
 	PlainDirectoryUnrecorded PlainDirectoryReason = "unrecorded"
 )
@@ -575,7 +579,9 @@ type RepositoryUnavailableDirectory struct{ Path string }
 
 type RepositoryUnavailableNotRepository struct {
 	Path string
-	Gone bool
+	// Unusable: the directory has a .git file naming a repository Git cannot
+	// use, because it is missing or damaged. Git's message does not say which.
+	Unusable bool
 }
 
 func (RepositoryUnavailableDirectory) isRepositoryUnavailable()     {}
@@ -645,7 +651,8 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	// Files whose repository is gone can still be used as a plain directory.
+	// Files whose repository is missing or damaged can still be used as a plain
+	// directory.
 	var absence GitRepositoryAbsence
 	if host == nil {
 		err = RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
@@ -660,7 +667,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		absence = ReadGitRepositoryAbsence(output.Status, output.Stderr)
 	}
 	if absence != GitRepositoryNotAbsent {
-		return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path, Gone: absence == GitRepositoryGone}
+		return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path, Unusable: absence == GitRepositoryGone}
 	}
 	if output.Status == 128 {
 		diagnostic := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
@@ -765,8 +772,8 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 		// directory does not need Git to be used directly, so a missing
 		// executable selects that shape instead of refusing the session.
 		if errors.As(err, &notRepository) {
-			if notRepository.Gone {
-				return plainLocalDirectory(path, PlainDirectoryRepositoryGone)
+			if notRepository.Unusable {
+				return plainLocalDirectory(path, PlainDirectoryRepositoryUnusable)
 			}
 			return plainLocalDirectory(path, PlainDirectoryNoRepository)
 		}
