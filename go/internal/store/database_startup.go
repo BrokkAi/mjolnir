@@ -860,6 +860,74 @@ func PruneSettledStartupDeliveries() (int, error) {
 	})
 }
 
+// nextStartupStepSessionSQL finds the next session that has steps, and whether
+// it still exists, with one index seek however many steps it has.
+const nextStartupStepSessionSQL = `SELECT step.session_id,
+       EXISTS (SELECT 1 FROM sessions WHERE sessions.session_id = step.session_id)
+  FROM startup_steps AS step INDEXED BY startup_steps_session_sequence
+ WHERE step.session_id > ?1 ORDER BY step.session_id LIMIT 1`
+
+const pruneOrphanedStartupStepsSQL = `DELETE FROM startup_steps WHERE sequence IN (
+    SELECT sequence FROM startup_steps INDEXED BY startup_steps_session_sequence
+     WHERE session_id = ?1 AND phase IN ('done','failed','dismissed') LIMIT ?2)`
+
+// PruneOrphanedStartupSteps removes settled steps whose session no longer
+// exists, from the first session after the given one. It returns the session
+// to continue after, and whether any may be left. Sessions examined and steps
+// removed both count against budget, which bounds the work of one write. The
+// steps of an existing session are never read. Unfinished steps of a deleted
+// session are read, kept and not counted: deleted sessions left at most four
+// steps each in a store measured for #2996, and every start retries the
+// unfinished ones.
+//
+// Deleting a session deletes its steps, but older builds left them, and every
+// start then read them again. A settled step only answers requests about its
+// session.
+func PruneOrphanedStartupSteps(after string, budget int) (next string, removed int, more bool, err error) {
+	type batch struct {
+		next    string
+		removed int
+		more    bool
+	}
+	result, err := submitDatabaseWrite("prune startup steps of deleted sessions", func(connection *Connection) (batch, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return batch{}, err
+		}
+		defer tx.Rollback()
+		done := batch{next: after, more: true}
+		for left := budget; left > 0; {
+			var sessionID string
+			var exists bool
+			found, err := valuesOptional(tx.QueryRow(nextStartupStepSessionSQL, done.next).Scan(&sessionID, &exists))
+			if err != nil {
+				return batch{}, err
+			}
+			if !found {
+				done.more = false
+				break
+			}
+			left--
+			if !exists {
+				steps, err := startupRowsAffected(tx.Exec(pruneOrphanedStartupStepsSQL, sessionID, left))
+				if err != nil {
+					return batch{}, err
+				}
+				done.removed += int(steps)
+				left -= int(steps)
+				if left == 0 {
+					// More of this session's steps can remain, so the next
+					// batch starts with it again.
+					break
+				}
+			}
+			done.next = sessionID
+		}
+		return done, tx.Commit()
+	})
+	return result.next, result.removed, result.more, err
+}
+
 // FailUnavailableStartupGroups rejects pending API input of a session that
 // is not starting or live. A late readiness failure must not fail a newer,
 // already resumed session. Only pending API input can be rejected:

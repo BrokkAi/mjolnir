@@ -949,10 +949,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			}
 		}
 	})
-	activityCleanup := core.Spawn(func() struct{} {
-		if err := activityCleanupRun(ctx, cancellation); err != nil {
-			slog.Warn("API activity cleanup stopped; the next daemon will retry", "error", alternateText(err))
-		}
+	storeCleanup := core.Spawn(func() struct{} {
+		storeCleanupRun(ctx, cancellation)
 		return struct{}{}
 	})
 	delegationServices, delegationTask := delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
@@ -1631,7 +1629,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		slog.Warn("turn selection reconciliation task failed", "error", err)
 	}
 	epilogue.begin("join auto AFK timer").record(&outcome, serviceResult(&autoAFKOutcome, autoAFKCollected, autoAFK, "auto AFK task panicked"))
-	epilogue.begin("join API activity cleanup").record(&outcome, joinTask(activityCleanup))
+	epilogue.begin("join store cleanup").record(&outcome, joinTask(storeCleanup))
 	epilogue.begin("join mailbox outbox service").record(&outcome, serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
 	epilogue.begin("shut down Wolf Guardian classifier").record(&outcome, errorResult(guardianClassifier.Shutdown(background)))
 	epilogue.begin("join GitHub watch service").record(&outcome, serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
