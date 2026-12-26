@@ -351,16 +351,24 @@ func TestHistoryOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
-	installIsolatedWriter(t)
-	for name, directory := range plainDirectories(t) {
-		t.Run(name, func(t *testing.T) {
-			historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t, name, directory)
-		})
-	}
+	historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t, "folder")
 }
 
-func historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T, name string, directory string) {
+// An empty GitHub clone records its remote, and its archive is still that of
+// a plain directory (#2815).
+func TestHistoryOnlyMirrorOfAnEmptyGithubClonePreparesAPlainResumeArchive(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t, "empty GitHub clone")
+}
+
+// historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive runs in an isolated
+// child, so its store holds this one session and its first publication.
+func historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T, name string) {
+	installIsolatedWriter(t)
 	ctx := context.Background()
+	directory := plainDirectories(t)[name]
 	project := acceptPlainDirectory(t, name, directory)
 	session := RawSessionOn("local-bare", directory)
 	session.Project = &project
@@ -369,12 +377,18 @@ func historyOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T, name s
 	requireNoError(t, store.SaveState(&controller.State))
 	projection := core.MaterializedSessionEmpty(id)
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	preflightPublishManifest(t, id, 1, "one", &checkpoint.Manifest{
+	encoded, err := core.SerdeJSON(&checkpoint.Manifest{
 		Files:       MirrorGitParts(id, nil),
 		Trigger:     "test",
 		Git:         core.GitCaptureCaptured{},
 		HistoryOnly: true,
 	})
+	requireNoError(t, err)
+	outcome, err := store.PublishTestGeneration(id, 1, 0, "one", string(encoded), false)
+	requireNoError(t, err)
+	if _, published := outcome.(store.PublishOutcomePublished); !published {
+		t.Fatalf("publication = %#v, want the session's first mirror", outcome)
+	}
 	current := controller.State.Sessions.GetShared(id)
 	selected, err := selectRestoreSource(current, &controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)

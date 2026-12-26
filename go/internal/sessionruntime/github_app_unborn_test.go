@@ -14,6 +14,7 @@ import (
 // A local bare session in a clone of an empty GitHub repository has no
 // first commit, so it is accepted as a plain directory. It still works on
 // that GitHub repository and needs its App token (#2815).
+// Hard-won: #2815: a local bare session in an empty GitHub clone got no App token
 func TestAPlainDirectoryClonedFromAnEmptyGithubRepositoryGetsItsAppToken(t *testing.T) {
 	for _, test := range []struct {
 		name string
