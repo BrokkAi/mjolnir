@@ -383,8 +383,8 @@ func TestOverlappingSshCachePreparationsLookTheTokenUpOnlyForTheFetch(t *testing
 
 // Cancelling a preparation while the controller looks the token up closes
 // the helper's input at once: the helper stops on that EOF and releases its
-// lock well within the grace, without waiting for the lookup and without
-// its SSH session being killed.
+// lock well within the grace, without its SSH session being killed, and the
+// preparation returns without waiting for the lookup.
 func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
 	if os.Getenv(gitCacheHelperProcess) != "" {
 		if err := RunGitCacheHelper(os.Stdin); err != nil {
@@ -407,7 +407,14 @@ func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
 	cancelled := new(atomic.Bool)
 	asked := make(chan time.Time, 1)
 	release := make(chan struct{})
+	returned := make(chan struct{})
+	// No lookup outlives the test.
+	t.Cleanup(func() {
+		close(release)
+		<-returned
+	})
 	lookup := func() (*string, error) {
+		defer close(returned)
 		cancelled.Store(true)
 		asked <- time.Now()
 		<-release
@@ -429,16 +436,20 @@ func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
 		t.Fatal("the helper never asked for the token")
 	}
 	lock := filepath.Join(fixture.root, "locks", fixture.key)
+	bound := started.Add(4 * time.Second)
 	for exists(lock) {
-		if time.Since(started) > 4*time.Second {
-			close(release)
+		if time.Now().After(bound) {
 			t.Fatal("the helper kept its lock while the token was looked up")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	close(release)
-	if err := <-done; !errors.Is(err, core.ErrOperationCancelled) {
-		t.Fatalf("%v", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(time.Until(bound)):
+		t.Fatal("the preparation waited for the token lookup")
 	}
 	if mirrors, err := os.ReadDir(filepath.Join(fixture.root, "mirrors")); err != nil || len(mirrors) != 0 {
 		t.Fatalf("mirrors %v, %v", mirrors, err)

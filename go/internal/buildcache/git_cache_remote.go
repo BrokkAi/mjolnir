@@ -266,7 +266,7 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 	command := l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen().
 		WithWritesPath(prepare.CacheRoot).WithStreamReply(exchange.observe).WithStage(stage)
 	output, err := executor.ExecuteWithStdin(&command, exchange)
-	failure := exchange.finish()
+	failure := exchange.stop()
 	if err != nil {
 		return err
 	}
@@ -281,21 +281,20 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 // gitCacheExchange is a preparation helper's input: the request, then the
 // gitCacheTokenReply to the helper's gitCacheTokenRequest, if it writes one
 // on its output. It ends with the helper's output, or when the command is
-// cancelled, even while the token is being looked up.
+// cancelled, even while the token is being looked up. A lookup still running
+// when the command returns finishes on its own, and nothing reads it.
 type gitCacheExchange struct {
 	mu      sync.Mutex
 	changed sync.Cond
 	// pending is input not yet read.
 	pending []byte
 	// line is the helper's output since its last newline.
-	line  []byte
-	asked bool
-	ended bool
-	token core.GithubTokenSource
-	// lookup closes when the token lookup for the helper's request
-	// finishes; nil until it starts.
-	lookup  chan struct{}
-	failure error
+	line          []byte
+	asked         bool
+	ended         bool
+	token         core.GithubTokenSource
+	lookupStarted bool
+	failure       error
 }
 
 func newGitCacheExchange(request []byte, token core.GithubTokenSource) *gitCacheExchange {
@@ -341,11 +340,11 @@ func (e *gitCacheExchange) Read(buffer []byte) (int, error) {
 		switch {
 		case e.ended:
 			return 0, io.EOF
-		case e.asked && e.lookup == nil:
+		case e.asked && !e.lookupStarted:
 			// Off the writer, so that cancelling a slow lookup still closes
 			// the helper's input and lets it release its locks.
-			e.lookup = make(chan struct{})
-			go e.answer(e.lookup)
+			e.lookupStarted = true
+			go e.answer()
 		default:
 			e.changed.Wait()
 		}
@@ -355,9 +354,8 @@ func (e *gitCacheExchange) Read(buffer []byte) (int, error) {
 	return count, nil
 }
 
-// answer looks the token up and queues the reply, then closes done.
-func (e *gitCacheExchange) answer(done chan<- struct{}) {
-	defer close(done)
+// answer looks the token up and queues the reply.
+func (e *gitCacheExchange) answer() {
 	var reply gitCacheTokenReply
 	var failure error
 	func() {
@@ -387,16 +385,13 @@ func (e *gitCacheExchange) answer(done chan<- struct{}) {
 	}
 }
 
-// finish waits for a token lookup that started and returns its error. The
-// command has returned, so no lookup starts later.
-func (e *gitCacheExchange) finish() error {
-	e.mu.Lock()
-	lookup := e.lookup
-	e.mu.Unlock()
-	if lookup != nil {
-		<-lookup
-	}
+// stop ends the exchange once the command has returned and is the lookup's
+// error, if any. A helper that stopped for a failed lookup received the
+// reply, which answer queued after recording the error.
+func (e *gitCacheExchange) stop() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.ended = true
+	e.changed.Broadcast()
 	return e.failure
 }
