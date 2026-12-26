@@ -1456,9 +1456,7 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 		entries = append(entries, namedStashEntry{name, SnapshotStashEntry{Commit: commit, Message: message}})
 	}
-	// Only a commit tip is a stash entry: an interrupted storeStash can leave
-	// refs/stash on a tree, which restore would refuse.
-	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash^{commit}"}, nil)
+	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1472,6 +1470,17 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 		commit := strings.TrimSpace(currentText)
 		if len(entries) == 0 || entries[0].entry.Commit != commit {
+			// Git lists no entry while refs/stash names something other than
+			// a commit, as an interrupted storeStash leaves it, so the
+			// entries under it cannot be read and capture stops.
+			named, err := namesCommit(runner, checkout, commit)
+			if err != nil {
+				return nil, err
+			}
+			if !named {
+				return nil, fmt.Errorf("refs/stash names %s, which is not a commit, so Git hides the stashes "+
+					"under it; run `git reflog delete --updateref --rewrite refs/stash@{0}` to restore them", commit)
+			}
 			message, err := gitText(runner, checkout, []string{"show", "-s", "--format=%s", commit})
 			if err != nil {
 				return nil, err
@@ -6297,11 +6306,11 @@ func storeStash(runner GitCommandRunner, checkout, commit, message string) error
 	if !core.IsObjectID(commit) {
 		return fmt.Errorf("saved stash entry %q is not an object ID", commit)
 	}
-	named, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^{commit}"}, nil)
+	named, err := namesCommit(runner, checkout, commit)
 	if err != nil {
 		return err
 	}
-	if named.Status != 0 || strings.TrimSpace(string(named.Stdout)) != commit {
+	if !named {
 		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
 	}
 	// update-ref writes no reflog entry when the ref already names commit, so
@@ -6358,6 +6367,16 @@ func storeStash(runner GitCommandRunner, checkout, commit, message string) error
 		}
 	}
 	return nil
+}
+
+// namesCommit is whether oid is the ID of a commit in checkout: the stash
+// entries restore can store and `git stash list` can show.
+func namesCommit(runner GitCommandRunner, checkout, oid string) (bool, error) {
+	named, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", oid + "^{commit}"}, nil)
+	if err != nil {
+		return false, err
+	}
+	return named.Status == 0 && strings.TrimSpace(string(named.Stdout)) == oid, nil
 }
 
 // isStashCommit is whether commit is the object ID of a stash: it holds the
