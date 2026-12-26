@@ -1978,7 +1978,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 						}
 						cleanupErr := loaded.CleanupPreparedMoveDestination(ctx, operation, executor)
 						operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
-						if cleanupErr != nil {
+						if cleanupErr != nil && operation.PreparedDestination != nil && operation.PreparedDestination.OwnsResource() {
 							if err := store.SaveMoveOperation(operation); err != nil {
 								return core.MoveOutcome{}, err
 							}
@@ -1987,9 +1987,14 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							}
 							return core.MoveOutcome{}, cleanupErr
 						}
-						// The cleanup saved the release, so a later failure is not retried.
+						// Without an error the cleanup saved the release. With one, it
+						// released the destination but failed to save that, and this
+						// is the save that records it.
 						if err := controller.RecordFinishedMoveRecovery(&loaded.State, operation); err != nil {
-							return core.MoveOutcome{}, &moveCleanupNotPending{err}
+							if cleanupErr == nil {
+								return core.MoveOutcome{}, &moveCleanupNotPending{err}
+							}
+							return core.MoveOutcome{}, err
 						}
 						if err := executor.EndResumableWork("Move control transition"); err != nil {
 							return core.MoveOutcome{}, &moveCleanupNotPending{err}
