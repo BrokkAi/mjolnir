@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -879,6 +880,82 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 				t.Fatalf("Resume was not accepted: %v", err)
 			}
 			check("resume", err)
+		})
+	}
+}
+
+// A Resume that repairs a missing attached checkout runs after it was
+// accepted, so the person reads its answer only through the lifecycle
+// failure. Restoring the directory and resuming again can succeed, so the
+// answer is a non-final refusal worded for the reader (#2969).
+func TestResumeOfALostAttachedCheckoutAnswersWhatToRestore(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, tc := range []struct {
+		name, english, french string
+		plain                 bool
+	}{
+		{
+			name:    "plain directory",
+			plain:   true,
+			english: "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory",
+			french:  "Le répertoire attaché est introuvable",
+		},
+		{
+			name:    "Git checkout",
+			english: "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout",
+			french:  "La copie de travail attachée est introuvable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := strings.Repeat(string("56"[i]), 32)
+			directory := plainDirectories(t)["folder"]
+			session := store.CheckpointTestSession(id)
+			session.State = core.SessionStateError
+			session.TargetTemplateID = "ssh-bare"
+			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + id}
+			session.ProjectDirectory = &directory
+			session.Checkpoint = nil
+			repositories := []string{"project"}
+			if tc.plain {
+				project := acceptPlainDirectory(t, "folder", directory)
+				session.Project = &project
+				repositories = nil
+			}
+			config := ResumeCompatibilityConfig()
+			config.Bundles[session.BundleID] = store.LocalBundle(directory)
+			controller := preflightController(config, session)
+			requireNoError(t, store.SaveState(&controller.State))
+			publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &checkpoint.Manifest{
+				Files:               MirrorGitParts(id, repositories),
+				RepositoriesCovered: repositories,
+				Trigger:             "test",
+				Git:                 core.GitCaptureCaptured{},
+				RetainedCheckouts:   map[string]string{},
+				GitOrdinals:         map[string]uint64{},
+				GitNotices:          []string{},
+			}))
+			var accepted atomic.Bool
+			err := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
+				_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+					ctx, id, session.LastProfile, session.TargetTemplateID,
+					store.SessionResumeOptions{}, nil, resumeMissingCheckoutExecutor(),
+					func() { accepted.Store(true) },
+				)
+				return err
+			})
+			if !accepted.Load() {
+				t.Fatalf("Resume was not accepted: %v", err)
+			}
+			refusal, ok := core.RefusalOf(err)
+			if !ok || refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != tc.english {
+				t.Fatalf("want a non-final precondition refusal %q, got %T: %v", tc.english, err, err)
+			}
+			if french := refusal.Words().In(l10n.For("fr")); !strings.HasPrefix(french, tc.french) {
+				t.Fatalf("French: %q", french)
+			}
 		})
 	}
 }
