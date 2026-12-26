@@ -1123,8 +1123,13 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()
 		}
-		snapshot.Config[command.Key] = command.Value
-		AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
+		// The catalogue journaled before this completion decided the mode:
+		// the value the session uses, or none when it dropped the selector.
+		// The request's own spelling is not a report of either.
+		if !IsSessionModeKey(command.Key) {
+			snapshot.Config[command.Key] = command.Value
+			AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
+		}
 	case RelayCommandSetSessionMode:
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {
 			return incompatible()
