@@ -92,16 +92,6 @@ type SummaryEntry struct {
 	// always holds an object).
 	Tool         jsonvalue.Object
 	terminalRefs []string
-	// written is the latest content ordinal of a stored agent message, which
-	// keeps the Position where it began though later fragments join it; zero
-	// for every other entry.
-	written uint64
-}
-
-// writtenAt is when the entry was last written, as far as the transcript
-// records it: a stored reply's latest content ordinal, else its position.
-func (e *SummaryEntry) writtenAt() uint64 {
-	return max(e.Position, e.written)
 }
 
 func (e *SummaryEntry) Body() string {
@@ -373,7 +363,6 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
-		var written uint64
 		switch body := item.Body.(type) {
 		case core.CanonicalTranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -386,9 +375,6 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			role, text = SummaryRoleMessage, body.Text
 		case core.CanonicalTranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
-			if item.LatestContentEventOrdinal != nil {
-				written = *item.LatestContentEventOrdinal
-			}
 		case core.CanonicalTranscriptBodyTool:
 			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -413,7 +399,6 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
-			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(snapshot.EventFrontier)
@@ -491,7 +476,6 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
-		var written uint64
 		switch body := item.Body.(type) {
 		case core.TranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -504,7 +488,6 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			role, text = SummaryRoleMessage, body.Text
 		case core.TranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
-			written = item.Seq()
 		case core.TranscriptBodyTool:
 			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -529,7 +512,6 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
-			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(session.AppliedEventOrdinal)
@@ -576,44 +558,14 @@ func (s *TranscriptSummary) push(role SummaryRole, id, text string, tool jsonval
 	}
 }
 
-// latestIndex is the index of the last entry with role, -1 when none. For
-// the assistant it is the visible reply written last.
-//
-// Entries stand where their items began, so a reply that resumed after a
-// later reply is not the last assistant entry; it ranks by when it was last
-// written. A reply whose later write crossed the next user or message entry
-// keeps the rank of where it began: its text after that prompt cannot be
-// placed after it, so it never displaces a reply written closer to the
-// prompt. A reply whose text draws nothing is passed over, as the store
-// passes it over. Of entries with the same rank, the later one wins.
+// latestIndex is the index of the last entry with role, -1 when none.
 func (s *TranscriptSummary) latestIndex(role SummaryRole) int {
-	if role != SummaryRoleAssistant {
-		for i := len(s.Entries) - 1; i >= 0; i-- {
-			if s.Entries[i].Role == role {
-				return i
-			}
-		}
-		return -1
-	}
-	latest, latestRank := -1, uint64(0)
-	var nextPrompt uint64
 	for i := len(s.Entries) - 1; i >= 0; i-- {
-		entry := &s.Entries[i]
-		if entry.Role == SummaryRoleUser || entry.Role == SummaryRoleMessage {
-			nextPrompt = entry.Position
-		}
-		if entry.Role != SummaryRoleAssistant || core.VisibleTextBlank(entry.Text) {
-			continue
-		}
-		rank := entry.writtenAt()
-		if nextPrompt > 0 && rank > nextPrompt {
-			rank = entry.Position
-		}
-		if latest < 0 || rank > latestRank {
-			latest, latestRank = i, rank
+		if s.Entries[i].Role == role {
+			return i
 		}
 	}
-	return latest
+	return -1
 }
 
 // toolEntry is the tool entry for a call, nil when none.
