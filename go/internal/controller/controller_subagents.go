@@ -437,8 +437,8 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
-	if err := profile.EnsureReadyAt(request.ProfileID, site); err != nil {
-		return core.SubagentRecord{}, err
+	if err := profile.RefusalAt(request.ProfileID, site); err != nil {
+		return core.SubagentRecord{}, core.ProfileRefusal(request.ProfileID, err)
 	}
 	startup, err := initialStartupDeliveries(&relation, request.FastMode)
 	if err != nil {

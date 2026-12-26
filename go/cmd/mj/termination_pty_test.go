@@ -562,6 +562,7 @@ image = "ubuntu:24.04"
 	if localTarget {
 		home := filepath.Join(root, "codex")
 		mustMkdirAll(t, home)
+		mustWrite(t, filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600)
 		// This test checks session creation, not a real Node/Codex install.
 		tools := filepath.Join(root, "tools")
 		mustMkdirAll(t, tools)

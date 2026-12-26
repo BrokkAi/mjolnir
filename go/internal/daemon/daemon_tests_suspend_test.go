@@ -1118,7 +1118,7 @@ func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	profileDir := t.TempDir()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDir)
+	config.Profiles["codex"] = loggedInCodexProfile(t, profileDir)
 	github := "https://github.com/example/project.git"
 	bundle := core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}}}
 	config.Bundles["project"] = bundle

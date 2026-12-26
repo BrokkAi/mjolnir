@@ -64,7 +64,7 @@ func TestAFailureAfterASubAgentRegistersMovesItToError(t *testing.T) {
 		t.Fatalf("git init: %s", output.Stderr)
 	}
 	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(project, "codex-home"))
+		config.Profiles["codex"] = loggedInCodexProfile(t, filepath.Join(project, "codex-home"))
 		config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 		return struct{}{}, nil
 	}); err != nil {

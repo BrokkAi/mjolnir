@@ -149,7 +149,6 @@ def main():
         script = script.replace('    elif method == "session/set_mode":', '    elif method == "session/set_config_option":\n        result = {"configOptions": [{"id":"model","name":"Model","category":"model","type":"select","currentValue":"tiny","options":[{"value":"tiny","name":"Tiny"}]}]}\n    elif method == "session/set_mode":')
         bridge.write_text(script)
         (lab.profile / "config.toml").write_text('model_provider = "openai"\n')
-        (lab.profile / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-token"}}))
         with (lab.config / "config.toml").open("a") as config:
             config.write('\n[jev]\nenabled = false\n[github.watch]\nenabled = false\n[subagents.straightforward]\nmodel = "tiny"\n')
         env = dict(lab.environment(), MJ_INSTANCE=args.instance, MJ_WORKER_BINARY=str(args.worker.resolve()))

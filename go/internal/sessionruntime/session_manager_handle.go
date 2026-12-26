@@ -591,6 +591,8 @@ func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode Leas
 		Mode:      mode,
 		Reply:     reply,
 	}); err != nil {
+		// The actor never received the request, so the reservation is still ours.
+		relayAdmission.Release()
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
 	leased, err := response.Recv(ctx)

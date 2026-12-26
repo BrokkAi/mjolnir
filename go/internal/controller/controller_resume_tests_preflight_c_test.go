@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -459,4 +460,41 @@ func providePortableLinuxWorker(t *testing.T) {
 	worker := filepath.Join(t.TempDir(), "mj-worker-x86_64-unknown-linux-musl")
 	requireNoError(t, os.WriteFile(worker, workerstaging.StampedWorker([]byte("portable linux worker")), 0o777))
 	t.Setenv("MJ_WORKER_BINARY", worker)
+}
+
+func TestResumeConfirmedLossWithoutRecoveryCopy(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession(preflightSessionID)
+	session.State = core.SessionStateError
+	session.Target = core.TargetLocatorSshBare{Host: "gone.example.test", Workspace: "/lost/" + session.ID}
+	config := ResumeCompatibilityConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+	_, err := store.WorkerTestScopeAsync(context.Background(), session.ID, func(ctx context.Context) preflightResumeOutcome {
+		m, err := controller.ResumeSessionWithConfirmedLoss(ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, &ConfirmedTargetLoss{}, preflightProbe(0), func() {}, nil, LifecycleWorker{})
+		return preflightResumeOutcome{materialized: m, err: err}
+	}).unpack()
+	r, ok := core.RefusalOf(err)
+
+	if !ok || !r.IsFinal() || r.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("expected final precondition refusal, got %v", err)
+	}
+	command := "mj destroy --session " + session.ID
+	if !strings.Contains(r.Message(), command) {
+		t.Fatalf("missing cleanup command in %q", r.Message())
+	}
+	for language, want := range map[l10n.Language]string{"fr": "aucun point de contrôle à restaurer", "es": "ningún punto de control para restaurar"} {
+		if message := r.Words().In(l10n.For(language)); !strings.Contains(message, want) || !strings.Contains(message, command) {
+			t.Errorf("%s refusal = %q", language, message)
+		}
+	}
+	stored, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if stored == nil || stored.State != core.SessionStateLost || stored.Target != nil || stored.LastError == nil || *stored.LastError != r.Message() {
+		t.Fatalf("expected lost session with no target and English refusal, got %+v", stored)
+	}
 }

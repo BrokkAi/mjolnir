@@ -426,7 +426,7 @@ func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *tes
 	}
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, root)
+	config.Profiles["codex"] = loggedInCodexProfile(t, root)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	parent := store.CheckpointTestSession("11111111111111111111111111111111")
 	parent.State = core.SessionStateRunning
@@ -525,7 +525,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	workdir := t.TempDir()
 	config := core.DefaultConfig()
 	config.Subagents.MaxConcurrent = 4
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, workdir)
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
 	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
 	makePrimary := func(id string, orchestrators bool) {
 		session := store.CheckpointTestSession(id)

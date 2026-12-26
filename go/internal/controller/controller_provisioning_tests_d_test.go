@@ -228,7 +228,7 @@ func TestManagedCheckoutOverlapsPayloadAndFinishesBeforeFailedLaunchCleanup(t *t
 	requireNoError(t, os.MkdirAll(home, 0o777))
 	config := core.DefaultConfig()
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	config.Profiles["codex"] = loggedInCodexProfile(t, home)
 	requireNoError(t, config.Save())
 	record := RawSessionOn("localhost", root)
 	record.State = core.SessionStateProvisioning
@@ -369,7 +369,7 @@ func TestProvisioningPermissionChangesRespectTargetOwnership(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	for _, container := range []bool{false, true} {
-		config := sshDockerRegistrationConfig()
+		config := sshDockerRegistrationConfig(t)
 		if !container {
 			template, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"ssh-bare","host":"builder","permissions":"yolo"}`))
 			requireNoError(t, err)

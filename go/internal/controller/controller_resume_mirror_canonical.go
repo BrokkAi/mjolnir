@@ -52,6 +52,38 @@ func restoreQueue(queuedPrompts *[]core.CanonicalQueuedPrompt, wakePrompts map[s
 	return droppedWakes
 }
 
+// loadMirrorCut loads the projection, its generation and the queue a restore
+// from the cut in fields starts with: the worker's queue at the cut without
+// the configuration changes the projection has since seen settle. Restore
+// takes the configuration from the projection, which can be newer than the
+// cut, so it already holds their outcome: sending one again would undo a
+// later change to the same key (#2936) or repeat a change whose result the
+// user has already seen. A change the projection has not seen settle is
+// still outstanding and stays. Prompts stay, because restore returns the
+// workspace to the cut. The queue is nil when the mirror captured none; the
+// projection is nil when the session has none, and then nothing is dropped.
+func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.MaterializedSession, uint64, []core.CanonicalQueuedPrompt, error) {
+	var queue []core.CanonicalQueuedPrompt
+	var configIDs []string
+	if fields.QueuedPrompts != nil {
+		queue = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		for _, queued := range queue {
+			if queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+				configIDs = append(configIDs, queued.CommandID)
+			}
+		}
+	}
+	projection, generation, settled, err := store.LoadMaterializedSessionWithSettledCommands(sessionID, configIDs)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	queue = slices.DeleteFunc(queue, func(queued core.CanonicalQueuedPrompt) bool {
+		_, done := settled[queued.CommandID]
+		return done && queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig
+	})
+	return projection, generation, queue, nil
+}
+
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
 	var file *checkpoint.ManifestFile
 	for index := range manifest.Files {
@@ -92,7 +124,7 @@ const (
 )
 
 func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields, continueInterruptedTurn bool) (MirrorCanonical, error) {
-	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(sessionID)
+	loaded, generation, cutQueue, err := loadMirrorCut(sessionID, &fields)
 	if err != nil {
 		return MirrorCanonical{}, err
 	}
@@ -209,7 +241,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	// active turn interrupted at F.
 	activeToSettle := settledCommandID
 	if fields.QueuedPrompts != nil {
-		canonical.QueuedPrompts = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		canonical.QueuedPrompts = cutQueue
 		activeToSettle = ""
 		if fields.ActivePromptID != nil {
 			activeToSettle = *fields.ActivePromptID
@@ -545,39 +577,53 @@ func isMirrorReplayAlias(candidate, original string) bool {
 	return core.IsMirrorReplayCommand(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original)
 }
 
-func adoptConfirmedMirrorReplayIDs(accepted *core.MovePreparation, queued []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) bool {
-	if accepted == nil || len(accepted.QueuedCommands) != len(queued) {
-		return false
-	}
-	seen := make(map[string]struct{}, len(queued))
-	for i := range queued {
-		acceptedID := accepted.QueuedCommands[i].CommandID
-		if acceptedID == "" {
-			return false
-		}
-		if queued[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
-			if acceptedID != queued[i].CommandID {
-				return false
-			}
-		} else if !core.ValidCommandID(acceptedID) || !isMirrorReplayAlias(acceptedID, queued[i].CommandID) {
-			return false
-		}
-		if _, duplicate := seen[acceptedID]; duplicate {
-			return false
-		}
-		seen[acceptedID] = struct{}{}
-	}
+// selectConfirmedMirrorQueue is the queue a Move admits once the destination
+// owns the session: the commands the person confirmed, in order and under
+// their confirmed IDs, with their content from the cut's queue. It reads no
+// projection, because the destination's commands change it. Move checked
+// before taking ownership that the restored queue equals the confirmation,
+// so a captured configuration change the confirmation omits had settled and
+// is skipped; any other difference is an error, never a new command ID.
+func selectConfirmedMirrorQueue(confirmed []core.MaterializedQueuedPrompt, queued []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) ([]core.CanonicalQueuedPrompt, error) {
+	selected := make([]core.CanonicalQueuedPrompt, 0, len(confirmed))
 	renames := map[string]string{}
-	for i := range queued {
-		oldID := queued[i].CommandID
-		acceptedID := accepted.QueuedCommands[i].CommandID
-		if oldID != acceptedID {
-			queued[i].CommandID = acceptedID
-			renames[oldID] = acceptedID
+	seen := make(map[string]struct{}, len(confirmed))
+	next := 0
+	for _, captured := range queued {
+		isConfig := captured.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig
+		matches := false
+		if next < len(confirmed) {
+			confirmedID := confirmed[next].CommandID
+			_, confirmedConfig := confirmed[next].Kind.(core.QueuedCommandKindSetConfig)
+			if isConfig {
+				matches = confirmedConfig && confirmedID == captured.CommandID
+			} else {
+				matches = !confirmedConfig && core.ValidCommandID(confirmedID) && isMirrorReplayAlias(confirmedID, captured.CommandID)
+			}
 		}
+		if !matches {
+			if isConfig {
+				continue
+			}
+			return nil, fmt.Errorf("queued command %s is missing from the confirmed Move queue", captured.CommandID)
+		}
+		confirmedID := confirmed[next].CommandID
+		if _, duplicate := seen[confirmedID]; duplicate {
+			return nil, fmt.Errorf("confirmed Move queue lists command %s twice", confirmedID)
+		}
+		seen[confirmedID] = struct{}{}
+		if confirmedID != captured.CommandID {
+			renames[captured.CommandID] = confirmedID
+			captured.CommandID = confirmedID
+		}
+		selected = append(selected, captured)
+		next++
+	}
+	if next < len(confirmed) {
+		return nil, fmt.Errorf("confirmed command %s is missing from the captured Move queue", confirmed[next].CommandID)
 	}
 	rekeyMirrorMailboxCommands(mailbox, renames)
-	return true
+	return selected, nil
 }
 
 func queuedRestartContinuationID(queued []core.CanonicalQueuedPrompt, commandID string) string {

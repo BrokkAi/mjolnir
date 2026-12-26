@@ -540,16 +540,16 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionRefreshQuota:
+					// The dashboard's Refresh of all quota is admitted at the
+					// same point (#3001). The action carries no request ID, so
+					// it is never taken for a repeat and gets no receipt.
 					profileID := action.ProfileID
-					_, known := controllerArg.Config.EnabledProfile(profileID)
-					if known {
-						services.refreshQuotas()
-					}
-					var outcome server.ActionOutcome
-					if known {
-						outcome = server.AcceptedOutcome()
-					} else {
+					var outcome server.ActionOutcome = server.AcceptedOutcome()
+					if _, known := controllerArg.Config.EnabledProfile(profileID); !known {
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
+					} else if _, err := daemonRuntime.requestQuotaRefresh(""); err != nil {
+						slog.Warn("phone quota refresh rejected", "profile_id", profileID, "error", err)
+						outcome = server.ActionOutcomeFailed{Reference: "quota-poller"}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)

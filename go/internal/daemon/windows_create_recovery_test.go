@@ -113,7 +113,7 @@ esac
 						{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 					}})
 					config := core.DefaultConfig()
-					config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+					config.Profiles["codex"] = loggedInCodexProfile(t, filepath.Join(root, "profile"))
 					config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 					config.Targets["childwin"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "child.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 					remote := "https://example.test/project.git"
@@ -531,7 +531,7 @@ esac
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	config.Profiles["codex"] = loggedInCodexProfile(t, filepath.Join(root, "profile"))
 	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	config.Targets["winbox"] = template
 	remote := "https://example.test/project.git"
@@ -862,7 +862,7 @@ esac
 				{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 			}})
 			config := core.DefaultConfig()
-			config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+			config.Profiles["codex"] = loggedInCodexProfile(t, filepath.Join(root, "profile"))
 			template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 			if scenario.container {
 				template.SSH.Os = core.SshHostOsWindows

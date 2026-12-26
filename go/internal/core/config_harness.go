@@ -3232,22 +3232,23 @@ func (h HarnessProfile) SuppliesAPIKey(envKey string, site LaunchSite) bool {
 	return ok && strings.TrimSpace(value) != ""
 }
 
-// EnsureReadyAt reports whether a harness at site can start from
-// this profile: every environment reference resolved, the harness home's own
+// EnsureReadyAt reports whether this profile's configuration is ready at
+// site: every environment reference resolved, the harness home's own
 // configuration readable, the credential that configuration names supplied,
 // and the home's instruction file one the harness can receive.
 //
 // These depend on files and variables outside Mjolnir's config.toml, so they
 // are not part of Config.Validate: a profile that fails here is unusable,
 // while the configuration, the daemon and every other profile keep working.
-// Everything that starts a harness from a profile asks this first, and
-// `mj doctor` reports it.
+// It does not ask whether the profile is signed in, so Setup can save a
+// profile, and `mj doctor` and availability can judge it, before its login
+// exists. A launch asks RefusalAt, which also asks for the login.
 //
 // The failure is a precondition refusal: the person fixes it, so it travels
 // to the client as the reason rather than as an internal error.
 func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
 	if err := h.ready(id, site); err != nil {
-		return profileRefusal(id, err)
+		return ProfileRefusal(id, err)
 	}
 	return nil
 }
@@ -3355,7 +3356,7 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 // its session notes. A size refusal names the source file the user can edit.
 func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) error {
 	if err := h.ensureInstructionsDeliverable(&staged); err != nil {
-		return profileRefusal(id, err)
+		return ProfileRefusal(id, err)
 	}
 	return nil
 }
@@ -3405,9 +3406,9 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 	panic(fmt.Sprintf("unknown undeliverable instructions %T", problem))
 }
 
-// profileRefusal is a profile that cannot start, as the reason its client is
-// given.
-func profileRefusal(id string, err error) error {
+// ProfileRefusal is a profile that cannot start, as the reason its client is
+// given: err, from EnsureReadyAt's checks or RefusalAt, names no profile.
+func ProfileRefusal(id string, err error) error {
 	return RefusalPreconditionf("profile %s: %s", debugString(id), err)
 }
 

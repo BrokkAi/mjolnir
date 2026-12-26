@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -100,7 +101,7 @@ func TestMoveProvisioningUsesTheCapturedManifestWithoutASessionCheckpoint(t *tes
 	session.LastProfile = "codex"
 	session.Target = nil
 	session.Checkpoint = nil
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	requireNoError(t, store.SaveSession(&session))
 	state := core.NewStateState()
@@ -186,7 +187,7 @@ func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
 
 func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 	source := t.TempDir()
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
 	if !ok {
 		t.Fatalf("the docker target is %T", config.Targets["docker"])
@@ -236,7 +237,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 // Nitro target, whose host may not have it: nothing there reads it, and the
 // launch reports leaving it out.
 func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
 	if !ok {
 		t.Fatalf("the docker target is %T", config.Targets["docker"])
@@ -412,7 +413,7 @@ func TestStaleWorkerFailsBeforeAnyContainerIsCreated(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
 	options := launchOptions([]core.AdditionalMount{})
@@ -460,7 +461,7 @@ func TestFailedSshDockerPreflightRetainsDurableErrorRecord(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
 	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "failed image", launchOptions([]core.AdditionalMount{}))
@@ -1012,7 +1013,7 @@ func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id 
 // child the create intent of an unfinished start.
 func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvironment bool, target func(id string) core.TargetLocator, childIDs ...string) (*Controller, string) {
 	t.Helper()
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	config.Targets["podman"] = core.TargetTemplateLocalBare{}
 	config.Subagents.MaxConcurrent = 1
 	requireNoError(t, config.Save())
@@ -1162,6 +1163,63 @@ func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
 			if refusedForKey != tc.refused {
 				t.Fatalf("refused for the key = %v, want %v: %v", refusedForKey, tc.refused, err)
 			}
+		})
+	}
+}
+
+// Provisioning and a reviewer's launch ask RefusalAt, as candidate selection
+// and Move preparation do: a Codex profile that signs in with its own login,
+// has no auth.json and no key standing in for it, is refused before anything
+// starts, with the same translated reason.
+func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, name := range core.CodexCredentialEnvironment {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		refused     bool
+	}{
+		{"nothing stands in for the login", nil, true},
+		{"the target supplies a key", map[string]string{"OPENAI_API_KEY": "fixture"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.environment)}}
+			c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+			c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+			c.Config.Profiles = map[string]core.HarnessProfile{"codex": profile}
+			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "codex", HarnessKind: core.HarnessKindCodex}
+			c.State.Sessions.Insert(session.ID, *session)
+			check := func(launch string, err error) {
+				t.Helper()
+				refusal, ok := core.RefusalOf(err)
+				refused := ok && refusal.Kind() == core.RefusalKindPrecondition && strings.Contains(err.Error(), "auth.json")
+				if refused != tc.refused {
+					t.Fatalf("%s refused for the login = %v, want %v: %v", launch, refused, tc.refused, err)
+				}
+				if !refused {
+					return
+				}
+				if got, want := refusal.Words().In(l10n.For("fr")), "profil \"codex\" : Le fichier de connexion Codex auth.json est absent"; !strings.HasPrefix(got, want) {
+					t.Fatalf("%s refusal = %q, want it to start with %q", launch, got, want)
+				}
+			}
+			// Later steps need an engine this test does not have; only the
+			// profile's login is in question.
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			check("provisioning", err)
+			runtime := core.TargetRuntimeSettingsFromTemplate(box)
+			c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime
+			_, err = c.ReviewerLaunchConfig(session.ID, "codex", 1, nil)
+			check("reviewer launch", err)
 		})
 	}
 }

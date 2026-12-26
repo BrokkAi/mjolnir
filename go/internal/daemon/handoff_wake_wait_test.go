@@ -80,6 +80,7 @@ func requireWakeWaitLetsHandoffClose(t *testing.T, action server.ControllerActio
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	write("release", "") // Uploads are not what this test orders.
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
+		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
 		session.Target = locator
 		session.NoProjectMemory = true
