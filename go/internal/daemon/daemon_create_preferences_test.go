@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,6 +471,12 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	}
 }
 
+type failedStartupExports struct{ delegationExports }
+
+func (failedStartupExports) QueueStartup(context.Context, string, string, store.StartFollowup) error {
+	return errors.New("startup queue unavailable")
+}
+
 // With no quota reports Antigravity is unknown (tier 1) and OpenCode is
 // usage-priced (tier 5), so the original Mjolnir draw always chose Antigravity.
 func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
@@ -489,6 +497,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	config.Profiles["z-opencode"] = core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Subagents.Straightforward = nil
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +510,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -518,7 +528,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	if !state.profileCatalog.Set(catalog) {
 		t.Fatal("catalog already set")
 	}
-	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, failedStartupExports{delegationExports{state}})
 	backend = backend.WithProfileCatalog(catalog)
 	state.installReportBackend(&backend)
 	source := "a-antigravity"
@@ -551,6 +561,33 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	}
 	if len(notices) != 2 || notices[1] != "Waiting for a worker" || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
 		t.Fatalf("downgrade notice: %q", notices)
+	}
+
+	// Auto (Primary) can register successfully even when applying the model fails.
+	project = t.TempDir()
+	primary, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+		WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project,
+		TargetTemplateID: "localhost", ManagedWorktreeWhenAvailable: true, AdditionalMounts: []core.AdditionalMount{},
+		Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyNone}, Title: "auto primary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err = state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices = nil
+	for _, notice := range publication.Metadata.Notices {
+		if notice.SessionID == primary.Session.ID {
+			notices = append(notices, notice.Text)
+			if !slices.Contains(publication.Metadata.CreationNoticeIDs, notice.ID) {
+				t.Errorf("notice %d missing from creation notices %v", notice.ID, publication.Metadata.CreationNoticeIDs)
+			}
+		}
+	}
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "No Git repo:") || !strings.Contains(notices[0], "applying primary model available-model failed (startup queue unavailable). Select the model manually in the session.") {
+		t.Fatalf("primary creation notices: %q", notices)
 	}
 }
 
