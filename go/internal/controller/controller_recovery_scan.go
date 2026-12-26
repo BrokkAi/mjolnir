@@ -2095,8 +2095,11 @@ func readRecoveryOwnership(template core.TargetTemplate, candidate *core.Recover
 // command reads both, since a scan does this for every worker. present is
 // false only when the target answered that the root has no marker. A read that
 // did not answer, or a marker that cannot be decoded or names another session,
-// is an error: neither says the worker has no marker (#3052). backend only has
-// to reach the host: a bare SSH worker's workspace is not known yet.
+// is an error: neither says the worker has no marker (#3052). Older workers
+// wrote no peer metadata, but metadata that is there and cannot be decoded or
+// names another session is an error too, not a reason to guess the workspace
+// (#3117). backend only has to reach the host: a bare SSH worker's workspace
+// is not known yet.
 func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID string, executor core.CommandExecutor) (marker core.WorkerOwnership, workspace *string, present bool, err error) {
 	var data []byte
 	if _, windows := targets.WindowsTargetOf(backend); windows {
@@ -2134,14 +2137,20 @@ func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID stri
 		return core.WorkerOwnership{}, nil, false, l10n.NewError("the ownership marker names session %q at version %d", marker.SessionID, marker.Version)
 	}
 	var peer core.WorkerPeerInfo
-	if err := records.Decode(&peer); err != nil {
-		if !errors.Is(err, io.EOF) {
-			slog.Debug("recovery worker peer metadata was not valid JSON", "session_id", sessionID, "error", err.Error())
-		}
-	} else if peer.SessionID == sessionID {
-		workspace = peer.Workspace
+	err = records.Decode(&peer)
+	if errors.Is(err, io.EOF) {
+		return marker, nil, true, nil
 	}
-	return marker, workspace, true, nil
+	if err != nil {
+		return core.WorkerOwnership{}, nil, false, l10n.NewError("the worker's peer.json is not valid: %s", err)
+	}
+	if !errors.Is(records.Decode(new(json.RawMessage)), io.EOF) {
+		return core.WorkerOwnership{}, nil, false, l10n.NewError("the worker's peer.json has trailing data")
+	}
+	if peer.SessionID != sessionID {
+		return core.WorkerOwnership{}, nil, false, l10n.NewError("the worker's peer.json names session %q", peer.SessionID)
+	}
+	return marker, peer.Workspace, true, nil
 }
 
 // noOrphanError is that a scan did not find the worker, as opposed to finding

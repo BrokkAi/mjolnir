@@ -5,6 +5,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -12,7 +13,8 @@ import (
 
 // Every POSIX target reads a worker's ownership marker through sh, so a real
 // shell checks the probe's quoting and its answers. Older workers wrote no peer
-// metadata, and their marker must still read (#3052).
+// metadata, and their marker must still read (#3052); peer metadata that is
+// there but cannot be read or decoded is an error, not a missing one (#3117).
 func TestRecoveryMarkerReadAnswersFromAPOSIXShell(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
 	parent := filepath.Join(t.TempDir(), `it's a "$root"`)
@@ -35,6 +37,17 @@ func TestRecoveryMarkerReadAnswersFromAPOSIXShell(t *testing.T) {
 		}},
 		{name: "a worker with peer metadata", present: true, workspace: "/srv/work", prepare: func() {
 			requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerPeerFile), []byte(peer), 0o600))
+		}},
+		{name: "peer metadata that cannot be read", fails: true, prepare: func() {
+			requireNoError(t, os.Remove(filepath.Join(root, core.WorkerPeerFile)))
+			requireNoError(t, os.Mkdir(filepath.Join(root, core.WorkerPeerFile), 0o700))
+		}},
+		{name: "peer metadata that is torn", fails: true, prepare: func() {
+			requireNoError(t, os.Remove(filepath.Join(root, core.WorkerPeerFile)))
+			requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerPeerFile), []byte(`{"session_id":`), 0o600))
+		}},
+		{name: "peer metadata of another session", fails: true, prepare: func() {
+			requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerPeerFile), []byte(strings.ReplaceAll(peer, session, "fedcba9876543210fedcba9876543210")), 0o600))
 		}},
 		{name: "a marker whose text is the absent answer", fails: true, prepare: func() {
 			requireNoError(t, os.Rename(filepath.Join(root, core.WorkerPeerFile), filepath.Join(root, "peer.saved")))

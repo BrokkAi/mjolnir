@@ -29496,6 +29496,21 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "the worker's peer.json has trailing data": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json names session %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
       "in": [
         "internal/server/server_api_workspaces.go"

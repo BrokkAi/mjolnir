@@ -1703,6 +1703,40 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	}
 }
 
+// A bare SSH worker's peer metadata records its workspace. When it is there
+// but cannot be decoded, the worker is reported like one whose ownership
+// marker cannot be read, and is not adopted at a workspace guessed from the
+// prefix (#3117).
+func TestABareSSHWorkerWhosePeerMetadataCannotBeReadIsNotAdoptedAtAGuess(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	controller := Controller{Config: config, State: state}
+	host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, "box", identity.String(), "") + `{"session_id":"` + sessionID + `","workspace":`}, nil)
+
+	scan := controller.ScanOrphanWorkers(host, true)
+
+	if len(scan.Candidates) != 1 || scan.Candidates[0].OwnershipUnread == nil || scan.Candidates[0].Ownership != nil ||
+		len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
+		t.Fatalf("scan: %+v", scan)
+	}
+	err = controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, true, host)
+	if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || !strings.Contains(err.Error(), "peer.json") {
+		t.Fatalf("adoption: %v", err)
+	}
+	if _, tracked := controller.State.Sessions.Get(sessionID); tracked {
+		t.Fatal("the failed adoption recorded the session")
+	}
+}
+
 func TestDestroyingAnUnownedBareSSHOrphanReportsOnlyRecordedWorkspaces(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -2593,16 +2627,20 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 		present bool
 		fails   bool
 	}{
-		"absent":                    {output: core.CommandOutput{Stdout: []byte("absent\n")}},
-		"a marker":                  {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
-		"a marker that says absent": {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
-		"an untagged marker":        {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
-		"engine refuses exec":       {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
-		"SSH transport fails":       {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
-		"the executor fails":        {err: errors.New("ssh: executable file not found"), fails: true},
-		"no answer":                 {fails: true},
-		"a marker that is broken":   {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
-		"another session's":         {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
+		"absent":                          {output: core.CommandOutput{Stdout: []byte("absent\n")}},
+		"a marker":                        {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
+		"a marker that says absent":       {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
+		"an untagged marker":              {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
+		"engine refuses exec":             {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
+		"SSH transport fails":             {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
+		"the executor fails":              {err: errors.New("ssh: executable file not found"), fails: true},
+		"no answer":                       {fails: true},
+		"a marker that is broken":         {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
+		"another session's":               {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
+		"a marker and peer metadata":      {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session))}, present: true},
+		"torn peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(marker + `{"session_id":`)}, fails: true},
+		"peer metadata and more":          {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session) + "{}")}, fails: true},
+		"another session's peer metadata": {output: core.CommandOutput{Stdout: presentMarker(marker + `{"session_id":"fedcba9876543210fedcba9876543210","workspace":"/srv/x"}`)}, fails: true},
 	} {
 		for kind, backend := range backends {
 			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {

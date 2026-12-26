@@ -61,12 +61,14 @@ func TestWindowsProbeListsRecoveryMarkersAndReadsOwnership(t *testing.T) {
 	if err != nil || both != `{"version":1}{"session_id":"a"}` {
 		t.Fatalf("ownership and peer metadata = %q, err = %v", both, err)
 	}
-	// Metadata that is torn or cannot be read must not cost the marker.
+	// The helper reads the metadata as `cat` does on POSIX, and leaves
+	// decoding it to the controller. Metadata that is there but cannot be
+	// read fails the read rather than passing for missing (#3117).
 	peer := filepath.Join(root, "peer.json")
 	if err := os.WriteFile(peer, []byte(`{"session_id":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if torn, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"}); err != nil || torn != `{"version":1}` {
+	if torn, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"}); err != nil || torn != `{"version":1}{"session_id":` {
 		t.Fatalf("ownership beside torn metadata = %q, err = %v", torn, err)
 	}
 	if err := os.Remove(peer); err != nil {
@@ -75,8 +77,8 @@ func TestWindowsProbeListsRecoveryMarkersAndReadsOwnership(t *testing.T) {
 	if err := os.Mkdir(peer, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if unreadable, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"}); err != nil || unreadable != `{"version":1}` {
-		t.Fatalf("ownership beside unreadable metadata = %q, err = %v", unreadable, err)
+	if unreadable, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"}); err == nil {
+		t.Fatalf("ownership beside unreadable metadata = %q, want an error", unreadable)
 	}
 }
 
