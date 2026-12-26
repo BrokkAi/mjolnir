@@ -876,11 +876,16 @@ type ViewerSession struct {
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
 	// storage owner decides; automatic recovery waits on the same fact.
-	StorageProblem   *string                `json:"storage_problem,omitempty" serde:"default"`
-	Preview          []string               `json:"preview,omitempty" serde:"default"`
-	QueuedPrompts    []ViewerQueuedPrompt   `json:"queued_prompts,omitempty" serde:"default"`
-	ActiveUserShells []ViewerUserShell      `json:"active_user_shells,omitempty" serde:"default"`
-	BackgroundTasks  []ViewerBackgroundTask `json:"background_tasks,omitempty" serde:"default"`
+	StorageProblem *string `json:"storage_problem,omitempty" serde:"default"`
+	// Preview is the newest lines of the session's conversation, in
+	// English. Each delivery words them in the language of the client it
+	// goes to, from PreviewEntries (client.PreviewLines), which are not on
+	// the wire.
+	Preview          []string                         `json:"preview,omitempty" serde:"default"`
+	PreviewEntries   []*client.BrowserTranscriptEntry `json:"-"`
+	QueuedPrompts    []ViewerQueuedPrompt             `json:"queued_prompts,omitempty" serde:"default"`
+	ActiveUserShells []ViewerUserShell                `json:"active_user_shells,omitempty" serde:"default"`
+	BackgroundTasks  []ViewerBackgroundTask           `json:"background_tasks,omitempty" serde:"default"`
 	// PendingElicitations are the form questions the session is blocked on,
 	// published so a phone can answer them. These are the agent's own
 	// questions, already visible in the transcript, so they travel whole
@@ -1512,4 +1517,13 @@ func (s *ViewerSession) LaunchErrorIn(l l10n.Localizer) (string, bool) {
 		return "", false
 	}
 	return s.LaunchErrorWords.In(l), true
+}
+
+// PreviewIn is Preview as a reader of l's language reads it. A row that does
+// not hold the entries Preview was made from has only Preview.
+func (s *ViewerSession) PreviewIn(l l10n.Localizer) []string {
+	if s.PreviewEntries == nil {
+		return s.Preview
+	}
+	return client.PreviewLines(s.PreviewEntries, l)
 }

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -24,42 +23,16 @@ import (
 type conversationPreview struct {
 	key             conversationProjectionKey
 	resetThroughSeq uint64
-	lines           []string
+	// lines is the preview in English; entries are what each reader's
+	// preview is worded from (client.PreviewLines).
+	lines   []string
+	entries []*client.BrowserTranscriptEntry
 }
 
 // Rust: `ConversationPreview::of`.
 func conversationPreviewOf(key conversationProjectionKey, transcriptArg *client.WebBrowserTranscript) conversationPreview {
-	// The newest four non-empty lines, newest first, then put back in order.
-	// Only a line that starts its entry carries the entry's label.
-	lines := make([]string, 0, 4)
-newest:
-	for entryIndex := len(transcriptArg.Entries) - 1; entryIndex >= 0; entryIndex-- {
-		entry := transcriptArg.Entries[entryIndex]
-		for index := len(entry.Lines) - 1; index >= 0; index-- {
-			// The projection leaves clipping a long line to whoever shows
-			// it, except a message's, which is never clipped. The preview is
-			// English, like its labels, and is clipped before trimming can
-			// hide that the line is too long.
-			line := entry.Lines[index]
-			if !entry.WholeLines {
-				line = client.TruncateBrowserLine(l10n.For(l10n.English), line)
-			}
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if index == 0 {
-				lines = append(lines, entry.Label+": "+line)
-			} else {
-				lines = append(lines, line)
-			}
-			if len(lines) == 4 {
-				break newest
-			}
-		}
-	}
-	slices.Reverse(lines)
-	return conversationPreview{key: key, lines: lines}
+	entries := client.PreviewEntries(transcriptArg.Entries)
+	return conversationPreview{key: key, lines: client.PreviewLines(entries, l10n.For(l10n.English)), entries: entries}
 }
 
 type resolvedProjectSource struct {
