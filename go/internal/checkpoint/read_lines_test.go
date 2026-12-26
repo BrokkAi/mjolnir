@@ -41,7 +41,7 @@ func TestReadSessionLinesDeepRangeInALargeFile(t *testing.T) {
 		t.Fatalf("fixture is only %d bytes", size)
 	}
 
-	result, err := ReadSessionLines(path, []string{directory}, nil, uint64Ptr(40_000), uint64Ptr(40_010), 0)
+	result, err := ReadSessionLines(path, "", []string{directory}, nil, uint64Ptr(40_000), uint64Ptr(40_010), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestReadSessionLinesContinuationReassemblesTheRange(t *testing.T) {
 		if calls > 10 {
 			t.Fatal("continuation did not terminate")
 		}
-		result, err := ReadSessionLines(path, []string{directory}, nil, startLine, endLine, byteOffset)
+		result, err := ReadSessionLines(path, "", []string{directory}, nil, startLine, endLine, byteOffset)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestReadSessionLinesContinuationReassemblesTheRange(t *testing.T) {
 	}
 	manyPath := filepath.Join(many, "many.txt")
 	archiveWriteFile(t, manyPath, []byte(body.String()))
-	first, err := ReadSessionLines(manyPath, []string{many}, nil, nil, nil, 0)
+	first, err := ReadSessionLines(manyPath, "", []string{many}, nil, nil, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestReadSessionLinesContinuationReassemblesTheRange(t *testing.T) {
 		if calls > 10 {
 			t.Fatal("line-cap continuation did not terminate")
 		}
-		next, err := ReadSessionLines(manyPath, []string{many}, nil, nextStart, nil, *nextOffset)
+		next, err := ReadSessionLines(manyPath, "", []string{many}, nil, nextStart, nil, *nextOffset)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 	roots := []string{directory}
 
 	// A final line without a trailing newline counts.
-	result, err := ReadSessionLines(path, roots, nil, nil, nil, 0)
+	result, err := ReadSessionLines(path, "", roots, nil, nil, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 	// An empty file has no lines and is not an error.
 	empty := filepath.Join(directory, "empty.txt")
 	archiveWriteFile(t, empty, nil)
-	result, err = ReadSessionLines(empty, roots, nil, nil, nil, 0)
+	result, err = ReadSessionLines(empty, "", roots, nil, nil, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,40 +184,40 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 		t.Fatalf("empty result = %+v", result)
 	}
 
-	_, err = ReadSessionLines(path, roots, nil, uint64Ptr(3), uint64Ptr(2), 0)
+	_, err = ReadSessionLines(path, "", roots, nil, uint64Ptr(3), uint64Ptr(2), 0)
 	readLinesRefusal(t, err, "end_line 2 is before start_line 3")
 
-	_, err = ReadSessionLines(path, roots, nil, uint64Ptr(9), nil, 0)
+	_, err = ReadSessionLines(path, "", roots, nil, uint64Ptr(9), nil, 0)
 	readLinesRefusal(t, err, "start_line 9 is past the end of the file (total_lines=3)")
 
-	_, err = ReadSessionLines(path, roots, nil, uint64Ptr(1), nil, 5)
+	_, err = ReadSessionLines(path, "", roots, nil, uint64Ptr(1), nil, 5)
 	readLinesRefusal(t, err, "byte_offset 5 is past the end of line 1, which has 4 bytes")
 
-	_, err = ReadSessionLines(directory, roots, nil, nil, nil, 0)
+	_, err = ReadSessionLines(directory, "", roots, nil, nil, nil, 0)
 	readLinesRefusal(t, err, "is a directory; use fetch with ls=true to list it, or fetch to copy it")
 
 	binary := filepath.Join(directory, "data.bin")
 	archiveWriteFile(t, binary, []byte("text\x00more\n"))
-	_, err = ReadSessionLines(binary, roots, nil, nil, nil, 0)
+	_, err = ReadSessionLines(binary, "", roots, nil, nil, nil, 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 
 	lateBinary := filepath.Join(directory, "late.bin")
 	archiveWriteFile(t, lateBinary, append([]byte(strings.Repeat("text line\n", 1000)), "bad\x00line\n"...))
 	// The NUL lies past 8 KiB and past the requested range.
-	_, err = ReadSessionLines(lateBinary, roots, nil, uint64Ptr(1), uint64Ptr(2), 0)
+	_, err = ReadSessionLines(lateBinary, "", roots, nil, uint64Ptr(1), uint64Ptr(2), 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 
 	accented := filepath.Join(directory, "accented.txt")
 	archiveWriteFile(t, accented, []byte("\u00e9t\u00e9\n"))
-	_, err = ReadSessionLines(accented, roots, nil, nil, nil, 1)
+	_, err = ReadSessionLines(accented, "", roots, nil, nil, nil, 1)
 	readLinesRefusal(t, err, "byte_offset 1 falls inside a UTF-8 character of line 1")
 
 	invalid := filepath.Join(directory, "invalid.txt")
 	archiveWriteFile(t, invalid, []byte("ok line\nbad \xff line\n"))
-	_, err = ReadSessionLines(invalid, roots, nil, uint64Ptr(2), uint64Ptr(2), 0)
+	_, err = ReadSessionLines(invalid, "", roots, nil, uint64Ptr(2), uint64Ptr(2), 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 	// The invalid byte lies outside the requested page.
-	_, err = ReadSessionLines(invalid, roots, nil, uint64Ptr(1), uint64Ptr(1), 0)
+	_, err = ReadSessionLines(invalid, "", roots, nil, uint64Ptr(1), uint64Ptr(1), 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 
 	if runtime.GOOS == "windows" {
@@ -230,6 +230,6 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 	if err := os.Symlink(secret, link); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ReadSessionLines(link, roots, nil, nil, nil, 0)
+	_, err = ReadSessionLines(link, "", roots, nil, nil, nil, 0)
 	readLinesRefusal(t, err, "outside the directories a session shares")
 }

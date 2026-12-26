@@ -22925,12 +22925,12 @@
         "internal/core/config_targets.go"
       ]
     },
-    "byte_offset %d falls inside a UTF-8 character of line %d": {
+    "byte_offset %s falls inside a UTF-8 character of line %s": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
       ]
     },
-    "byte_offset %d is past the end of line %d, which has %d bytes": {
+    "byte_offset %s is past the end of line %s, which has %s bytes": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
       ]
@@ -24034,7 +24034,7 @@
         "internal/cli/terminal_guard.go"
       ]
     },
-    "end_line %d is before start_line %d": {
+    "end_line %s is before start_line %s": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
       ]
@@ -24500,7 +24500,7 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
-    "incomplete file upload: expected %d bytes, received %d": {
+    "incomplete file upload: expected %s bytes, received %s": {
       "in": [
         "internal/checkpoint/archive_file_input.go"
       ]
@@ -28067,7 +28067,7 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
-    "start_line %d is past the end of the file (total_lines=%d)": {
+    "start_line %s is past the end of the file (total_lines=%s)": {
       "in": [
         "internal/checkpoint/archive_fetch.go"
       ]

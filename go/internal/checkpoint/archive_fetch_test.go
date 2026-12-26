@@ -143,13 +143,13 @@ func TestAFetchStaysInsideTheSharedRootsAndArchivesLinksWithoutFollowingThem(t *
 		filepath.Join(workspace, "escape", "secret.txt"),
 		workspace + "/../" + filepath.Base(outside),
 	} {
-		fetched, err := FetchSessionPath(path, roots, nil, FetchMode{}, fetchTestFile(t))
+		fetched, err := FetchSessionPath(path, "", roots, nil, FetchMode{}, fetchTestFile(t))
 		if reason := fetchRefusal(t, fetched, err); !strings.Contains(reason, "outside the directories a session shares") {
 			t.Fatalf("%s: %s", path, reason)
 		}
 	}
 
-	fetched, err := FetchSessionPath(evidence, roots, nil, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(evidence, "", roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 	file := filepath.Join(directory, "noise.bin")
 	archiveWriteFile(t, file, noise)
 	roots := []string{workspace}
-	fetched, err := FetchSessionPath(file, roots, nil, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(file, "", roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	zeros.Close()
-	fetched, err = FetchSessionPath(directory, roots, nil, FetchMode{}, fetchTestFile(t))
+	fetched, err = FetchSessionPath(directory, "", roots, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 	t.Setenv("MJ_CHAOS_ISOLATED", "1")
 	fetch := func(t *testing.T, path string, roots []string, mode FetchMode) (string, error) {
 		payload := fetchTestFile(t)
-		if _, err := FetchSessionPath(path, roots, nil, mode, payload); err != nil {
+		if _, err := FetchSessionPath(path, "", roots, nil, mode, payload); err != nil {
 			return "", err
 		}
 		content, err := os.ReadFile(payload.Name())
@@ -350,12 +350,12 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 			return fetch(t, filepath.Join(root, keep, "deep"), []string{root}, FetchMode{List: true, Keep: true})
 		}},
 		{"lines", "work", func(t *testing.T, root string) (string, error) {
-			result, err := ReadSessionLines(filepath.Join(root, file), []string{root}, nil, nil, nil, 0)
+			result, err := ReadSessionLines(filepath.Join(root, file), "", []string{root}, nil, nil, nil, 0)
 			return result.Content, err
 		}},
 		{"report", core.ReportRootDir, func(t *testing.T, root string) (string, error) {
 			roots := []string{filepath.Join(root, "work"), filepath.Join(root, core.ReportRootDir)}
-			result, err := ReadSessionLines(filepath.Join(roots[1], "deep", "file.txt"), roots, nil, nil, nil, 0)
+			result, err := ReadSessionLines(filepath.Join(roots[1], "deep", "file.txt"), "", roots, nil, nil, nil, 0)
 			return result.Content, err
 		}},
 		{"export", "work", func(t *testing.T, root string) (string, error) {
@@ -459,8 +459,8 @@ func TestASessionReadDoesNotFollowALinkPlantedForAReportRoot(t *testing.T) {
 				temp = append(temp, filepath.Join(base, directory))
 			}
 			directory := filepath.Join(base, test.read)
-			result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), roots, temp, nil, nil, 0)
-			fetched, fetchErr := FetchSessionPath(directory, roots, temp, FetchMode{List: true}, fetchTestFile(t))
+			result, err := ReadSessionLines(filepath.Join(directory, "file.txt"), "", roots, temp, nil, nil, 0)
+			fetched, fetchErr := FetchSessionPath(directory, "", roots, temp, FetchMode{List: true}, fetchTestFile(t))
 			if test.content == "" {
 				for _, err := range []error{err, fetchErr} {
 					var refused SessionExportErrorRefused
@@ -496,7 +496,7 @@ func TestAZipDoesNotFollowALinkPlantedWhileItIsWritten(t *testing.T) {
 	defer reader.Close()
 	fetched := make(chan error, 1)
 	go func() {
-		result, err := FetchSessionPath(root, []string{root}, nil, FetchMode{}, writer)
+		result, err := FetchSessionPath(root, "", []string{root}, nil, FetchMode{}, writer)
 		if err == nil {
 			err = result.Close()
 		}

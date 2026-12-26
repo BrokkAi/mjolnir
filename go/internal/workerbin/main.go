@@ -472,7 +472,9 @@ type workerCommandReadFile struct {
 type workerCommandFetch struct {
 	// path is the file or directory to fetch.
 	path string
-	// encoded says path is percent-encoded.
+	// requested is how the caller spelled path, for a refusal.
+	requested string
+	// encoded says both paths are percent-encoded.
 	encoded bool
 	// roots is the repeatable `--root`: directories the path may resolve
 	// inside.
@@ -487,7 +489,9 @@ type workerCommandFetch struct {
 type workerCommandReadLines struct {
 	// path is the file to read.
 	path string
-	// encoded says path is percent-encoded.
+	// requested is how the caller spelled path, for a refusal.
+	requested string
+	// encoded says both paths are percent-encoded.
 	encoded bool
 	// roots is the repeatable `--root`: directories the path may resolve
 	// inside.
@@ -619,12 +623,17 @@ var testHookEnvironment = []string{
 	"MJ_TEST_GLIDE_ENDPOINT",
 }
 
-// givenPath is the path a `--path` option names.
-func givenPath(path string, encoded bool) (string, error) {
+// givenPaths are the paths `--path` and `--requested-path` name.
+func givenPaths(path, requested string, encoded bool) (string, string, error) {
 	if !encoded {
-		return path, nil
+		return path, requested, nil
 	}
-	return core.DecodePath(path)
+	path, err := core.DecodePath(path)
+	if err != nil {
+		return "", "", err
+	}
+	requested, err = core.DecodePath(requested)
+	return path, requested, err
 }
 
 func writeWorkerExitRecord(root string, reason string) {
@@ -1533,7 +1542,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if reason := command.mode.InvalidReason(); !reason.IsZero() {
 			return fmt.Errorf("fetch: %s", reason.English())
 		}
-		path, err := givenPath(command.path, command.encoded)
+		path, requested, err := givenPaths(command.path, command.requested, command.encoded)
 		if err != nil {
 			return err
 		}
@@ -1541,7 +1550,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(path, command.roots, sharedTempDirs(command.temp), command.mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(path, requested, command.roots, sharedTempDirs(command.temp), command.mode, spool)
 		if err != nil {
 			return exportError(err)
 		}
@@ -1555,7 +1564,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		return flushStdout(stdout)
 	case workerCommandReadLines:
-		path, err := givenPath(command.path, command.encoded)
+		path, requested, err := givenPaths(command.path, command.requested, command.encoded)
 		if err != nil {
 			return err
 		}
@@ -1563,7 +1572,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if command.byteOffset != nil {
 			byteOffset = *command.byteOffset
 		}
-		result, err := checkpoint.ReadSessionLines(path, command.roots, sharedTempDirs(command.temp), command.startLine, command.endLine, byteOffset)
+		result, err := checkpoint.ReadSessionLines(path, requested, command.roots, sharedTempDirs(command.temp), command.startLine, command.endLine, byteOffset)
 		if err != nil {
 			return exportError(err)
 		}

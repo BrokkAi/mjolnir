@@ -25,9 +25,9 @@ func TestASharedDirectoryThatIsAFIFODoesNotHoldUpARead(t *testing.T) {
 	roots := []string{fifo, directory}
 	answered := make(chan error, 2)
 	go func() {
-		_, err := ReadSessionLines(filepath.Join(directory, "file.txt"), roots, nil, nil, nil, 0)
+		_, err := ReadSessionLines(filepath.Join(directory, "file.txt"), "", roots, nil, nil, nil, 0)
 		answered <- err
-		_, err = ReadSessionLines(fifo, roots, nil, nil, nil, 0)
+		_, err = ReadSessionLines(fifo, "", roots, nil, nil, nil, 0)
 		answered <- err
 	}()
 	for _, want := range []error{nil, unix.ENOTDIR} {

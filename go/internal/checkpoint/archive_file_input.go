@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -82,7 +83,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 		return 0, sessionRefused("file already exists; request overwrite explicitly")
 	case core.PublishErrorLengthMismatch:
 		return 0, sessionRefused(
-			"incomplete file upload: expected %d bytes, received %d", failure.Expected, failure.Received)
+			"incomplete file upload: expected %s bytes, received %s", strconv.FormatUint(failure.Expected, 10), strconv.FormatUint(failure.Received, 10))
 	case core.PublishErrorFailed:
 		return 0, SessionExportErrorFailed{fmt.Errorf("publish session file: %w", failure.Err)}
 	default:

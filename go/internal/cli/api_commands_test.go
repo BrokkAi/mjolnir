@@ -114,7 +114,7 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fetched, err := checkpoint.FetchSessionPath(path, []string{root}, nil, checkpoint.FetchMode{List: true}, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, "", []string{root}, nil, checkpoint.FetchMode{List: true}, payload)
 		if err != nil {
 			t.Fatal(err)
 		}

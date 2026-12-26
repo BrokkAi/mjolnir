@@ -4678,7 +4678,7 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"fetch"}, pathArguments(targetPath)...)
+	arguments := append([]string{"fetch"}, pathArguments(targetPath, path)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if mode.Keep {
 		arguments = append(arguments, "--keep")
@@ -4706,7 +4706,7 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"read-lines"}, pathArguments(targetPath)...)
+	arguments := append([]string{"read-lines"}, pathArguments(targetPath, path)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if action.StartLine != nil {
 		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
@@ -4720,13 +4720,15 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	return arguments, nil
 }
 
-// pathArguments names path to the worker, always encoded. A container engine
-// takes the command as JSON, which would change a path that is not UTF-8. A
-// worker that takes `--encoded` also says exactly which path it read, which an
-// older one cannot, whatever the requested path was: it answers with a usage
-// failure, and the read is repeated through a staged worker.
-func pathArguments(path string) []string {
-	return []string{"--path", core.EncodePath(path), "--encoded"}
+// pathArguments names path to the worker, and requested, the path as the
+// caller spelled it, which the worker names in a refusal. Both are encoded: a
+// container engine takes the command as JSON, which would change a path that
+// is not UTF-8. requested is joined to its option so a leading dash cannot
+// start another one. A worker older than `--encoded` or `--requested-path`
+// answers with a usage failure, and the read is repeated through a staged
+// worker.
+func pathArguments(path, requested string) []string {
+	return []string{"--path", core.EncodePath(path), "--encoded", "--requested-path=" + core.EncodePath(requested)}
 }
 
 // fetchTargetPath resolves a caller path to the export root it resolves

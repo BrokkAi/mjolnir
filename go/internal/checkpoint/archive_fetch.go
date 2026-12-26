@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -449,8 +450,8 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 // followed. A refusal is a SessionExportError refusal; any other failure is a
 // SessionExportError failure. It takes ownership of payload, closing it on
 // failure.
-func FetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
-	fetched, err := fetchSessionPath(path, roots, temp, mode, payload)
+func FetchSessionPath(path, requested string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+	fetched, err := fetchSessionPath(path, requested, roots, temp, mode, payload)
 	if err != nil {
 		// The payload file was handed over; a failed fetch releases it, as
 		// Rust drops it.
@@ -587,23 +588,19 @@ func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	return shared, nil
 }
 
-// The daemon joins a relative request to the first root before sending it.
-func requestedPath(path string, roots []string) string {
-	if len(roots) > 0 {
-		if relative, ok := gitStripPrefix(path, roots[0]); ok {
-			if relative == "" {
-				return "."
-			}
-			path = relative
-		}
+// refusalPath is the path a refusal names: requested, as the caller spelled
+// it, or path when the caller did not say.
+func refusalPath(path, requested string) string {
+	if requested == "" {
+		requested = path
 	}
-	return strings.ToValidUTF8(path, "�")
+	return strings.ToValidUTF8(requested, "\ufffd")
 }
 
 // openFetchPath resolves path after symlinks and opens it only inside one of
 // roots or temp. With keep, path must also be in a keep directory without going
 // through a link.
-func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, error) {
+func openFetchPath(path, requested string, roots, temp []string, keep bool) (*fetchTarget, error) {
 	// The temporary directory is usually `/tmp` itself.
 	seen := map[string]struct{}{}
 	repeated := func(root string) bool {
@@ -620,19 +617,19 @@ func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, 
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, sessionRefused("%s does not exist on the session's target", requestedPath(path, roots))
+		return nil, sessionRefused("%s does not exist on the session's target", refusalPath(path, requested))
 	}
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
 	within := slices.IndexFunc(shared, func(directory sharedDirectory) bool { return archivePathStartsWith(resolved, directory.path) })
 	if within < 0 {
-		return nil, sessionRefused("%s is outside the directories a session shares", requestedPath(path, roots))
+		return nil, sessionRefused("%s is outside the directories a session shares", refusalPath(path, requested))
 	}
 	opened := resolved
-	linked := sessionRefused("%s goes through a symbolic link, not a keep directory", requestedPath(path, roots))
+	linked := sessionRefused("%s goes through a symbolic link, not a keep directory", refusalPath(path, requested))
 	if keep {
-		if opened, err = keepPath(path, roots); err != nil {
+		if opened, err = keepPath(path, requested, roots); err != nil {
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
@@ -659,8 +656,8 @@ func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, 
 // directory. A link from `.mj` down stays in the result, for openBelow to
 // refuse: Suspend deletes such a link and not what it leads to, so its
 // contents are not a preview of what is lost.
-func keepPath(path string, roots []string) (string, error) {
-	outside := sessionRefused("%s is not in a .mj/keep directory", requestedPath(path, roots))
+func keepPath(path, requested string, roots []string) (string, error) {
+	outside := sessionRefused("%s is not in a .mj/keep directory", refusalPath(path, requested))
 	// Cleaning would undo a link that a `..` follows.
 	if slices.Contains(core.PathComponents(path), "..") {
 		return "", outside
@@ -692,8 +689,8 @@ func keepPath(path string, roots []string) (string, error) {
 	return filepath.Join(canonical, within), nil
 }
 
-func fetchSessionPath(path string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
-	target, err := openFetchPath(path, roots, temp, mode.Keep)
+func fetchSessionPath(path, requested string, roots, temp []string, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+	target, err := openFetchPath(path, requested, roots, temp, mode.Keep)
 	if err != nil {
 		return nil, err
 	}
@@ -723,7 +720,7 @@ func fetchSessionPath(path string, roots, temp []string, mode FetchMode, payload
 		}
 		kind = FetchedKindDirectory
 	default:
-		return nil, sessionRefused("%s is neither a regular file nor a directory", requestedPath(path, roots))
+		return nil, sessionRefused("%s is neither a regular file nor a directory", refusalPath(path, requested))
 	}
 	fetched, err := FetchedPathFromFile(kind, target.path, payload)
 	if err != nil {
@@ -767,7 +764,7 @@ type ReadLinesResult struct {
 // byte-truncated read. Memory stays bounded by the caps while every line
 // is counted for TotalLines. A refusal is a SessionExportErrorRefused; any
 // other failure is a SessionExportErrorFailed.
-func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
+func ReadSessionLines(path, requested string, roots, temp []string, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
 	start := uint64(1)
 	if startLine != nil {
 		start = *startLine
@@ -779,20 +776,20 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 	if endLine != nil {
 		end = *endLine
 		if end < start {
-			return ReadLinesResult{}, sessionRefused("end_line %d is before start_line %d", end, start)
+			return ReadLinesResult{}, sessionRefused("end_line %s is before start_line %s", strconv.FormatUint(end, 10), strconv.FormatUint(start, 10))
 		}
 	}
-	target, err := openFetchPath(path, roots, temp, false)
+	target, err := openFetchPath(path, requested, roots, temp, false)
 	if err != nil {
 		return ReadLinesResult{}, err
 	}
 	defer target.close()
 	display := target.display()
 	if target.info.IsDir() {
-		return ReadLinesResult{}, sessionRefused("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", requestedPath(path, roots))
+		return ReadLinesResult{}, sessionRefused("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", refusalPath(path, requested))
 	}
 	if !target.info.Mode().IsRegular() {
-		return ReadLinesResult{}, sessionRefused("%s is neither a regular file nor a directory", requestedPath(path, roots))
+		return ReadLinesResult{}, sessionRefused("%s is neither a regular file nor a directory", refusalPath(path, requested))
 	}
 	file, _, err := openRegularFile(target.dir, target.name, target.info)
 	if err != nil {
@@ -817,7 +814,7 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		cutSet         bool
 		text           utf8Stream
 	)
-	binary := sessionRefused("%s is a binary file; use fetch to copy it", requestedPath(path, roots))
+	binary := sessionRefused("%s is a binary file; use fetch to copy it", refusalPath(path, requested))
 	reader := bufio.NewReaderSize(file, 32*1024)
 	for {
 		segment, readErr := reader.ReadSlice('\n')
@@ -897,10 +894,10 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		}
 	}
 	if start > max(totalLines, 1) {
-		return ReadLinesResult{}, sessionRefused("start_line %d is past the end of the file (total_lines=%d)", start, totalLines)
+		return ReadLinesResult{}, sessionRefused("start_line %s is past the end of the file (total_lines=%s)", strconv.FormatUint(start, 10), strconv.FormatUint(totalLines, 10))
 	}
 	if byteOffset > startLineBytes {
-		return ReadLinesResult{}, sessionRefused("byte_offset %d is past the end of line %d, which has %d bytes", byteOffset, start, startLineBytes)
+		return ReadLinesResult{}, sessionRefused("byte_offset %s is past the end of line %s, which has %s bytes", strconv.FormatUint(byteOffset, 10), strconv.FormatUint(start, 10), strconv.FormatUint(startLineBytes, 10))
 	}
 	if cutSet {
 		if complete := completeRunes(content); complete < len(content) {
@@ -919,7 +916,7 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		}
 	}
 	if byteOffset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
-		return ReadLinesResult{}, sessionRefused("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start)
+		return ReadLinesResult{}, sessionRefused("byte_offset %s falls inside a UTF-8 character of line %s", strconv.FormatUint(byteOffset, 10), strconv.FormatUint(start, 10))
 	}
 	result := ReadLinesResult{
 		Path:        display,

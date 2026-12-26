@@ -16,7 +16,7 @@ import (
 // them, and the entry name for each exact path.
 func unpackFetchedZip(t *testing.T, root, directory string) (contents, entries map[string]string) {
 	t.Helper()
-	fetched, err := FetchSessionPath(root, []string{root}, nil, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(root, "", []string{root}, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestAFetchedZipOfAVeryDeepDirectoryCanBeRead(t *testing.T) {
 		dir = child
 	}
 	dir.Close()
-	fetched, err := FetchSessionPath(root, []string{root}, nil, FetchMode{}, fetchTestFile(t))
+	fetched, err := FetchSessionPath(root, "", []string{root}, nil, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
