@@ -843,13 +843,13 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 }
 
 // Shutdown can stop a wake after its durable launch, while it waits for the
-// worker without upgrade admission. That worker may be running, and the next
-// daemon's actor attaches it, so the conversation must not hear that the wake
-// failed: not after a graceful stop, which leaves the gate open and the
-// notice's row writable, nor after a handoff, which closes the gate and would
-// send the notice straight to the attached worker. A wake whose failure the
-// store had already settled when shutdown arrived failed for good, and is
-// reported.
+// worker without upgrade admission. The controller then leaves the boot
+// pending, the worker may be running, and the next daemon's actor settles it,
+// so the conversation must not hear that the wake failed: not after a graceful
+// stop, which leaves the gate open and the notice's row writable, nor after a
+// handoff, which closes the gate and would send the notice straight to the
+// attached worker. Any other failure is reported even when shutdown follows
+// it, and so is a pending wake whose owner cancelled it before shutdown came.
 func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -865,11 +865,13 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 	}
 	const (
 		stoppedChild   = "66666666666666666666666666666666"
-		settledChild   = "88888888888888888888888888888888"
+		failedChild    = "88888888888888888888888888888888"
+		cancelledChild = "99999999999999999999999999999999"
 		handedOffChild = "77777777777777777777777777777777"
 	)
 	// The work below never runs the worker, so the children need no target.
-	for _, id := range []string{stoppedChild, settledChild, handedOffChild} {
+	children := []string{stoppedChild, failedChild, cancelledChild, handedOffChild}
+	for _, id := range children {
 		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
 		subagent := runtimeTestSubagent(id, parkTestParent)
 		if err := store.SaveSubagentSession(&child, &subagent); err != nil {
@@ -877,19 +879,23 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 		}
 	}
 	// Each child already has an actor, as one does once its worker attaches.
-	state, manager, _ := storeRuntimeWithManager(t, stoppedChild, settledChild, handedOffChild)
+	state, manager, _ := storeRuntimeWithManager(t, children...)
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
+	pending := fmt.Errorf("check whether the failed unpark worker exited: interrupted: %w", controller.ErrWakeBootPending)
 	// The handoff closes the gate, so it runs last.
 	for _, spec := range []struct {
-		name    string
-		id      string
-		settled bool
-		handoff bool
+		name        string
+		id          string
+		result      error
+		ownerCancel bool
+		handoff     bool
+		notices     int
 	}{
-		{"daemon stop", stoppedChild, false, false},
-		{"settled failure", settledChild, true, false},
-		{"handoff", handedOffChild, false, true},
+		{"daemon stop", stoppedChild, pending, false, false, 0},
+		{"failure", failedChild, errors.New("worker exited before it was ready"), false, false, 1},
+		{"owner cancel", cancelledChild, pending, true, false, 1},
+		{"handoff", handedOffChild, pending, false, true, 0},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
 			logs := &lifecycleLogBuffer{}
@@ -903,19 +909,18 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 					return nil, err
 				}
 				// The worker is launched and its boot intent is durable. Like
-				// UnparkSession, the readiness wait yields admission, and
-				// shutdown ends it with whatever error the wait returns.
+				// UnparkSession, the readiness wait yields admission.
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
 				}
-				close(launched)
-				control.shutdownStopped(ctx)
-				if spec.settled {
-					// The worker exited and the store settled the wake before
-					// shutdown reached it.
-					return nil, fmt.Errorf("worker exited before it was ready: %w", controller.ErrWakeFailureSettled)
+				if spec.ownerCancel {
+					control.RequestCancel("child closed")
 				}
-				return nil, errors.New("check whether the failed unpark worker exited: interrupted")
+				close(launched)
+				// The work ends once shutdown stops its commands, with
+				// whatever error the wake decided.
+				control.shutdownStopped(ctx)
+				return nil, spec.result
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -936,25 +941,21 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 			}
 			// The notice's row is written, or refused, before the result is
 			// published, and nothing removes it before a worker accepts it.
-			want := 0
-			if spec.settled {
-				want = 1
-			}
-			if notices, err := store.LoadSessionNotices(spec.id); err != nil || len(notices) != want {
-				t.Errorf("notices = %v, %v; want %d", notices, err, want)
+			if notices, err := store.LoadSessionNotices(spec.id); err != nil || len(notices) != spec.notices {
+				t.Errorf("notices = %v, %v; want %d", notices, err, spec.notices)
 			}
 			for _, submission := range manager.answerSubmissions(nil) {
-				if _, isNotice := submission.command.(core.RelayCommandRecordNotice); isNotice && submission.sessionID == spec.id && !spec.settled {
+				if _, isNotice := submission.command.(core.RelayCommandRecordNotice); isNotice && submission.sessionID == spec.id && spec.notices == 0 {
 					t.Errorf("the attached worker was told: %+v", submission.command)
 				}
 			}
 			text := logs.String()
-			if spec.settled {
-				if !strings.Contains(text, `level=ERROR msg="lifecycle operation failed" session_id=`+spec.id+" kind=wake") {
-					t.Errorf("the settled failure was not logged as one:\n%s", text)
-				}
-			} else if strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") {
-				t.Errorf("shutdown produced a failure log:\n%s", text)
+			yielded := strings.Contains(text, "lifecycle operation yielded to the replacement daemon")
+			if spec.notices == 0 && (!yielded || strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR")) {
+				t.Errorf("the handed-off wake was not logged as yielded alone:\n%s", text)
+			}
+			if spec.notices != 0 && yielded {
+				t.Errorf("a reported wake was logged as yielded:\n%s", text)
 			}
 		})
 	}

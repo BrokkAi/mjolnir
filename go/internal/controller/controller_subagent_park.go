@@ -1428,8 +1428,8 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 				boot.MoveOperationID = moveDestination.V1.OperationID
 			}
 			outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
-			if outcome == failedWakeSettled && err != nil {
-				err = settledWakeFailure{err}
+			if outcome == failedWakePending && moveDestination == nil && err != nil {
+				err = &pendingWakeBoot{err}
 			}
 			return struct{}{}, err
 		}
@@ -1477,19 +1477,19 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 	}
 }
 
-// ErrWakeFailureSettled marks a failed wake whose failure the store already
-// holds as final: the session is Parked again or in Error, and its boot intent
-// is gone. No later daemon takes such a wake over, so a shutdown that arrives
-// after the store commit does not make it a handoff (#2937).
-var ErrWakeFailureSettled = errors.New("wake failure settled")
+// ErrWakeBootPending marks a failed wake whose launched boot is still
+// pending: the session stays Running with its boot intent, and the session
+// actor, in this daemon or the next, settles that boot. When shutdown is what
+// stopped such a wake, the next daemon owns its outcome (#2937).
+var ErrWakeBootPending = errors.New("wake boot pending")
 
-// settledWakeFailure is a settled wake's error, unchanged in its text, that
-// also matches ErrWakeFailureSettled.
-type settledWakeFailure struct{ err error }
+// pendingWakeBoot is a pending wake's error, unchanged in its text and its
+// chain, that also matches ErrWakeBootPending (core.RetryScheduled's idiom).
+type pendingWakeBoot struct{ err error }
 
-func (s settledWakeFailure) Error() string { return s.err.Error() }
-
-func (s settledWakeFailure) Unwrap() []error { return []error{s.err, ErrWakeFailureSettled} }
+func (p *pendingWakeBoot) Error() string        { return p.err.Error() }
+func (p *pendingWakeBoot) Unwrap() error        { return p.err }
+func (p *pendingWakeBoot) Is(target error) bool { return target == ErrWakeBootPending }
 
 // failedWakeBoot is the boot of a wake that failed.
 type failedWakeBoot struct {

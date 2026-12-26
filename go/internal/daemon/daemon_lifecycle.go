@@ -1286,6 +1286,23 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
+	// One read of the control: which cancel won, and whether shutdown has
+	// stopped the work's commands.
+	var cancelCause any
+	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok {
+			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
+			stopped = active.control.StoppedForShutdown()
+			if shutdownCancel {
+				cancelled = false
+			}
+			if cause, found := active.control.cancelCause(); found {
+				cancelCause = cause
+			}
+		}
+		return struct{}{}
+	})
 	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
@@ -1312,14 +1329,13 @@ func (t *lifecycleTask) run() {
 		// Unpark's last gate check is EndResumableWork("session unpark
 		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
 		// refusal means no launch was committed. The readiness wait after the
-		// launch holds no admission: shutdown ends it with whatever error it
-		// returns, while the worker may be starting, and the next daemon's
-		// actor attaches that worker (#2937). Either way the wake did not fail.
-		// A failure the store already settled is final, even when shutdown
-		// arrived after that commit: the store, not the timing, decides.
+		// launch holds no admission. When shutdown's cancel stopped it and the
+		// controller left the launched boot pending, the next daemon's actor
+		// settles that boot, so the wake did not fail (#2937). Every other
+		// failure is reported, whenever shutdown arrives.
 		failure, failed := lifecycleFailureOfResult(result)
 		handedOff = failed && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) ||
-			(!failure.wakeFailureSettled && stoppedForShutdown()))
+			(shutdownCancel && failure.wakeBootPending))
 	default:
 	}
 	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
@@ -1331,26 +1347,10 @@ func (t *lifecycleTask) run() {
 		yieldReason := core.RefusalPreconditionf("archive yielded to daemon handoff").WithCode(archiveHandoffRefusal)
 		result = failedLifecycleResult(lifecycleFailureOf(yieldReason))
 	}
-	// The outcome lines below describe the work: its result and its
-	// control as they stand here, before the controller reload. The reload
+	// The outcome lines below describe the work: its result as it stands
+	// here and its control as read above, before the controller reload. The reload
 	// is reported on its own, so neither can hide or repeat the other.
 	outcome := result
-	var cancelCause any
-	var cancelled, cancelledForFailure, stopped bool
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		if active, ok := owner.lifecycle[sessionID]; ok {
-			var shutdownCancel bool
-			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
-			stopped = active.control.StoppedForShutdown()
-			if shutdownCancel {
-				cancelled = false
-			}
-			if cause, found := active.control.cancelCause(); found {
-				cancelCause = cause
-			}
-		}
-		return struct{}{}
-	})
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
@@ -1470,7 +1470,7 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelled:
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case stopped && !outcomeFailure.wakeFailureSettled:
+		case stopped:
 			// Daemon exit stopped the work. Whatever the work returned is
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).

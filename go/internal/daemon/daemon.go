@@ -1002,9 +1002,9 @@ type lifecycleFailure struct {
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
-	// wakeFailureSettled: the store already holds a wake's failure as final,
-	// so no later daemon takes the wake over.
-	wakeFailureSettled bool
+	// wakeBootPending: a failed wake left its launched boot pending, for the
+	// session actor to settle.
+	wakeBootPending bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
@@ -1078,7 +1078,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
-		wakeFailureSettled:         errors.Is(errorArg, controller.ErrWakeFailureSettled),
+		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
 		localStore:                 store.IsLocalFailure(errorArg),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
