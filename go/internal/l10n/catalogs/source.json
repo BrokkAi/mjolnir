@@ -22912,6 +22912,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -28180,6 +28185,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -28736,6 +28746,16 @@
         "internal/server/server_validation.go"
       ]
     },
+    "the instance has no address to reach it at": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "the live session is unavailable": {
       "in": [
         "internal/server/server_api_sessions.go"
@@ -28749,6 +28769,21 @@
     "the move did not finish": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "the ownership marker is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the ownership marker names session %q at version %d": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the ownership marker read failed with status %d: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "the pending turn cancellation to finish": {
@@ -29541,6 +29576,11 @@
     "unexpected daemon identity reply %s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "unexpected ownership marker response %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "unexpected startup reply %s": {
