@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -508,14 +509,14 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					continue
 				case server.ControllerActionRefreshCapacity:
+					// target_id is a target ID, as the web capacity card
+					// sends it from a row's target_ids; a row's own ID
+					// names its host. The poller refreshes every host, so
+					// this only decides that some row lists the target.
 					targetID := action.TargetID
-					known := false
-					for _, target := range controlSnapshots.Borrow().Capacity {
-						if target.ID == targetID {
-							known = true
-							break
-						}
-					}
+					known := slices.ContainsFunc(controlSnapshots.Borrow().Capacity, func(row server.ViewerTargetCapacity) bool {
+						return slices.Contains(row.TargetIDs, targetID)
+					})
 					accepted := false
 					if known {
 						if feed := daemonRuntime.capacityFeed(); feed != nil {

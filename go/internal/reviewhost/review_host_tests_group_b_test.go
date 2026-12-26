@@ -98,14 +98,14 @@ func groupBSend(t *testing.T, reply reviewerReply, result async.Result[client.Re
 	}
 }
 
-// groupBRefusal is the text of a StartRefusal (`unwrap_err().0`).
+// groupBRefusal is the text of a core.Refusal (`unwrap_err().0`).
 func groupBRefusal(t *testing.T, err error) string {
 	t.Helper()
-	var refusal StartRefusal
-	if !errors.As(err, &refusal) {
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
 		t.Fatalf("expected a start refusal, got %v", err)
 	}
-	return string(refusal)
+	return refusal.Message()
 }
 
 // groupBHasOpenReview asks the host with a context bounded like the waits of

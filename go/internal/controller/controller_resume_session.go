@@ -95,7 +95,11 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 // resolving a larger size than the lease holds. Nil is only for callers
 // that make no admission decision (restart recovery, tests): the resume
 // then resolves the destination default itself, unclamped.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+//
+// Classification is what the daemon found when it classified the recorded
+// target, or nil when it did not classify it. Only a confirmed loss lets a
+// remote raw checkout convert; any other answer is refused in its own words.
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -104,7 +108,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		options,
 		repositoryPreflight,
 		nil,
-		loss,
+		classification,
 		executor,
 		onAccepted,
 		sizelessDefault,
@@ -172,12 +176,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault, prep)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, classification, executor, onAccepted, sizelessDefault, prep)
 	})
 }
 
@@ -191,8 +195,12 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
+	var loss *ConfirmedTargetLoss
+	if lost, confirmed := classification.(TargetLossClassificationLost); confirmed {
+		loss = lost.Value
+	}
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return none, err
@@ -621,7 +629,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	})
 	if plan == client.ResumePlanNeedsDaemonDecision {
 		if loss == nil {
-			return none, remoteRawRecoveryRefusal(&previous)
+			return none, remoteRawRecoveryRefusal(&previous, classification)
 		}
 		if selectedIsLegacy {
 			if _, err := lostRawLegacyRepository(archiveManifest); err != nil {

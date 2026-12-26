@@ -2574,7 +2574,8 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
-        "internal/core/transcript.go"
+        "internal/core/transcript.go",
+        "internal/review/review.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -3806,6 +3807,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
@@ -4035,6 +4037,16 @@
     ", disabled": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "- Finding: %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "- Finding: %s\n  Reason: %s": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "--after-seq and --limit require --session": {
@@ -19551,7 +19563,7 @@
     },
     "The recorded SSH host %s is reachable. Resume this session there.": {
       "in": [
-        "internal/controller/controller_resume.go"
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
@@ -25176,6 +25188,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "model %s does not offer %s as effort; choices: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -27140,6 +27157,11 @@
     "review: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "reviewer model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
       ]
     },
     "reviewer model discovery timed out for model %s": {
@@ -30161,6 +30183,11 @@
     "… [truncated]": {
       "in": [
         "internal/client/transcript.go"
+      ]
+    },
+    "…[overrides truncated]…": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

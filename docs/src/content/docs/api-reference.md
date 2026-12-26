@@ -313,6 +313,7 @@ without reading `config.toml`. It never fails.
 - `targets[].requires_project_directory` is `true` when the target needs an
   existing directory (`project_directory` on create) instead of a bundle. Only
   SSH bare targets require that directory to be a Git project.
+- `targets[].offers_attached_directories` is `true` when launch can attach host directories.
 - `targets[].availability` is `ready` (the last check passed), `stale` (the
   reading is old), `unavailable` (the last check failed), or `unknown` (no
   check yet, normal just after startup). A local Podman, Docker, or Apple
