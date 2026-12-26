@@ -1283,6 +1283,9 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 		// linked moves wt's registration "inside" the Git directory, to
 		// regs/wt, or "outside" the checkout, and links its entry there.
 		linked string
+		// orphan adds a module Git directory nothing claims to wt's
+		// registration, where the link leads.
+		orphan bool
 		// links are more entries in the worktrees folder, as name and
 		// target of a link.
 		links [][2]string
@@ -1310,6 +1313,8 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "linked registration outside that cannot be searched", locked: "worktrees/wt", mode: 0o600, linked: "outside", hidden: ".git/worktrees/wt"},
 		{name: "link to a registration through a folder that cannot be searched", locked: "regs", mode: 0o600, linked: "inside", hidden: ".git/worktrees/wt"},
 		{name: "linked registration of the captured linked worktree", locked: "worktrees/wt/gitdir", linked: "inside", own: true},
+		{name: "linked registration outside with an orphan module", locked: "worktrees/wt/modules", mode: 0o755, linked: "outside", orphan: true},
+		{name: "linked registration outside with modules that cannot be read", locked: "worktrees/wt/modules", linked: "outside", orphan: true},
 		{name: "linked registration whose gitdir is a link loop", locked: "worktrees/wt/gitdir", linked: "inside", loop: true, unrepresented: ".git/worktrees/wt"},
 		{name: "links to no registration", locked: "worktrees/.DS_Store", stray: true, links: [][2]string{{"loop", "loop"}, {"ghost", "missing"}, {"file", "../HEAD"}, {"through", "../HEAD/child"}, {"up", ".."}}},
 		{name: "link to a folder with no gitdir", locked: "worktrees/.DS_Store", stray: true, links: [][2]string{{"self", "."}}, unrepresented: ".git/worktrees/self"},
@@ -1342,6 +1347,9 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 				// Git finds the common directory from where the link leads.
 				snapMustDo(os.WriteFile(filepath.Join(moved, "commondir"), []byte(gitDir+"\n"), 0o644))
 				snapMustDo(os.Symlink(moved, entry))
+				if tc.orphan {
+					snapMustDo(os.MkdirAll(filepath.Join(moved, "modules", "orphan"), 0o755))
+				}
 			}
 			for _, link := range tc.links {
 				snapMustDo(os.Symlink(link[1], filepath.Join(gitDir, "worktrees", link[0])))
@@ -1962,6 +1970,56 @@ func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 				case !tc.refused && (err == nil) != (arguments[1] == "--raw"):
 					t.Errorf("%q: error %v, want Git to fail only on the invalid option", arguments, err)
 				}
+			}
+		})
+	}
+}
+
+// A submodule's worktree registration that is a link leading outside the
+// checkout is followed to find the worktree, which is unrepresented, but what
+// is behind the link is not scanned: teardown removes only the link.
+func TestASubmoduleWorktreeRegistrationLinkedOutsideIsNotScanned(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{name: "orphan module behind the link", mode: 0o755},
+		{name: "modules behind the link cannot be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			module := newSnapRepo(t)
+			snapGit(r.checkout, "-c", "protocol.file.allow=always", "submodule", "add", module.origin, "sub")
+			snapGit(r.checkout, "commit", "-m", "registered submodule")
+			snapGit(r.checkout, "push", "origin", "main")
+			sub := filepath.Join(r.checkout, "sub")
+			snapGit(sub, "worktree", "add", "--detach", filepath.Join(sub, "lane"))
+			moduleGitDir := filepath.Join(r.checkout, ".git", "modules", "sub")
+			entry := filepath.Join(moduleGitDir, "worktrees", "lane")
+			moved := filepath.Join(t.TempDir(), "lane")
+			snapMustDo(os.Rename(entry, moved))
+			snapMustDo(os.WriteFile(filepath.Join(moved, "commondir"), []byte(moduleGitDir+"\n"), 0o644))
+			snapMustDo(os.Symlink(moved, entry))
+			modules := filepath.Join(moved, "modules")
+			snapMustDo(os.MkdirAll(filepath.Join(modules, "orphan"), 0o755))
+			t.Cleanup(func() { snapMustDo(os.Chmod(modules, 0o755)) })
+			snapMustDo(os.Chmod(modules, tc.mode))
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
+			var blockers []string
+			for _, blocker := range inv.Blockers {
+				for _, path := range blocker.Paths {
+					blockers = append(blockers, fmt.Sprintf("%s %s", blocker.Kind.refusedKind(), strings.TrimPrefix(path.Value, root)))
+				}
+			}
+			if want := []string{"unrepresented_git_state sub/lane"}; !slices.Equal(blockers, want) {
+				t.Errorf("blockers %q, want %q", blockers, want)
 			}
 		})
 	}

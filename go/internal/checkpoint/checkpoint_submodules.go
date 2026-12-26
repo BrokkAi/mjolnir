@@ -967,14 +967,19 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	}
 	for _, registration := range registrations {
 		// A registration that is a link is reported where it is, and read
-		// where it leads, as Git reads it.
+		// where it leads, as Git reads it. The scan does not follow it: what
+		// it leads to is not in this Git directory, and teardown removes only
+		// the link.
 		admin, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			return err
 		}
+		inside := checkpointPathEqual(admin, registration.admin)
 		if root && snapshotPathSetContains(s.rootWorktrees, admin) {
-			if err := s.admin(admin, true); err != nil {
-				return err
+			if inside {
+				if err := s.admin(admin, true); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -1007,6 +1012,9 @@ func (s *structuralInspection) admin(path string, root bool) error {
 				Path:          checkout,
 				CanMoveInside: canMoveInside,
 			})
+		}
+		if !inside {
+			continue
 		}
 		if err := s.modules(gitJoin(admin, "modules")); err != nil {
 			return err
