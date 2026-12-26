@@ -1629,7 +1629,14 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 	case workerCommandPushBranch:
 		pushed, failure := checkpoint.PushBranch(checkpoint.SystemGit{}, command.repository, command.branch)
 		if failure != nil {
-			return pushError(failure)
+			var token string
+			// A hook's output in the error may hold the push's token. On Unix
+			// the parent read it from stdin before the re-exec, so it is here
+			// only as GH_TOKEN.
+			if command.githubCredential == string(core.BranchPushGithubToken) {
+				token = os.Getenv("GH_TOKEN")
+			}
+			return pushError(failure, token)
 		}
 		return printJSONLine(pushed)
 	}
@@ -1708,7 +1715,16 @@ func exportError(err error) error {
 // missing remote, an invalid branch, a folder in no repository and a remote
 // branch that has commits the session lacks are refusals; a push that ran
 // and failed otherwise stays an ordinary error.
-func pushError(err checkpoint.PushBranchError) error {
+func pushError(err checkpoint.PushBranchError, token string) error {
+	// Git's output, which holds the hooks' output, may hold token, the
+	// push's GitHub token: a hook can print its environment. The redacted
+	// error keeps no cause that Unwrap could still reach.
+	diagnostic := func(cause error) error {
+		if cause == nil || token == "" {
+			return cause
+		}
+		return errors.New(strings.ReplaceAll(cause.Error(), token, "[redacted]"))
+	}
 	switch err := err.(type) {
 	case nil:
 		return nil
@@ -1719,9 +1735,9 @@ func pushError(err checkpoint.PushBranchError) error {
 	case checkpoint.PushBranchErrorNotInRepository:
 		return wordedRefusal(err.Words(), nil)
 	case checkpoint.PushBranchErrorNonFastForward:
-		return wordedRefusal(err.Words(), err.Err)
+		return wordedRefusal(err.Words(), diagnostic(err.Err))
 	case checkpoint.PushBranchErrorFailed:
-		return err.Err
+		return diagnostic(err.Err)
 	default:
 		return err
 	}

@@ -45,7 +45,9 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 		password string
 		// noGh leaves the target without a `gh` of its own.
 		noGh bool
+		fail bool
 	}{
+		{name: "failing hook", credential: "token", input: "resolved-token", fail: true},
 		{name: "with GitHub credentials", password: "session-token"},
 		{name: "with the resolved token", credential: "token", input: "resolved-token", password: "resolved-token"},
 		{name: "with a resolved token at the size limit", credential: "token", input: strings.Repeat("t", core.MaxGithubTokenBytes), password: strings.Repeat("t", core.MaxGithubTokenBytes)},
@@ -87,7 +89,18 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 			runGit(repository, "commit", "-q", "--allow-empty", "-m", "initial")
 			runGit(repository, "remote", "add", "origin", remote)
 			runGit(repository, "config", "user.email", "local@example.invalid")
-			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\ngit config user.email > .git/email\nslopcop > .git/slopcop 2>&1\nexit 0\n"
+			hook := `#!/bin/sh
+printf 'protocol=https\nhost=github.com\n\n' | git credential fill > .git/filled 2>&1
+git config user.email > .git/email
+slopcop > .git/slopcop 2>&1
+gh auth status > .git/gh
+exit 0
+`
+			if test.fail {
+				hook = "#!/bin/sh\nprintf 'GH_TOKEN=%s\\n' \"$GH_TOKEN\" >&2\nexit 1\n"
+			} else if credentialFree || test.credential == "none" {
+				hook = strings.TrimSuffix(hook, "exit 0\n") + "if gh auth token; then exit 1; fi\n"
+			}
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -99,6 +112,10 @@ printf 'token=%s\n' "${SLOPCOP_TOKEN-unset}"
 				systemPath = pathWithoutGh(t, directory, systemPath)
 			} else {
 				core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+if [ "${2-}" != git-credential ]; then
+    printf '%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}"
+    exit 0
+fi
 [ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
 cat >/dev/null
 if [ "${3-}" = get ]; then
@@ -184,6 +201,12 @@ fi
 			}
 			command.Env = append(command.Env, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 			output, err := core.RunWithInput(command, []byte(test.input))
+			if test.fail {
+				if err != nil || output.Status.Success() || strings.Contains(string(output.Stderr), test.input) || !strings.Contains(string(output.Stderr), "[redacted]") {
+					t.Fatalf("failed push did not redact token (%v): %s", err, output.Stderr)
+				}
+				return
+			}
 			if err != nil || !output.Status.Success() {
 				t.Fatalf("push: %v\nstdout: %s\nstderr: %s", err, output.Stdout, output.Stderr)
 			}
@@ -210,6 +233,25 @@ fi
 			}
 			if hooked, err := os.ReadFile(filepath.Join(repository, ".git", "slopcop")); err != nil || !strings.Contains(string(hooked), "token=slopcop-staged-token\n") {
 				t.Fatalf("the hook's slopcop printed %q (%v), want the staged login", hooked, err)
+			}
+			if !test.noGh {
+				got, err := os.ReadFile(filepath.Join(repository, ".git", "gh"))
+				token, config := test.password, ""
+				if credentialFree || test.credential == "none" {
+					token = "unset"
+					config = filepath.Join(root, string(setupName), "gh-without-credentials")
+					if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
+						t.Fatalf("empty gh config: %v %v", entries, err)
+					}
+				}
+				want := "auth status|" + token + "|unset|" + config
+				fields := strings.Split(strings.TrimSpace(string(got)), "|")
+				if len(fields) == 4 && fields[3] != "" {
+					fields[3] = filepath.Clean(fields[3])
+				}
+				if err != nil || strings.Join(fields, "|") != want {
+					t.Errorf("hook gh got %q (%v), want %.100q", got, err, want)
+				}
 			}
 			if credentialFree {
 				return
