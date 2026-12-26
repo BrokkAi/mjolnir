@@ -2093,6 +2093,39 @@ func TestGlideMessageResumesThroughToolAndRestart(t *testing.T) {
 	}
 }
 
+// A reply that draws nothing shows nothing to rate, and the reply before it
+// must not be rated again in its place, however long the invisible reply is.
+// Text that follows an invisible first chunk is still one message.
+func TestGlideMessageSkipsRepliesThatDrawNothing(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "invisible", prompt("What was built?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("built"), "The worker.")
+	settledReplyWithID(t, r, settledID("reset"), "\x1b[0m")
+	settledReplyWithID(t, r, settledID("marks"), "\u202c\u2066")
+	settledReplyWithID(t, r, settledID("spaces"), "  ")
+	settledReplyWithID(t, r, settledID("spaces"), "\n")
+	long := strings.Repeat("\x1b[0m\u202c", 1000)
+	settledReplyWithID(t, r, settledID("long"), long)
+	settledReplyWithID(t, r, settledID("split"), long+"\x1b[")
+	settledReplyWithID(t, r, settledID("split"), "0m")
+	settledReplyWithID(t, r, settledID("late"), "\x1b[0m")
+	settledReplyWithID(t, r, settledID("late"), "Tests pass.")
+	finishPrompt(r, "invisible")
+	rated := map[string]string{}
+	for id, rating := range r.snapshot.PendingRatings {
+		_, replies := rating.Get().Evidence.Authorization.LatestExchange()
+		rated[id] = replies[len(replies)-1].Text
+	}
+	want := map[string]string{"agent:built": "The worker.", "agent:late": "\x1b[0mTests pass."}
+	if !reflect.DeepEqual(rated, want) {
+		t.Fatalf("rated %q, want %q", rated, want)
+	}
+}
+
 func TestGlideDisabledDoesNotBackfillMessagesOnReplay(t *testing.T) {
 	dir := t.TempDir()
 	r := settledClaudeRelay(t, dir)

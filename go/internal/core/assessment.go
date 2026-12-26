@@ -463,7 +463,14 @@ type ContextHistory struct {
 	AuthorizationComplete   bool              `json:"authorization_complete"`
 	AssistantHistoryOmitted bool              `json:"assistant_history_omitted"`
 	OpenAssistantID         *string           `json:"open_assistant_id"`
-	FinalReplyOmitted       bool              `json:"final_reply_omitted"`
+	// OpenAssistantPrefix is the open reply's text while it draws nothing
+	// (VisibleTextBlank). A reply takes an entry only once it draws
+	// something, as in the evidence the daemon rebuilds; the entry then
+	// starts with this text, so it holds the reply as streamed. Past the
+	// size of an untrimmed message only its tail is kept
+	// (boundBlankPrefix), never a trim marker.
+	OpenAssistantPrefix string `json:"open_assistant_prefix,omitempty"`
+	FinalReplyOmitted   bool   `json:"final_reply_omitted"`
 	// SetAsideThrough is how many leading stored entries the person set
 	// aside without a message of their own (a dismissed `?` or an answered
 	// elicitation): an exclusive end position in Messages. Every method that
@@ -701,7 +708,7 @@ func (h *ContextHistory) HandbackUser(id string, prompt []schema.ContentBlock) {
 }
 
 func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock, handback bool) bool {
-	h.OpenAssistantID = nil
+	h.CloseAssistant()
 	var text strings.Builder
 	nonText := false
 	for _, block := range prompt {
@@ -760,6 +767,34 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		fence = n - 1
 	}
 	h.SetAsideThrough = &fence
+	if throughOpen {
+		h.OpenAssistantPrefix = ""
+	}
+}
+
+// boundBlankPrefix keeps a reply that draws nothing within one untrimmed
+// message without a marker. Past that it keeps the tail, from its first
+// escape when the cut fell inside a sequence, so an escape split across
+// chunks still completes; the result always draws nothing.
+func boundBlankPrefix(text string) string {
+	if len(text) <= MessageHeadBytes+MessageTailBytes {
+		return text
+	}
+	tail := text[agentCeilCharBoundary(text, len(text)-MessageTailBytes):]
+	if VisibleTextBlank(tail) {
+		return tail
+	}
+	if index := strings.IndexByte(tail, 0x1b); index >= 0 && VisibleTextBlank(tail[index:]) {
+		return tail[index:]
+	}
+	return ""
+}
+
+// CloseAssistant ends the open reply: the next text starts a new entry, and
+// text of the reply that drew nothing goes with it.
+func (h *ContextHistory) CloseAssistant() {
+	h.OpenAssistantID = nil
+	h.OpenAssistantPrefix = ""
 }
 
 // ReaderView is the history as readers must see it. It is stored as written
@@ -826,8 +861,21 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 		last := &h.Messages[lastIndex]
 		appendTrimmed(&last.Text, text)
 	} else {
+		// A reply that draws nothing so far is no message yet: it takes no
+		// entry, no budget and no place under MaxMessages.
+		// Decide before trimming: the trim marker is visible text.
+		reply := ""
+		if h.OpenAssistantID != nil && *h.OpenAssistantID == resolved {
+			reply = h.OpenAssistantPrefix
+		}
+		if combined := reply + text; VisibleTextBlank(combined) {
+			h.OpenAssistantID, h.OpenAssistantPrefix = &resolved, boundBlankPrefix(combined)
+			return
+		}
+		appendTrimmed(&reply, text)
+		h.OpenAssistantPrefix = ""
 		h.FinalReplyOmitted = false
-		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: TrimMiddle(text)})
+		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply})
 	}
 	h.OpenAssistantID = &resolved
 	// Oldest assistant entries give way to the byte budget and the wire cap;

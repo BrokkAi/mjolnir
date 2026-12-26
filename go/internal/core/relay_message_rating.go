@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -34,6 +35,15 @@ type MessageStream struct {
 	Position      MessagePosition      `json:"position"`
 	Last          uint64               `json:"last"`
 	AtMs          int64                `json:"at_ms"`
+}
+
+// contextID is the id the assessment history gives the open message: a
+// named message keeps its provider id there.
+func (m *MessageStream) contextID() string {
+	if m.Position.Named {
+		return strings.TrimPrefix(m.Open, "agent:")
+	}
+	return m.Open
 }
 
 // MessageRatingPolicyResult records the per-question latch state and cutoffs
@@ -259,10 +269,12 @@ func (s *RelaySnapshot) queueMessage() {
 	history = history.ReaderView()
 	user, replies := history.LatestExchange()
 	appendTrimmed(&user, stream.FormReplies)
-	if len(replies) == 0 {
+	// A message that draws nothing has no entry in the exchange, and an
+	// earlier reply must not be rated in its place.
+	target := stream.contextID()
+	if !slices.ContainsFunc(replies, func(m EvidenceMessage) bool { return m.ID == target }) {
 		return
 	}
-	target := replies[len(replies)-1].ID
 	// The transcript appends every fragment of the same provider ID, even
 	// across prompts. Only the comparison replies belong to this exchange.
 	text := ""
@@ -277,11 +289,11 @@ func (s *RelaySnapshot) queueMessage() {
 			messages = append(messages, m)
 		}
 	}
-	if strings.TrimSpace(text) == "" {
+	if VisibleTextBlank(text) {
 		return
 	}
 	history.Messages = append(messages, EvidenceMessage{ID: id, Role: "assistant", Text: text})
-	history.OpenAssistantID = nil
+	history.CloseAssistant()
 	// Resolve identity at queue time. An earlier version might have
 	// finished classifying while this one was still streaming.
 	pos := stream.Position
