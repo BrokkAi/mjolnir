@@ -358,10 +358,12 @@ func InstanceName() (string, bool) {
 
 // MjCommand formats a suggested command for the current instance. Startup
 // validates the name with ValidateID, allowing only ASCII letters, digits,
-// '.', '-' and '_', so the instance name needs no shell quoting.
+// '.', '-' and '_', so the instance name needs no shell quoting. The name is
+// joined with '=' so one that begins with '-' parses as the option's value
+// rather than as another flag.
 func MjCommand(arguments string) string {
 	if instance, ok := InstanceName(); ok {
-		return "mj --instance " + instance + " " + arguments
+		return "mj --instance=" + instance + " " + arguments
 	}
 	return "mj " + arguments
 }

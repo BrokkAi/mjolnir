@@ -1467,7 +1467,7 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 				})
 				want := strings.NewReplacer("HOME", home, "SECRETS", core.SecretsPath()).Replace(tc.want)
 				if instance != "" {
-					want = strings.ReplaceAll(want, "`mj ", "`mj --instance work ")
+					want = strings.ReplaceAll(want, "`mj ", "`mj --instance=work ")
 				}
 				if !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
 					t.Fatalf("got %s\nwant %s", got, want)

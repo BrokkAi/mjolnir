@@ -586,7 +586,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	}
 	configTestContains(t, err.Error(), "signed in to a DeepSeek account")
 	configTestLacks(t, err.Error(), "account-token")
-	configTestContains(t, err.Error(), "run `mj --instance work daemon restart`")
+	configTestContains(t, err.Error(), "run `mj --instance=work daemon restart`")
 
 	// DSH refuses a store others can read, so its key is never used. A key
 	// from another source still works, because the session sends only the
@@ -4301,7 +4301,7 @@ func TestAStandardRuntimeCopyCountsAsConfiguredOnceAnEditChangesIt(t *testing.T)
 func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 	home := t.TempDir()
 	site := ProfileOnlySite(ThisMachineOS())
-	for _, tc := range []struct{ instance, command string }{{"", "mj"}, {"work", "mj --instance work"}} {
+	for _, tc := range []struct{ instance, command string }{{"", "mj"}, {"work", "mj --instance=work"}, {"-work", "mj --instance=-work"}} {
 		t.Run(tc.command, func(t *testing.T) {
 			t.Setenv("MJ_INSTANCE", tc.instance)
 			login := tc.command + " login --profile p"
