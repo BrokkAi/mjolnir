@@ -60,6 +60,10 @@ func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.
 	return core.ExecuteCommandToFile(e.Executor, &remote, output)
 }
 
+// RunsGitOnRemoteHost is always true: Git runs on e.SSH, over SSH or through
+// its Windows helper.
+func (e *RemoteGitExecutor) RunsGitOnRemoteHost() bool { return true }
+
 func (e *RemoteGitExecutor) PauseDeadline() *core.DeadlinePause {
 	return e.Executor.PauseDeadline()
 }

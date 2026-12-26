@@ -47,6 +47,9 @@ type lifecycleStart struct {
 	origin                 core.LifecycleOrigin
 	resumeWorkspaceID      *string
 	requestKey             *string
+	// A fresh upgrade also admits retries of the intent it will record,
+	// even before it publishes acceptance.
+	upgradeRetryKey *string
 	// The control the caller keeps to cancel or commit the operation; a new
 	// one when the caller does not need it.
 	control         *LifecycleControl
@@ -970,6 +973,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		resumeDestination: nil,
 		notice:            nil,
 		requestKey:        requestKey,
+		upgradeRetryKey:   start.upgradeRetryKey,
 		moveGuard:         moveGuard,
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),

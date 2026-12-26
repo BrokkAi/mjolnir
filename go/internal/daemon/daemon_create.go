@@ -163,19 +163,19 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	}
 	sessionID := registered.Session.ID
 	providerReservation.CommitSession(&sessionID)
+	// What creation changed is one notice: the dashboard shows the latest
+	// notice in one slot, so separate ones would hide all but the last.
 	if primary != nil {
 		primary.selected.Reservation.CommitSession(&sessionID)
 		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
 		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
-			r.pushNoticef(sessionID,
+			placementNotices = append(placementNotices, l10n.Msg(
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
-				registered.Session.LastProfile, primary.selected.Model, errorChainText(err))
+				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
 		}
 	}
-	// What creation changed is one notice: the dashboard shows the latest
-	// notice in one slot, so separate ones would hide all but the last.
 	if warning != nil {
 		// The delegation and container-size warnings are still built as
 		// English sentences by the code that decides them.
@@ -187,7 +187,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		placementNotices = append([]l10n.Message{plainDirectoryNotice(reason)}, placementNotices...)
 	}
 	if len(placementNotices) > 0 {
-		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
+		r.pushCreationNoticeMsg(sessionID, joinNotices(placementNotices))
 	}
 	return registered, nil
 }

@@ -715,6 +715,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		printNoninteractiveWelcome()
 		return nil
 	}
+	// Resolve the home before any screen is drawn; later calls read the
+	// remembered answer (core.UserHome).
+	core.UserHome()
 	_, daemonRun := parsed.command.(commandDaemonRun)
 	if daemonRun {
 		// Set this before starting work: the launcher's session checkout can

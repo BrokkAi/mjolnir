@@ -227,18 +227,22 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	if checkout != "" {
 		args = append([]string{"-C", checkout}, args...)
 	}
-	command := UnattendedRemoteGit(fetchURL, args).WithPurpose("resolve remote default branch")
+	command, err := UnattendedRemoteGit(fetchURL, args, executor)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), RedactGitDiagnostic(err.Error(), fetchURL))
+	}
+	command = command.WithPurpose("resolve remote default branch")
 
 	output, err := executor.Execute(&command)
 	if err != nil {
-		detail := sanitizeDiagnostic(err.Error(), fetchURL)
+		detail := RedactGitDiagnostic(err.Error(), fetchURL)
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
-		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
+		detail := RedactGitDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
 		if detail == "" {
 			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(fetchURL), output.Status)
 		}
@@ -251,16 +255,19 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	return branch, nil
 }
 
-// UnattendedRemoteGit scopes GitHub token/CLI authentication to one
-// command. url is the URL Git reaches, even when args name a remote; use
-// DisplayURL for diagnostics.
-func UnattendedRemoteGit(url string, args []string) CommandSpec {
+// UnattendedRemoteGit is a Git command that reaches url, to run through
+// executor with no one present (UnattendedNetworkGit), with GitHub token/CLI
+// authentication scoped to it. url is the URL Git reaches, even when args
+// name a remote; use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, args []string, executor CommandExecutor) (CommandSpec, error) {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
 		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
 	}
-	UnattendedGitEnvironment(&command)
-	return command
+	if err := UnattendedNetworkGit(&command, executor); err != nil {
+		return CommandSpec{}, err
+	}
+	return command, nil
 }
 
 // ValidateNetworkURL validates that a Git endpoint uses a network transport.
@@ -454,10 +461,37 @@ func asciiEqualFold(left, right string) bool {
 	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
-// DisplayURL returns a URL suitable for diagnostics or persistence in
-// user-visible state. Userinfo is removed from both URL and scp-style SSH
-// spellings.
+// DisplayURL is a Git URL for people to read: diagnostics, errors, previews
+// and links. It removes the userinfo of a URL or scp-style SSH spelling and
+// the query and fragment of an HTTP(S) URL, where a fetch URL can carry an
+// access token. Git passes a `?` or `#` in any other spelling to the server
+// as part of the path, so those are kept.
 func DisplayURL(url string) string {
+	display := withoutUserinfo(url)
+	if start := httpQueryStart(display); start >= 0 {
+		display = display[:start]
+	}
+	return display
+}
+
+// httpQueryStart is where the query or fragment of an HTTP(S) URL begins in
+// url, or -1 when url is not HTTP(S) or has neither.
+func httpQueryStart(url string) int {
+	scheme, rest, found := strings.Cut(url, "://")
+	if !found || (!asciiEqualFold(scheme, "http") && !asciiEqualFold(scheme, "https")) {
+		return -1
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		return len(scheme) + len("://") + end
+	}
+	return -1
+}
+
+// withoutUserinfo removes the userinfo of a URL, as the URL parser
+// serializes it, or of an scp-style SSH spelling. Stored repository identity
+// keys are built from it, so it keeps a URL's query and fragment; show
+// DisplayURL instead.
+func withoutUserinfo(url string) string {
 	if parsed, ok := parseRustURL(url); ok {
 		parsed.username = ""
 		parsed.password = nil
@@ -483,29 +517,34 @@ func DisplayURL(url string) string {
 	return url
 }
 
-// DisplayRepositoryURL is DisplayURL without a URL's query or fragment, for
-// a link that names a repository: a fetch URL can carry an access token in
-// its query. An scp-style SSH spelling has neither, and a `#` in its path is
-// part of the path.
-func DisplayRepositoryURL(url string) string {
-	schemeEnd := strings.Index(url, "://")
-	if schemeEnd < 0 {
-		return DisplayURL(url)
+// RedactGitDiagnostic is text from Git, or an error about running it, with
+// source shown as DisplayURL shows it. Git names a URL in its own messages
+// without the userinfo or the fragment and with `/` or `/info/refs`
+// appended, so the parts of an HTTP(S) URL's address, query and fragment are
+// each replaced wherever they appear.
+func RedactGitDiagnostic(text string, source string) string {
+	display := DisplayURL(source)
+	text = strings.ReplaceAll(text, source, display)
+	start := httpQueryStart(source)
+	if start < 0 {
+		return text
 	}
-	if parsed, ok := parseRustURL(url); ok {
-		parsed.username = ""
-		parsed.password = nil
-		parsed.query = nil
-		parsed.fragment = nil
-		return parsed.String()
+	if address := source[:start]; address != display {
+		text = strings.ReplaceAll(text, address, display)
 	}
-	display := DisplayURL(url)
-	if schemeEnd = strings.Index(display, "://"); schemeEnd >= 0 {
-		if end := strings.IndexAny(display[schemeEnd+3:], "?#"); end >= 0 {
-			display = display[:schemeEnd+3+end]
+	// A lone `?` or `#` is no secret, and removing it everywhere would garble the text.
+	remove := func(part string) {
+		if len(part) > 1 {
+			text = strings.ReplaceAll(text, part, "")
 		}
 	}
-	return display
+	tail := source[start:]
+	remove(tail)
+	if query, fragment, both := strings.Cut(tail, "#"); both {
+		remove(query)
+		remove("#" + fragment)
+	}
+	return text
 }
 
 func ExpandGithubSource(source string) (string, error) {
@@ -954,10 +993,6 @@ func isWindowsAbsolutePath(value string) bool {
 	first := value[0]
 	return ((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) &&
 		value[1] == ':' && (value[2] == '/' || value[2] == '\\')
-}
-
-func sanitizeDiagnostic(text string, source string) string {
-	return strings.ReplaceAll(text, source, DisplayURL(source))
 }
 
 // rustURL is a URL as Rust's `url` crate (the WHATWG URL standard) parses

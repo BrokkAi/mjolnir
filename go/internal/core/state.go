@@ -3411,6 +3411,16 @@ func (r *SessionRecord) HasPollableTarget() bool {
 	return r.State.HasRelayActor() && r.Target != nil
 }
 
+// HasLiveCheckout reports whether the session's checkout can be read on its
+// target. A stopped session can keep its locator while cleanup of its target
+// is deferred, but its checkpoint is then the only copy of its work, so it has
+// no live checkout. Every reader of a session's checkout asks here: patch and
+// bundle exports of a session without one read its checkpoint, and diffs,
+// file reads and branch pushes are refused.
+func (r *SessionRecord) HasLiveCheckout() bool {
+	return r.Target != nil && r.State != SessionStateStopped
+}
+
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
 // environment is never restored from a recovery copy.
 func BorrowedRecoveryRefusal() Refusal {

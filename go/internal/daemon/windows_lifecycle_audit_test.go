@@ -268,13 +268,13 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	localOrigin := store.TestGit(localCheckout, []string{"remote", "get-url", "origin"})
 	store.TestGit(localCheckout, []string{"remote", "set-url", "origin", "https://example.test/checkout.git"})
 	checkout := `C:\Users\dev\checkout`
+	// The environment of a local read of a checkout: the unattended one,
+	// with Git's messages in English.
+	var unattended core.CommandSpec
+	core.UnattendedGitEnvironment(&unattended)
+	unattended.Env["LC_ALL"] = "C"
 	gitRequest := func(name string, args ...string) {
-		encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: append([]string{"-C", checkout}, args...), Env: map[string]string{
-			"GIT_NO_LAZY_FETCH":   "1",
-			"GIT_SSH_COMMAND":     "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15",
-			"GIT_TERMINAL_PROMPT": "0",
-			"LC_ALL":              "C",
-		}})
+		encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: append([]string{"-C", checkout}, args...), Env: unattended.Env})
 		if err != nil {
 			t.Fatal(err)
 		}

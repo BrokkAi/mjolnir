@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getProfileProviders, selectProviderProfile } from '../../api/client';
-import type { LaunchProfile, QuotaProvider } from '../../api/types';
+import type { LaunchProfile, MoveContainerSettings, QuotaProvider } from '../../api/types';
 import { t, tf, tn } from '../../l10n';
 
 function describe(error: unknown): string {
@@ -27,7 +27,7 @@ export function useProfilePicker(
   profileId: string,
   setProfileId: (id: string) => void,
   targetId: string,
-  move?: { sessionId: string; catalogRevision: string },
+  move?: { sessionId: string; catalogRevision: string; containerSettings: MoveContainerSettings },
   workspace?: { bundleId?: string; hasMounts: boolean; repositories?: string } | null,
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
@@ -42,12 +42,13 @@ export function useProfilePicker(
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
   const bundleId = workspace?.bundleId;
   const hasMounts = workspace?.hasMounts;
+  const settingsKey = JSON.stringify(move?.containerSettings ?? hasMounts);
   const repositories = workspace?.repositories;
-  const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; hasMounts?: boolean; repositories?: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
+  const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; settingsKey?: string; repositories?: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
   const resolutionRef = useRef(resolution);
   resolutionRef.current = resolution;
   const resolvedTarget = resolution?.confirmed && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId &&
-    resolution.bundleId === bundleId && resolution.hasMounts === hasMounts && resolution.repositories === repositories
+    resolution.bundleId === bundleId && resolution.settingsKey === settingsKey && resolution.repositories === repositories
     ? resolution.target : null;
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -152,17 +153,17 @@ export function useProfilePicker(
     setError('');
     const previous = resolutionRef.current;
     const pinnedId = previous && previous.sessionId === moveSessionId &&
-      previous.target === targetId && (!moveSessionId || previous.hasMounts === hasMounts) ? previous.id : null;
+      previous.target === targetId && (!moveSessionId || previous.settingsKey === settingsKey) ? previous.id : null;
     selectProviderProfile({
       provider: autoProvider, profile_id: pinnedId, target_template_id: targetId || null,
       has_additional_mounts: hasMounts,
-      ...(moveSessionId ? { move_session_id: moveSessionId } : { bundle_id: bundleId }),
+      ...(moveSessionId ? { move_session_id: moveSessionId, ...move?.containerSettings } : { bundle_id: bundleId }),
     }, controller.signal)
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
           if (moveSessionId && pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
           setProfileId(id);
-          setResolution({ id, target: targetId, bundleId, hasMounts, repositories, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
+          setResolution({ id, target: targetId, bundleId, settingsKey, repositories, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
         }
       })
       .catch(failure => {
@@ -172,7 +173,7 @@ export function useProfilePicker(
         }
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, hasMounts, repositories, retry, setProfileId, moveSessionId, catalogRevision, choice]);
+  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, settingsKey, repositories, retry, setProfileId, moveSessionId, catalogRevision, choice]);
 
   useEffect(() => {
     const provider = providerForProfile(currentProviders, profileId);

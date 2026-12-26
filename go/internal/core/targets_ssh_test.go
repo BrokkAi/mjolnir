@@ -376,11 +376,11 @@ func stringPointer(value string) *string { return &value }
 // own sessions against a master.
 func TestControlSocketsLiveInADirectoryPerInstance(t *testing.T) {
 	skipWithoutSSHConnectionSharing(t)
-	runtimeDir := stringPointer("/run/user/1000")
-	if got := defaultControlDir(runtimeDir, controlDirIdentity(stringPointer("hel2"), nil)); got != "/run/user/1000/mjolnir/hel2" {
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+	if got := defaultControlDir(controlDirIdentity(stringPointer("hel2"), nil)); got != "/run/user/1000/mjolnir/hel2" {
 		t.Fatal(got)
 	}
-	if got := defaultControlDir(runtimeDir, controlDirIdentity(nil, nil)); got != "/run/user/1000/mjolnir/default" {
+	if got := defaultControlDir(controlDirIdentity(nil, nil)); got != "/run/user/1000/mjolnir/default" {
 		t.Fatal(got)
 	}
 }
@@ -393,22 +393,22 @@ func TestControlSocketsLiveInADirectoryPerInstance(t *testing.T) {
 // Hard-won: 5cd9c555: MJ_DATA_DIR-only daemons reused default-instance sockets and swept each other’s locks.
 func TestADataDirectoryOverrideGetsItsOwnSocketDirectory(t *testing.T) {
 	skipWithoutSSHConnectionSharing(t)
-	runtimeDir := stringPointer("/run/user/1000")
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
 	lab := "/tmp/lab-a/data"
 	otherLab := "/tmp/lab-b/data"
-	labDir := defaultControlDir(runtimeDir, controlDirIdentity(nil, &lab))
+	labDir := defaultControlDir(controlDirIdentity(nil, &lab))
 	if labDir == "/run/user/1000/mjolnir/default" {
 		t.Fatal(labDir)
 	}
 	if want := filepath.Join("/run/user/1000/mjolnir", LegacyInstanceIdentityFor("", lab)); labDir != want {
 		t.Fatalf("%q != %q", labDir, want)
 	}
-	if labDir == defaultControlDir(runtimeDir, controlDirIdentity(nil, &otherLab)) {
+	if labDir == defaultControlDir(controlDirIdentity(nil, &otherLab)) {
 		t.Fatal("two labs share a directory")
 	}
 	// A named instance keeps its name whatever its data directory, as
 	// `legacy_instance_identity_for` does.
-	if got := defaultControlDir(runtimeDir, controlDirIdentity(stringPointer("hel2"), &lab)); got != "/run/user/1000/mjolnir/hel2" {
+	if got := defaultControlDir(controlDirIdentity(stringPointer("hel2"), &lab)); got != "/run/user/1000/mjolnir/hel2" {
 		t.Fatal(got)
 	}
 }

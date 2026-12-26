@@ -52,7 +52,7 @@ func fetchUsesGithubToken(repository *core.ProjectRepository, accepted *core.Net
 	return github != nil && github.IsDefaultEndpoint()
 }
 
-func fetchSourceCommit(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, commit string, githubToken githubTokenSource) (core.CommandOutput, error) {
+func fetchSourceCommit(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, commit string, githubToken core.GithubTokenSource) (core.CommandOutput, error) {
 	var arguments []string
 	var token *string
 	if fetchUsesGithubToken(configured, acceptedSource) {
@@ -100,7 +100,9 @@ func fetchSourceCommit(executor core.CommandExecutor, repository string, configu
 		commit,
 	)
 	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
-	core.UnattendedGitEnvironment(&command)
+	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+		return core.CommandOutput{}, err
+	}
 	if token != nil {
 		command.Env["GH_TOKEN"] = *token
 	}
@@ -167,7 +169,7 @@ func rawRecoveryCredentialState(session *core.SessionRecord, conversion *rawToWo
 // cross-target (`RawToWorkspace`) resume. If the starting commit exists only
 // in `source_repository` on the original target, refuse with the ExecPlan's
 // exact guidance.
-func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken githubTokenSource) error {
+func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken core.GithubTokenSource) error {
 	refusal := func() error {
 		return core.RefusalPreconditionf(
 			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",
