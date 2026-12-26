@@ -554,7 +554,7 @@ func restartRefusal(session *ViewerSession) *apiError {
 	if session.State == "suspended" {
 		state = core.SessionStateStopped
 	}
-	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.HasResumeSource()))
+	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.FailedLaunchRetry, session.ResumeSource))
 }
 
 // validateActionAgainst is the validation proper. liveConfigOptions is the
