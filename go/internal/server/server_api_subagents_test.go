@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -279,7 +280,7 @@ func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, h
 			}
 		}
 		for _, entry := range stage.candidates.Unavailable {
-			if !slices.Contains(tried, entry[0]) {
+			if !slices.Contains(tried, entry.ProfileID) {
 				fresh = true
 			}
 		}
@@ -706,7 +707,7 @@ func TestAPinnedProfileMustBeEligibleAndOfferTheModel(t *testing.T) {
 	candidates := func() accounts.SubagentCandidates {
 		return accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{profileCandidate("codex", percentLeft(5), "luna")},
-			Unavailable: [][2]string{{"glm", "not signed in"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "glm", Reason: l10n.Msg("%s", "not signed in")}},
 		}
 	}
 	backend := &fakeSelectionBackend{candidates: candidates()}
@@ -820,7 +821,7 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 	telemetryStore := accounts.NewQuotaTelemetryStore()
 	backend := &fakeSelectionBackend{
 		telemetryStore: telemetryStore,
-		candidates:     accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+		candidates:     accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: []accounts.UnavailableProfile{}},
 	}
 	// The first draw is weighted; repeat within a small bound until the
 	// failing probe is drawn, then verify the redraw observes the placements
@@ -828,7 +829,7 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 	verified := false
 	for range 64 {
 		selected, err := resolveModelProfileSelectionFrom(context.Background(), backend,
-			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: []accounts.UnavailableProfile{}},
 			nil, "gpt-6.1-sol", effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
 			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"), nil)
 		selected = requireSelected(t, selected, err)
@@ -877,7 +878,7 @@ func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
 	backend := &fakeSelectionBackend{
 		staged: []stagedCandidates{
 			{at: 0, candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{rateLimited}}},
-			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: [][2]string{{"signed-out", "capability probe failed"}}}},
+			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: []accounts.UnavailableProfile{{ProfileID: "signed-out", Reason: l10n.Msg("%s", "capability probe failed")}}}},
 		},
 	}
 	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
@@ -888,13 +889,13 @@ func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
 
 // A profile whose ID is the tail of an already listed one is still listed.
 func TestReviewerRefusalListsAnUncheckedProfileNamedLikeAListedOne(t *testing.T) {
-	stage := func(offered []accounts.SubagentCandidate, unavailable ...[2]string) stagedCandidates {
+	stage := func(offered []accounts.SubagentCandidate, unavailable ...accounts.UnavailableProfile) stagedCandidates {
 		return stagedCandidates{at: 0, candidates: accounts.SubagentCandidates{Offered: offered, Unavailable: unavailable}}
 	}
 	backend := &fakeSelectionBackend{
 		staged: []stagedCandidates{
-			stage([]accounts.SubagentCandidate{profileCandidate("other", percentLeft(70), "flash")}, [2]string{"team-terra", "probe failed"}),
-			stage(nil, [2]string{"terra", "login expired"}),
+			stage([]accounts.SubagentCandidate{profileCandidate("other", percentLeft(70), "flash")}, accounts.UnavailableProfile{ProfileID: "team-terra", Reason: l10n.Msg("%s", "probe failed")}),
+			stage(nil, accounts.UnavailableProfile{ProfileID: "terra", Reason: l10n.Msg("%s", "login expired")}),
 		},
 	}
 	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
@@ -1507,8 +1508,8 @@ func TestCopiedPlacementRefusesActionablyWhenEveryProfileIsUnavailable(t *testin
 	config := core.DefaultConfig()
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	backend := &fakeSelectionBackend{candidatesErr: &NoAvailableProfilesError{
-		Unavailable: [][2]string{{"claude", "its login file is missing"}},
-		Message:     "no configured profile is available: claude (its login file is missing)",
+		Unavailable: []accounts.UnavailableProfile{{ProfileID: "claude", Reason: l10n.Msg("%s", "its login file is missing")}},
+		Message:     l10n.Msg("%s", "no configured profile is available: claude (its login file is missing)"),
 	}}
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, CandidateHost{})
@@ -1584,8 +1585,8 @@ func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
 	backend := &countingCandidatesBackend{
 		fakeSelectionBackend: &fakeSelectionBackend{
 			candidatesErr: &NoAvailableProfilesError{
-				Unavailable: [][2]string{{"source", "not logged in"}, {"other", "not logged in"}},
-				Message:     "no configured profile is available",
+				Unavailable: []accounts.UnavailableProfile{{ProfileID: "source", Reason: l10n.Msg("%s", "not logged in")}, {ProfileID: "other", Reason: l10n.Msg("%s", "not logged in")}},
+				Message:     l10n.Msg("%s", "no configured profile is available"),
 			},
 		},
 	}
@@ -1761,5 +1762,20 @@ func TestSelectionDiscoveryHarnessFilter(t *testing.T) {
 func TestResumeRequestRejectsHarness(t *testing.T) {
 	if _, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"harness":"codex"}`), true); err == nil {
 		t.Fatal("resume accepted an unknown harness field")
+	}
+}
+
+func TestCandidateLanguages(t *testing.T) {
+	offered := []accounts.SubagentCandidate{profileCandidate("a", nil, "flash")}
+	unavailable := []accounts.UnavailableProfile{{ProfileID: "b", Reason: l10n.Msg("its discovery returned nothing")}}
+	failure := noProfileOffers("x", offered, unavailable, modelProfileCandidateSource{kind: candidateSourceSubagents}).failure()
+	for lang, want := range map[string]string{
+		"en": `no enabled profile offers model "x". Offered: a (flash). Could not check: b (its discovery returned nothing).`,
+		"es": `ningún perfil habilitado ofrece el modelo "x". Ofrecidos: a (flash). No se pudo comprobar: b (la detección no devolvió nada).`,
+		"fr": `aucun profil activé ne propose le modèle "x". Proposés : a (flash). Impossible de vérifier : b (la détection n'a rien renvoyé).`,
+	} {
+		if got := failure.wordedIn(l10n.For(l10n.Language(lang))).Message; got != want {
+			t.Errorf("%s: %s", lang, got)
+		}
 	}
 }

@@ -42,7 +42,7 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(candidates.Unavailable) == 0 || candidates.Unavailable[0][0] != "codex-high" || !strings.Contains(candidates.Unavailable[0][1], "mj login --profile codex-high") {
+	if len(candidates.Unavailable) == 0 || candidates.Unavailable[0].ProfileID != "codex-high" || !strings.Contains(candidates.Unavailable[0].Reason.English(), "mj login --profile codex-high") {
 		t.Fatalf("unavailable = %v", candidates.Unavailable)
 	}
 	refillParent(backend)
@@ -85,8 +85,8 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 			t.Fatal(err)
 		}
 		found := slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == "codex-high" })
-		explained := slices.ContainsFunc(candidates.Unavailable, func(entry [2]string) bool {
-			return entry[0] == "codex-high" && strings.Contains(entry[1], "mj quota --profile codex-high")
+		explained := slices.ContainsFunc(candidates.Unavailable, func(entry accounts.UnavailableProfile) bool {
+			return entry.ProfileID == "codex-high" && strings.Contains(entry.Reason.English(), "mj quota --profile codex-high")
 		})
 		if found == explained {
 			t.Fatalf("offered %t, explained %t: %v", found, explained, candidates.Unavailable)
@@ -185,7 +185,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 		for _, candidate := range c.Offered {
 			ids = append(ids, candidate.ProfileID)
 		}
-		if !reflect.DeepEqual(ids, []string{"codex-api-key", "codex-healthy"}) || len(c.Unavailable) != 1 || c.Unavailable[0][0] != "codex-missing" || !strings.Contains(c.Unavailable[0][1], "mj login --profile codex-missing") {
+		if !reflect.DeepEqual(ids, []string{"codex-api-key", "codex-healthy"}) || len(c.Unavailable) != 1 || c.Unavailable[0].ProfileID != "codex-missing" || !strings.Contains(c.Unavailable[0].Reason.English(), "mj login --profile codex-missing") {
 			t.Fatalf("%s = %#v", check.label, c)
 		}
 	}
@@ -257,7 +257,7 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 	edited := placedBy(map[string]core.TargetTemplate{"pos": posix})
 	edited.exports.(*recordingExports).config.Profiles = map[string]core.HarnessProfile{"native": fixed}
 	candidates, err = edited.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
-	if err != nil || len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "native" || len(candidates.Unavailable) != 1 || candidates.Unavailable[0][0] != "proxy" {
+	if err != nil || len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "native" || len(candidates.Unavailable) != 1 || candidates.Unavailable[0].ProfileID != "proxy" {
 		t.Errorf("edited profiles = %+v, %v", candidates, err)
 	}
 }

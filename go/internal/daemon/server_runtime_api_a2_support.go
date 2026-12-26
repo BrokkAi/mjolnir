@@ -64,12 +64,6 @@ type profileKindPair = struct {
 	V1 core.HarnessKind
 }
 
-// profileReasonPair is one `(String, String)`: a profile and why it is out.
-type profileReasonPair = struct {
-	V0 string
-	V1 string
-}
-
 // profileKindPairs are the catalogue's candidates as the selection code
 // takes them.
 func profileKindPairs(candidates []profilecatalog.ProfileCandidate) []profileKindPair {
@@ -78,25 +72,6 @@ func profileKindPairs(candidates []profilecatalog.ProfileCandidate) []profileKin
 		pairs = append(pairs, profileKindPair{candidate.ID, candidate.Kind})
 	}
 	return pairs
-}
-
-// unavailableReasonPairs are `(profile, reason)` pairs as the candidates carry
-// them.
-func unavailableReasonPairs(reasons []profileReasonPair) [][2]string {
-	pairs := make([][2]string, 0, len(reasons))
-	for _, reason := range reasons {
-		pairs = append(pairs, [2]string{reason.V0, reason.V1})
-	}
-	return pairs
-}
-
-// unavailableReasons is the inverse of unavailableReasonPairs.
-func unavailableReasons(pairs [][2]string) []profileReasonPair {
-	reasons := make([]profileReasonPair, 0, len(pairs))
-	for _, pair := range pairs {
-		reasons = append(reasons, profileReasonPair{pair[0], pair[1]})
-	}
-	return reasons
 }
 
 // capabilityAnswer is what one profile's capability lookup concluded.

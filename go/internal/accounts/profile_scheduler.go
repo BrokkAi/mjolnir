@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -303,9 +304,8 @@ func Ineligibility(candidate *SubagentCandidate, model string, nowSeconds int64)
 // SubagentCandidates is candidate profiles split into those whose choices
 // are known and those whose discovery failed, with the reason.
 type SubagentCandidates struct {
-	Offered []SubagentCandidate
-	// Unavailable is (profile id, reason) pairs.
-	Unavailable [][2]string
+	Offered     []SubagentCandidate
+	Unavailable []UnavailableProfile
 }
 
 // ReserveFloorPct is the reserve floor in percentage points: usable
@@ -1455,4 +1455,23 @@ func schedulerCompareOptional(left, right *string) int {
 		return 1
 	}
 	return strings.Compare(*left, *right)
+}
+
+// UnavailableProfile keeps the reason for the client reading the selection.
+type UnavailableProfile struct {
+	ProfileID string
+	Reason    l10n.Message
+}
+
+func UnavailableReasons(profiles []UnavailableProfile) l10n.Message {
+	var list l10n.Message
+	for _, profile := range profiles {
+		item := l10n.Msg("%s (%s)", profile.ProfileID, profile.Reason)
+		if list.IsZero() {
+			list = item
+		} else {
+			list = l10n.Msg("%s; %s", list, item)
+		}
+	}
+	return list
 }
