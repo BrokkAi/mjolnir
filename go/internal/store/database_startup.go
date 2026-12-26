@@ -875,7 +875,10 @@ const pruneOrphanedStartupStepsSQL = `DELETE FROM startup_steps WHERE sequence I
 // exists, from the first session after the given one. It returns the session
 // to continue after, and whether any may be left. Sessions examined and steps
 // removed both count against budget, which bounds the work of one write. The
-// steps of an existing session are never read.
+// steps of an existing session are never read. Unfinished steps of a deleted
+// session are read, kept and not counted: deleted sessions left at most four
+// steps each in a store measured for #2996, and every start retries the
+// unfinished ones.
 //
 // Deleting a session deletes its steps, but older builds left them, and every
 // start then read them again. A settled step only answers requests about its

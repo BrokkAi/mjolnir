@@ -6762,7 +6762,7 @@ PRAGMA user_version=%[1]d;`, startupRefusalWordsRevision)); err != nil {
 			}
 			defer tx.Rollback()
 			if _, err := tx.Exec(fmt.Sprintf(`CREATE INDEX IF NOT EXISTS environment_workers_unplaced
-    ON environment_workers(target_template_id, kind) WHERE machine_id IS NULL;
+    ON environment_workers(kind, target_template_id) WHERE machine_id IS NULL;
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 				return err
