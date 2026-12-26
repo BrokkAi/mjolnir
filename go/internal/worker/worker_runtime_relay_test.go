@@ -3481,6 +3481,126 @@ func TestDifferentCommandTypesDispatchInAcceptanceOrder(t *testing.T) {
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
+// The conversation line a SetConfig leaves names the value the session uses
+// once the reply's catalogue is folded, not the request's spelling: the
+// harness can resolve the request to a listed value, report a substitute, or
+// drop the selector altogether.
+func TestSetConfigNoticeNamesTheValueTheSessionUses(t *testing.T) {
+	option := func(id string, category acpschema.SessionConfigOptionCategory, current string, values ...string) acpschema.SessionConfigOption {
+		choices := make([]acpschema.SessionConfigSelectOption, 0, len(values))
+		for _, value := range values {
+			choices = append(choices, acpschema.SessionConfigSelectOption{Value: acpschema.SessionConfigValueId(value), Name: strings.ToUpper(value)})
+		}
+		selector := acpschema.SessionConfigOption{
+			Kind:   acpschema.SessionConfigOptionKindSelect,
+			ID:     acpschema.SessionConfigId(id),
+			Name:   id,
+			Select: &acpschema.SessionConfigSelect{CurrentValue: acpschema.SessionConfigValueId(current), Options: choices},
+		}
+		if category != "" {
+			selector.Category = &category
+		}
+		return selector
+	}
+	catalogue := func(options ...acpschema.SessionConfigOption) []acpschema.SessionConfigOption { return options }
+	mode := func(current string) acpschema.SessionConfigOption {
+		return option("mode", acpschema.SessionConfigOptionCategoryMode, current, "default", "acceptEdits", "auto", "plan")
+	}
+	collaboration := func(current string) acpschema.SessionConfigOption {
+		return option("collaboration_mode", "", current, "default", "plan")
+	}
+	model := func(current string) acpschema.SessionConfigOption {
+		return option("model", acpschema.SessionConfigOptionCategoryModel, current, "default", "opus[1m]", "sonnet")
+	}
+	effort := func(current string) acpschema.SessionConfigOption {
+		return option("thinking", acpschema.SessionConfigOptionCategoryThoughtLevel, current, "low", "high")
+	}
+	for _, tc := range []struct {
+		name    string
+		set     core.RelayCommandSetConfig
+		before  []acpschema.SessionConfigOption
+		applied string
+		reply   []acpschema.SessionConfigOption
+		want    string
+	}{
+		// A value matched without regard to case selects the listed one.
+		{name: "ModeCase", set: core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "PLAN"},
+			before: catalogue(collaboration("default")), applied: "plan", reply: catalogue(collaboration("plan")),
+			want: "collaboration_mode set to plan"},
+		// Claude answers Auto on a model without it with Accept edits.
+		{name: "ModeSubstitute", set: core.RelayCommandSetConfig{Key: "mode", Value: "auto"},
+			before: catalogue(mode("default")), applied: "auto", reply: catalogue(mode("acceptEdits")),
+			want: "mode set to acceptEdits"},
+		{name: "ModeDropped", set: core.RelayCommandSetConfig{Key: "mode", Value: "plan"},
+			before: catalogue(mode("default"), model("sonnet")), applied: "plan", reply: catalogue(model("sonnet")),
+			want: "The harness accepted the mode change but no longer offers this setting"},
+		// Claude's bridge resolves a full model id to the value that runs it.
+		{name: "ModelAlias", set: core.RelayCommandSetConfig{Key: "model", Value: "claude-opus-5-5"},
+			before: catalogue(model("sonnet")), applied: "opus[1m]", reply: catalogue(model("opus[1m]")),
+			want: "model set to opus[1m]"},
+		{name: "ModelDisplayName", set: core.RelayCommandSetConfig{Key: "model", Value: "SONNET"},
+			before: catalogue(model("default")), applied: "sonnet", reply: catalogue(model("sonnet")),
+			want: "model set to sonnet"},
+		{name: "ModelDropped", set: core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
+			before: catalogue(model("default"), effort("low")), applied: "sonnet", reply: catalogue(effort("low")),
+			want: "The harness accepted the model change but no longer offers this setting"},
+		// A harness that caps the request reports its own value.
+		{name: "EffortSubstitute", set: core.RelayCommandSetConfig{Key: "effort", Value: "max"},
+			before: catalogue(effort("low")), applied: "max", reply: catalogue(effort("high")),
+			want: "effort set to high"},
+		{name: "EffortCase", set: core.RelayCommandSetConfig{Key: "effort", Value: "HIGH"},
+			before: catalogue(effort("low")), applied: "high", reply: catalogue(effort("high")),
+			want: "effort set to high"},
+		// An answer without a catalogue keeps the one in hand, which the
+		// worker updates with the applied value.
+		{name: "NoCatalogue", set: core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
+			before: catalogue(model("default")), applied: "sonnet", reply: catalogue(model("sonnet")),
+			want: "model set to sonnet"},
+		// Muse reports no current model; its default needs no call.
+		{name: "BlankCurrent", set: core.RelayCommandSetConfig{Key: "model", Value: "default"},
+			before: catalogue(model("")), applied: "default", reply: catalogue(model("")),
+			want: "model set to default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+			runtimeRelayTestsSubmit(t, durable, "config-set", tc.set)
+			relay := newTestRelayCell(t, durable)
+			events, _ := runtimeEventChannel()
+			wakes := newDispatchWakeChannel()
+			commands := newCommandChannel(2)
+			coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
+			defer stop()
+			runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: tc.before})
+			if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.rx)); !ok || id != "config-set" {
+				t.Fatalf("dispatch = %q", id)
+			}
+			runtimeRelayEmit(t, events, core.RuntimeEventConfigApplied{
+				RequestID: "config-set", Key: tc.set.Key, Value: tc.applied, ConfigOptions: tc.reply,
+			})
+			var journal []core.RelayEvent
+			waitUntil(t, func() bool {
+				journal = RelayWriteValue(relay, func(locked *DurableRelay) []core.RelayEvent { return runtimeRelayEvents(t, locked) })
+				return runtimeRelayCommandCompleted[core.RelayCommandOutcomeConfigured](journal, "config-set")
+			}, "the SetConfig never completed")
+			var notices []string
+			for _, event := range journal {
+				if notice, ok := event.Observation.(core.RelayObservationNotice); ok && event.CommandID != nil && *event.CommandID == "config-set" {
+					notices = append(notices, notice.Message)
+					if notice.Words == nil || notice.Words.English() != notice.Message {
+						t.Errorf("notice %q carries words %v", notice.Message, notice.Words)
+					}
+				}
+			}
+			if len(notices) != 1 || notices[0] != tc.want {
+				t.Errorf("notices = %q, want %q", notices, tc.want)
+			}
+			runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
+			events.close()
+			runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+		})
+	}
+}
+
 func TestRejectedPromptIsDurableAndDoesNotStallTheQueue(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")

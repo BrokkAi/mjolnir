@@ -206,7 +206,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		Spec:      smRestartableRelaySpec(t, relayRoot, restarted),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  sourceTarget,
-			Storage:       core.SessionStoragePathsOf(sourceTarget, core.LeasedRelaySession, nil),
+			Storage:       core.SessionStoragePathsOf(sourceTarget, core.LeasedRelaySession, "", nil),
 			LaunchLocator: locator, LaunchRoot: launchRoot,
 			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)},
 			ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrSpec(core.NewCommandSpec("printf", []string{"%s", exitRecord}).WithPurpose("read test worker exit record"))},

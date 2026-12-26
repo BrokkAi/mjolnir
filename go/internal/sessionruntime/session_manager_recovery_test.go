@@ -312,7 +312,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	}
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  source,
-		Storage:       core.SessionStoragePathsOf(source, core.LeasedRelaySession, nil),
+		Storage:       core.SessionStoragePathsOf(source, core.LeasedRelaySession, "", nil),
 		ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord))},
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
@@ -588,7 +588,7 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
 	const host = "windows-full-recovery-host"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: `workspace\test`}
-	paths := core.SessionStoragePathsOf(target, "", nil)
+	paths := core.SessionStoragePathsOf(target, "", "", nil)
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
@@ -626,7 +626,7 @@ func (e *deadThenAliveFullExecutor) Execute(command *core.CommandSpec) (core.Com
 func TestWindowsRecoveryDeadPreflightAliveOnFullStorage(t *testing.T) {
 	const host = "preflight-dead-full-host"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
-	paths := core.SessionStoragePathsOf(target, "", nil)
+	paths := core.SessionStoragePathsOf(target, "", "", nil)
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: "cold-store"}
@@ -667,7 +667,7 @@ func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
 		t.Run(answer, func(t *testing.T) {
 			host := "unknown-full-" + answer
 			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
-			paths := core.SessionStoragePathsOf(target, "", nil)
+			paths := core.SessionStoragePathsOf(target, "", "", nil)
 			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}

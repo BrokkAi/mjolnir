@@ -1562,14 +1562,13 @@ func (t *lifecycleTask) run() {
 			detail := refusalOrDetail(failure.refusal, failure.detail)
 			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
-		refused, err := blocking(ctx, func() (int, error) {
-			return store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
+		// The store tells the conversation in the same transaction; the
+		// completion below publishes the draft and delivers that notice.
+		_, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
 		})
 		switch {
 		case err == nil:
-			if refused > 0 {
-				state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
-			}
 		case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err):
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		default:
