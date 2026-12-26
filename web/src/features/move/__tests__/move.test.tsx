@@ -846,10 +846,11 @@ describe('move session', () => {
   // preparation compares its request with the environment it runs in, not with
   // the settings saved for a later container.
   it.each([
-    ['container', 't1', { kind: 'container' as const, cpus: 2, memory_bytes: 8 * GIB }, false],
-    // A Nitro environment has no size, and naming none would ask for the saved one.
-    ['Nitro', 'nitro', undefined, true],
-  ])('keeps the target, size and attached directories of a sub-agent on a %s target', async (_kind, targetId, applied, clear) => {
+    ['container', 't1', false],
+    // Nitro is sized like a container but attaches no directories.
+    ['Nitro', 'nitro', true],
+  ])('keeps the target, size and attached directories of a sub-agent on a %s target', async (_kind, targetId, leftOut) => {
+    const applied = { kind: 'container' as const, cpus: 2, memory_bytes: 8 * GIB };
     const row = liveRow('s1', {
       ...SESSION,
       target_id: targetId,
@@ -865,7 +866,7 @@ describe('move session', () => {
       targets: [
         viewerTarget('t1'),
         viewerTarget('t2'),
-        viewerTarget('nitro', { kind: 'ssh-nitro', resource_allocation_kind: 'fixed', offers_attached_directories: false }),
+        viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false }),
       ],
       bundles: [],
     } }));
@@ -888,16 +889,56 @@ describe('move session', () => {
     expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
     expect(screen.getByText('/host/x → /work/x (ro)')).toBeInTheDocument();
     expect(screen.queryByText(/[/]pending/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/cannot attach directories.*[/]host[/]x/) !== null).toBe(leftOut);
     fireEvent.click(prepare);
     await waitFor(() => expect(selections).toHaveLength(1));
     expect(selections[0]).toEqual({
       session_id: 's1',
       profile_id: 'p1',
       target_template_id: targetId,
-      clear_resource_allocation: clear,
+      clear_resource_allocation: false,
       additional_mounts: SESSION.additional_mounts,
-      resource_allocation: applied ?? null,
+      resource_allocation: applied,
       skip_keep_paths: [],
+    });
+  });
+
+  // A bare target drops only a saved container size by itself; a saved EC2
+  // size has to be cleared by the request.
+  it('clears the saved size of a sub-agent on a bare target', async () => {
+    const row = liveRow('s1', {
+      ...SESSION,
+      target_id: 'bare',
+      subagent_parent_id: 'parent',
+      borrowed_workspace: true,
+      compatible_resume_targets: ['bare'],
+      resource_allocation: { kind: 'aws-ec2', instance_type: 'm7i.xlarge', vcpus: 4, memory_bytes: 16 * GIB },
+      move_keeps_target: {},
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true })],
+      bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), in_place: true, selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    expect(screen.queryByText('Attached directories')).not.toBeInTheDocument();
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).toMatchObject({
+      target_template_id: 'bare',
+      clear_resource_allocation: true,
+      resource_allocation: null,
+      additional_mounts: null,
     });
   });
 
