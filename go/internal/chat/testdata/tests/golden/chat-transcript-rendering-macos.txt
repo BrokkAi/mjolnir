@@ -163,8 +163,8 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === pending tool call title (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                                                ▐│
-│ │ grep                                                                                          ▐│
+│ ● grep                                                                                          ▐│
+│                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
@@ -189,8 +189,8 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === completed tool call keeps title and suppresses update noise (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                                                   ▐│
-│ │ grep                                                                                          ▐│
+│ ✓ grep                                                                                          ▐│
+│                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│

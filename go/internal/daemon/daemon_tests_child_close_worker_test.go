@@ -60,10 +60,8 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	root := t.TempDir()
 	childRoot := filepath.Join(root, core.LatchRelaySession)
 	seedLiveSession(t, root, childRoot)
-	binary, err := os.ReadFile(workerBinary)
-	parkedMust(t, err)
-	parkedMust(t, os.WriteFile(filepath.Join(childRoot, "hel"), binary, 0o755))
-	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+	parkedMust(t, copyExecutable(workerBinary, filepath.Join(childRoot, "hel")))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["local"] = core.TargetTemplateLocalBare{}
 		return struct{}{}, nil
 	})
@@ -181,10 +179,8 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	childRoot := filepath.Join(root, core.LatchRelaySession)
 	cancelledMoveWorkerCleanup(t, childRoot, core.LatchRelaySession)
 	seedLiveSession(t, root, childRoot)
-	binary, err := os.ReadFile(workerBinary)
-	parkedMust(t, err)
-	parkedMust(t, os.WriteFile(filepath.Join(childRoot, "hel"), binary, 0o755))
-	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+	parkedMust(t, copyExecutable(workerBinary, filepath.Join(childRoot, "hel")))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["local"] = core.TargetTemplateLocalBare{}
 		destination, ok := config.Profiles["codex"]
 		if !ok {

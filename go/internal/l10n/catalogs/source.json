@@ -1978,6 +1978,12 @@
       ],
       "other": "%d drafts"
     },
+    "%d earlier tool call": {
+      "in": [
+        "internal/chat/chat_transcript.go"
+      ],
+      "other": "%d earlier tool calls"
+    },
     "%d entry": {
       "in": [
         "internal/client/settings_page.go"
@@ -9897,7 +9903,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped folds finished calls into one row of names. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -10015,6 +10021,11 @@
     "Hide answers and work completions for this session in Notifications.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Hide earlier": {
+      "in": [
+        "internal/chat/chat_transcript.go"
       ]
     },
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {

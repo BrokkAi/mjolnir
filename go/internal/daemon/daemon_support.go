@@ -62,7 +62,7 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 	case controller.WorkerUpgradeOutcomeAlreadyCurrent:
 		slog.Debug("session worker already runs the current build", "session_id", sessionID, "build", outcome.Build)
 	case controller.WorkerUpgradeOutcomeDeferred:
-		slog.Debug("worker upgrade deferred: the session is working", "session_id", sessionID)
+		slog.Debug("worker upgrade deferred: the session or its live sync is working", "session_id", sessionID)
 	}
 }
 
