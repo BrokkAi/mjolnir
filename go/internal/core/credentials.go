@@ -2536,9 +2536,14 @@ func (r *RejectedLogins) WakeVerdict(staged LoginFingerprint, current LoginFinge
 // Refusal is why a new session on this profile would fail to sign in, while
 // its login is still the one the provider refused.
 func (r *RejectedLogins) Refusal(profileID string) (string, bool) {
+	words, ok := r.RefusalWords(profileID)
+	return words.English(), ok
+}
+
+func (r *RejectedLogins) RefusalWords(profileID string) (l10n.Message, bool) {
 	entry, ok := r.profiles[profileID]
 	if !ok {
-		return "", false
+		return l10n.Message{}, false
 	}
 	// This only re-checks a refusal that a reconciliation already
 	// established, and its callers run concurrently, so it reads the login
@@ -2549,9 +2554,9 @@ func (r *RejectedLogins) Refusal(profileID string) (string, bool) {
 		current = nil
 	}
 	if r.WakeVerdict(entry.identity, current) != LoginFailureVerdict(LoginFailureVerdictRefused{}) {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return LoginInvalidReason(profileID), true
+	return LoginInvalidWords(profileID), true
 }
 
 type SyncTrigger struct {

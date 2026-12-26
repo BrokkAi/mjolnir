@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -541,6 +542,9 @@ func TestACachedFailureIsServedWithGuidanceUntilTheDshPatchIsFixed(t *testing.T)
 			refusal, ok := core.RefusalOf(err)
 			if !ok || refusal.Kind() != core.RefusalKindPrecondition {
 				t.Fatalf("%s: %+v %v", text, refusal, ok)
+			}
+			if got := refusal.MessageIn(l10n.For("fr")); !strings.Contains(got, "échec en cache") || !strings.Contains(got, "is not valid YAML") {
+				t.Fatalf("cached discovery in French: %s", got)
 			}
 		}
 		expectCalls(t, calls, 1, "no re-probe without an edit")

@@ -2547,7 +2547,10 @@
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
+        "internal/daemon/review_host_selection.go",
+        "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
+        "internal/profilecatalog/profile_catalog.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -2556,6 +2559,7 @@
         "internal/server/server_actions.go",
         "internal/server/server_api_checkpoints.go",
         "internal/server/server_api_failure.go",
+        "internal/server/server_api_subagents.go",
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
@@ -2613,6 +2617,7 @@
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/server/server_api_subagents.go",
         "internal/targets/targets_preflight.go",
         "internal/worker/acp_session_config.go"
       ]
@@ -2643,6 +2648,12 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s (%s)": {
+      "in": [
+        "internal/accounts/profile_scheduler.go",
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "%s (%s, target %s, %s)": {
       "in": [
         "internal/setup/doctor.go"
@@ -2651,6 +2662,11 @@
     "%s (built-in `%s` target; the dashboard downloads its image when it starts)": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
       ]
     },
     "%s (cancelled). %s The daemon log records the reason under reference %s": {
@@ -2766,6 +2782,7 @@
     },
     "%s Could not check: %s.": {
       "in": [
+        "internal/daemon/review_host_selection.go",
         "internal/server/server_api_subagents.go"
       ]
     },
@@ -2847,6 +2864,11 @@
     "%s No daemon is running, so the next session uses this file.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s Offered: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.": {
@@ -3500,6 +3522,16 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "%s offers efforts: %s": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "%s offers efforts: none": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "%s on %s": {
       "in": [
         "internal/client/settings_detection.go"
@@ -3979,12 +4011,14 @@
     },
     "%s; %s": {
       "in": [
+        "internal/accounts/profile_scheduler.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/config_secrets.go",
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/review/driver.go",
+        "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go",
         "internal/worker/acp_launch.go"
@@ -12952,6 +12986,11 @@
     "No recent projects yet. Choose GitHub or URL or path above to get started.": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
       ]
     },
     "No runtime": {
@@ -22737,6 +22776,11 @@
         "internal/core/config_mcp.go"
       ]
     },
+    "an available effort": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -23204,6 +23248,11 @@
     "cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
       "in": [
         "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "capability discovery timed out": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "capturing committed work…": {
@@ -24134,6 +24183,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "effort %s": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "effort (%s): %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -24445,6 +24499,11 @@
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness default effort": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "harness requires a model": {
@@ -24907,9 +24966,24 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "it is no longer an enabled profile": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "its Codex config.toml could not be read (%s)": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "its discovery returned nothing": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "its harness changed from %s to %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "its models were still being discovered after %d second": {
@@ -25490,6 +25564,11 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "model %s offers no effort choices; requested effort %s is unavailable.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "model %s offers no effort choices; spawn it without effort, not %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25725,6 +25804,21 @@
         "internal/cli/mcp.go"
       ]
     },
+    "no configured profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "no configured profile offers model %s with %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "no configured profile offers model %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
       "in": [
         "internal/chat/clipboard.go"
@@ -25770,9 +25864,24 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "no enabled profile is currently available": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "no enabled profile named %s is configured": {
       "in": [
         "internal/daemon/server_runtime_run.go"
+      ]
+    },
+    "no enabled profile offers model %s with %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "no enabled profile offers model %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "no enabled profiles": {
@@ -25878,6 +25987,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no profile in provider %s is currently available": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "no profile reports any models": {
       "in": [
         "internal/cli/api_commands.go"
@@ -25916,6 +26030,11 @@
     "no review is open": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no reviewer profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "no reviewer profile offers model %s": {
@@ -25974,6 +26093,11 @@
     "no stoppable background tasks in %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no sub-agent profile is available: %s": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
       ]
     },
     "no target named %s is configured": {
@@ -29190,6 +29314,16 @@
     "the provider could not stop this background task": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile %s`, then spawn again": {
+      "in": [
+        "internal/core/subagent.go"
+      ]
+    },
+    "the provider requires account verification; run `mj quota --profile %s` for the link": {
+      "in": [
+        "internal/accounts/quota.go"
       ]
     },
     "the release's update manifest has no checksum for %s": {

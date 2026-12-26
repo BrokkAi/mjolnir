@@ -135,7 +135,7 @@ func resolveChoice(ctx context.Context, host server.CandidateHost, backend serve
 func configuredChoices(ctx context.Context, host server.CandidateHost, settings core.ReviewConfig, config *core.Config, backend server.SubagentBackend) ([]core.SubagentChoice, bool, error) {
 	autoconfigured := settings.IsLegacy()
 	// Profiles automatic selection could not check, for the refusal below.
-	var unavailableProfiles [][2]string
+	var unavailableProfiles []accounts.UnavailableProfile
 	var choices []core.SubagentChoice
 	if autoconfigured {
 		var pinned *string
@@ -210,15 +210,11 @@ func configuredChoices(ctx context.Context, host server.CandidateHost, settings 
 		choices = settings.Reviewers
 	}
 	if len(choices) == 0 {
-		message := "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review."
+		message := l10n.Msg("No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.")
 		if len(unavailableProfiles) != 0 {
-			skipped := make([]string, 0, len(unavailableProfiles))
-			for _, unavailable := range unavailableProfiles {
-				skipped = append(skipped, fmt.Sprintf("%s (%s)", unavailable[0], unavailable[1]))
-			}
-			message += fmt.Sprintf(" Could not check: %s.", strings.Join(skipped, "; "))
+			message = l10n.Msg("%s Could not check: %s.", message, accounts.UnavailableReasons(unavailableProfiles))
 		}
-		return nil, false, errors.New(message)
+		return nil, false, l10n.NewError("%s", message)
 	}
 	return choices, autoconfigured, nil
 }

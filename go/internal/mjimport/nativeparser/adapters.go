@@ -9,9 +9,7 @@ import (
 	"io/fs"
 	"iter"
 	"os"
-	"os/user"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -543,20 +541,6 @@ func nestedJSONL(root string) ([]string, error) {
 		return nil, err
 	}
 	return files, nil
-}
-
-// homeDir is `dirs::home_dir()`: a non-empty HOME, then the account database.
-func homeDir() (string, bool) {
-	if home := os.Getenv("HOME"); home != "" && runtime.GOOS != "windows" {
-		return home, true
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return home, true
-	}
-	if account, err := user.Current(); err == nil && account.HomeDir != "" {
-		return account.HomeDir, true
-	}
-	return "", false
 }
 
 var (

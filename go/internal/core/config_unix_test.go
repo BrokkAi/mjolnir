@@ -70,9 +70,9 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		{"./a..b/", "./a..b/"},
 		{link, link},
 	} {
-		got := resolveParentSteps(tc.input)
+		got := ResolveParentSteps(tc.input)
 		if got != tc.want {
-			t.Errorf("resolveParentSteps(%q) = %q, want %q", tc.input, got, tc.want)
+			t.Errorf("ResolveParentSteps(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 		if raw, err := os.Stat(tc.input); err == nil {
 			if resolved, err := os.Stat(got); err != nil || !os.SameFile(raw, resolved) {
@@ -86,8 +86,8 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	must(t, os.MkdirAll(at("Case", "sub"), 0o755))
 	if info, err := os.Stat(at("case")); err == nil && info.IsDir() {
 		must(t, os.Symlink(at("case", "sub"), at("Case", "link")))
-		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
-			t.Errorf("resolveParentSteps through a link spelled in another case = %q, want %q", got, want)
+		if got, want := ResolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
+			t.Errorf("ResolveParentSteps through a link spelled in another case = %q, want %q", got, want)
 		}
 	}
 
@@ -137,6 +137,90 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 			check("XDG_DATA_HOME data directory", CurrentDataLayout().Root(), filepath.Join(tc.want, ProductDir))
 			t.Setenv("XDG_CONFIG_HOME", tc.override)
 			check("XDG_CONFIG_HOME config.toml", ConfigPath(), filepath.Join(tc.want, ProductDir, "config.toml"))
+		}
+
+		// The home directory, and the skills and harness homes under it. A
+		// relative home is returned as set: it depends on the working
+		// directory, and ExpandHome refuses it.
+		t.Setenv("HOME", tc.override)
+		home, _ := UserHome()
+		if !filepath.IsAbs(tc.override) {
+			check("relative HOME", home, tc.override)
+		} else {
+			check("HOME", home, tc.want)
+			skills := CanonicalSkillSources(HarnessKindClaude)
+			check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
+			check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))
+			t.Setenv("XDG_CONFIG_HOME", tc.override)
+			check("XDG_CONFIG_HOME OpenCode skills home", *CanonicalSkillSources(HarnessKindOpenCode).HarnessHome,
+				filepath.Join(tc.want, HarnessKindOpenCode.ProductLeaf()))
+		}
+		t.Setenv("HOME", root)
+	}
+
+	// A test hook marks the directory the system reaches.
+	const hook = "parent_step"
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", link+"/..")
+	EnableTestHooks()
+	t.Cleanup(func() { testHooksEnabled.Store(false) })
+	for _, dir := range []string{at("A"), b} {
+		must(t, os.WriteFile(filepath.Join(dir, hook+".continue"), nil, 0o644))
+	}
+	must(t, ReachTestHook(hook))
+	if _, err := os.Stat(filepath.Join(b, hook+".reached")); err != nil {
+		t.Errorf("test hook marker not in the directory MJ_TEST_HOOK_DIR names: %v", err)
+	}
+
+	// The resolved home is remembered until HOME changes, so a link
+	// retargeted while mj runs does not move it, and a path without `~`
+	// expands without asking for the home.
+	t.Setenv("HOME", link+"/..")
+	if home, _ := UserHome(); home != b {
+		t.Fatalf("UserHome = %q, want %q", home, b)
+	}
+	must(t, os.MkdirAll(at("C", "sub"), 0o755))
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("C", "sub"), link))
+	if home, _ := UserHome(); home != b {
+		t.Errorf("UserHome after the link moved = %q, want the remembered %q", home, b)
+	}
+	t.Setenv("HOME", link+"/../")
+	if home, _ := UserHome(); home != at("C") {
+		t.Errorf("UserHome after HOME changed = %q, want %q", home, at("C"))
+	}
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("B", "sub"), link))
+	t.Setenv("HOME", "")
+	must(t, os.Unsetenv("HOME"))
+	if got, err := ExpandLocal(at("A", "x")); err != nil || got != at("A", "x") {
+		t.Errorf("ExpandLocal of a path without ~ = %q, %v", got, err)
+	}
+	t.Setenv("HOME", root)
+
+	// AWS credentials staged at a path relative to `$HOME` are found there.
+	profile := filepath.Join(b, "profile")
+	must(t, os.MkdirAll(profile, 0o755))
+	if _, err := awsTestCredentials(t).Install(profile, "profile"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", link+"/..")
+	if state, err := AwsCredentialsState(profile); err != nil || !state.Present {
+		t.Errorf("AWS credentials under HOME = %q: present %v, error %v", link+"/..", state.Present, err)
+	}
+	t.Setenv("HOME", root)
+
+	// Slopcop's stored login is read from the configuration directory the
+	// system reaches. macOS keeps that directory under the home directory.
+	if runtime.GOOS != "darwin" {
+		unset(TokenEnv)
+		unset(ServiceEnv)
+		t.Setenv("XDG_CONFIG_HOME", link+"/..")
+		must(t, os.MkdirAll(filepath.Join(b, "slopcop"), 0o755))
+		must(t, os.WriteFile(filepath.Join(b, "slopcop", "config.json"), []byte(`{"token":"stored"}`), 0o600))
+		if login, err := HostLogin(); err != nil || login == nil {
+			t.Errorf("slopcop login under XDG_CONFIG_HOME = %q: %v, error %v", link+"/..", login, err)
 		}
 	}
 
