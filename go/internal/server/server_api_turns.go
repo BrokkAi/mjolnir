@@ -138,7 +138,7 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 			ToolDetailTrimmed: core.TranscriptBodyDetailTrimmed(item.Body),
 			Position:          item.Position,
 			Role:              core.TranscriptItemRole(item.Body),
-			Text:              transcripttext.TranscriptItemTextIn(item, requestLocalizer(ctx)),
+			Text:              transcripttext.TranscriptItemDrawnTextIn(item, requestLocalizer(ctx)),
 		})
 	}
 	return JSONResponse(http.StatusOK, struct {
