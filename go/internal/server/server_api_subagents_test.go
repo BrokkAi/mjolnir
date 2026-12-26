@@ -1824,3 +1824,191 @@ func TestCandidateLanguages(t *testing.T) {
 		})
 	}
 }
+
+// The details inside a draw refusal (why each profile is ineligible or
+// marked unhealthy, a pinned profile's discovery failure) are worded with the
+// sentence around them, in the reader's language.
+func TestDrawRefusalDetailsAreWordedPerReader(t *testing.T) {
+	const until = "2026-10-25 14:05:00 UTC"
+	mark := func(fault accounts.ProfileFault) map[string]accounts.Unhealthy {
+		return map[string]accounts.Unhealthy{"flash": {Fault: fault, Until: time.Unix(1_792_937_100, 0), Message: "last status: 429"}}
+	}
+	kimi := profileCandidate("k", nil, "flash")
+	kimi.Harness = core.HarnessKindKimi
+	exhausted := profileCandidate("q", percentLeft(0), "flash")
+	creditsOnly := profileCandidate("c", percentLeft(0), "flash")
+	creditsOnly.Quota.PaidCredits = wiretypes.NewPaidCreditsLimited(5)
+	rateLimited := profileCandidate("r", percentLeft(70), "flash")
+	rateLimited.Unhealthy = mark(accounts.ProfileFaultRateLimited)
+	outOfQuota := profileCandidate("o", percentLeft(70), "flash")
+	outOfQuota.Unhealthy = mark(accounts.ProfileFaultQuotaExhausted)
+	failing := profileCandidate("f", percentLeft(70), "flash")
+	failing.Unhealthy = mark(accounts.ProfileFaultProviderError)
+	offering := func(candidates ...accounts.SubagentCandidate) *fakeSelectionBackend {
+		return &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: candidates}}
+	}
+	pool := func(backend *fakeSelectionBackend) error {
+		matching := map[string]struct{}{}
+		for _, candidate := range backend.candidates.Offered {
+			matching[candidate.ProfileID] = struct{}{}
+		}
+		_, err := drawSessionProfilePool(t.Context(), backend, backend.candidates, matching, enabledPoolName, mjolnirPolicy())
+		if refusal, ok := err.(poolRefusal); ok {
+			return refusal.failure
+		}
+		return err
+	}
+	model := func(backend *fakeSelectionBackend, profileID *string, source candidateSourceKind) error {
+		_, err := resolveModelProfileSelectionFrom(t.Context(), backend, backend.candidates, profileID, "flash",
+			effortRequirement{kind: effortRequirementDefault}, nil, modelProfileCandidateSource{kind: source}, nil, nil)
+		return err
+	}
+	choices := func(backend *fakeSelectionBackend) error {
+		_, err := resolveChoicesSelection(t.Context(), backend, []core.SubagentChoice{{Model: "flash"}, {Model: "other"}},
+			modelProfileCandidateSource{kind: candidateSourceSubagents}, nil)
+		return err
+	}
+	pinned := func(discovery error) error {
+		backend := &fakeSelectionBackend{discoveryErr: discovery}
+		_, err := ResolvePinnedReviewerModelProfileSelection(t.Context(), backend, "a", core.HarnessKindCodex, "flash", nil)
+		return err
+	}
+	// Each detail in every reader's language.
+	ineligible := map[l10n.Language][]string{
+		"en": {
+			"profile k (Kimi Code) does not support Mjolnir sub-agent delegation",
+			`profile q is out of subscription quota for model "flash"`,
+			`profile c is out of subscription quota for model "flash"; enabling "Load balancing may consume credits" on the profile would let it use its paid credits`,
+		},
+		"es": {
+			"el perfil k (Kimi Code) no admite la delegación a subagentes de Mjolnir",
+			`el perfil q se ha quedado sin cuota de suscripción para el modelo "flash"`,
+			`el perfil c se ha quedado sin cuota de suscripción para el modelo "flash"; activar "El balanceo de carga puede consumir créditos" en el perfil le permitiría usar sus créditos de pago`,
+		},
+		"fr": {
+			"le profil k (Kimi Code) ne prend pas en charge la délégation aux sous-agents Mjolnir",
+			`le profil q a épuisé son quota d'abonnement pour le modèle "flash"`,
+			`le profil c a épuisé son quota d'abonnement pour le modèle "flash" ; activer "L'équilibrage de charge peut consommer des crédits" sur le profil lui permettrait d'utiliser ses crédits payants`,
+		},
+		"pt-BR": {
+			"o perfil k (Kimi Code) não oferece suporte à delegação para subagentes do Mjolnir",
+			`o perfil q está sem cota de assinatura para o modelo "flash"`,
+			`o perfil c está sem cota de assinatura para o modelo "flash"; ativar "O balanceamento de carga pode consumir créditos" no perfil permitiria que ele usasse os créditos pagos dele`,
+		},
+	}
+	unhealthy := map[l10n.Language][]string{
+		"en": {
+			"profile r is rate-limited until " + until + " (last status: 429)",
+			"profile o is out of quota until " + until + " (last status: 429)",
+			"profile f is failing at the provider until " + until + " (last status: 429)",
+		},
+		"es": {
+			"el perfil r tiene la tasa limitada hasta " + until + " (last status: 429)",
+			"el perfil o se ha quedado sin cuota hasta " + until + " (last status: 429)",
+			"el perfil f falla en el proveedor hasta " + until + " (last status: 429)",
+		},
+		"fr": {
+			"le profil r est limité en débit jusqu'au " + until + " (last status: 429)",
+			"le profil o a épuisé son quota jusqu'au " + until + " (last status: 429)",
+			"le profil f échoue chez le fournisseur jusqu'au " + until + " (last status: 429)",
+		},
+		"pt-BR": {
+			"o perfil r está com a taxa limitada até " + until + " (last status: 429)",
+			"o perfil o está sem cota até " + until + " (last status: 429)",
+			"o perfil f está falhando no provedor até " + until + " (last status: 429)",
+		},
+	}
+	pinnedProfile := map[l10n.Language]string{
+		"en":    `profile "z" is not available for a new session`,
+		"es":    `el perfil "z" no está disponible para una sesión nueva`,
+		"fr":    `le profil "z" n'est pas disponible pour une nouvelle session`,
+		"pt-BR": `o perfil "z" não está disponível para uma nova sessão`,
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		// details is each detail the refusal holds, in its language.
+		details func(l10n.Language) []string
+		// french is the whole French refusal.
+		english, french string
+	}{
+		{
+			name:    "pool ineligible",
+			err:     pool(offering(kimi, exhausted, creditsOnly)),
+			details: func(lang l10n.Language) []string { return ineligible[lang] },
+			english: "every enabled profile is ineligible: " + strings.Join(ineligible["en"], "; "),
+			french:  "tous les profils activés sont inéligibles : " + strings.Join(ineligible["fr"], " ; "),
+		},
+		{
+			name:    "pool unhealthy",
+			err:     pool(offering(rateLimited, outOfQuota, failing)),
+			details: func(lang l10n.Language) []string { return unhealthy[lang] },
+			english: "every eligible enabled profile is marked unhealthy: " + strings.Join(unhealthy["en"], "; "),
+			french:  "tous les profils activés éligibles sont marqués comme défaillants : " + strings.Join(unhealthy["fr"], " ; "),
+		},
+		{
+			name:    "model out of quota",
+			err:     model(offering(exhausted, creditsOnly), nil, candidateSourceSubagents),
+			details: func(lang l10n.Language) []string { return ineligible[lang][1:] },
+			english: `every enabled profile that can run model "flash" is out of subscription quota: ` + strings.Join(ineligible["en"][1:], "; ") + ". Try again after the quota resets.",
+			french:  `tous les profils activés pouvant exécuter le modèle "flash" ont épuisé leur quota d'abonnement : ` + strings.Join(ineligible["fr"][1:], " ; ") + ". Réessayez après la réinitialisation du quota.",
+		},
+		{
+			name:    "model unhealthy",
+			err:     model(offering(rateLimited, outOfQuota, failing), nil, candidateSourceSubagents),
+			details: func(lang l10n.Language) []string { return unhealthy[lang] },
+			english: `every enabled profile that can run model "flash" failed at the provider just now: ` + strings.Join(unhealthy["en"], "; ") + ". Try again after that time.",
+		},
+		{
+			name:    "choices ineligible",
+			err:     choices(offering(exhausted, creditsOnly)),
+			details: func(lang l10n.Language) []string { return ineligible[lang][1:] },
+			english: "every enabled profile that can run configured models (flash, other) is ineligible: " + strings.Join(ineligible["en"][1:], "; ") + ".",
+		},
+		{
+			name:    "choices unhealthy",
+			err:     choices(offering(rateLimited, outOfQuota, failing)),
+			details: func(lang l10n.Language) []string { return unhealthy[lang] },
+			english: "every eligible profile is marked unhealthy: " + strings.Join(unhealthy["en"], "; "),
+			french:  "tous les profils éligibles sont marqués comme défaillants : " + strings.Join(unhealthy["fr"], " ; "),
+		},
+		{
+			name:    "pinned profile not offered",
+			err:     model(offering(exhausted), ptr("z"), candidateSourceSession),
+			details: func(lang l10n.Language) []string { return []string{pinnedProfile[lang]} },
+			english: pinnedProfile["en"],
+		},
+		{
+			name:    "pinned reviewer refusal",
+			err:     pinned(core.RefusalPreconditionf("Settings")),
+			details: func(lang l10n.Language) []string { return nil },
+			english: `review profile "a" is unavailable: Settings`,
+			french:  `le profil de relecture "a" est indisponible : Paramètres`,
+		},
+		{
+			name:    "pinned reviewer worded error",
+			err:     pinned(l10n.NewError("Settings")),
+			details: func(lang l10n.Language) []string { return nil },
+			english: `review profile "a" is unavailable: Settings`,
+			french:  `le profil de relecture "a" est indisponible : Paramètres`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := selectionFailure(t, tc.err)
+			if failure.Message != tc.english {
+				t.Errorf("English:\n got %q\nwant %q", failure.Message, tc.english)
+			}
+			for _, lang := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+				got := failure.wordedIn(l10n.For(lang)).Message
+				for _, detail := range tc.details(lang) {
+					if !strings.Contains(got, detail) {
+						t.Errorf("%s: %q lacks %q", lang, got, detail)
+					}
+				}
+			}
+			if got := failure.wordedIn(l10n.For("fr")).Message; tc.french != "" && got != tc.french {
+				t.Errorf("French:\n got %q\nwant %q", got, tc.french)
+			}
+		})
+	}
+}
