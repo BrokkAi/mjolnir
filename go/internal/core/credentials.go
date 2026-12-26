@@ -328,18 +328,12 @@ func ValidateGithubToken(bytes []byte) (string, error) {
 // ReadGithubToken reads the token at path; a missing file is an absent
 // snapshot and a nil token.
 func ReadGithubToken(path string) (GithubTokenSnapshot, *string, error) {
-	if err := refuseSymlinkedToken("GitHub token", path); err != nil {
+	bytes, stored, err := readTokenFile("GitHub token", path)
+	if err != nil {
 		return GithubTokenSnapshot{}, nil, err
 	}
-	fileKind, bytes, err := ReadRegularFile(path)
-	if err != nil {
-		return GithubTokenSnapshot{}, nil, fmt.Errorf("read GitHub token %s: %w", path, err)
-	}
-	if fileKind == RegularFileAbsent {
+	if !stored {
 		return GithubTokenSnapshotAbsent(), nil, nil
-	}
-	if fileKind == RegularFileNotRegular {
-		return GithubTokenSnapshot{}, nil, fmt.Errorf("GitHub token %s is not a regular file", path)
 	}
 	token, err := ValidateGithubToken(bytes)
 	if err != nil {
@@ -452,20 +446,21 @@ func prepareTokenPath(label, path string) error {
 	return SyncDirectory(filepath.Dir(path))
 }
 
-// readTokenFile is the content of a token file Mjolnir keeps, or false when
-// there is none.
+// readTokenFile is the token in a token file Mjolnir keeps, or false when
+// there is none. The file ends the token with one line end, which is not
+// part of the token, so the token's size limit applies without it.
 func readTokenFile(label, path string) ([]byte, bool, error) {
 	if err := refuseSymlinkedToken(label, path); err != nil {
 		return nil, false, err
 	}
-	fileKind, bytes, err := ReadRegularFile(path)
+	fileKind, content, err := ReadRegularFile(path)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s %s: %w", label, path, err)
 	}
 	if fileKind == RegularFileNotRegular {
 		return nil, false, fmt.Errorf("%s %s is not a regular file", label, path)
 	}
-	return bytes, fileKind != RegularFileAbsent, nil
+	return bytes.TrimSuffix(content, []byte("\n")), fileKind != RegularFileAbsent, nil
 }
 
 // writeTokenFile replaces a token file Mjolnir keeps, readable by its owner
