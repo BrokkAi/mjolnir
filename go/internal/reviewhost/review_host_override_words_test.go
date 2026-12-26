@@ -8,7 +8,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -61,9 +60,14 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 	// always were.
 	finding, reason := "[P2] "+strings.Repeat("é", 1500), "Out of scope.\n"+strings.Repeat("ü", 2500)
 	fields := recordedOverrideNotice(t, "override-words-fields", []core.ReviewOverride{declined(finding, reason)}, "review-1", "fix the regression", app)
+	// These fixtures all exceed their limits. Compare each prefix up to
+	// the last complete UTF-8 character before the literal English cut.
+	prefix := func(value string, limit int, marker string) string {
+		return strings.ToValidUTF8(value[:limit-len(marker)], "") + marker
+	}
 	entry := fmt.Sprintf("- Finding: %s\n  Reason: %s\n",
-		strings.ReplaceAll(review.BoundTail(finding, 2*1024, "finding"), "\n", "\n    "),
-		strings.ReplaceAll(review.BoundTail(reason, 4*1024, "override reason"), "\n", "\n    "))
+		strings.ReplaceAll(prefix(finding, 2*1024, "\n…[finding truncated]…"), "\n", "\n    "),
+		strings.ReplaceAll(prefix(reason, 4*1024, "\n…[override reason truncated]…"), "\n", "\n    "))
 	if !strings.Contains(fields.Text, entry+"Overridden synthesis (review ") {
 		t.Fatalf("the English notice does not cut the finding and its reason as it did:\n%s", fields.Text)
 	}
@@ -87,8 +91,8 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 	var repositories []string
 	for _, delta := range many {
 		repositories = append(repositories, fmt.Sprintf("%s: %s..%s (tree %s)\n",
-			review.BoundTail(delta.Root, 1024, "repository path"), review.BoundTail(*delta.BaseCommit, 128, "base commit"),
-			review.BoundTail(*delta.HeadCommit, 128, "head commit"), review.BoundTail(delta.CurrentTree, 128, "tree")))
+			prefix(delta.Root, 1024, "\n…[repository path truncated]…"), prefix(*delta.BaseCommit, 128, "\n…[base commit truncated]…"),
+			*delta.HeadCommit, prefix(delta.CurrentTree, 128, "\n…[tree truncated]…")))
 	}
 	// The review id and the synthesis are cut where they always were; the
 	// list of repositories keeps the whole lines that fit in its 8 KiB.
@@ -97,7 +101,7 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 		kept++
 	}
 	tail := fmt.Sprintf("\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s…[repositories truncated]…",
-		review.BoundTail(reviewID, 512, "review id"), review.BoundTail(synthesis, 16*1024, "overridden findings"),
+		prefix(reviewID, 512, "\n…[review id truncated]…"), prefix(synthesis, 16*1024, "\n…[overridden findings truncated]…"),
 		strings.Join(repositories[:kept], ""))
 	if kept == 0 || !strings.HasSuffix(cut.Text, tail) {
 		t.Fatalf("the English notice is not cut as expected:\n%s", cut.Text)

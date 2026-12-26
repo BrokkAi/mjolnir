@@ -10,6 +10,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -30,8 +31,48 @@ type ReviewVerdict interface {
 
 // ReviewVerdictFindings is findings the user can forward to the primary agent.
 type ReviewVerdictFindings struct {
+	// Label is the heading a reviewer's own findings start with, and Cut the
+	// line that ends them when they were cut; each nil when absent. Only a
+	// reviewer's outcome has them: the group's words are built from its
+	// reviewers' outcomes, so no report text is stored twice. Older readers
+	// ignore both.
+	Label     *l10n.Message      `json:"label,omitempty"`
+	Cut       *l10n.Message      `json:"cut,omitempty"`
 	Synthesis string             `json:"synthesis"`
 	Evidence  ReviewPassEvidence `json:"evidence"`
+}
+
+// Message is the synthesis in pieces: its heading and its cut line worded for
+// each reader, the reviewer's text as written. Its English is always
+// Synthesis; one stored without Label and Cut, or whose Synthesis does not
+// hold them, is a single piece, its English text.
+func (v ReviewVerdictFindings) Message() l10n.Message {
+	literal := l10n.Msg("%s", v.Synthesis)
+	if v.Label == nil && v.Cut == nil {
+		return literal
+	}
+	body := v.Synthesis
+	var ok bool
+	if v.Label != nil {
+		body, ok = strings.CutPrefix(body, v.Label.English()+"\n")
+		if !ok {
+			return literal
+		}
+	}
+	var words l10n.Message
+	if v.Cut != nil {
+		body, ok = strings.CutSuffix(body, "\n"+v.Cut.English())
+		if !ok {
+			return literal
+		}
+		words = l10n.CutQuote(body, *v.Cut)
+	} else {
+		words = l10n.Msg("%s", body)
+	}
+	if v.Label != nil {
+		return l10n.Msg("%s\n%s", *v.Label, words)
+	}
+	return words
 }
 
 // ReviewVerdictClean: nothing material was found; the review releases the
@@ -64,10 +105,14 @@ func (v ReviewVerdictFailed) Message() l10n.Message {
 	return l10n.Msg("%s", v.Reason)
 }
 
-// ReviewVerdictIn is verdict as its reader is told it: a failure's reason in
-// l's language, without the words it was made from. Agents read the verdict in
-// English, the zero Localizer.
+// ReviewVerdictIn is verdict, a reviewer's or a whole group's, as its reader is
+// told it: a failure's reason and a reviewer's findings in l's language,
+// without the words they were made from. Agents read the verdict in English,
+// the zero Localizer, which gives the stored text unchanged.
 func ReviewVerdictIn(verdict ReviewVerdict, l l10n.Localizer) ReviewVerdict {
+	if findings, ok := verdict.(ReviewVerdictFindings); ok {
+		return ReviewVerdictFindings{Synthesis: findings.Message().In(l), Evidence: findings.Evidence}
+	}
 	if failed, ok := verdict.(ReviewVerdictFailed); ok {
 		return ReviewVerdictFailed{Reason: failed.Words.WordedAs(failed.Reason, l)}
 	}

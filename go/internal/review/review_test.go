@@ -35,7 +35,7 @@ func TestBoundingASectionKeepsBothEndsAndMarksTheGap(t *testing.T) {
 
 func TestBoundingProseKeepsTheHeadWhereConclusionsAre(t *testing.T) {
 	text := strings.Repeat("head", 100) + strings.Repeat("tail", 100)
-	bounded := BoundTail(text, 120, "synthesis")
+	bounded := BoundTailOf(text, 120, "…[synthesis truncated]…").Words().English()
 	if !strings.HasPrefix(bounded, "headhead") {
 		t.Fatalf("%q", bounded)
 	}
@@ -82,7 +82,7 @@ func TestDeclinedNoticeIsCutAsTheTextWasAtEverySize(t *testing.T) {
 		if !cut {
 			head, cut = "", got == strings.TrimPrefix(marker, "\n")
 		}
-		was := strings.TrimSuffix(BoundTail(whole, limit, "overrides"), marker)
+		was := strings.ToValidUTF8(whole[:limit-len(marker)], "")
 		if !cut || !strings.HasPrefix(was, head) {
 			t.Fatalf("limit %d: %q is not the head of %q and the marker", limit, got, was)
 		}
@@ -112,7 +112,11 @@ func TestDeclinedNoticeReadsBackFromItsStoredForm(t *testing.T) {
 	// The second limit cuts inside the reason "reason 40".
 	for _, limit := range []int{len(whole), strings.Index(whole, "reason 40") + len("reason 4\n…[overrides truncated]…")} {
 		words := DeclinedNotice(overrides, limit)
-		if english := words.English(); english != BoundTail(whole, limit, "overrides") {
+		want := whole
+		if limit < len(whole) {
+			want = whole[:strings.Index(whole, "reason 40")] + "reason 4\n…[overrides truncated]…"
+		}
+		if english := words.English(); english != want {
 			t.Fatalf("limit %d: the English list is %q", limit, english)
 		}
 		stored, err := json.Marshal(words)
@@ -136,8 +140,8 @@ func repositoriesAsText(repositories []OverriddenRepository) string {
 	var text strings.Builder
 	for _, repository := range repositories {
 		fmt.Fprintf(&text, "%s: %s..%s (tree %s)\n",
-			BoundTail(repository.Root, 1024, "repository path"), BoundTail(repository.BaseCommit, 128, "base commit"),
-			BoundTail(repository.HeadCommit, 128, "head commit"), BoundTail(repository.Tree, 128, "tree"))
+			repository.Root, repository.BaseCommit,
+			repository.HeadCommit, repository.Tree)
 	}
 	return text.String()
 }
@@ -152,7 +156,11 @@ func TestOverriddenRepositoriesAreCutBetweenLinesAtEverySize(t *testing.T) {
 		{Root: strings.Repeat("ü", 520), BaseCommit: strings.Repeat("a", 130), HeadCommit: "支持", Tree: strings.Repeat("t", 129)},
 		{Root: "/r3", BaseCommit: "c", HeadCommit: "🔥", Tree: "d"},
 	}
-	whole := repositoriesAsText(repositories)
+	expected := slices.Clone(repositories)
+	expected[1].Root = strings.Repeat("ü", (1024-len("\n…[repository path truncated]…"))/2) + "\n…[repository path truncated]…"
+	expected[1].BaseCommit = strings.Repeat("a", 128-len("\n…[base commit truncated]…")) + "\n…[base commit truncated]…"
+	expected[1].Tree = strings.Repeat("t", 128-len("\n…[tree truncated]…")) + "\n…[tree truncated]…"
+	whole := repositoriesAsText(expected)
 	const cut = "…[repositories truncated]…"
 	french := l10n.For("fr")
 	for limit := 0; limit <= len(whole); limit++ {
@@ -171,10 +179,10 @@ func TestOverriddenRepositoriesAreCutBetweenLinesAtEverySize(t *testing.T) {
 			break
 		}
 		kept := 0
-		for len(repositoriesAsText(repositories[:kept+1]))+len(cut) <= limit {
+		for len(repositoriesAsText(expected[:kept+1]))+len(cut) <= limit {
 			kept++
 		}
-		if want := repositoriesAsText(repositories[:kept]) + cut; english != want {
+		if want := repositoriesAsText(expected[:kept]) + cut; english != want {
 			t.Fatalf("limit %d: the English list is %q, want %q", limit, english, want)
 		}
 		if limit >= len(cut) && len(english) > limit {
