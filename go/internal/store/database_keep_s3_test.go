@@ -277,7 +277,7 @@ func TestDecisionDiscardSettlementPaths(t *testing.T) {
 			return SettleStoppedSuspend(s.ID)
 		}},
 		{"archive", false, func(s *core.SessionRecord) error { return SetSessionArchived(s.ID, true) }},
-		{"startup-archive", false, func(s *core.SessionRecord) error { return SaveStartupCleanupOutcome(s, true) }},
+		{"startup-archive", false, func(s *core.SessionRecord) error { return SaveStartupCleanupOutcome(s, true, nil) }},
 		{"temporary", true, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
 		{"superseded", false, func(s *core.SessionRecord) error {
 			op := moveTestOperation(s)

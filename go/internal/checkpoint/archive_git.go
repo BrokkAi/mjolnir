@@ -5003,7 +5003,10 @@ var submoduleStatus = []string{
 // the walk for untracked files is checked when status lists them. Status
 // also leaves out a submodule it cannot look up, and the tracked scan
 // compares only a submodule's commit, so each submodule present is then
-// asked in turn, as status asks it, untracked files included.
+// asked in turn, as status asks it, untracked files included. After a
+// warning every one is asked, even once a change is found, so a refusal
+// names each folder Git cannot read in any of them, and a change does not
+// hide a folder Git cannot read.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	if err := unreadableGitFiles(runner, checkout, nil, action, true); err != nil {
 		return false, err
@@ -5012,34 +5015,33 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	if err != nil {
 		return false, err
 	}
-	if len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0 {
-		return true, nil
-	}
+	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
-		return false, nil
+		return dirty, nil
 	}
+	var unreadable *unreadableCheckoutError
 	if untracked {
 		listed, err := scanUntracked(runner, checkout, nil)
-		if err != nil {
+		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return false, err
 		}
-		if listed.skipped != "" || len(listed.files) != 0 {
-			return true, nil
-		}
+		dirty = dirty || listed.skipped != "" || len(listed.files) != 0
 	}
 	for _, link := range scan.gitlinks {
 		checkedOut, err := submoduleCheckedOut(checkout, link)
-		if err != nil {
+		if err == nil && checkedOut {
+			var changed bool
+			changed, err = statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action)
+			dirty = dirty || changed
+		}
+		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return false, err
 		}
-		if !checkedOut {
-			continue
-		}
-		if dirty, err := statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action); dirty || err != nil {
-			return dirty, err
-		}
 	}
-	return false, nil
+	if unreadable != nil {
+		return false, unreadable
+	}
+	return dirty, nil
 }
 
 // unsearchableFolders names, for each path that cannot be looked up, the

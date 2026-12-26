@@ -2419,11 +2419,17 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
-			var retry tui.DashboardAction
-			if !c.controller.State.Sessions.ContainsKey(sessionID) {
-				retry = operation.retryLaunch
+			kept := c.controller.State.Sessions.ContainsKey(sessionID)
+			switch {
+			case failure.final && kept:
+				c.dashboard.ShowFinalSessionLaunchFailure(message)
+			case failure.final:
+				c.dashboard.ShowFinalLaunchFailure(message)
+			case kept:
+				c.dashboard.ShowLaunchFailure(message, nil)
+			default:
+				c.dashboard.ShowLaunchFailure(message, operation.retryLaunch)
 			}
-			c.dashboard.ShowLaunchFailure(message, retry)
 		default:
 			label := l10n.T("Operation")
 			if operation != nil {
