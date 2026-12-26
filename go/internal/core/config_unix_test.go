@@ -143,6 +143,8 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		t.Setenv("HOME", tc.override)
 		home, _ := UserHome()
 		check("HOME", home, tc.want)
+		asSet, _ := UserHomeAsSet()
+		check("HOME as set, for display", asSet, tc.override)
 		skills := CanonicalSkillSources(HarnessKindClaude)
 		check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
 		check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))

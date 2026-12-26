@@ -387,8 +387,10 @@ func formatByteSize(bytes uint64) string {
 	}
 }
 
+// displayHomeRelative is drawn on the render loop, so it takes the home as
+// set, which needs no file system lookup.
 func displayHomeRelative(path string) string {
-	if home, ok := core.UserHome(); ok {
+	if home, ok := core.UserHomeAsSet(); ok {
 		if relative, err := filepath.Rel(home, path); err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			if relative == "." {
 				relative = ""

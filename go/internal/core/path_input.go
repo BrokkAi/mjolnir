@@ -28,16 +28,18 @@ import (
 // (ResolveParentSteps), so the paths callers join under it name what the
 // system reaches.
 func UserHome() (string, bool) {
-	home, ok := userHomeAsSet()
+	home, ok := UserHomeAsSet()
 	if !ok {
 		return "", false
 	}
 	return ResolveParentSteps(home), true
 }
 
-// userHomeAsSet is UserHome as the environment or the account database
-// spells it.
-func userHomeAsSet() (string, bool) {
+// UserHomeAsSet is UserHome as the environment or the account database
+// spells it, without resolving a `..` after a link, so it never reads the
+// file system for that. It is only for display, such as abbreviating a path
+// to `~` while a screen is drawn; build paths under UserHome.
+func UserHomeAsSet() (string, bool) {
 	if runtime.GOOS == "windows" {
 		if profile := os.Getenv("USERPROFILE"); profile != "" && filepath.IsAbs(profile) {
 			return profile, true
