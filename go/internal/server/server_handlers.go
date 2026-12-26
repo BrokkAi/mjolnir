@@ -1122,8 +1122,7 @@ func requestBundle(ctx context.Context, state *serverState, source string, exact
 func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, error) {
 	admission, err := state.upgradeGate.EnterUnlessDraining(label)
 	if err != nil {
-		code := DaemonHandoffCode
-		return nil, newApiErrorf(http.StatusServiceUnavailable, "the Mjolnir daemon is being replaced by an upgrade; ask again").withCode(&code)
+		return nil, apiErrorFromFailure(ApiFailureHandoff())
 	}
 	return admission, nil
 }
