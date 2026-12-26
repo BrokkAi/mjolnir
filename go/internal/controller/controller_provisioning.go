@@ -1569,9 +1569,9 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		return detail
 	}
 	// The session's host decided which of the profile's variables counted, and
-	// its target's environment can supply or override them. When the target's
-	// environment cannot be read again, which layer the launch used is unknown
-	// and the advice names neither.
+	// its target's environment can supply what the profile does not. When the
+	// target's environment cannot be read again, only a value the profile
+	// gives has a known place.
 	site := core.ProfileOnlySite(session.HostOS(config))
 	siteKnown := false
 	if runtime, err := session.TargetRuntimeSettings(config); err == nil {
@@ -1580,19 +1580,28 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 			site, siteKnown = launch, true
 		}
 	}
-	profileSettings := fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
-	// Where to change envKey: the layer that supplies it. The profile's own
-	// entry wins when both do.
+	profileSettings := fmt.Sprintf("in Settings > Agent Profiles > %s > Environment variables", profileID)
+	// How to change envKey: where the launch's value comes from.
 	where := func(envKey string) string {
-		if !siteKnown {
-			return profileSettings + ", or in the target's environment in Settings > Runtimes"
-		}
-		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
-			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
-				return "the target's environment in Settings > Runtimes"
+		switch profile.OriginAt(envKey, site) {
+		case core.ValueOriginEntry:
+			return profileSettings
+		case core.ValueOriginTarget:
+			return "in the target's environment in Settings > Runtimes"
+		case core.ValueOriginProcess:
+			return "in the environment Mjolnir started with and run `mj daemon restart`"
+		case core.ValueOriginDshStore:
+			return "in DSH's Models settings"
+		case core.ValueOriginDshDotenv:
+			return fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
+		case core.ValueOriginSignIn:
+			return fmt.Sprintf("by running `mj login --profile %s`", profileID)
+		case core.ValueOriginNone:
+			if !siteKnown {
+				return profileSettings + ", or in the target's environment in Settings > Runtimes"
 			}
 		}
-		return profileSettings
+		return "where it is set"
 	}
 	// Whose credentials a cloud provider uses: the profile's when it selects
 	// that provider itself; otherwise only where the session runs is known.
@@ -1601,7 +1610,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	if !siteKnown {
 		used = "the session uses"
 	}
-	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
+	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s %s", envKey, where(envKey)) }
 	var remedy string
 	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
@@ -1645,7 +1654,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case len(claudeTokens) > 0:
 			refresh := make([]string, 0, len(claudeTokens))
 			for _, name := range claudeTokens {
-				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh it in %s", name, where(name)))
+				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh it %s", name, where(name)))
 			}
 			remedy = fmt.Sprintf("%s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
 				strings.Join(refresh, ". "), storedLogin)

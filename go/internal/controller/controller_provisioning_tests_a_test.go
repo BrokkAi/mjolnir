@@ -1129,6 +1129,63 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	}
 }
 
+// A key that Mjolnir found for the profile, rather than one an entry of its
+// `environment` spells, is changed where Mjolnir found it: the environment
+// Mjolnir started with, DSH's own credentials, or Vibe's sign-in. DSH's and
+// Vibe's keys outrank the profile's entry and Mjolnir's environment outranks
+// the target's, as in a launch.
+func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
+	const codexConfig = "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"
+	const dshStore = "version: 1\nrefs:\n  DEEPSEEK_API_KEY: s3cret-dsh\n"
+	for _, tc := range []struct {
+		name             string
+		kind             core.HarnessKind
+		files            map[string]string
+		process, profile map[string]string
+		target           map[string]string
+		want             string
+	}{
+		{"an inherited key", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-process"}, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"},
+			"Update MINIMAX_API_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a Codex env_key", core.HarnessKindCodex, map[string]string{"config.toml": codexConfig}, map[string]string{"MY_KEY": "s3cret-process"}, nil, nil,
+			"Update MY_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a key saved in DSH", core.HarnessKindDsh, map[string]string{".credentials.yaml": dshStore}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in DSH's Models settings. Then retry the launch."},
+		{"DSH's exported key", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"DSH's .env", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, nil, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in the .env file in DSH's home, HOME. Then retry the launch."},
+		{"a Vibe sign-in", core.HarnessKindVibe, map[string]string{"mjolnir-api-key": "s3cret-sign-in"}, nil, map[string]string{"MISTRAL_API_KEY": "s3cret-profile"}, nil,
+			"Update MISTRAL_API_KEY by running `mj login --profile p`. Then retry the launch."},
+		{"a Vibe profile's entry", core.HarnessKindVibe, nil, map[string]string{"MISTRAL_API_KEY": "s3cret-process"}, map[string]string{"MISTRAL_API_KEY": "s3cret-profile"}, nil,
+			"Update MISTRAL_API_KEY in Settings > Agent Profiles > p > Environment variables. Then retry the launch."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			for name, text := range tc.files {
+				if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			profile := core.WithSecretResolver(core.SecretResolverFixed(tc.process, nil), func() core.HarnessProfile {
+				profile := core.NewHarnessProfile(tc.kind, home)
+				profile.Environment = core.EnvironmentFromMap(tc.profile)
+				profile.InheritProviderKey()
+				return profile
+			})
+			config := core.DefaultConfig()
+			config.Profiles = map[string]core.HarnessProfile{"p": profile}
+			config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.target)}}}
+			session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+			got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+			if want := strings.ReplaceAll(tc.want, "HOME", home); !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
+				t.Fatalf("got %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
 // A launch gives the harness the target's environment with the profile's over
 // it, so a key the target supplies is a key the profile has: provisioning is
 // refused only when neither names it (#2649).

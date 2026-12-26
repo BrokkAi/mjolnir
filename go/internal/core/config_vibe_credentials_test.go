@@ -158,19 +158,26 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 	// The table loads before its host is known, so what Mjolnir supplies or
 	// refuses must not cost a POSIX host an entry in another case. On a
 	// Windows host both names are one, and what Mjolnir found outranks the entry.
+	// Where the entry's spelling gets its value follows the same rules.
 	supplied, refused := dsh.Environment.Clone(), dsh.Environment.Clone()
-	supplied.supply("DEEPSEEK_API_KEY", "stored")
+	supplied.supply("DEEPSEEK_API_KEY", "stored", ValueOriginDshStore)
 	refused.refuse("DEEPSEEK_API_KEY", errors.New("unreadable"))
 	for _, test := range []struct {
 		name           string
 		environment    Environment
 		windows, posix map[string]string
+		entryOrigin    map[SshHostOs]ValueOrigin
 	}{
 		{"supplied", supplied, map[string]string{"DEEPSEEK_API_KEY": "stored"},
-			map[string]string{"DEEPSEEK_API_KEY": "stored", "DeepSeek_Api_Key": "entry"}},
-		{"refused", refused, map[string]string{}, map[string]string{"DeepSeek_Api_Key": "entry"}},
+			map[string]string{"DEEPSEEK_API_KEY": "stored", "DeepSeek_Api_Key": "entry"},
+			map[SshHostOs]ValueOrigin{SshHostOsWindows: ValueOriginDshStore, SshHostOsPosix: ValueOriginEntry}},
+		{"refused", refused, map[string]string{}, map[string]string{"DeepSeek_Api_Key": "entry"},
+			map[SshHostOs]ValueOrigin{SshHostOsWindows: ValueOriginNone, SshHostOsPosix: ValueOriginEntry}},
 	} {
 		for host, want := range map[SshHostOs]map[string]string{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
+			if got := test.environment.origin("DeepSeek_Api_Key", host); got != test.entryOrigin[host] {
+				t.Errorf("%q: the %s entry's spelling comes from origin %d, want %d", host, test.name, got, test.entryOrigin[host])
+			}
 			if got := test.environment.Resolved(host); !maps.Equal(got, want) {
 				t.Errorf("%q: %s environment = %q, want %q", host, test.name, got, want)
 			}
@@ -183,7 +190,7 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 	// An entry whose reference did not resolve is also another name on a POSIX
 	// host, while on a Windows host the supplied value settles it.
 	pending := EnvironmentFromSources(map[string]EnvironmentValue{"DeepSeek_Api_Key": EnvironmentValueFromSecret{Value: "absent"}})
-	pending.supply("DEEPSEEK_API_KEY", "stored")
+	pending.supply("DEEPSEEK_API_KEY", "stored", ValueOriginDshStore)
 	if err := pending.EnsureResolved(SshHostOsWindows); err != nil {
 		t.Errorf("a Windows host has the supplied key: %v", err)
 	}

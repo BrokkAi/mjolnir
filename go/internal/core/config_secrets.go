@@ -212,13 +212,42 @@ type Environment struct {
 	// inherited holds values from the loading process's environment. Any
 	// entry for the same name outranks them.
 	inherited map[string]string
-	// supplied holds values that outrank every entry for the same name.
-	supplied map[string]string
+	// supplied holds values that outrank every entry for the same name, each
+	// with where Mjolnir found it.
+	supplied map[string]suppliedValue
 	// refused holds the names that no value may be used for, and why.
 	refused map[string]error
 	// unsupplied holds why Mjolnir found no value of its own for a name. It
 	// matters only where no entry supplies the name either.
 	unsupplied map[string]error
+}
+
+// ValueOrigin is where the value a harness reads for a name comes from.
+type ValueOrigin int
+
+const (
+	// ValueOriginNone is no value.
+	ValueOriginNone ValueOrigin = iota
+	// ValueOriginTarget is the environment the session's target gives the
+	// harness.
+	ValueOriginTarget
+	// ValueOriginProcess is the environment Mjolnir started with.
+	ValueOriginProcess
+	// ValueOriginEntry is an entry of the table itself.
+	ValueOriginEntry
+	// ValueOriginDshStore is the key saved in DSH itself, its home's
+	// `.credentials.yaml`.
+	ValueOriginDshStore
+	// ValueOriginDshDotenv is the DSH home's `.env`.
+	ValueOriginDshDotenv
+	// ValueOriginSignIn is the key `mj login` stored for the profile.
+	ValueOriginSignIn
+)
+
+// suppliedValue is a value Mjolnir supplied for a name and where it found it.
+type suppliedValue struct {
+	value  string
+	origin ValueOrigin
 }
 
 func NewEnvironment() Environment { return Environment{} }
@@ -286,10 +315,12 @@ func environmentFromProcess(key string) (string, bool) {
 	return value, err == nil
 }
 
-// supply gives key a value that outranks the table's own entry for it. The
-// value is not an entry, so a save never writes it, and it settles an entry
-// whose reference did not resolve.
-func (e *Environment) supply(key, value string) { setIn(&e.supplied, key, value) }
+// supply gives key a value, found at origin, that outranks the table's own
+// entry for it. The value is not an entry, so a save never writes it, and it
+// settles an entry whose reference did not resolve.
+func (e *Environment) supply(key, value string, origin ValueOrigin) {
+	setIn(&e.supplied, key, suppliedValue{value: value, origin: origin})
+}
 
 // refuse makes key unusable for reason, whatever the table says.
 func (e *Environment) refuse(key string, reason error) { setIn(&e.refused, key, reason) }
@@ -366,9 +397,13 @@ func (e Environment) IsSecretSourced(key string) bool {
 // supply), which no entry spells, in name order.
 func (e Environment) InheritedNames() iter.Seq[string] {
 	return func(yield func(string) bool) {
-		names := map[string]string{}
-		maps.Copy(names, e.inherited)
-		maps.Copy(names, e.supplied)
+		names := map[string]struct{}{}
+		for key := range e.inherited {
+			names[key] = struct{}{}
+		}
+		for key := range e.supplied {
+			names[key] = struct{}{}
+		}
 		for _, key := range sortedKeys(names) {
 			if _, spelled := e.sources[key]; spelled {
 				continue
@@ -380,13 +415,17 @@ func (e Environment) InheritedNames() iter.Seq[string] {
 	}
 }
 
-// Resolved is the values a process on target gets from this table: an entry
-// outranks an inherited value and a supplied one outranks both. The caller
-// must not change the map.
-func (e Environment) Resolved(target SshHostOs) map[string]string {
-	if len(e.inherited) == 0 && len(e.supplied) == 0 && len(e.refused) == 0 {
-		return e.resolved
-	}
+// valueLayer is one source of the values a table gives a process.
+type valueLayer struct {
+	origin ValueOrigin
+	values map[string]string
+}
+
+// layers is the sources of the values a process on target gets from this
+// table, lowest rank first: an entry outranks an inherited value and a
+// supplied one outranks both. It is the only owner of that order; Resolved
+// and origin both read it.
+func (e Environment) layers(target SshHostOs) []valueLayer {
 	inherited := make(map[string]string, len(e.inherited))
 	for key, value := range e.inherited {
 		// An entry without a value hides the inherited one too.
@@ -394,11 +433,45 @@ func (e Environment) Resolved(target SshHostOs) map[string]string {
 			inherited[key] = value
 		}
 	}
-	resolved := LayerEnvironmentForTarget(nil, target, inherited, e.resolved, e.supplied)
+	layers := []valueLayer{{ValueOriginProcess, inherited}, {ValueOriginEntry, e.resolved}}
+	for _, key := range sortedKeys(e.supplied) {
+		supplied := e.supplied[key]
+		layers = append(layers, valueLayer{supplied.origin, map[string]string{key: supplied.value}})
+	}
+	return layers
+}
+
+// Resolved is the values a process on target gets from this table. The
+// caller must not change the map.
+func (e Environment) Resolved(target SshHostOs) map[string]string {
+	if len(e.inherited) == 0 && len(e.supplied) == 0 && len(e.refused) == 0 {
+		return e.resolved
+	}
+	layers := e.layers(target)
+	values := make([]map[string]string, len(layers))
+	for i, layer := range layers {
+		values[i] = layer.values
+	}
+	resolved := LayerEnvironmentForTarget(nil, target, values...)
 	for key := range e.refused {
 		RemoveEnvironmentForTarget(resolved, key, target)
 	}
 	return resolved
+}
+
+// origin is where the value a process on target reads as key comes from, or
+// ValueOriginNone when this table gives it none.
+func (e Environment) origin(key string, target SshHostOs) ValueOrigin {
+	if _, _, refused := LookupEnvironmentKeyForTarget(e.refused, key, target); refused {
+		return ValueOriginNone
+	}
+	layers := e.layers(target)
+	for i := len(layers) - 1; i >= 0; i-- {
+		if _, found := LookupEnvironmentForTarget(layers[i].values, key, target); found {
+			return layers[i].origin
+		}
+	}
+	return ValueOriginNone
 }
 
 // Get is the value a process on target reads as key.
