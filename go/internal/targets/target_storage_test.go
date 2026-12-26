@@ -5,6 +5,7 @@ package targets
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -241,4 +242,68 @@ func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
 			t.Errorf("%s: a full profiles filesystem stops the session: %v, want %v", kind, stopped, kind.NestedHome())
 		}
 	}
+}
+
+// A host two logins reach keeps what each measured. A login that does not
+// answer keeps its earlier reading, a failed write on its filesystem holds
+// until that login measures it again, and a login that leaves the host takes
+// its filesystems with it.
+func TestEachConnectionToAHostKeepsItsOwnReading(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "two-logins"
+	sources := []string{"alice", "bob"}
+	sample := func(source, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
+		return core.HostStorageSample{Host: host, Source: source, Home: &home, Filesystems: filesystems}
+	}
+	space := func(mount string, free uint64, paths ...string) core.FilesystemSpace {
+		return core.FilesystemSpace{Mount: mount, AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths}
+	}
+	alice := func(free uint64) core.HostStorageSample {
+		return sample("alice", "/home/alice", space("/", free, "/home/alice/.cache/mjolnir", "/tmp"))
+	}
+	bob := func(free uint64) core.HostStorageSample {
+		return sample("bob", "/home/bob", space("/", 30<<30, "/tmp"), space("/data", free, "/data/bob"))
+	}
+	board := func() string {
+		view, _ := View(host)
+		lines := []string{"home=" + *view.Home}
+		for _, filesystem := range view.Filesystems {
+			lines = append(lines, filesystem.Mount+" "+strconv.FormatUint(filesystem.AvailableBytes>>30, 10)+"G "+string(filesystem.Condition)+" "+strings.Join(filesystem.Paths, ","))
+		}
+		return strings.Join(lines, "\n")
+	}
+	expect := func(when, want string) {
+		t.Helper()
+		if got := board(); got != want {
+			t.Fatalf("%s: the board holds\n%s\nwant\n%s", when, got, want)
+		}
+	}
+
+	RecordSourceSamples([]core.HostStorageSample{bob(20 << 30), alice(40 << 30)}, sources, 100)
+	expect("both answered", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G ok /data/bob")
+
+	// bob stops answering; a write to its filesystem fails, and alice's
+	// newer readings do not clear it.
+	ObserveNoSpaceAt(host, new("/data/bob/x"), "No space left on device", 110)
+	RecordSourceSamples([]core.HostStorageSample{alice(39 << 30)}, sources, 130)
+	expect("alice answered alone", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G full /data/bob")
+	// A report of that failure that arrives late is still news to /data.
+	ObserveNoSpaceAt(host, new("/data/bob/y"), "No space left on device", 112)
+	ObserveNoSpaceAt(host, new("/tmp/z"), "No space left on device", 112)
+	expect("late reports", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G full /data/bob")
+
+	RecordSourceSamples([]core.HostStorageSample{bob(20 << 30)}, sources, 150)
+	expect("bob answered again", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G ok /data/bob")
+
+	RecordSourceSamples([]core.HostStorageSample{alice(38 << 30)}, []string{"alice"}, 180)
+	expect("bob left the host", "home=/home/alice\n"+
+		"/ 38G ok /home/alice/.cache/mjolnir,/tmp")
 }

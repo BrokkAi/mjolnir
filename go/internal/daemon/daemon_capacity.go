@@ -1072,7 +1072,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 // readers the reading of the whole target when there is one.
 func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update *capacityPollUpdate) {
 	if update.Result == nil {
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		targets.RecordSourceSamples(update.Storage, storageSources(&update.target), update.StorageSampledAtEpochSeconds)
 		return
 	}
 	statesTx.SendModify(func(states *capacityReadings) {
@@ -1091,7 +1091,7 @@ func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update 
 		entry.apply(update.target.Kind, *update.Result, update.SampledAtEpochSeconds, update.RefreshGeneration)
 		next[update.target.ID] = entry
 		*states = next
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		targets.RecordSourceSamples(update.Storage, storageSources(&update.target), update.StorageSampledAtEpochSeconds)
 	})
 }
 

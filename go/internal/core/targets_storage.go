@@ -666,6 +666,11 @@ func (s FilesystemSpace) MarshalJSON() ([]byte, error) {
 // Mjolnir writes to there.
 type HostStorageSample struct {
 	Host string `json:"host"`
+	// Source is the SSH connection that took the sample (StorageSourceOf),
+	// empty for this machine. An SSH host reached by several connections
+	// has one sample from each, and each replaces only its own source's
+	// earlier one on the storage board. The daemon does not publish it.
+	Source string `json:"-"`
 	// Home is the probing user's home, against which relative paths are read.
 	Home        *string           `json:"home"`
 	Filesystems []FilesystemSpace `json:"filesystems"`
@@ -1188,6 +1193,48 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 		return mount, math.MaxUint64, true
 	}
 	return mount, roomKiB * 1024, true
+}
+
+// StorageSourceOf names the connection a storage probe runs through, as
+// HostStorageSample.Source: its destination and `ssh` arguments, which can
+// change the user, port or route. Empty for a command run on this machine.
+func StorageSourceOf(command *CommandSpec) string {
+	if command.SSHSession == nil {
+		return ""
+	}
+	return connectionKey(&command.SSHSession.Target, SshTrafficClassControl)
+}
+
+// MergeFilesystems is the filesystems of several samples of one host, one
+// entry per mount holding the paths every sample measured on it. Where two
+// samples measured a mount, the one with less room describes it: each
+// login's disk quota can leave it less than the filesystem has free, and on
+// a tie the quota-limited one does, so the quota stays visible.
+func MergeFilesystems(samples [][]FilesystemSpace) []FilesystemSpace {
+	merged := []FilesystemSpace{}
+	for _, filesystems := range samples {
+		for _, measured := range filesystems {
+			index := slices.IndexFunc(merged, func(known FilesystemSpace) bool { return known.Mount == measured.Mount })
+			if index < 0 {
+				measured.Paths = slices.Clone(measured.Paths)
+				merged = append(merged, measured)
+				continue
+			}
+			known := &merged[index]
+			paths := known.Paths
+			if measured.AvailableBytes < known.AvailableBytes ||
+				measured.AvailableBytes == known.AvailableBytes && measured.QuotaLimited && !known.QuotaLimited {
+				*known = measured
+				known.Paths = paths
+			}
+			for _, path := range measured.Paths {
+				if !slices.Contains(known.Paths, path) {
+					known.Paths = append(known.Paths, path)
+				}
+			}
+		}
+	}
+	return merged
 }
 
 // placeMeasuredPath adds one measurement, a filesystem holding one path,
