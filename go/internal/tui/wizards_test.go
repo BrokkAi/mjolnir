@@ -3531,7 +3531,9 @@ func reloadWithout(dashboard *DashboardState, targets, profiles []string) {
 
 // Directories attached before a target that cannot take them was chosen are
 // left out of a new session and of a restore. The review names them, nothing
-// checks them there, and the draft still has them for the first target.
+// checks them there, and the draft still has them for the first target. A
+// Move onto Nitro keeps the saved ones on the record but starts without them,
+// so its review names them too until they are removed.
 func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
@@ -3605,6 +3607,24 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		if !ok || create.TargetTemplateID != "bare" || len(create.AdditionalMounts) != 0 {
 			t.Fatalf("create %+v, want a bare one without directories", create)
 		}
+	})
+	t.Run("move onto nitro", func(t *testing.T) {
+		session := runningSession()
+		session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+		dashboard := dashboardWithSession(session)
+		dashboard.config.Mut().Targets["nitro"] = configuration.Targets["nitro"]
+		dashboard.FocusSessions()
+		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+		wizard := resumeWizard(dashboard)
+		choose(dashboard, wizard, "nitro")
+		wizard.step = WizardStepReview
+		reviewed(t, dashboard, true)
+		wizard.form.Focus(WizardControlReviewAttachments)
+		readyKey(dashboard, key(tea.KeyDelete))
+		if len(wizard.mounts.mounts) != 0 {
+			t.Fatalf("directories %+v, want none after Delete", wizard.mounts.mounts)
+		}
+		reviewed(t, dashboard, false)
 	})
 	t.Run("new session on nitro", func(t *testing.T) {
 		dashboard := openReview(t, "nitro")
