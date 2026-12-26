@@ -859,3 +859,79 @@ func TestLegacyUnfinishedClearKeepsLaterPromptsOnOpen(t *testing.T) {
 		t.Errorf("clear outcome = %#v", reopened.snapshot.HandledCommands[id].Outcome)
 	}
 }
+
+func TestLiveSyncModeOrder(t *testing.T) {
+	for _, mode := range []core.RelayCommand{core.RelayCommandSetSessionMode{ModeID: "plan"}, core.RelayCommandRestoreExecutionMode{}} {
+		for _, state := range []string{"queued", "pending", "claimed"} {
+			t.Run(fmt.Sprintf("%T/%s", mode, state), func(t *testing.T) {
+				r := holdConfigured(t, t.TempDir())
+				defer r.Shutdown()
+				if state == "queued" {
+					submitRelay(r, "active-prompt", prompt("active-prompt"))
+					rtMust(r.ClaimPendingCommands(true))
+				}
+				submitRelay(r, "mode-command", mode)
+				queuePrompt(t, r, "later-prompt", "later-prompt")
+				if state != "queued" {
+					rtMust(r.ClaimPendingCommands(state == "claimed"))
+				}
+				fields := rtMust(r.liveSyncFields())
+				var ids []string
+				for _, q := range *fields.QueuedPrompts {
+					ids = append(ids, q.CommandID)
+				}
+				if !slices.Equal(ids, []string{"mode-command", "later-prompt"}) {
+					t.Fatalf("capture = %v", ids)
+				}
+				if got := (*fields.QueuedPrompts)[0].Kind; got != core.QueueKind(mode) {
+					t.Fatalf("kind = %+v", got)
+				}
+				root := t.TempDir()
+				seed := core.RestoredRelaySeed{QueuedPrompts: *fields.QueuedPrompts, EventFrontierDigest: core.RelayEventGenesisDigest}
+				journalTestWriteFile(t, core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)))
+				restored := holdConfigured(t, root)
+				defer restored.Shutdown()
+				claimed := rtMust(restored.ClaimPendingCommands(true))
+				if len(claimed) != 1 || claimed[0].CommandID != "mode-command" || !reflect.DeepEqual(claimed[0].Command, mode) {
+					t.Fatalf("restored claim = %+v", claimed)
+				}
+				if state == "queued" {
+					finishPrompt(r, "active-prompt")
+					got := rtMust(r.ClaimPendingCommands(true))
+					if len(got) != 1 || got[0].CommandID != "mode-command" {
+						t.Errorf("claimed = %+v", got)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLegacyQueuedModeAdoptedBeforeLaterPrompt(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		root := t.TempDir()
+		r := holdConfigured(t, root)
+		// Write just the acceptance events, before the idle worker promotes the head.
+		modeID, laterID := "mode-command", "later-prompt"
+		rtMust(r.appendRelayEvent(&modeID, core.RelayObservationCommandQueued{CommandID: modeID, Command: core.RelayCommandSetSessionMode{ModeID: "plan"}, CreatedAtMs: 1}))
+		rtMust(r.appendRelayEvent(&laterID, core.RelayObservationCommandQueued{CommandID: laterID, Command: prompt("work"), CreatedAtMs: 2}))
+		// Before mode changes joined the queue, only the prompt had a FIFO entry.
+		old := r.snapshot.Clone()
+		old.QueuedPrompts = old.QueuedPrompts[1:]
+		if started {
+			rtMust(r.appendRelayEvent(&modeID, core.RelayObservationCommandStarted{CommandID: modeID, StartedAtMs: 3}))
+		}
+		exportLegacyRoot(r)
+		journalTestWriteFile(t, filepath.Join(root, "relay-state.json"), rtMust(core.SerdeJSON(&old)))
+		opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+		defer opened.Shutdown()
+		q := opened.snapshot.QueuedPrompts
+		if started {
+			if len(q) != 1 || q[0].CommandID != laterID || opened.snapshot.Dispatches[modeID].State != core.RelayDispatchStatePending {
+				t.Fatalf("after start: queue = %+v, dispatch = %+v", q, opened.snapshot.Dispatches[modeID])
+			}
+		} else if len(q) != 2 || q[0].CommandID != modeID {
+			t.Fatalf("queue = %+v", q)
+		}
+	}
+}

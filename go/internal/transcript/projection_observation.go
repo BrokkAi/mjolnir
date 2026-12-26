@@ -50,8 +50,8 @@ func QueuedCommandContent(commandID string, command core.RelayCommand) ([]json.R
 	if core.CarriesMailboxWake(commandID) {
 		return []json.RawMessage{}, nil
 	}
-	if config, ok := command.(core.RelayCommandSetConfig); ok {
-		block, err := projectionJSON(textBlock(core.ConfigCommandText(config.Key, config.Value)))
+	if config := core.QueueKind(command); !config.IsPrompt() {
+		block, err := projectionJSON(textBlock(config.ConfigText()))
 		if err != nil {
 			return nil, err
 		}
@@ -738,11 +738,8 @@ func projectCommandQueued(
 		}
 		return nil
 	}
-	switch command := observation.Command.(type) {
-	// A configuration change waits in the same queue as prompts and is
-	// displayed as the composer text that produced it.
-	case core.RelayCommandSetConfig:
-		content, err := QueuedCommandContent(commandID, command)
+	if kind := core.QueueKind(observation.Command); !kind.IsPrompt() {
+		content, err := QueuedCommandContent(commandID, observation.Command)
 		if err != nil {
 			return err
 		}
@@ -752,12 +749,15 @@ func projectCommandQueued(
 		accepted := event.Ordinal
 		queue = append(queue, core.MaterializedQueuedPrompt{
 			CommandID:       commandID,
-			Kind:            core.QueuedCommandKindSetConfig{Key: command.Key, Value: command.Value},
+			Kind:            kind.Materialized(),
 			Content:         queuedContentValues(content),
 			QueuedAtMs:      observation.CreatedAtMs,
 			AcceptedOrdinal: &accepted,
 		})
 		setQueue(mutation, queue)
+		return nil
+	}
+	switch command := observation.Command.(type) {
 	case core.RelayCommandRunUserShell:
 		upsert(mutation, core.TranscriptItem{
 			StableID:        userShellItemID(commandID),

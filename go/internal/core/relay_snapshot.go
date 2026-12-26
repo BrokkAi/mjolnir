@@ -236,10 +236,10 @@ func relayPromptAsUnstable(prompt []acpschema.ContentBlock) ([]acpunstable.Conte
 func RelayCommandIsQueueEntry(command RelayCommand) bool {
 	switch command.(type) {
 	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
-		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota, RelayCommandSetConfig:
+		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
 		return true
 	default:
-		return false
+		return RelayCommandIsConfiguration(command)
 	}
 }
 

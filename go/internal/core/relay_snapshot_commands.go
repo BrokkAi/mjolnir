@@ -499,6 +499,14 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 			snapshot.FrozenPromptContexts[commandID] = context + strings.Join(frozen, "\n\n")
 		}
 	}
+	// Configuration changes leave the queue without opening a turn.
+	if RelayCommandIsConfiguration(dispatch.Command) {
+		index := queuedIndex(snapshot, commandID)
+		if index < 0 {
+			return fmt.Errorf("started configuration change %s was not queued", commandID)
+		}
+		snapshot.QueuedPrompts = slices.Delete(snapshot.QueuedPrompts, index, index+1)
+	}
 	switch dispatch.Command.(type) {
 	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
@@ -523,14 +531,6 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 			CreatedAtMs: queued.CreatedAtMs,
 			StartedAtMs: startedAtMs,
 		}
-	// A configuration change leaves the queue when it starts, but the ACP
-	// session stays idle: it applies between turns.
-	case RelayCommandSetConfig:
-		index := queuedIndex(snapshot, commandID)
-		if index < 0 {
-			return fmt.Errorf("started configuration change %s was not queued", commandID)
-		}
-		snapshot.QueuedPrompts = slices.Delete(snapshot.QueuedPrompts, index, index+1)
 	case RelayCommandClose:
 		snapshot.Execution = RelayExecutionStateClosing
 	case RelayCommandRunUserShell:

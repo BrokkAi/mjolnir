@@ -270,7 +270,7 @@ export interface NotificationCard {
 export interface ViewerQueuedPrompt {
   id: string;
   /** Omitted when the command is a plain prompt. */
-  kind?: 'prompt' | { set_config: { key: string; value: string } };
+  kind?: QueuedCommandKind;
   text: string;
   created_at: string;
 }
@@ -1603,7 +1603,7 @@ export interface ContainerUpgradeRequest {
 
 export interface MaterializedQueuedPrompt {
   command_id: string;
-  kind?: 'prompt' | { set_config: { key: string; value: string } };
+  kind?: QueuedCommandKind;
   content: JsonObject[];
   queued_at_ms: number;
   accepted_ordinal?: number;
@@ -2450,3 +2450,9 @@ export interface ViewerSessionsResponse {
 export interface ViewerSessionsPage extends Omit<ViewerSessionsResponse, 'sessions' | 'interned'> {
   sessions: SessionRow[];
 }
+
+type QueuedCommandKind =
+  | 'prompt'
+  | { set_config: { key: string; value: string } }
+  | { set_session_mode: { mode_id: string } }
+  | 'restore_execution_mode';
