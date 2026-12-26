@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -235,39 +236,69 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	return resetAtMs, retryAtMs, notice
 }
 
-func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
+// messages are the texts the ended turn's reset may be stated in, the
+// likeliest first.
+//
+// The transcript joins every fragment of a message ID into the item where it
+// began, and an item's Seq is when it was last written, drawing or not
+// (#3149). The newest reply to begin in the turn, at P, drew at or after P,
+// so the reply that drew last is one written at or after P. Each of those is
+// read, the latest written first: a reply that began early and resumed to
+// report the limit comes first, and one that only received a chunk drawing
+// nothing gives way to the next. A reply that began before the turn is not
+// read, since its text from before the prompt cannot be told apart.
+func messages(snapshot *core.ManagedSessionSnapshot) []string {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
-		return "", false
+		return nil
 	}
-	reply := ""
-	transcript := snapshot.Materialized.Transcript
-	for i := len(transcript) - 1; i >= 0; i-- {
-		item := transcript[i]
-		if item.Position >= turn.CompletedOrdinal {
+	type reply struct {
+		position, seq uint64
+		text          string
+	}
+	// Read every item: an item upserted after it left the trimmed window is
+	// appended out of position order.
+	var replies []reply
+	floor := uint64(0)
+	for _, item := range snapshot.Materialized.Transcript {
+		if item.Position >= turn.CompletedOrdinal || (turn.StartPosition != nil && item.Position < *turn.StartPosition) {
 			continue
 		}
-		if turn.StartPosition != nil && item.Position < *turn.StartPosition {
-			break
+		agent, ok := item.Body.(core.TranscriptBodyAgent)
+		if !ok || agent.Streaming {
+			continue
 		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !agent.Streaming {
-			reply = core.MaterializedChunksText(agent.Chunks)
-			break
+		text := core.MaterializedChunksText(agent.Chunks)
+		if core.VisibleTextBlank(text) {
+			continue
+		}
+		floor = max(floor, item.Position)
+		replies = append(replies, reply{item.Position, item.Seq(), text})
+	}
+	replies = slices.DeleteFunc(replies, func(r reply) bool { return r.seq < floor })
+	slices.SortFunc(replies, func(a, b reply) int {
+		return cmp.Or(cmp.Compare(b.seq, a.seq), cmp.Compare(b.position, a.position))
+	})
+	if len(replies) == 0 {
+		replies = []reply{{}}
+	}
+	texts := []string{}
+	for _, reply := range replies {
+		text := reply.text
+		if turn.Diagnostic != nil {
+			text = fmt.Sprintf("%s\nProvider error: %s", reply.text, turn.Diagnostic.Message)
+		}
+		// The transcript keeps the reply as written, but the reset is parsed
+		// from the sentence a person reads, so escape sequences and controls
+		// go first.
+		text = core.SanitizeTerminalText(text)
+		// Preserve the whole current message; clipping could turn a
+		// quotation into an apparent provider failure.
+		if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {
+			texts = append(texts, text)
 		}
 	}
-	text := reply
-	if turn.Diagnostic != nil {
-		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
-	}
-	// The transcript keeps the reply as written, but the reset is parsed from
-	// the sentence a person reads, so escape sequences and controls go first.
-	text = core.SanitizeTerminalText(text)
-	// Preserve the whole current message; clipping could turn a quotation into
-	// an apparent provider failure.
-	if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {
-		return text, true
-	}
-	return "", false
+	return texts
 }
 
 // The accounting category recorded when a child was registered (`subtle` vs
@@ -498,8 +529,10 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if stated == nil {
-		if text, ok := message(snapshot); ok {
-			stated = accounts.MessageReset(text, completedAtMs)
+		for _, text := range messages(snapshot) {
+			if stated = accounts.MessageReset(text, completedAtMs); stated != nil {
+				break
+			}
 		}
 	}
 	operational := snapshot.Operational.Get()
