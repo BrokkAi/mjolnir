@@ -126,7 +126,9 @@ func TestTargetSnapshotOffersAttachedDirectoriesOnlyWhereTheTargetAttachesThem(t
 	config.Targets["bare"] = core.TargetTemplateLocalBare{}
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{}
 	want := map[string]bool{"podman": true, "bare": false, "nitro": false}
-	for _, target := range ViewerSnapshotFromConfigState(&config, &state, 1).Targets {
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	options := launchOptions(&snapshot, "")
+	for i, target := range snapshot.Targets {
 		if expected, ok := want[target.ID]; ok {
 			data, err := json.Marshal(target)
 			if err != nil {
@@ -134,6 +136,14 @@ func TestTargetSnapshotOffersAttachedDirectoriesOnlyWhereTheTargetAttachesThem(t
 			}
 			if target.OffersAttachedDirectories != expected || !strings.Contains(string(data), `"offers_attached_directories":`) {
 				t.Errorf("%s: want offers_attached_directories=%t, got %s", target.ID, expected, data)
+			}
+			launch := options.Targets[i]
+			data, err = json.Marshal(launch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launch.ID != target.ID || launch.OffersAttachedDirectories != expected || !strings.Contains(string(data), `"offers_attached_directories":`) {
+				t.Errorf("options %s: want offers_attached_directories=%t, got %s", target.ID, expected, data)
 			}
 			delete(want, target.ID)
 		}

@@ -210,10 +210,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
     const profile = retry?.destination_profile_id || detail.profile_id;
     picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
-    // A Move to a bare target records no directories, which is not a choice to remove the saved ones.
-    const retryTarget = meta.targets.find(item => item.id === retry?.destination_target_template_id);
-    const chosenMounts = retryTarget?.requires_project_directory ? undefined : retry?.destination_additional_mounts;
-    setDrafts(mountDrafts((chosenMounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess)));
+    setDrafts(mountDrafts((detail.additional_mounts ?? []).map(normalizeMountAccess)));
     setDelegationEdit(undefined);
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
@@ -577,8 +574,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {retained.selection.skip_keep_paths?.map(path => (
                   <p key={path}>{t('Skip')} {path}</p>
                 ))}
+                {removeOnly && <DirectoriesLeftOut sources={retained.destination_additional_mounts.map(mount => mount.source)} />}
                 {retained.destination_additional_mounts.map((mount, index) => (
-                  <p key={index}>{mount.source} → {mount.destination} ({normalizeMountAccess(mount).access})</p>
+                  <p key={index} className="whitespace-pre-wrap break-all">{visiblePath(mount.source)} → {visiblePath(mount.destination)} ({normalizeMountAccess(mount).access})</p>
                 ))}
               </div>
             ) : <>

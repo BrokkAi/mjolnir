@@ -730,6 +730,50 @@ describe('move session', () => {
     expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
   });
 
+  it.each([false, true])('uses saved directories for Nitro retries unless locked (locked: %s)', async locked => {
+    const target = locked ? 'nitro' : 't2';
+    const attempted = [{ source: '/previous', destination: '/work/previous', read_only: true }];
+    const row = liveRow('s1', {
+      ...SESSION, compatible_resume_targets: ['t2', 'nitro'],
+      move_recovery: {
+        operation_id: 'op', phase: 'failed', queue: 'discard',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: target,
+        source_additional_mounts: [], destination_additional_mounts: attempted, clear_resource_allocation: false,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: locked, environment_retained: locked, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false, destination_locked: locked,
+        selection: { ...baseSelection(), target_template_id: target, additional_mounts: locked ? null : attempted },
+      },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })],
+      bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    if (locked) {
+      expect(screen.getByText(/cannot attach directories.*[/]previous/)).toBeInTheDocument();
+      expect(screen.getByText(/previous → .*previous/)).toHaveClass('whitespace-pre-wrap');
+      return;
+    }
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'nitro' } });
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
+    expect(screen.queryByText(/[/]previous/)).not.toBeInTheDocument();
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0].additional_mounts).toEqual(SESSION.additional_mounts);
+  });
+
   it('keeps container edits out of Nitro move preparation and restores the draft on return', async () => {
     const row = liveRow('s1', { ...SESSION, compatible_resume_targets: ['t2', 'nitro'] });
     useSessionStore.getState().applySnapshot(snapshot([row], { meta: {

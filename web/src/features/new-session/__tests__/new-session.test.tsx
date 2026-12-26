@@ -63,6 +63,7 @@ const LAUNCH_OPTIONS: LaunchOptions = {
     {
       id: 't1',
       kind: 'local-docker',
+      offers_attached_directories: true,
       requires_project_directory: false,
       availability: 'ready',
     },
@@ -459,7 +460,7 @@ describe('new session wizard', () => {
   // or the user configured it.
   it('starts on a target that can run and leaves out a runtime this host lacks', async () => {
     const target = (id: string, kind: string, overrides: Partial<LaunchOptions['targets'][number]> = {}) =>
-      ({ id, kind, requires_project_directory: false, availability: 'ready' as const, ...overrides });
+      ({ id, kind, offers_attached_directories: true, requires_project_directory: false, availability: 'ready' as const, ...overrides });
     mockFetch({
       '/api/v1/options': () => jsonResponse({
         ...LAUNCH_OPTIONS,
@@ -554,7 +555,7 @@ describe('new session wizard', () => {
 
   describe('Muse Code', () => {
     // Registration refuses Muse Code over ACP a second workspace root.
-    const BARE = { kind: 'local-bare', offers_attached_directories: false, requires_project_directory: true } as const;
+    const BARE = { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true } as const;
     const MULTI = {
       id: 'b2',
       primary_repository: 'app',
@@ -583,7 +584,7 @@ describe('new session wizard', () => {
           ...LAUNCH_OPTIONS,
           profiles: [{ id: 'p1', harness: 'claude' }, { id: 'm1', harness: 'muse' }, { id: 'n1', harness: 'muse-native' }],
           bundles: [...LAUNCH_OPTIONS.bundles, MULTI],
-          targets: [...LAUNCH_OPTIONS.targets, { id: 'nitro', kind: 'ssh-nitro', requires_project_directory: false, availability: 'ready' }, { id: 't2', ...BARE, availability: 'ready' }],
+          targets: [...LAUNCH_OPTIONS.targets, { id: 'nitro', kind: 'ssh-nitro', offers_attached_directories: false, requires_project_directory: false, availability: 'ready' }, { id: 't2', ...BARE, availability: 'ready' }],
           default: { profile_id: 'm1', target_id: 't1' },
         }),
         '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
@@ -652,7 +653,7 @@ describe('new session wizard', () => {
         meta: state.meta && {
           ...state.meta,
           profiles: [viewerProfile('p1'), viewerProfile('m1', { harness_kind: 'muse' }), viewerProfile('n1', { harness_kind: 'muse-native' })],
-          targets: [viewerTarget('t1'), viewerTarget('t2', BARE), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })],
+          targets: [viewerTarget('t1'), viewerTarget('t2', BARE)],
           bundles: [...(state.meta.bundles ?? []), { id: 'b2', primary_repository: 'app', repositories: [] }],
         },
       }));
@@ -691,21 +692,22 @@ describe('new session wizard', () => {
       expect(bodies[0]).toMatchObject({ profile_id: 'p1', bundle_id: 'b2' });
     });
 
-    it('leaves draft directories out of Nitro preflight and launch', async () => {
+    it.each(['nitro', 't2'])('leaves draft directories out of %s launch (Nitro absent from snapshot, t2 bare)', async target => {
       serve();
       render(<NewSessionView workspaceId="w1" />);
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
       addMount();
-      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'nitro' } });
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: target } });
+      if (target === 't2') fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/app' } });
       expect(screen.queryByText('Add mount')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
       expect(screen.getByText(/cannot attach directories.*[/]host[/]data/)).toBeInTheDocument();
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
-      expect(preflights.at(-1)).toMatchObject({ target_id: 'nitro' });
+      expect(preflights.at(-1)).toMatchObject({ target_id: target });
       expect(preflights.at(-1)).not.toHaveProperty('additional_mounts');
       fireEvent.click(launchButton());
       await waitFor(() => expect(bodies).toHaveLength(1));
-      expect(bodies[0]).toMatchObject({ target_id: 'nitro' });
+      expect(bodies[0]).toMatchObject({ target_id: target });
       expect(bodies[0]).not.toHaveProperty('additional_mounts');
     });
 
@@ -1012,7 +1014,7 @@ describe('new session wizard', () => {
     mockFetch({
       '/api/v1/options': () => jsonResponse({
         ...LAUNCH_OPTIONS,
-        targets: [{ ...LAUNCH_OPTIONS.targets[0], kind: 'local-bare', requires_project_directory: true }],
+        targets: [{ ...LAUNCH_OPTIONS.targets[0], kind: 'local-bare', offers_attached_directories: false, requires_project_directory: true }],
       }),
       '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),

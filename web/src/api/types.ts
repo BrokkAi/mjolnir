@@ -1720,6 +1720,7 @@ export interface LaunchHost {
 export interface LaunchTarget {
   id: string;
   kind: string;
+  offers_attached_directories: boolean;
   requires_project_directory: boolean;
   availability: LaunchAvailability;
   unavailable_reason?: string;

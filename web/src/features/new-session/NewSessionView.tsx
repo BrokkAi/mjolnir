@@ -239,8 +239,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   );
   const requiresProjectDirectory =
     launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
-  // Until the snapshot names the target, only a bare target hides the mounts.
-  const attachable = viewerTarget ? viewerTarget.offers_attached_directories : !requiresProjectDirectory;
+  const attachable = launchTarget?.offers_attached_directories ?? viewerTarget?.offers_attached_directories ?? false;
   const completeMounts = useMemo(
     () => attachable ? mounts.filter(mount => mount.source.trim() && mount.destination.trim()) : [],
     [attachable, mounts],
@@ -1056,7 +1055,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </div>
       </Section>
 
-      {(resourceKind === 'container' || !requiresProjectDirectory) && (
+      {(resourceKind === 'container' || attachable) && (
         <Section
           title={t('Resources')}
           description={
@@ -1152,16 +1151,15 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </label>
             </div>
           )}
-          {attachable ? (
+          {attachable && (
             <div className="flex flex-col gap-2 border-t border-line pt-3">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Additional mounts')}</h3>
               <MountsEditor mounts={mounts} onChange={setMounts} />
             </div>
-          ) : (
-            <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />
           )}
         </Section>
       )}
+      {!attachable && <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />}
 
       <Section
         title={t('2 · Project')}
