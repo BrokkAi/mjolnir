@@ -835,13 +835,13 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's
-// branches. The checkout's fetch refspecs decide which those are, not the
-// path `refs/remotes/origin/`: they can put origin's branches elsewhere, and
-// a remote named, for example, origin/fork writes under that path (#2894).
+// branches. The checkout's fetch refspecs decide which of its
+// remote-tracking refs those are, not the path `refs/remotes/origin/`: they
+// can put origin's branches elsewhere under `refs/remotes/`, and a remote
+// named, for example, origin/fork writes under that path (#2894).
 type sourceOriginBranches struct {
 	// refs maps each of origin's branches to the ref that holds it
-	// (core.TrackedBranch), among the refs origin's refspecs can write
-	// (core.FetchRefspecDestinationPrefixes). When two refspecs write one
+	// (core.TrackedBranch). When two refspecs write one
 	// branch to two refs, Git's name `refs/remotes/origin/<branch>` is
 	// kept, as the clone holds and origin's cached HEAD names it, else the
 	// first by name. The two can differ: a refspec added later leaves its
@@ -875,13 +875,12 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return sourceOriginBranches{}, err
 	}
-	prefixes := core.FetchRefspecDestinationPrefixes(specs["origin"])
-	if len(prefixes) == 0 {
+	if len(specs["origin"]) == 0 {
 		return sourceOriginBranches{}, nil
 	}
 	// A broken symref is left out, with a warning on standard error.
 	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
-		append([]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/origin/HEAD"}, prefixes...),
+		[]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/"},
 		"read cached origin branches")
 	listed, err := executor.Execute(&listCommand)
 	if err != nil {
@@ -891,15 +890,12 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
 	branches := sourceOriginBranches{refs: map[string]string{}}
-	// Patterns can overlap.
-	seen := map[string]bool{}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
 		fields := strings.Split(line, "\x00")
-		if len(fields) != 4 || seen[fields[0]] {
+		if len(fields) != 4 {
 			continue
 		}
 		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
-		seen[name] = true
 		if symref != "" {
 			// The default branch becomes a session's branch, which is
 			// text; another one is asked of the remote instead.

@@ -44,13 +44,21 @@ func FetchRefspecSources(specs []string, destination string) []string {
 }
 
 // TrackedBranch is the branch of remote that destination, a full ref name,
-// holds: remote's fetch refspecs (specs maps each remote to its
+// holds: destination is a remote-tracking ref, under `refs/remotes/`;
+// remote's fetch refspecs (specs maps each remote to its
 // `remote.<name>.fetch` values) write it from one source only,
-// `refs/heads/<branch>`, and no other remote's refspecs write it. Git's
+// `refs/heads/<branch>`; and no other remote's refspecs write it. Git's
 // fetch can write a ref that several mappings name from any of them, so such
 // a ref holds no branch for certain. Git reads tracking refs through the
 // refspecs too, and refuses to track a ref that several remotes map.
+//
+// Elsewhere a ref has other writers: a commit moves `refs/heads/<branch>`
+// and `git tag -f` a tag, so a refspec that maps a ref there shows no more
+// than that a fetch may write it.
 func TrackedBranch(specs map[string][]string, remote string, destination string) (string, bool) {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return "", false
+	}
 	for name, others := range specs {
 		if name != remote && len(FetchRefspecSources(others, destination)) > 0 {
 			return "", false
@@ -65,35 +73,6 @@ func TrackedBranch(specs map[string][]string, remote string, destination string)
 	// `refs/heads/<name>`, and the checkout keeps no record of which (#2997).
 	branch, ok := strings.CutPrefix(sources[0], "refs/heads/")
 	return branch, ok && branch != ""
-}
-
-// FetchRefspecDestinationPrefixes are the patterns, as `git for-each-ref`
-// takes them, that cover every ref the fetch refspecs specs can write: a
-// wildcard destination's directory, or an exact destination itself.
-// Destinations outside `refs/` and negative refspecs are left out.
-func FetchRefspecDestinationPrefixes(specs []string) []string {
-	prefixes := map[string]bool{}
-	for _, spec := range specs {
-		if strings.HasPrefix(spec, "^") {
-			continue
-		}
-		_, pattern, ok := strings.Cut(strings.TrimLeft(spec, "+"), ":")
-		if !ok {
-			continue
-		}
-		destination := fetchDestination(pattern)
-		if !strings.HasPrefix(destination, "refs/") {
-			continue
-		}
-		if before, _, wildcard := strings.Cut(destination, "*"); wildcard {
-			destination = "refs"
-			if slash := strings.LastIndex(before, "/"); slash > 0 {
-				destination = before[:slash]
-			}
-		}
-		prefixes[destination] = true
-	}
-	return slices.Sorted(maps.Keys(prefixes))
 }
 
 // CachedRemoteHead is the branch that target, the ref remote's cached HEAD

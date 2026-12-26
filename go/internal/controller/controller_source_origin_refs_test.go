@@ -46,12 +46,21 @@ var (
 		{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
 		{"update-ref", "-d", "refs/remotes/origin/master"},
 		{"update-ref", "-d", "refs/remotes/origin/feature"},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+		{"fetch", "-q", "origin"},
+	}
+	// Only refs under refs/remotes/ track a remote: a commit moves a
+	// branch, `git tag -f` a tag.
+	outsideRemotesOnly = [][]string{
+		{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+		{"update-ref", "-d", "refs/remotes/origin/master"},
+		{"update-ref", "-d", "refs/remotes/origin/feature"},
 		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/origin/*"},
 		{"fetch", "-q", "origin"},
 	}
 	goneUnderTwoNames = [][]string{
-		{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/cache/*"},
-		{"update-ref", "refs/cache/gone", "HEAD"},
+		{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+		{"update-ref", "refs/remotes/cache/gone", "HEAD"},
 		append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "gone"),
 		{"update-ref", "refs/remotes/origin/gone", "HEAD"},
 		{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"},
@@ -106,23 +115,37 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			branch:   "feature",
 		},
 		{
-			name:   "a namespace outside refs/remotes",
+			name:   "a second namespace under refs/remotes",
 			setup:  cacheNamespaceOnly,
 			branch: "master",
 		},
 		{
-			name:     "a selected branch in a namespace outside refs/remotes",
+			name:     "a selected branch in a second namespace under refs/remotes",
 			setup:    cacheNamespaceOnly,
 			selected: ctlStr("feature"),
 			branch:   "feature",
 		},
 		{
-			name: "an exact destination outside refs/remotes",
+			name:    "a namespace outside refs/remotes",
+			setup:   outsideRemotesOnly,
+			refusal: "origin default branch \"master\" is not in the source repository",
+		},
+		{
+			name:     "a selected branch in a namespace outside refs/remotes",
+			setup:    outsideRemotesOnly,
+			selected: ctlStr("feature"),
+			refusal:  "selected branch \"feature\" is unavailable in the source repository",
+		},
+		{
+			// A commit can move a local branch past origin's.
+			name: "origin's branch fetched into a local branch",
 			setup: [][]string{
 				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
-				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/master:refs/cache/origin/master"},
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/upstream"},
 			},
-			branch: "master",
+			refusal: "origin default branch \"master\" is not in the source repository",
 		},
 		{
 			// A refspec added later keeps an older ref of branch gone,
@@ -203,11 +226,11 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 		},
 		{
 			name:  "a namespace outside refs/remotes",
-			setup: cacheNamespaceOnly,
+			setup: outsideRemotesOnly,
 		},
 		{
 			// Only the alternate object store holds feature's commit.
-			name:     "a branch only a namespace outside refs/remotes holds, in a shared clone",
+			name:     "a branch only a second namespace holds, in a shared clone",
 			clone:    []string{"--shared"},
 			setup:    cacheNamespaceOnly,
 			selected: ctlStr("feature"),
@@ -216,10 +239,10 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 			// A ref of deleted branch topic stays beside topic/sub's.
 			name: "branch names that cannot coexist under Git's refspec",
 			setup: [][]string{
-				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/*-snapshot"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*-snapshot"},
 				{"fetch", "-q", "origin"},
-				{"update-ref", "refs/cache/topic-snapshot", "HEAD"},
-				{"update-ref", "refs/cache/topic/sub-snapshot", "HEAD"},
+				{"update-ref", "refs/remotes/cache/topic-snapshot", "HEAD"},
+				{"update-ref", "refs/remotes/cache/topic/sub-snapshot", "HEAD"},
 			},
 			launch: []string{"master", "topic", "topic/sub"},
 		},
@@ -227,9 +250,9 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 			// Git's refspec cannot write HEAD/topic beside origin/HEAD.
 			name: "a branch named HEAD/topic in another namespace",
 			setup: [][]string{
-				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/cache/origin/*"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
 				{"fetch", "-q", "origin"},
-				{"update-ref", "refs/cache/origin/HEAD/topic", "HEAD"},
+				{"update-ref", "refs/remotes/cache/HEAD/topic", "HEAD"},
 			},
 			held:   []string{"feature", "master"},
 			head:   "master",
@@ -310,14 +333,23 @@ func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
 		setup [][]string
 	}{
 		{name: "a remote named origin/fork", setup: forkUnderOrigin},
-		{name: "a namespace outside refs/remotes", setup: cacheNamespaceOnly},
+		{name: "a second namespace under refs/remotes", setup: cacheNamespaceOnly},
+		{
+			// A commit can move a local branch past origin's.
+			name: "origin's branch fetched into the local branch",
+			setup: [][]string{
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/master"},
+			},
+		},
 		{
 			// refs/remotes/origin/master is origin's master, as a session
 			// starts from it.
 			name: "a second ref of origin's branch that holds the commits",
 			setup: [][]string{
-				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/cache/*"},
-				{"update-ref", "refs/cache/master", "HEAD"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+				{"update-ref", "refs/remotes/cache/master", "HEAD"},
 			},
 		},
 		{
