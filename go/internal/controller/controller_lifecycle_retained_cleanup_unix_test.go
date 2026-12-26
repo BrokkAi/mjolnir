@@ -46,7 +46,7 @@ func TestRetainedNonPodmanCleanupBlocksUntilARecoveryCopyThenRetires(t *testing.
 		})
 		return err
 	}
-	if err := cleanup(); err == nil || !strings.Contains(alternateErrorText(err), core.CheckoutKeptFailure) {
+	if err := cleanup(); err == nil || !strings.Contains(alternateErrorText(err), checkoutKeptFailure) {
 		t.Fatalf("cleanup without a recovery copy: %v", err)
 	}
 	if !c.DeferredCleanupFailureUnchanged(id) {

@@ -661,7 +661,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 			}
 			if session != nil && session.State == core.SessionStateRunning &&
-				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
+				(attached || !core.LocatorNeedsConnection(session.Target)) {
 				accept()
 				if !fromAutoSuspended {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
@@ -684,7 +684,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			var loss controller.TargetLossClassification
 			if session != nil && !attached &&
 				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
-					controller.RecordedPlacementIsRemote(session.Target)) || stoppedConversion) {
+					core.LocatorNeedsConnection(session.Target)) || stoppedConversion) {
 				admitted, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
 				if err != nil {
 					return nil, err

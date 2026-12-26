@@ -199,10 +199,10 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	mode := checkpoint.FetchMode{List: action.Ls}
 	if !action.Ls {
 		// Both sessions on one remote host: the payload stays there.
-		if err := a.requireLiveTarget(targetID); err != nil {
+		if err := a.requireLiveTarget(ctx, targetID); err != nil {
 			return nil, exportFailure(err)
 		}
-		if err := a.requireLiveTarget(parentSessionID); err != nil {
+		if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
 			return nil, exportFailure(err)
 		}
 		output, found, err := a.exports.TryFetchSameHost(ctx, parentSessionID, targetID, path)
@@ -235,7 +235,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		}
 		return serdeValue(listing)
 	}
-	if err := a.requireLiveTarget(parentSessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
 		return nil, exportFailure(err)
 	}
 	output, err := fetchTransferStore(ctx, parentSessionID, targetID, fetched)
@@ -260,7 +260,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	if err != nil {
 		return nil, err
 	}
-	if err := a.requireLiveTarget(targetID); err != nil {
+	if err := a.requireLiveTarget(ctx, targetID); err != nil {
 		return nil, exportFailure(err)
 	}
 	layout, err := exportLayout(ctx, targetID)
