@@ -2177,65 +2177,20 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// modules are the submodules; nested holds "nested" inside "a".
-		modules []string
-		nested  bool
-		// locked are folders "secret" Git cannot search; gitFile is a
-		// submodule whose .git file Git cannot open, which the checkout's
-		// own scan names too. packed are submodules whose HEAD is on a
-		// branch in a packed-refs Git cannot read, which also stops the
-		// checkout's own scan (#3107).
-		locked  []string
-		gitFile string
-		packed  []string
+		unreadableSubmodules
+		// packed are submodules whose HEAD is on a branch in a packed-refs
+		// Git cannot read, which also stops the checkout's own scan (#3107).
+		packed []string
 	}{
-		{name: "sibling submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a/secret", "sub-b/secret"}},
-		{name: "nested and sibling submodules", modules: []string{"a", "b"}, nested: true, locked: []string{"a/nested/secret", "b/secret"}},
-		{name: "checkout and submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"secret", "sub-a/secret", "sub-b/secret"}},
-		{name: "submodule git file and sibling submodule", modules: []string{"a", "b"}, locked: []string{"b/secret"}, gitFile: "a"},
-		{name: "sibling submodules whose HEAD is in a packed-refs Git cannot read", modules: []string{"sub-a", "sub-b"}, packed: []string{"sub-a", "sub-b"}},
-		{name: "submodule whose HEAD is in a packed-refs Git cannot read and sibling submodule", modules: []string{"a", "b"}, locked: []string{"b/secret"}, packed: []string{"a"}},
+		{name: "sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a/secret", "sub-b/secret"}}},
+		{name: "nested and sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a"}, locked: []string{"a/nested/secret", "b/secret"}}},
+		{name: "checkout and submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"secret", "sub-a/secret", "sub-b/secret"}}},
+		{name: "submodule git file and sibling submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, locked: []string{"b/secret"}, gitFiles: []string{"a"}}},
+		{name: "sibling submodules whose HEAD is in a packed-refs Git cannot read", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}}, packed: []string{"sub-a", "sub-b"}},
+		{name: "submodule whose HEAD is in a packed-refs Git cannot read and sibling submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, locked: []string{"b/secret"}}, packed: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// repository commits a tracked folder "secret" when its path,
-			// from the checkout, is among those locked.
-			repository := func(path string) *snapRepo {
-				repo := newSnapRepo(t)
-				if slices.Contains(tc.locked, gitJoin(path, "secret")) {
-					snapMustDo(os.Mkdir(filepath.Join(repo.checkout, "secret"), 0o755))
-					snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "secret", "file"), []byte("tracked\n"), 0o644))
-					snapGit(repo.checkout, "add", "secret")
-					snapGit(repo.checkout, "commit", "-m", "secret")
-					snapGit(repo.checkout, "push", "origin", "main")
-				}
-				return repo
-			}
-			r := repository("")
-			for _, path := range tc.modules {
-				module := repository(path)
-				if tc.nested && path == "a" {
-					snapGit(module.checkout, "submodule", "add", repository("a/nested").origin, "nested")
-					snapGit(module.checkout, "commit", "-m", "nested")
-					snapGit(module.checkout, "push", "origin", "main")
-				}
-				snapGit(r.checkout, "submodule", "add", module.origin, path)
-				snapGit(r.checkout, "commit", "-m", path)
-			}
-			snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
-			snapGit(r.checkout, "push", "origin", "main")
-			want := slices.Clone(tc.locked)
-			for _, path := range tc.locked {
-				folder := filepath.Join(r.checkout, path)
-				t.Cleanup(func() { snapMustDo(os.Chmod(folder, 0o755)) })
-				snapMustDo(os.Chmod(folder, 0))
-			}
-			if tc.gitFile != "" {
-				gitFile := filepath.Join(r.checkout, tc.gitFile, ".git")
-				t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
-				snapMustDo(os.Chmod(gitFile, 0))
-				want = append(want, tc.gitFile)
-				slices.Sort(want)
-			}
+			r, want := tc.build(t)
 			for _, path := range tc.packed {
 				snapGit(filepath.Join(r.checkout, path), "pack-refs", "--all")
 				packedRefs := filepath.Join(r.checkout, ".git", "modules", path, "packed-refs")
@@ -2271,6 +2226,147 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The submodule checks name every folder below the checkout that Git cannot
+// read, in each submodule at any depth, in one refusal, as the inventory
+// does (#3150).
+func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		unreadableSubmodules
+	}{
+		{name: "submodule folders that cannot be searched", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a", "sub-b"}}},
+		{name: "folders in sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a/secret", "sub-b/secret"}}},
+		{name: "folders in nested and sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a"}, locked: []string{"a/nested/secret", "b/secret"}}},
+		{name: "git files at two depths", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"b"}, gitFiles: []string{"a", "b/nested"}}},
+		{name: "git files below sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a", "b"}, gitFiles: []string{"a/nested", "b/nested"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, want := tc.build(t)
+			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			named := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				if !ok {
+					t.Errorf("%s: error %v, want %q named unreadable", what, err, want)
+					return
+				}
+				if problem, err = problem.from(root); err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				t.Logf("%s: %q\n%s", what, problem.Folders, problem.Problems)
+				if !slices.Equal(problem.Folders, want) {
+					t.Errorf("%s: unreadable %q, want %q", what, problem.Folders, want)
+				}
+				lines := problemLines(problem.Problems)
+				if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
+					t.Errorf("%s: problems %q repeat a line", what, problem.Problems)
+				}
+			}
+			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			named("submodule inspection", err)
+			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			_, err = statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			named("status", err)
+		})
+	}
+}
+
+// A change in one submodule does not hide a folder Git cannot read in
+// another, whether the checkout's own status lists the change or only the
+// check of each submodule finds it (#3150).
+func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// hidden is whether the submodule's own configuration hides the
+		// change, an untracked file, from the status Git runs in it.
+		hidden bool
+	}{
+		{name: "change the status lists"},
+		{name: "change hidden from the status", hidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, want := unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}.build(t)
+			sub := filepath.Join(r.checkout, "sub-a")
+			if tc.hidden {
+				snapMustDo(os.WriteFile(filepath.Join(sub, "new"), []byte("untracked\n"), 0o644))
+				snapGit(sub, "config", "status.showUntrackedFiles", "no")
+			} else {
+				snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("changed\n"), 0o644))
+			}
+			arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
+			dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
+			problem, ok := errors.AsType[*unreadableCheckoutError](err)
+			if !ok {
+				t.Fatalf("dirty = %t, error = %v, want %q named unreadable", dirty, err, want)
+			}
+			if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
+				t.Errorf("unreadable %v (%v), want %q", problem, err, want)
+			}
+		})
+	}
+}
+
+// unreadableSubmodules is a checkout whose submodules hold folders and .git
+// files Git cannot read.
+type unreadableSubmodules struct {
+	// modules are the checkout's submodules; nested are those among them
+	// that hold a submodule "nested".
+	modules, nested []string
+	// locked are folders Git cannot search, by path from the checkout. One
+	// named "secret" is committed in the repository that holds it.
+	locked []string
+	// gitFiles are submodules whose .git file Git cannot open.
+	gitFiles []string
+}
+
+// build makes the checkout, and returns it with every folder Git cannot read
+// in it, sorted.
+func (u unreadableSubmodules) build(t *testing.T) (*snapRepo, []string) {
+	t.Helper()
+	repository := func(path string) *snapRepo {
+		repo := newSnapRepo(t)
+		if slices.Contains(u.locked, gitJoin(path, "secret")) {
+			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, "secret"), 0o755))
+			snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "secret", "file"), []byte("tracked\n"), 0o644))
+			snapGit(repo.checkout, "add", "secret")
+			snapGit(repo.checkout, "commit", "-m", "secret")
+			snapGit(repo.checkout, "push", "origin", "main")
+		}
+		return repo
+	}
+	r := repository("")
+	for _, path := range u.modules {
+		module := repository(path)
+		if slices.Contains(u.nested, path) {
+			snapGit(module.checkout, "submodule", "add", repository(gitJoin(path, "nested")).origin, "nested")
+			snapGit(module.checkout, "commit", "-m", "nested")
+			snapGit(module.checkout, "push", "origin", "main")
+		}
+		snapGit(r.checkout, "submodule", "add", module.origin, path)
+		snapGit(r.checkout, "commit", "-m", path)
+	}
+	snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+	snapGit(r.checkout, "push", "origin", "main")
+	for _, path := range u.gitFiles {
+		gitFile := filepath.Join(r.checkout, path, ".git")
+		t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
+		snapMustDo(os.Chmod(gitFile, 0))
+	}
+	for _, path := range u.locked {
+		folder := filepath.Join(r.checkout, path)
+		t.Cleanup(func() { snapMustDo(os.Chmod(folder, 0o755)) })
+		snapMustDo(os.Chmod(folder, 0))
+	}
+	return r, slices.Sorted(slices.Values(slices.Concat(u.locked, u.gitFiles)))
 }
 
 // Whether a gitlink's packed-refs that Git cannot read stops the checkout's
