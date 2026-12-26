@@ -105,43 +105,32 @@ func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, wo
 	return output.Stdout, nil
 }
 
-// DirectoryExists checks a target directory without installing a helper.
-func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, directory string) (bool, error) {
-	if windows, ok := WindowsTargetOf(o.locator); ok {
-		if windows.Local() {
-			return core.DirectoryPresent(directory)
-		}
-		output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, directory), "--mode", "directory"})
-		if err != nil {
-			return false, err
-		}
-		if output.Status != 0 {
-			return false, fmt.Errorf("probe directory: %s", output.Stderr)
-		}
-		switch strings.TrimSpace(string(output.Stdout)) {
-		case "present":
-			return true, nil
-		case "absent":
-			return false, nil
-		default:
-			return false, errors.New("invalid directory probe response")
-		}
+// WindowsDirectoryExists checks a directory on a Windows target. A POSIX
+// target's directory is checked by the controller's directoryAvailable,
+// whose probe tells an answer from a command that did not run (#2998).
+func (o Operations) WindowsDirectoryExists(executor core.CommandExecutor, directory string) (bool, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return false, errors.New("Windows target required")
 	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{"test", "-d", directory}, "verify retained worker root")
+	if windows.Local() {
+		return core.DirectoryPresent(directory)
+	}
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, directory), "--mode", "directory"})
 	if err != nil {
 		return false, err
 	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return false, err
+	if output.Status != 0 {
+		return false, fmt.Errorf("probe directory: %s", output.Stderr)
 	}
-	if output.Status == 0 {
+	switch strings.TrimSpace(string(output.Stdout)) {
+	case "present":
 		return true, nil
-	}
-	if output.Status == 1 {
+	case "absent":
 		return false, nil
+	default:
+		return false, errors.New("invalid directory probe response")
 	}
-	return false, fmt.Errorf("verify retained worker root: status %d: %s", output.Status, output.Stderr)
 }
 
 // UploadWindowsFile streams a local file through the prepared worker helper.

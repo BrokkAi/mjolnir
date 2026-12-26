@@ -1095,7 +1095,7 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 // Directory evidence shared by advisory preflight and the lifecycle decision.
 func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
 	if _, windows := targets.WindowsTargetOf(backend); windows {
-		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).DirectoryExists(executor, "", directory)
+		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WindowsDirectoryExists(executor, directory)
 	}
 	command := workerstaging.DirectoryPresenceCommand(backend, directory)
 	output, err := executor.Execute(&command)
