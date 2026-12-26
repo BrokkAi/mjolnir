@@ -1642,7 +1642,9 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		// to a folder below one that cannot be searched ("below"), or
 		// through a folder that cannot be searched and then "..", which
 		// Git strips from the name without searching it, after a folder
-		// ("dotdot") or after a link to one ("linkdotdot").
+		// ("dotdot") or after a link to one ("linkdotdot"), or "relative"
+		// ended by a NUL in a sparse file larger than Git's .git file limit
+		// ("nul").
 		shared string
 		// inCommon takes locked relative to the common folder.
 		inCommon bool
@@ -1702,6 +1704,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "common packed-refs holding HEAD of a split Git directory named by the .git file cannot be read", gitdir: true, shared: "relative", inCommon: true, locked: "packed-refs", head: "packed"},
 		{name: "common packed-refs holding HEAD through a symbolic ref of a split .git folder cannot be read", folder: true, shared: "absolute", inCommon: true, locked: "packed-refs", head: "symref"},
 		{name: "common packed-refs of a split Git directory named by the .git file cannot be read with HEAD detached", gitdir: true, shared: "relative", inCommon: true, locked: "packed-refs", head: "detached"},
+		{name: "common objects of a split Git directory named by a large commondir ended by a NUL cannot be searched", gitdir: true, shared: "nul", inCommon: true, locked: "objects"},
 		{name: "commondir through a folder that cannot be searched and then ..", gitdir: true, shared: "dotdot", readable: true},
 		{name: "commondir through a link to a folder that cannot be searched and then ..", folder: true, shared: "linkdotdot", readable: true},
 	} {
@@ -1813,8 +1816,14 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 					snapMustDo(os.Symlink("inner", filepath.Join(outside, "link")))
 					name = filepath.Join(outside, "link") + "/../common\n"
 				}
+				if tc.shared == "nul" {
+					name = strings.TrimSuffix(name, "\n") + "\x00"
+				}
 				if tc.shared != "link" {
 					snapMustDo(os.WriteFile(filepath.Join(gitDir, "commondir"), []byte(name), 0o644))
+				}
+				if tc.shared == "nul" {
+					snapMustDo(os.Truncate(filepath.Join(gitDir, "commondir"), 2*gitFileMaxBytes))
 				}
 			}
 			if tc.head != "" {
@@ -1933,6 +1942,63 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// gitRealpath resolves a commondir name as Git does (#3057): it follows a
+// link before the ".." after it, and removes ".." as text, without
+// searching the folder it leaves, where the system would refuse.
+func TestGitRealpathFollowsEachLinkBeforeRemovingDotDot(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	root := snapMust(filepath.EvalSymlinks(t.TempDir()))
+	for _, folder := range []string{"a/b/c", "hidden", "target/inner", "d"} {
+		snapMustDo(os.MkdirAll(filepath.Join(root, folder), 0o755))
+	}
+	for link, target := range map[string]string{
+		"relative":       "a/b/c",
+		"absolute":       filepath.Join(root, "a/b/c"),
+		"chain":          "relative",
+		"a/up":           "../target/inner",
+		"toHidden":       "hidden",
+		"loop":           "loop2",
+		"loop2":          "loop",
+		"hidden/insider": "../d",
+	} {
+		snapMustDo(os.Symlink(target, filepath.Join(root, link)))
+	}
+	hidden := filepath.Join(root, "hidden")
+	snapMustDo(os.Chmod(hidden, 0))
+	t.Cleanup(func() { snapMustDo(os.Chmod(hidden, 0o755)) })
+	for _, tc := range []struct {
+		path, want string
+		// fails is the error the lookup wraps, when it fails.
+		fails error
+	}{
+		{path: "relative/../c", want: "a/b/c"},
+		{path: "absolute/../../b", want: "a/b"},
+		{path: "chain/../c", want: "a/b/c"},
+		{path: "a/up/../inner/./", want: "target/inner"},
+		{path: "hidden/../d", want: "d"},
+		{path: "toHidden/../d", want: "d"},
+		{path: "hidden/insider", fails: fs.ErrPermission},
+		{path: "missing/../d", fails: fs.ErrNotExist},
+		{path: "loop/../d"},
+	} {
+		got, err := gitRealpath(root + "/" + tc.path)
+		switch {
+		case tc.want == "" && tc.fails == nil && (err == nil || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)):
+			t.Errorf("%s: got %q, %v, want a failure of its own", tc.path, got, err)
+		case tc.fails != nil && !errors.Is(err, tc.fails):
+			t.Errorf("%s: got %q, %v, want %v", tc.path, got, err, tc.fails)
+		case tc.want != "" && (err != nil || got != filepath.Join(root, tc.want)):
+			t.Errorf("%s: got %q, %v, want %q", tc.path, got, err, filepath.Join(root, tc.want))
+		}
+	}
+	t.Chdir(root)
+	if got, err := gitRealpath("chain/../c"); err != nil || got != filepath.Join(root, "a/b/c") {
+		t.Errorf("relative path: got %q, %v", got, err)
 	}
 }
 

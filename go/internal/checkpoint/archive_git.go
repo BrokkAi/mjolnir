@@ -4,6 +4,7 @@ package checkpoint
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -3350,13 +3351,10 @@ func gitFolderRefusal(path string) error {
 
 // gitCommonFolder is the folder holding what the worktrees of the
 // repository at path share: path itself, or the folder its commondir file
-// names, as a linked worktree's Git directory has (#3057). Git reads the
-// whole file, up to a NUL, less the line ends at its end, and takes a
-// relative name from path. It resolves the name as core.Canonicalize does:
-// it follows each link and then removes ".." as text, so it never searches
-// the folder that ".." leaves. A refused read or lookup wraps
-// fs.ErrPermission; any other failure, which Git also stops at or after,
-// is false, left to the Git command that follows.
+// names, as a linked worktree's Git directory has (#3057). Git takes a
+// relative name from path and resolves it with gitRealpath. A refused read
+// or lookup wraps fs.ErrPermission; any other failure, which Git also stops
+// at or after, is false, left to the Git command that follows.
 func gitCommonFolder(path string) (string, bool, error) {
 	file := gitJoin(path, "commondir")
 	if _, err := os.Lstat(file); err != nil {
@@ -3369,18 +3367,13 @@ func gitCommonFolder(path string) (string, bool, error) {
 		}
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	info, err := os.Stat(file)
-	var contents []byte
-	if err == nil && info.Mode().IsRegular() {
-		contents, err = os.ReadFile(file)
-	}
-	switch {
-	case errors.Is(err, fs.ErrPermission):
+	contents, ok, err := readCommondir(file)
+	if errors.Is(err, fs.ErrPermission) {
 		return "", false, refused("commondir", err)
-	case err != nil || len(contents) == 0:
+	}
+	if err != nil || !ok {
 		return "", false, nil
 	}
-	contents, _, _ = bytes.Cut(bytes.TrimRight(contents, "\r\n"), []byte{0})
 	named, err := core.FromGitBytes(contents)
 	if err != nil {
 		return "", false, nil
@@ -3389,11 +3382,139 @@ func gitCommonFolder(path string) (string, bool, error) {
 	if !gitPathIsAbsolute(named) {
 		common = gitJoin(path, named)
 	}
-	if common, err = core.Canonicalize(common); errors.Is(err, fs.ErrPermission) {
+	if common, err = gitRealpath(common); errors.Is(err, fs.ErrPermission) {
 		return "", false, refused("commondir "+named, err)
 	}
 	return common, err == nil, nil
 }
+
+// readCommondir is the name in the commondir file at path as Git's
+// get_common_dir_noenv reads it: the text before the first NUL, or, with
+// none, the whole file less the line ends at its end. Only a regular file is
+// opened, so a pipe cannot block the check. Git reads the whole file into
+// its own process; this reads at most gitFileMaxBytes, the most Git reads
+// of a .git file (openGitFile) and far more than a name Git can resolve
+// (PATH_MAX), so a large or sparse file cannot fill the daemon's memory.
+// False, for Git to report, when the file is empty, is not a regular file,
+// or holds more than that with no NUL.
+func readCommondir(path string) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }() // read only; a close error loses nothing
+	contents, err := bufio.NewReader(io.LimitReader(file, gitFileMaxBytes+1)).ReadBytes(0)
+	switch {
+	case err == nil:
+		// The NUL ends the name. Git strips line ends only from the end of
+		// the file, which is after the NUL.
+		return contents[:len(contents)-1], true, nil
+	case !errors.Is(err, io.EOF):
+		return nil, false, err
+	case len(contents) == 0 || len(contents) > gitFileMaxBytes:
+		return nil, false, nil
+	}
+	return bytes.TrimRight(contents, "\r\n"), true, nil
+}
+
+// gitRealpath is path with every link in it resolved as Git's
+// strbuf_realpath (abspath.c) resolves it on every system: from the root,
+// it looks up one name at a time with lstat, puts what a link leads to in
+// front of the names still to resolve, and removes ".." from the path
+// resolved so far as text, so it never searches the folder that ".."
+// leaves. core.Canonicalize does not do this on Windows, where it lets
+// GetFullPathNameW remove ".." before it follows any link. A relative path
+// is taken from the working directory. A lookup that fails is the
+// *fs.PathError of that lookup; unlike Git's, it fails for a last name that
+// does not exist, which Git would not find a repository in either.
+func gitRealpath(path string) (string, error) {
+	if path == "" {
+		return "", &fs.PathError{Op: "realpath", Path: path, Err: fs.ErrNotExist}
+	}
+	if !gitPathIsAbsolute(path) {
+		directory, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = directory + string(filepath.Separator) + path
+	}
+	// The bound filepath.EvalSymlinks and core.Canonicalize put on a chain
+	// of links.
+	const maxLinks = 255
+	links := 0
+	root, names := gitPathParts(path)
+	resolved := root
+	for len(names) > 0 {
+		name := names[0]
+		names = names[1:]
+		switch name {
+		case ".":
+			continue
+		case "..":
+			if parent := strings.LastIndexFunc(resolved[len(root):], isPathSeparator); parent >= 0 {
+				resolved = resolved[:len(root)+parent]
+			} else {
+				resolved = root
+			}
+			continue
+		}
+		candidate := resolved + name
+		if resolved != "" && !os.IsPathSeparator(resolved[len(resolved)-1]) {
+			candidate = resolved + string(filepath.Separator) + name
+		}
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !core.ModeIsLink(info.Mode()) {
+			resolved = candidate
+			continue
+		}
+		target, err := os.Readlink(candidate)
+		symlink := info.Mode()&fs.ModeSymlink != 0
+		switch {
+		case err != nil && symlink:
+			return "", err
+		case err != nil:
+			// A Windows reparse point with no target to read is no link.
+			resolved = candidate
+			continue
+		}
+		if drive := filepath.VolumeName(target); !symlink && (len(drive) != 2 || drive[1] != ':') {
+			// A volume mounted on a Windows folder has no other name to
+			// put in its place (core.Canonicalize).
+			resolved = candidate
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", &fs.PathError{Op: "realpath", Path: path, Err: errors.New("too many links")}
+		}
+		targetRoot, targetNames := gitPathParts(target)
+		if gitPathIsAbsolute(target) {
+			resolved = targetRoot
+		}
+		names = append(targetNames, names...)
+	}
+	return resolved, nil
+}
+
+// gitPathParts splits path into its root, as Git keeps it (a volume and one
+// separator, either of which can be missing), and the names after it. Both
+// separators count on Windows, as for Git.
+func gitPathParts(path string) (string, []string) {
+	root := filepath.VolumeName(path)
+	rest := path[len(root):]
+	if rest != "" && os.IsPathSeparator(rest[0]) {
+		root += rest[:1]
+	}
+	return root, strings.FieldsFunc(rest, isPathSeparator)
+}
+
+func isPathSeparator(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
 
 // openRegularGitFile opens and closes the file at path, without reading it,
 // when it is a regular file: the index and packed-refs can be large.
