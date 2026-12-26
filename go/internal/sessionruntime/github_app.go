@@ -166,7 +166,6 @@ func (k tokenCacheKey) mapKey() string {
 // InstallationScope is the App installation a set of repositories selects.
 type InstallationScope struct {
 	InstallationID uint64
-	Repositories   []string
 }
 
 type tokenEntry struct {
@@ -274,7 +273,7 @@ func (p *GithubAppTokenProvider) TokenForRepositories(ctx context.Context, repos
 	if scope == nil {
 		return "", errors.New("at least one repository is required")
 	}
-	return p.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, p.config.TokenPermissions)
+	return p.tokenForRepositories(ctx, scope.InstallationID, repositories, p.config.TokenPermissions)
 }
 
 func (p *GithubAppTokenProvider) InstallationForRepo(ctx context.Context, owner string, repository string) (uint64, error) {
@@ -282,20 +281,33 @@ func (p *GithubAppTokenProvider) InstallationForRepo(ctx context.Context, owner 
 }
 
 // TokenForOwnerRepoPairs selects the one App installation the bundle's
-// repositories resolve to; nil scope when none is GitHub's.
+// repositories resolve to; nil scope when none is GitHub's or the App is not
+// installed on one of them.
 func (p *GithubAppTokenProvider) TokenForOwnerRepoPairs(ctx context.Context, bundleID string, repositories []core.GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
 	return p.resolveRepositoryScope(ctx, &bundleID, repositories)
 }
 
+// resolveRepositoryScope is the one installation repositories resolve to.
+// Every repository is looked up, so a repository the App is not installed on
+// hides neither a provider failure nor a second installation. A bundle with
+// such a repository selects no installation: its session gets no App token
+// (TokenForSession). The repositories a person names for a token
+// (bundleID nil) must all be covered.
 func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bundleID *string, repositories []core.GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
 	selected := map[uint64][]string{}
+	var uncovered []string
 	for _, repository := range repositories {
+		name := repository.Owner + "/" + repository.Repository
 		installationID, err := p.InstallationForRepo(ctx, repository.Owner, repository.Repository)
-		if err != nil {
-			err = fmt.Errorf("%s/%s: %w", repository.Owner, repository.Repository, err)
-			return nil, &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
+		var notCovered repositoryNotCoveredByApp
+		if errors.As(err, &notCovered) {
+			uncovered = append(uncovered, name)
+			continue
 		}
-		selected[installationID] = append(selected[installationID], repository.Owner+"/"+repository.Repository)
+		if err != nil {
+			return nil, &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: fmt.Errorf("%s: %w", name, err)}
+		}
+		selected[installationID] = append(selected[installationID], name)
 	}
 	ids := make([]uint64, 0, len(selected))
 	for id := range selected {
@@ -317,18 +329,17 @@ func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bun
 		}
 		return nil, &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindMultipleInstallations, Message: message}
 	}
+	if len(uncovered) > 0 {
+		if bundleID != nil {
+			return nil, nil
+		}
+		err := fmt.Errorf("%s: %w", strings.Join(uncovered, ", "), repositoryNotCoveredByApp{})
+		return nil, &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
+	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var repositoryNames []string
-	for _, repository := range selected[ids[0]] {
-		if _, name, found := strings.Cut(repository, "/"); found {
-			repositoryNames = append(repositoryNames, asciiLower(name))
-		}
-	}
-	slices.Sort(repositoryNames)
-	repositoryNames = slices.Compact(repositoryNames)
-	return &InstallationScope{InstallationID: ids[0], Repositories: repositoryNames}, nil
+	return &InstallationScope{InstallationID: ids[0]}, nil
 }
 
 func (p *GithubAppTokenProvider) installationSlotFor(ownerKey string) *installationSlot {
@@ -495,9 +506,8 @@ func (p *GithubAppTokenProvider) TokenForInstallation(ctx context.Context, insta
 	entry, err := p.mintInstallationToken(ctx, installationID, lowered, permissions)
 	if err != nil {
 		var grant permissionGrantError
-		var uncovered repositoryNotCoveredByApp
 		var rejected exchangeRejected
-		if errors.As(err, &grant) || errors.As(err, &uncovered) || errors.As(err, &rejected) {
+		if errors.As(err, &grant) || errors.As(err, &rejected) {
 			return "", err
 		}
 		if cache.entry != nil && cache.entry.expiresAt.After(now) {
@@ -548,11 +558,9 @@ func (p *GithubAppTokenProvider) mintInstallationToken(ctx context.Context, inst
 		return tokenEntry{}, fmt.Errorf("reach the GitHub App access-token API: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return tokenEntry{}, repositoryNotCoveredByApp{}
-	}
-	if len(repositories) > 0 && response.StatusCode == http.StatusUnprocessableEntity {
-		return tokenEntry{}, exchangeRejected{}
+	if response.StatusCode == http.StatusNotFound ||
+		(len(repositories) > 0 && response.StatusCode == http.StatusUnprocessableEntity) {
+		return tokenEntry{}, exchangeRejected{fmt.Sprintf("GitHub App access-token exchange failed with HTTP %d", response.StatusCode)}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return tokenEntry{}, fmt.Errorf("GitHub App access-token exchange failed with HTTP %d", response.StatusCode)
@@ -598,8 +606,7 @@ func (p *GithubAppTokenProvider) installationDetails(ctx context.Context, instal
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
-		// The installation is gone, so the App covers nothing there.
-		return installationResponse{}, repositoryNotCoveredByApp{}
+		return installationResponse{}, exchangeRejected{"GitHub App installation details lookup failed with HTTP 404"}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return installationResponse{}, fmt.Errorf("GitHub App installation details lookup failed with HTTP %d", response.StatusCode)
@@ -770,7 +777,9 @@ func (e *GithubBundleSelectionError) IntoError() error {
 }
 
 // ValidateBundleInstallations rejects a new bundle before admitting its
-// session when its repositories resolve to more than one App installation.
+// session when its repositories resolve to more than one App installation or
+// GitHub cannot say which installation they use. A bundle with a repository
+// the App is not installed on is admitted; its session gets no App token.
 func ValidateBundleInstallations(ctx context.Context, config *core.Config, bundleID string) *GithubBundleSelectionError {
 	if config.Github.SessionTokenPath != nil {
 		return nil
@@ -860,34 +869,45 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 	if err != nil {
 		return noTokenWhenUncovered("", err)
 	}
-	return provider.mintedOrUncovered(ctx, id, []core.GithubRepository{{Owner: owner, Repository: repo}}, app.SessionPermissions)
+	return noTokenWhenUncovered(provider.tokenForRepositories(ctx, id, []core.GithubRepository{{Owner: owner, Repository: repo}}, app.SessionPermissions))
 }
 
-// mintedOrUncovered is a token of installationID for repositories, or nil
-// when the App does not cover one of them. GitHub refuses a repository the
-// installation does not include with the same HTTP 422 as any other invalid
-// exchange, so a 422 is checked against each repository's installation,
-// asked of GitHub directly: the configured installations and the per-owner
-// cache name an owner's installation, not the repositories it includes.
-func (p *GithubAppTokenProvider) mintedOrUncovered(ctx context.Context, installationID uint64, repositories []core.GithubRepository, permissions *core.GithubPermissionSet) (*string, error) {
+// tokenForRepositories is a token of installationID for repositories. The
+// configured installations and the per-owner cache name an owner's
+// installation, not the repositories it includes, and GitHub refuses an
+// exchange for a repository the installation does not include with the same
+// HTTP 422 as any other invalid exchange (or 404 once the installation is
+// gone). So a refused exchange asks GitHub for each repository's
+// installation: one it does not find is repositoryNotCoveredByApp, naming
+// it; one in another installation means the owner's installation is stale,
+// which is an error; when all are still in it, the refusal stands.
+func (p *GithubAppTokenProvider) tokenForRepositories(ctx context.Context, installationID uint64, repositories []core.GithubRepository, permissions *core.GithubPermissionSet) (string, error) {
 	names := make([]string, len(repositories))
 	for index, repository := range repositories {
 		names[index] = repository.Repository
 	}
 	token, err := p.TokenForInstallation(ctx, installationID, names, permissions)
 	var rejected exchangeRejected
-	if errors.As(err, &rejected) {
-		for _, repository := range repositories {
-			id, lookupErr := p.lookupInstallation(ctx, []string{"repos", repository.Owner, repository.Repository, "installation"})
-			if lookupErr != nil && !lookupErr.NotFound {
-				return nil, fmt.Errorf("%w; check whether the App still covers %s/%s: %w", err, repository.Owner, repository.Repository, lookupErr.Err)
-			}
-			if lookupErr != nil || id != installationID {
-				return nil, nil
-			}
+	if !errors.As(err, &rejected) || len(repositories) == 0 {
+		return token, err
+	}
+	var uncovered []string
+	for _, repository := range repositories {
+		name := repository.Owner + "/" + repository.Repository
+		found, lookupErr := p.lookupInstallation(ctx, []string{"repos", repository.Owner, repository.Repository, "installation"})
+		switch {
+		case lookupErr != nil && lookupErr.NotFound:
+			uncovered = append(uncovered, name)
+		case lookupErr != nil:
+			return "", fmt.Errorf("%w; check whether the GitHub App still covers %s: %w", err, name, lookupErr.Err)
+		case found != installationID:
+			return "", fmt.Errorf("%w: GitHub lists %s in GitHub App installation %d, not installation %d; correct [github.app.installations], or restart the daemon if the App was reinstalled", err, name, found, installationID)
 		}
 	}
-	return noTokenWhenUncovered(token, err)
+	if len(uncovered) > 0 {
+		return "", fmt.Errorf("%s: %w", strings.Join(uncovered, ", "), repositoryNotCoveredByApp{})
+	}
+	return "", err
 }
 
 // noTokenWhenUncovered is a minted token, or nil when the App is not
@@ -944,12 +964,12 @@ func SessionAppToken(ctx context.Context, app *core.GithubAppConfig, bundleID st
 	}
 	scope, selectionErr := provider.TokenForOwnerRepoPairs(ctx, bundleID, repositories)
 	if selectionErr != nil {
-		return noTokenWhenUncovered("", selectionErr.IntoError())
+		return nil, selectionErr.IntoError()
 	}
 	if scope == nil {
 		return nil, nil
 	}
-	return provider.mintedOrUncovered(ctx, scope.InstallationID, repositories, app.SessionPermissions)
+	return noTokenWhenUncovered(provider.tokenForRepositories(ctx, scope.InstallationID, repositories, app.SessionPermissions))
 }
 
 func GithubTokenForSession(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
@@ -1038,15 +1058,13 @@ func (repositoryNotCoveredByApp) Error() string {
 	return "no GitHub App installation was found for this owner or repository"
 }
 
-// exchangeRejected is GitHub refusing a repository-scoped access-token
-// exchange with HTTP 422: a repository may have left the installation, or
-// the request is invalid for another reason (mintedOrUncovered tells them
-// apart).
-type exchangeRejected struct{}
+// exchangeRejected is GitHub refusing an access-token exchange with HTTP 404,
+// or with HTTP 422 for a repository-scoped one: a repository may have left
+// the installation, the installation may be gone, or the request is invalid
+// for another reason (tokenForRepositories tells them apart).
+type exchangeRejected struct{ message string }
 
-func (exchangeRejected) Error() string {
-	return "GitHub App access-token exchange failed with HTTP 422"
-}
+func (e exchangeRejected) Error() string { return e.message }
 
 func (e *installationLookupError) intoError() error {
 	if e.NotFound {
