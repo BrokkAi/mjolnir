@@ -19047,6 +19047,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"

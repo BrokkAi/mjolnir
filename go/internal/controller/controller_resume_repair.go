@@ -1437,8 +1437,12 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	case restoreSourceNone:
 		panic("missing recovery source already handled")
 	}
+	// Resume was accepted before this point, so the person reads these
+	// answers only through the lifecycle failure. Restoring the directory
+	// lets the next Resume succeed: a refusal, but not a final one, and its
+	// sentence leaves the retry advice to the failure that words it.
 	if plainDirectory {
-		return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
+		return core.MaterializedSession{}, core.RefusalPreconditionf("The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory")
 	}
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
 	preflight, err := c.preflightRepositorySourcesWithSource(sessionID, record.TargetTemplateID, false, sourceToken, executor, selection)
@@ -1484,7 +1488,8 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			return core.MaterializedSession{}, err
 		}
 	default:
-		return core.MaterializedSession{}, errors.New("The missing attached checkout was not captured for reconstruction. Restore it and retry Resume; parent history and children were kept.")
+		// Restoring the checkout lets the next Resume succeed, as above.
+		return core.MaterializedSession{}, core.RefusalPreconditionf("The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout")
 	}
 	targetPath := func(path string) string {
 		if (backend.Kind == core.TargetsTargetLocatorSshBare || backend.Kind == core.TargetsTargetLocatorAwsEc2) && !core.IsAbsolute(path) {
