@@ -3415,6 +3415,7 @@
     "Remove queued prompt": "Remover o prompt da fila",
     "Remove reviewer %d": "Remover revisor %d",
     "Remove the fence from this instance's store. Does not start a daemon": "Remover a barreira do armazenamento desta instância. Não inicia um daemon",
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": "Credenciais removidas da URL do Git. Configure as credenciais do Git no destino.",
     "Removed machine %s and its %d runtime %s.": {
       "one": "Máquina %s removida com seu %d ambiente de execução %s.",
       "other": "Máquina %s removida com seus %d ambientes de execução %s."

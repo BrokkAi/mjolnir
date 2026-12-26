@@ -397,7 +397,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 			return core.ProjectRepository{}, fmt.Errorf("origin must be a Git URL, GitHub owner/repository, or an absolute local repository path: %w", err)
 		}
 		if stripped {
-			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
+			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved().English())
 		}
 		github = &source
 	}
