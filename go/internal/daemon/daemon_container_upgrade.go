@@ -214,6 +214,11 @@ func refuseUpgradeAfterTeardownBegan(sessionID string, intent *store.SessionRest
 	return core.RefusalPreconditionf("Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.", sessionID).Final()
 }
 
+// containerUpgradeWorkStarted, when a test sets it, runs at the start of an
+// admitted upgrade's work, before it accepts. It gets the acceptance sender,
+// so a test can count the requests that wait on the acceptance.
+var containerUpgradeWorkStarted func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]])
+
 // Acceptance returns only after the selection is durable. The lifecycle
 // continues independently of the caller and of daemon handoff while idle.
 func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.ContainerUpgradeRequest) error {
@@ -259,11 +264,22 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		if !owned || !containerUpgradePreviewsEqual(&retained, &selection) {
 			return errors.New("another Restart or upgrade already owns this environment")
 		}
-		running := withOwner(r, func(owner *runtimeStateOwner) bool {
+		// A retry is told success without admission only when a join would
+		// tell it the same: the running upgrade can still be joined and has
+		// published its acceptance without an error. The acceptance watch is
+		// the one owner of "accepted". Until it is published the upgrade can
+		// still be refused, or be cancelled, so the retry goes through
+		// admission, joins it and shares its answer. Recovery and retirement
+		// register without a watch, which admission treats as accepted already.
+		alreadyAccepted := withOwner(r, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
-			return ok && active.kind == lifecycleKindUpgradeContainer && active.isRunning()
+			if !ok || active.kind != lifecycleKindUpgradeContainer || !active.isJoinable() {
+				return false
+			}
+			acceptance := active.acceptance.Borrow()
+			return acceptance != nil && acceptance.Err == nil
 		})
-		if running {
+		if alreadyAccepted {
 			return nil
 		}
 		existing = &loaded.intent
@@ -318,6 +334,9 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			// before acceptance publishes its failure through the lifecycle's
 			// result watch.
 			defer accepted.Close()
+			if containerUpgradeWorkStarted != nil {
+				containerUpgradeWorkStarted(sessionID, accepted)
+			}
 			cancelled := control.Cancelled
 			// A new upgrade must not record an intent it cannot carry out. One
 			// already recorded owns the environment and is retried, unless a
