@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -632,6 +633,58 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 	rows := jsonBody(t, response)["sessions"].([]any)
 	if len(rows) != 1 || rows[0].(map[string]any)["id"] != "db" {
 		t.Fatalf("da: %v", rows)
+	}
+	// A search matches the words its reader reads. The launch error and the
+	// preview are delivered in the language of the request, so a reader of
+	// Spanish finds them by the Spanish words and not by English ones they
+	// never see, in any letter case.
+	app3 := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		settings := l10n.Msg("Settings")
+		launch := feedRow(t, "launch", "suspended")
+		launch.State = "suspended"
+		launch.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		launch.LaunchError = ptr(settings.English())
+		launch.LaunchErrorWords = &settings
+		preview := feedRow(t, "preview", "suspended")
+		preview.State = "suspended"
+		preview.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		preview.Preview = []string{"Mjolnir: " + settings.English()}
+		preview.PreviewEntries = []*client.BrowserTranscriptEntry{{Role: "system", Label: "Mjolnir", Lines: []string{settings.English()}, Words: &settings}}
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{launch, preview})
+	}, nil)
+	cookie3 := loginCookie(t, app3.handler)
+	for _, tc := range []struct {
+		language, query string
+		found           bool
+	}{
+		{"", "settings", true},
+		{"es", "settings", false},
+		{"es", "Configuración", true},
+		{"es", "CONFIGURACIÓN", true},
+		{"fr", "settings", false},
+		{"fr", "paramètres", true},
+		{"fr", "PARAMÈTRES", true},
+	} {
+		headers := cookieHeader(cookie3)
+		if tc.language != "" {
+			headers["Accept-Language"] = tc.language
+		}
+		response := request(app3.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&q="+url.QueryEscape(tc.query), headers, "")
+		if response.Code != 200 {
+			t.Fatalf("%s %q: %d %s", tc.language, tc.query, response.Code, response.Body.String())
+		}
+		ids := []string{}
+		for _, row := range jsonBody(t, response)["sessions"].([]any) {
+			ids = append(ids, row.(map[string]any)["id"].(string))
+		}
+		slices.Sort(ids)
+		want := []string{}
+		if tc.found {
+			want = []string{"launch", "preview"}
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s %q: found %v, want %v", tc.language, tc.query, ids, want)
+		}
 	}
 }
 
