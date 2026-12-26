@@ -9835,6 +9835,16 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
@@ -9850,9 +9860,19 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "GitHub could not be reached. Check the network connection and GitHub availability, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub could not complete the request for %s. Check the network connection and the repository name, then retry.": {
       "in": [
         "internal/mjimport/project_create.go"
+      ]
+    },
+    "GitHub denied access. Check the existing gh login's repository permissions and organization authorization, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub did not allow access to %s. Check the owner's name and that the gh login on the computer that runs Mjolnir may create repositories there.": {
@@ -9868,6 +9888,11 @@
     "GitHub events": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "GitHub login is unavailable or expired. Run gh auth login on the machine running discovery, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub over HTTPS: Git on %s rewrites SSH GitHub URLs to HTTPS, and a Git credential helper there supplies github.com credentials.": {
@@ -9890,14 +9915,25 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "GitHub rejected that search. Check the query and its qualifiers, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub returned an unreadable answer about %s. Update the GitHub CLI (gh) and retry.": {
       "in": [
         "internal/mjimport/project_create.go"
       ]
     },
+    "GitHub returned an unreadable repository list. Update GitHub CLI (gh) and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "GitHub's API rate limit was reached. Wait a few minutes and retry.": {
       "in": [
-        "internal/mjimport/project_create.go"
+        "internal/mjimport/project_create.go",
+        "internal/mjimport/project_picker.go"
       ]
     },
     "GitHub's host key is unknown or has changed (%s)": {
@@ -14390,6 +14426,11 @@
       ],
       "other": "Project discovery reported %d errors. See daemon logs for details."
     },
+    "Project discovery was cancelled or timed out; retry the request.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "Project memory index %s unavailable: %s": {
       "in": [
         "internal/worker/acp_instructions.go"
@@ -18746,6 +18787,11 @@
         "internal/server/server_settings.go"
       ]
     },
+    "That directory no longer exists. Choose another directory.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "That is not one of this setting's choices.": {
       "in": [
         "internal/client/settings_model_choice.go",
@@ -18755,6 +18801,11 @@
     "That origin does not contain checkpoint base %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "That path is not a directory. Choose a folder to browse.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "That prompt had already been sent, so its unchanged copy was removed from the composer.": {
@@ -19187,6 +19238,26 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The directory cannot be read. Check its permissions or choose another directory.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The directory could not be read. Check the path and filesystem, then retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The discovery input contains a NUL character; remove it and retry.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
+    "The discovery input is too long; use a shorter query or path.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -19245,6 +19316,11 @@
     "The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
@@ -20006,6 +20082,11 @@
     "This daemon runs this build.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This directory contains a path that is not valid Unicode and cannot be shown in the picker.": {
+      "in": [
+        "internal/mjimport/project_picker.go"
       ]
     },
     "This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.": {
@@ -28339,6 +28420,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not look for projects": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "the controller could not purge untracked payloads": {
       "in": [
         "internal/server/server_api_checkpoints.go"
@@ -28988,6 +29074,36 @@
       "in": [
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "this session has no recovery copy": {
