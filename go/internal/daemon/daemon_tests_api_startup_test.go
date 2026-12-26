@@ -621,7 +621,35 @@ esac
 	if failed == nil {
 		t.Fatal("the unready child was not failed")
 	}
-	_, err = state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
+	// A live sync already owns the worker when the startup rejection arrives.
+	guard, turn, ok := state.sessionGate().ProjectMemorySyncSlot(childID).StartTurn()
+	if !ok {
+		t.Fatal("could not start live sync")
+	}
+	defer guard.Release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
+		done <- err
+	}()
+	// The stop waits for the sync to end on its own; it neither cancels it
+	// nor gives up.
+	select {
+	case err := <-done:
+		t.Fatalf("startup rejection finished during a live sync: %v", err)
+	case <-turn.Done():
+		t.Fatal("startup rejection cancelled the live sync")
+	case <-time.After(500 * time.Millisecond):
+	}
+	controls, readErr := os.ReadFile(filepath.Join(root, "control.log"))
+	guard.Release()
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	if len(controls) != 0 {
+		t.Fatalf("startup rejection controlled the worker during a live sync: %q", controls)
+	}
+	err = <-done
 	if err == nil {
 		t.Fatal("a startup failure was published while the worker's stop was refused")
 	}
