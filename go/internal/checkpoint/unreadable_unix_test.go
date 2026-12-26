@@ -1986,6 +1986,98 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	})
 }
 
+// The inventory names every folder below the checkout that Git cannot read,
+// in the checkout and in each of its submodules at any depth, in one
+// blocker, so fixing one does not uncover the next (#3110).
+func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// modules are the submodules; nested holds "nested" inside "a".
+		modules []string
+		nested  bool
+		// locked are folders "secret" Git cannot search; gitFile is a
+		// submodule whose .git file Git cannot open, which the checkout's
+		// own scan names too.
+		locked  []string
+		gitFile string
+	}{
+		{name: "sibling submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a/secret", "sub-b/secret"}},
+		{name: "nested and sibling submodules", modules: []string{"a", "b"}, nested: true, locked: []string{"a/nested/secret", "b/secret"}},
+		{name: "checkout and submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"secret", "sub-a/secret", "sub-b/secret"}},
+		{name: "submodule git file and sibling submodule", modules: []string{"a", "b"}, locked: []string{"b/secret"}, gitFile: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// repository commits a tracked folder "secret" when its path,
+			// from the checkout, is among those locked.
+			repository := func(path string) *snapRepo {
+				repo := newSnapRepo(t)
+				if slices.Contains(tc.locked, gitJoin(path, "secret")) {
+					snapMustDo(os.Mkdir(filepath.Join(repo.checkout, "secret"), 0o755))
+					snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "secret", "file"), []byte("tracked\n"), 0o644))
+					snapGit(repo.checkout, "add", "secret")
+					snapGit(repo.checkout, "commit", "-m", "secret")
+					snapGit(repo.checkout, "push", "origin", "main")
+				}
+				return repo
+			}
+			r := repository("")
+			for _, path := range tc.modules {
+				module := repository(path)
+				if tc.nested && path == "a" {
+					snapGit(module.checkout, "submodule", "add", repository("a/nested").origin, "nested")
+					snapGit(module.checkout, "commit", "-m", "nested")
+					snapGit(module.checkout, "push", "origin", "main")
+				}
+				snapGit(r.checkout, "submodule", "add", module.origin, path)
+				snapGit(r.checkout, "commit", "-m", path)
+			}
+			snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+			snapGit(r.checkout, "push", "origin", "main")
+			want := slices.Clone(tc.locked)
+			for _, path := range tc.locked {
+				folder := filepath.Join(r.checkout, path)
+				t.Cleanup(func() { snapMustDo(os.Chmod(folder, 0o755)) })
+				snapMustDo(os.Chmod(folder, 0))
+			}
+			if tc.gitFile != "" {
+				gitFile := filepath.Join(r.checkout, tc.gitFile, ".git")
+				t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
+				snapMustDo(os.Chmod(gitFile, 0))
+				want = append(want, tc.gitFile)
+				slices.Sort(want)
+			}
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			var blockers [][]string
+			for _, blocker := range inv.Blockers {
+				problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout)
+				if !ok {
+					continue
+				}
+				var named []string
+				for _, path := range blocker.Paths {
+					named = append(named, gitJoin(path.Checkout.CheckoutPath, path.Value))
+				}
+				blockers = append(blockers, named)
+				// Git names each file from the checkout it scans, so each
+				// line names the submodule it came from.
+				lines := strings.Split(problem.Problems, "\n")
+				if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
+					t.Errorf("inventory problems %q repeat a line", problem.Problems)
+				}
+			}
+			if len(blockers) != 1 || !slices.Equal(blockers[0], want) {
+				t.Errorf("inventory unreadable blockers %q, want one naming %q", blockers, want)
+			}
+		})
+	}
+}
+
 // When Git cannot scan a kept checkout past the unreadable .git files of two
 // submodules, the retained-files preview names each submodule once.
 func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
