@@ -3,8 +3,11 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -119,6 +122,120 @@ func TestDeclinedNoticeReadsBackFromItsStoredForm(t *testing.T) {
 		french := l10n.For("fr")
 		if read.English() != words.English() || read.In(french) != words.In(french) {
 			t.Fatalf("limit %d: read back as %q", limit, read.In(french))
+		}
+	}
+}
+
+// repositoriesAsText is the list of repositories, each value bounded, as an
+// override's notice has always written it when the whole list fits.
+func repositoriesAsText(repositories []OverriddenRepository) string {
+	var text strings.Builder
+	for _, repository := range repositories {
+		fmt.Fprintf(&text, "%s: %s..%s (tree %s)\n",
+			BoundTail(repository.Root, 1024, "repository path"), BoundTail(repository.BaseCommit, 128, "base commit"),
+			BoundTail(repository.HeadCommit, 128, "head commit"), BoundTail(repository.Tree, 128, "tree"))
+	}
+	return text.String()
+}
+
+// At every size the list of repositories can be cut to, it is the text the
+// notice wrote when it fits, and otherwise the most whole lines that fit and
+// the line that says the list was cut, within the size; a French reader reads
+// no English in it.
+func TestOverriddenRepositoriesAreCutBetweenLinesAtEverySize(t *testing.T) {
+	repositories := []OverriddenRepository{
+		{Root: "/workspace/app é", BaseCommit: "aaaa", HeadCommit: "bbbb", Tree: "tree1"},
+		{Root: strings.Repeat("ü", 520), BaseCommit: strings.Repeat("a", 130), HeadCommit: "支持", Tree: strings.Repeat("t", 129)},
+		{Root: "/r3", BaseCommit: "c", HeadCommit: "🔥", Tree: "d"},
+	}
+	whole := repositoriesAsText(repositories)
+	const cut = "…[repositories truncated]…"
+	french := l10n.For("fr")
+	for limit := 0; limit <= len(whole); limit++ {
+		words := OverriddenRepositories(repositories, limit)
+		english := words.English()
+		worded := words.In(french)
+		for _, english := range []string{"(tree ", "(tre", " truncated]…"} {
+			if strings.Contains(worded, english) {
+				t.Fatalf("limit %d: the French list keeps %q: %q", limit, english, worded)
+			}
+		}
+		if limit == len(whole) {
+			if english != whole {
+				t.Fatalf("the whole list fits in %d bytes, got %q", limit, english)
+			}
+			break
+		}
+		kept := 0
+		for len(repositoriesAsText(repositories[:kept+1]))+len(cut) <= limit {
+			kept++
+		}
+		if want := repositoriesAsText(repositories[:kept]) + cut; english != want {
+			t.Fatalf("limit %d: the English list is %q, want %q", limit, english, want)
+		}
+		if limit >= len(cut) && len(english) > limit {
+			t.Fatalf("limit %d: %d bytes", limit, len(english))
+		}
+		if !strings.HasSuffix(worded, "…[dépôts tronqués]…") {
+			t.Fatalf("limit %d: the French list does not say it was cut: %q", limit, worded)
+		}
+	}
+}
+
+// A list of thousands of repositories, more than encoding/json reads when
+// nested once per line, reads back from its stored form as it was, in English
+// and in French, cut or not.
+func TestOverriddenRepositoriesReadBackFromTheirStoredForm(t *testing.T) {
+	var repositories []OverriddenRepository
+	for i := range 3000 {
+		repositories = append(repositories, OverriddenRepository{
+			Root: fmt.Sprintf("/workspace/repo-%d-é", i), BaseCommit: fmt.Sprintf("%040d", i),
+			HeadCommit: fmt.Sprintf("%040x", i), Tree: fmt.Sprintf("%040o", i),
+		})
+	}
+	whole := repositoriesAsText(repositories)
+	french := l10n.For("fr")
+	for _, limit := range []int{len(whole), 8 * 1024} {
+		words := OverriddenRepositories(repositories, limit)
+		if english := words.English(); len(english) > limit || !strings.HasPrefix(whole, strings.TrimSuffix(english, "…[repositories truncated]…")) {
+			t.Fatalf("limit %d: the English list is %q", limit, english)
+		}
+		stored, err := json.Marshal(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if depth := storedDepth(t, stored); depth > 64 {
+			t.Fatalf("limit %d: the stored list nests %d deep", limit, depth)
+		}
+		var read l10n.Message
+		if err := json.Unmarshal(stored, &read); err != nil {
+			t.Fatal(err)
+		}
+		if read.English() != words.English() || read.In(french) != words.In(french) {
+			t.Fatalf("limit %d: read back as %q", limit, read.In(french))
+		}
+	}
+}
+
+// storedDepth is how deep the JSON in data nests.
+func storedDepth(t *testing.T, data []byte) int {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	depth, deepest := 0, 0
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return deepest
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch token {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+			deepest = max(deepest, depth)
+		case json.Delim('}'), json.Delim(']'):
+			depth--
 		}
 	}
 }

@@ -22,7 +22,7 @@ Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé 
 Synthèse ayant fait l'objet de la dérogation (relecture review-1) :
 fix the regression
 Dépôts :
-/workspace/app: aaaaaaa123..bbbbbbb456 (tree newtree)
+/workspace/app : aaaaaaa123..bbbbbbb456 (arbre newtree)
 
 == es ==
 Anulación de la revisión previa al push solicitada por el agente. El agente se negó a corregir estos hallazgos:
@@ -35,7 +35,7 @@ Anulación de la revisión previa al push solicitada por el agente. El agente se
 Síntesis anulada (revisión review-1):
 fix the regression
 Repositorios:
-/workspace/app: aaaaaaa123..bbbbbbb456 (tree newtree)
+/workspace/app: aaaaaaa123..bbbbbbb456 (árbol newtree)
 
 == pt-BR ==
 Exceção à revisão antes do push solicitada pelo agente. O agente se recusou a corrigir estes achados:
@@ -48,4 +48,4 @@ Exceção à revisão antes do push solicitada pelo agente. O agente se recusou 
 Síntese sob exceção (revisão review-1):
 fix the regression
 Repositórios:
-/workspace/app: aaaaaaa123..bbbbbbb456 (tree newtree)
+/workspace/app: aaaaaaa123..bbbbbbb456 (árvore newtree)

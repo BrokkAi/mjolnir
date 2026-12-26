@@ -2548,6 +2548,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
+        "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
@@ -3832,6 +3833,11 @@
       "in": [
         "internal/server/server_settings.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "%s: %s..%s (tree %s)": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "%s: %v": {
@@ -30210,7 +30216,42 @@
         "internal/client/transcript.go"
       ]
     },
+    "…[base commit truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[head commit truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[overridden findings truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
     "…[overrides truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[repositories truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[repository path truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[review id truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[tree truncated]…": {
       "in": [
         "internal/review/review.go"
       ]
