@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -682,18 +684,63 @@ func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
 	t.Run("attached directory", func(t *testing.T) {
 		checkDraws(t, server.CandidateHost{SessionID: parent(t, "single", extra).ID})
 	})
+	// editLive edits the configuration the runtime places launches with; the
+	// profile catalogue keeps what it saw.
+	editLive := func(edit func(live *core.Config)) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			live := &owner.controller().Config
+			live.Profiles = maps.Clone(live.Profiles)
+			live.Bundles = maps.Clone(live.Bundles)
+			edit(live)
+			return struct{}{}
+		})
+	}
 	t.Run("bundle edited after launch", func(t *testing.T) {
 		// The parent keeps the two repositories it launched with.
 		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
-		withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			owner.controller().Config.Bundles["project"] = config.Bundles["single"]
-			return struct{}{}
-		})
-		defer withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			owner.controller().Config.Bundles["project"] = config.Bundles["project"]
-			return struct{}{}
-		})
+		editLive(func(live *core.Config) { live.Bundles["project"] = config.Bundles["single"] })
+		defer editLive(func(live *core.Config) { live.Bundles["project"] = config.Bundles["project"] })
 		checkDraws(t, host)
+	})
+	t.Run("harness changed since the catalogue saw it", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		setKind := func(id string, kind core.HarnessKind) {
+			editLive(func(live *core.Config) {
+				profile := live.Profiles[id]
+				profile.Kind = kind
+				live.Profiles[id] = profile
+			})
+		}
+		defer setKind("muse-native", core.HarnessKindMuseNative)
+		defer setKind("muse", core.HarnessKindMuse)
+		reasons := func(err error) map[string]string {
+			t.Helper()
+			var none *server.NoAvailableProfilesError
+			if !errors.As(err, &none) {
+				t.Fatalf("pool error = %v; want no available profile", err)
+			}
+			out := map[string]string{}
+			for _, entry := range none.Unavailable {
+				out[entry[0]] = entry[1]
+			}
+			return out
+		}
+		// Changed to Muse Code ACP: the catalogue's harness no longer
+		// launches it, so it is not drawn into a multi-root workspace.
+		setKind("muse-native", core.HarnessKindMuse)
+		_, err := backend.SubagentCandidates(t.Context(), host, nil)
+		got := reasons(err)
+		if !strings.Contains(got["muse-native"], "harness changed") || !strings.Contains(got["muse"], "one workspace root") {
+			t.Fatalf("changed to Muse Code ACP: unavailable = %v", got)
+		}
+		// Changed from Muse Code ACP: the profile is not refused for the
+		// workspace its old harness could not open.
+		setKind("muse-native", core.HarnessKindMuseNative)
+		setKind("muse", core.HarnessKindMuseNative)
+		_, err = backend.SubagentCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		if got := reasons(err); len(got) != 1 || !strings.Contains(got["muse"], "harness changed") {
+			t.Fatalf("changed from Muse Code ACP: unavailable = %v", got)
+		}
 	})
 	t.Run("one root keeps the ACP account", func(t *testing.T) {
 		host := server.CandidateHost{SessionID: parent(t, "single", nil).ID}

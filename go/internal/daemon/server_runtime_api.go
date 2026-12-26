@@ -950,12 +950,14 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidateP
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
-// unavailable because their login was refused, the provider refuses the
-// account until its owner verifies it, or a launch where host places it would
-// refuse the profile itself (core.HarnessProfile.RefusalAt): a key or reference
-// that runtime's system does not read, or a missing login file. The file
-// checks run on a blocking goroutine so they never hold up the caller's
-// context.
+// unavailable because the profile is no longer enabled or no longer has the
+// harness the catalogue gave it, its harness cannot open the workspace host
+// opens (core.WorkspaceLaunchRefusal), its login was refused, the provider
+// refuses the account until its owner verifies it, or a launch where host
+// places it would refuse the profile itself (core.HarnessProfile.RefusalAt): a
+// key or reference that runtime's system does not read, or a missing login
+// file. The file checks run on a blocking goroutine so they never hold up the
+// caller's context.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
@@ -1004,7 +1006,19 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		defer a.rejectedLogins.Unlock()
 		for _, id := range ids {
 			profileID, harness := id.V0, id.V1
-			if words, refused := core.WorkspaceLaunchRefusal(harness, check.bundle, check.attached); refused {
+			// The profile comes from the same configuration as the site, so
+			// a profile just edited is checked as it now is, and one whose
+			// harness changed since the catalogue saw it is not drawn.
+			profile, enabled := placing.EnabledProfile(profileID)
+			if !enabled {
+				unavailable = append(unavailable, profileReason{profileID, "it is no longer an enabled profile"})
+				continue
+			}
+			if profile.Kind != harness {
+				unavailable = append(unavailable, profileReason{profileID, fmt.Sprintf("its harness changed from %s to %s", harness, profile.Kind)})
+				continue
+			}
+			if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, check.bundle, check.attached); refused {
 				workspaceErr = core.RefusalUnusableMsg(words)
 				refusedCount++
 				unavailable = append(unavailable, profileReason{profileID, words.English()})
@@ -1016,13 +1030,6 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 			}
 			if reason, found := unverified[profileID]; found {
 				unavailable = append(unavailable, profileReason{profileID, reason})
-				continue
-			}
-			// The profile comes from the same configuration as the site, so
-			// a profile just edited is checked as it now is.
-			profile, enabled := placing.EnabledProfile(profileID)
-			if !enabled {
-				unavailable = append(unavailable, profileReason{profileID, "it is no longer an enabled profile"})
 				continue
 			}
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
