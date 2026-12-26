@@ -249,7 +249,7 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
-	_, session, prepare := bareMoveFixture(t, dir, core.ProcessExecutor{})
+	controller, session, prepare := bareMoveFixture(t, dir, core.ProcessExecutor{})
 	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
 		t.Fatalf("a list with a directory: %v", err)
 	}
@@ -262,6 +262,41 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	}
 	if preparation.DroppedSettingsMessage == nil || !strings.Contains(preparation.DroppedSettings, dir) {
 		t.Fatalf("missing mount notice for %s in preparation: %q", dir, preparation.DroppedSettings)
+	}
+	profile := "muse"
+	controller.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
+	controller.Config.Targets["other"] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	remote := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "verify SSH connectivity":
+			return core.CommandOutput{}, nil
+		case "verify control-state transfer support":
+			return core.CommandOutput{Stdout: []byte("--one-file-system --unlink-first --strip-components --no-recursion --occurrence")}, nil
+		}
+		return core.CommandOutput{}, fmt.Errorf("unexpected %s", command.Purpose)
+	}}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	for _, tc := range []struct {
+		target  string
+		mounts  *[]core.AdditionalMount
+		refused bool
+	}{
+		{"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
+	} {
+		selection := core.MoveSelection{SessionID: session.ID, ProfileID: &profile, TargetTemplateID: &tc.target, AdditionalMounts: tc.mounts, ClearResourceAllocation: true}
+		var executor core.CommandExecutor = core.ProcessExecutor{}
+		if tc.target == "other" {
+			executor = remote
+		}
+		_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
+		if tc.refused {
+			reason, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
+			if err == nil || err.Error() != reason.English() {
+				t.Errorf("inherited directories: %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("without directories on %s: %v", tc.target, err)
+		}
 	}
 }
 

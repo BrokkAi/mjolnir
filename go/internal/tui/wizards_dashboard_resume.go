@@ -132,19 +132,24 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 		}
 		targetID = fixed
 	}
+	_, mounts := core.RequestedContainerSettings(d.config.Get().Targets[targetID], nil, wizard.mounts.mounts)
+	hasMounts := mounts != nil && len(*mounts) > 0
 	picker := &wizard.picker
 	provider := picker.effectiveFocusedProvider(d)
-	// On the review the account belongs to its preparation, so a reload that
-	// changed nothing it needs does not take it away there.
+	// On the review the account belongs to its preparation, so a reload or a
+	// directory edit there does not take it away: the daemon checks the
+	// account against the edited directories before preparing, and the
+	// destination steps draw again.
 	destinationStep := wizard.step == WizardStepProfile || wizard.step == WizardStepTarget
 	if provider == nil && picker.profile.ExpectedProvider != nil &&
-		(picker.profile.Target != targetID || (destinationStep && picker.profile.ConfigRevision != d.config.Revision())) {
+		(picker.profile.Target != targetID ||
+			(destinationStep && (picker.profile.ConfigRevision != d.config.Revision() || picker.profile.HasAdditionalMounts != hasMounts))) {
 		provider = picker.profile.ExpectedProvider
 	}
 	if provider == nil {
 		return nil
 	}
-	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID}
+	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID, HasAdditionalMounts: hasMounts}
 }
 
 // drawMoveProfile asks the daemon, in the background, for the account

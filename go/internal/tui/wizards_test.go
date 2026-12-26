@@ -9204,6 +9204,7 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 // once.
 func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	session := runningSession()
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/extra", Destination: "/extra", Access: core.MountAccessRo}}
 	d := dashboardWithSession(session)
 	d.config.Mut().Targets["builder"] = bareSshTarget()
 	d.FocusSessions()
@@ -9221,7 +9222,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	d.selectWizardTarget(w, "podman")
 	draw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
+	if !ok || !draw.Request.HasAdditionalMounts || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
 		draw.Request.MoveSessionID == nil || *draw.Request.MoveSessionID != session.ID ||
 		draw.Request.Provider != (core.QuotaProviderOpenAI{}) || draw.Request.ProfileID != nil {
 		t.Fatalf("draw %#v", draw)
@@ -9249,6 +9250,23 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
+	// Removing the last directory on the review keeps the drawn account there
+	// (the daemon checks it against the edited directories before preparing);
+	// the target step draws again, because the draw was for kept directories.
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
+		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
+	}
+	pressBack(t, d)
+	draw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok || draw.Request.HasAdditionalMounts {
+		t.Fatalf("redraw without the removed directory %#v", draw)
+	}
+	move, ok = d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.AdditionalMounts == nil || len(*move.AdditionalMounts) != 0 {
+		t.Fatalf("redrawn preparation %#v", move)
+	}
 	// Back on the same target keeps the account; another target draws again.
 	pressBack(t, d)
 	if w.step != WizardStepTarget {
@@ -9260,7 +9278,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	pressBack(t, d)
 	d.selectWizardTarget(w, "builder")
 	redraw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
+	if !ok || redraw.Request.HasAdditionalMounts || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
 		t.Fatalf("redraw %#v", redraw)
 	}
 	// Going back to the profile step drops a draw still in flight.

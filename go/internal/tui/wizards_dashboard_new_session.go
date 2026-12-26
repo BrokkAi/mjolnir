@@ -201,7 +201,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
-			Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+			HasAdditionalMounts: stamp.Request.HasAdditionalMounts, Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
 		return d.advanceResumeWizard(wizard)
 	}
