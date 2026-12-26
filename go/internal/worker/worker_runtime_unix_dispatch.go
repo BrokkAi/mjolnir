@@ -2261,10 +2261,15 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 				core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value},
 			)
 		}
-		if err := observe(
-			core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value},
-			core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions},
-		); err != nil {
+		// A SetConfig of a mode selector is reported by its catalogue alone.
+		// The applied value can be the request's resolution even when the
+		// harness reported another value or dropped the selector, and on its
+		// own it would read as a mode no catalogue carries.
+		observations := []core.RelayObservation{core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions}}
+		if set, ok := relay.snapshot.Dispatches[event.RequestID].Command.(core.RelayCommandSetConfig); !ok || !core.IsSessionModeKey(set.Key) {
+			observations = slices.Insert(observations, 0, core.RelayObservation(core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value}))
+		}
+		if err := observe(observations...); err != nil {
 			return err
 		}
 		if err := complete(event.RequestID, core.RelayCommandOutcomeConfigured{}); err != nil {

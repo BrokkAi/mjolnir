@@ -46,6 +46,15 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"GrokLeave", []core.RelayCommand{legacy, model, core.RelayCommandSetSessionMode{ModeID: "default"}}, "default"},
 		{"RestoreExecutionMode", []core.RelayCommand{plan, leave}, "auto"},
 		{"ReenterPlan", []core.RelayCommand{plan, leave, plan}, "plan"},
+		// The catalogue a SetConfig reply carries decides the mode, whatever
+		// was requested: a dropped selector leaves none, with or without a
+		// notification that dropped it first, and a substitute stands.
+		{"DroppedSelector", []core.RelayCommand{plan}, "default"},
+		{"CodexDroppedSelector", []core.RelayCommand{codexPlan}, "default"},
+		{"DroppedSelectorAnnounced", []core.RelayCommand{plan}, "default"},
+		{"CodexDroppedSelectorAnnounced", []core.RelayCommand{codexPlan}, "default"},
+		{"Substitute", []core.RelayCommand{plan}, "auto"},
+		{"CodexSubstitute", []core.RelayCommand{codexPlan}, "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -62,9 +71,36 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				harness = core.HarnessKindGrok
 				source = strings.ReplaceAll(source, ",'modes':modes()", "")
 			}
+			if strings.HasPrefix(tc.name, "DroppedSelector") {
+				// Claude's Mode selector carries the execution policy, so it
+				// cannot go away. Kimi's carries only the mode.
+				harness = core.HarnessKindKimi
+			}
+			key := harness.PlanSelectorKey()
 			if command, ok := tc.commands[0].(core.RelayCommandSetConfig); ok && command.Key == codexPlan.Key {
-				harness = core.HarnessKindCodex
+				harness, key = core.HarnessKindCodex, codexPlan.Key
 				source = codexPlanSource(source)
+			}
+			// captured is the Plan selector's value the relay and the archive
+			// hold after the commands, "" for none.
+			captured, checkCapture := map[string]string{
+				"DroppedSelector": "", "CodexDroppedSelector": "",
+				"DroppedSelectorAnnounced": "", "CodexDroppedSelectorAnnounced": "",
+				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits",
+			}[tc.name]
+			set := fmt.Sprintf("elif key == '%s':\n            mode = value", key)
+			switch strings.TrimPrefix(tc.name, "Codex") {
+			case "DroppedSelector", "DroppedSelectorAnnounced":
+				dropped := set + fmt.Sprintf("\n            DROP = '%s'", key)
+				if strings.HasSuffix(tc.name, "Announced") {
+					dropped += "\n            notify({'sessionUpdate':'config_option_update','configOptions':options()})"
+				}
+				source = strings.NewReplacer(set, dropped, "def options():", `DROP = None
+def options():
+    return [o for o in all_options() if o['id'] != DROP]
+def all_options():`).Replace(source)
+			case "Substitute":
+				source = strings.Replace(source, set, fmt.Sprintf("elif key == '%s':\n            mode = 'acceptEdits' if value == 'plan' else value", key), 1)
 			}
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "plan.py", source), core.AcceptedSessionConfig{})
 			spec.Harness = harness
@@ -134,6 +170,16 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 			submit("queued-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued")}})
 			project()
 			assertProjectedModes(t, relay, &m)
+			if checkCapture {
+				relayValue, inRelay := relay.snapshot.Config[key]
+				projected, inProjection := m.Configuration.Values[key]
+				if inRelay != (captured != "") || relayValue != captured {
+					t.Errorf("relay %s = %q (%t), want %q", key, relayValue, inRelay, captured)
+				}
+				if inProjection != (captured != "") || (inProjection && projected != captured) {
+					t.Errorf("projected %s = %v (%t), want %q", key, projected, inProjection, captured)
+				}
+			}
 			snapshot, err := transcript.CanonicalSessionFromMaterialized(&m)
 			runtimeRelayMust(t, err)
 			if len(snapshot.QueuedPrompts) != 1 || snapshot.QueuedPrompts[0].CommandID != "queued-turn" {
@@ -141,6 +187,9 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 			}
 			seed, err := checkpoint.RelaySeedForRestore(&snapshot, spec.Harness, true, checkpoint.QueueRestorePolicyRestore)
 			runtimeRelayMust(t, err)
+			if _, seeded := seed.AcceptedConfig[key]; checkCapture && seeded {
+				t.Errorf("restore seed carries %s=%q", key, seed.AcceptedConfig[key])
+			}
 			journal = t.TempDir()
 			runtimeRelayWriteSeed(t, journal, seed)
 			relay = sessionConfigOpenRelay(t, journal)

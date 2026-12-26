@@ -36,6 +36,15 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 	return o.Quiet && o.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
 }
 
+// SessionModeKeys are the configuration keys that hold the session's mode:
+// the Mode selector and Codex's collaboration mode.
+var SessionModeKeys = [...]string{"mode", "collaboration_mode"}
+
+// IsSessionModeKey is whether key is one of SessionModeKeys.
+func IsSessionModeKey(key string) bool {
+	return slices.Contains(SessionModeKeys[:], key)
+}
+
 // recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
 // ordered relay facts. Keep one effective value so a later recovery cut need
 // not guess precedence. A selector the previous catalogue offered and this one
@@ -44,7 +53,7 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 // session, and the worker reports the new session's modes next. A mode the
 // catalogue never carried (Grok's unadvertised set_mode) stays.
 func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionConfigOption) {
-	for _, key := range []string{"mode", "collaboration_mode"} {
+	for _, key := range SessionModeKeys {
 		if value := ConfigCurrentValue(snapshot.ConfigOptions, key); value != nil {
 			snapshot.Config[key] = *value
 		} else if FindSessionConfigOption(snapshot.ConfigOptions, key) == nil &&
@@ -86,7 +95,7 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 	default:
 	}
 	var restated []RelayObservation
-	for _, key := range []string{"mode", "collaboration_mode"} {
+	for _, key := range SessionModeKeys {
 		value, ok := after.Config[key]
 		if !ok {
 			continue

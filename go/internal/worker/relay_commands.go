@@ -270,7 +270,7 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 }
 
 // sessionModeKeys are the selectors that can carry Plan.
-var sessionModeKeys = [...]string{"mode", "collaboration_mode"}
+var sessionModeKeys = core.SessionModeKeys
 
 // isSessionModeOption is whether option is a selector that can carry Plan.
 func isSessionModeOption(option acpschema.SessionConfigOption) bool {

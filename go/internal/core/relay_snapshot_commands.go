@@ -1123,18 +1123,13 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()
 		}
-		value := command.Value
-		// A mode request is sent as the listed value it matches, and the
-		// catalogue journaled before this completion reports that value.
-		// Readers match the Plan id exactly, so keep the value the session
-		// uses rather than the request's spelling.
-		if command.Key == "mode" || command.Key == "collaboration_mode" {
-			if applied := ConfigCurrentValue(snapshot.ConfigOptions, command.Key); applied != nil {
-				value = *applied
-			}
+		// The catalogue journaled before this completion decided the mode:
+		// the value the session uses, or none when it dropped the selector.
+		// The request's own spelling is not a report of either.
+		if !IsSessionModeKey(command.Key) {
+			snapshot.Config[command.Key] = command.Value
+			AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
 		}
-		snapshot.Config[command.Key] = value
-		AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
 	case RelayCommandSetSessionMode:
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {
 			return incompatible()
