@@ -472,7 +472,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 			}
 			idleContext := core.NewIdleContext(harness, core.WorkerReplacementOther)
 			if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
-				return IdleWorkspaceLease{}, errors.New("session must be live and idle with no queued or background work")
+				return IdleWorkspaceLease{}, core.RefusalPreconditionf("session must be live and idle with no queued or background work")
 			}
 			commandID, err := core.NewCommandID("workspace-write")
 			if err != nil {
@@ -515,7 +515,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 				// ask whether anything *else* is running.
 				facts := snapshot.Operational.Get().Facts()
 				if core.HasWorkInFlight(&facts) {
-					return IdleWorkspaceLease{}, errors.New("session started work before the file barrier was ready")
+					return IdleWorkspaceLease{}, core.RefusalPreconditionf("session started work before the file barrier was ready")
 				}
 				if err := sleepWithContext(ctx, 25*time.Millisecond); err != nil {
 					return IdleWorkspaceLease{}, err
@@ -541,7 +541,7 @@ func (i *IdleWorkspaceLease) Verify(ctx context.Context) error {
 	// releases. Their arrival does not invalidate an in-progress write.
 	idleContext := core.NewIdleContext(i.harness, core.WorkerReplacementOther).HoldingBarrier().ToleratingQueuedPrompts()
 	if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
-		return errors.New("session is no longer idle for the file write")
+		return core.RefusalPreconditionf("session is no longer idle for the file write")
 	}
 	return nil
 }

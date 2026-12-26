@@ -378,8 +378,9 @@ type FakeBackend struct {
 	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
 	wakeInput func(ctx context.Context, sessionID string) (func(), error)
 	// controllerAnswer answers ProjectCatalog, ContainerUpgradePreview,
-	// ResolveSuspendBlockers and SuspendPreflight with failure or err, or with
-	// each one's value when both are nil; nil answers as each does without it.
+	// ResolveSuspendBlockers, SuspendPreflight and WriteFile with failure or
+	// err, or with each one's value when both are nil; nil answers as each
+	// does without it.
 	controllerAnswer func(direct bool) (failure *PreflightFailureController, err error)
 	// projectCatalog, when set and controllerAnswer is nil, is the view
 	// ProjectCatalog answers with every time, sharing its slices as the
@@ -1000,7 +1001,18 @@ func copyFetchedPath(source *checkpoint.FetchedPath) (checkpoint.FetchedPath, er
 	return *copied, nil
 }
 
-func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
+func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, uint64(0))
+	}
+	written, err := b.writeFile(path, body, expectedLen, overwrite)
+	if err != nil {
+		return InnerResult[uint64, PreflightFailureController]{}, err
+	}
+	return InnerOk[uint64, PreflightFailureController](written), nil
+}
+
+func (b *FakeBackend) writeFile(path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
 	reader, abort := body.IntoParts()
 	if b.abortUploadAfterReadStarts {
 		buf := make([]byte, 64)
