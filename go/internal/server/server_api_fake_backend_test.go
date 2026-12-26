@@ -377,8 +377,10 @@ type FakeBackend struct {
 	SubagentBackendDefaults
 	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
 	wakeInput func(ctx context.Context, sessionID string) (func(), error)
-	// suspendPreflight answers SuspendPreflight; nil answers as the defaults do.
-	suspendPreflight func(direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
+	// controllerAnswer answers ProjectCatalog, ContainerUpgradePreview,
+	// ResolveSuspendBlockers and SuspendPreflight with failure or err, or with
+	// each one's value when both are nil; nil answers as each does without it.
+	controllerAnswer func(direct bool) (failure *PreflightFailureController, err error)
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -566,13 +568,43 @@ func (b *FakeBackend) DashboardBackend() DashboardBackend {
 	return b.profile()
 }
 
-func (b *FakeBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	return InnerOk[core.ResolveSuspendBlockersResponse, string](core.ResolveSuspendBlockersResponse{
+func (b *FakeBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error) {
+	resolved := core.ResolveSuspendBlockersResponse{
 		ClearedHiddenPaths: []string{"linked/file"},
 		MovedWorktrees:     []core.MovedWorktreeSummary{},
 		SkippedWorktrees:   []string{},
 		Preflight:          core.SuspendPreflight{SessionID: sessionID},
-	}), nil
+	}
+	if b.controllerAnswer == nil {
+		return InnerOk[core.ResolveSuspendBlockersResponse, PreflightFailureController](resolved), nil
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, resolved)
+}
+
+// fakeControllerAnswer is value, or the failure or error answer gives.
+func fakeControllerAnswer[T any](answer func(direct bool) (*PreflightFailureController, error), direct bool, value T) (InnerResult[T, PreflightFailureController], error) {
+	failure, err := answer(direct)
+	switch {
+	case err != nil:
+		return InnerResult[T, PreflightFailureController]{}, err
+	case failure != nil:
+		return InnerErr[T](*failure), nil
+	}
+	return InnerOk[T, PreflightFailureController](value), nil
+}
+
+func (b *FakeBackend) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {
+	if b.controllerAnswer == nil {
+		return b.SubagentBackendDefaults.ProjectCatalog(ctx, refresh, retry, direct)
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.ProjectCatalogView{})
+}
+
+func (b *FakeBackend) ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error) {
+	if b.controllerAnswer == nil {
+		return b.SubagentBackendDefaults.ContainerUpgradePreview(ctx, sessionID, direct)
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.ContainerUpgradePreview{SessionID: sessionID})
 }
 
 func (b *FakeBackend) NativeAgentHistory(ctx context.Context, owner, child string, before *NativeAgentHistoryCursor) (core.NativeAgentHistoryPage, error) {
@@ -1261,10 +1293,10 @@ func apiApp(t *testing.T, backend *FakeBackend, adjust func(*ViewerSnapshot)) (h
 }
 
 func (b *FakeBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
-	if b.suspendPreflight == nil {
+	if b.controllerAnswer == nil {
 		return b.SubagentBackendDefaults.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly, direct)
 	}
-	return b.suspendPreflight(direct)
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.SuspendPreflight{SessionID: sessionID})
 }
 
 func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {

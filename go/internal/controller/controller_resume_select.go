@@ -633,7 +633,7 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin}, metadata.Prerequisites, worktree, destination, executor); err != nil {
 				return err
 			}
-			if checkpoint.OriginContainsCredentials(origin) {
+			if core.OriginContainsCredentials(origin) {
 				return errors.New("mirror origin contains credentials")
 			}
 		}

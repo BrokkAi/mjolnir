@@ -1088,6 +1088,47 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 	}
 	transcriptAppendToolRow(&output, "non-execute tool title",
 		newTranscriptTestCall("read", "Read src/lib.rs").kind(acp.ToolKindRead).build())
+	// The flat text lists a call's terminals as the tool detail does: the
+	// output Codex reports for a terminal it opened itself, the bare id when
+	// nothing else is known, and no exit line (nor an empty line) while the
+	// call still runs.
+	for _, row := range []struct {
+		label, call string
+		records     []core.TerminalOutputRecord
+	}{
+		{"codex terminal output", `{"toolCallId":"codex","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-1"}],
+			"rawOutput":{"formatted_output":"tests passed","exit_code":0}}`, nil},
+		{"codex terminal output without exit code", `{"toolCallId":"codex","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-1"}],
+			"rawOutput":{"formatted_output":"tests passed"}}`, nil},
+		{"terminal without output", `{"toolCallId":"bare","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-2\u001b[31m"}]}`, nil},
+		{"running terminal without output", `{"toolCallId":"running","title":"Run cargo test","kind":"execute","status":"in_progress",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"term-1"}]}`,
+			[]core.TerminalOutputRecord{{TerminalID: "term-1"}}},
+		{"running terminal", `{"toolCallId":"running","title":"Run cargo test","kind":"execute","status":"in_progress",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"term-1"}]}`,
+			[]core.TerminalOutputRecord{{TerminalID: "term-1", Output: core.NewPackedText("compiling")}}},
+	} {
+		var call acp.ToolCall
+		if err := json.Unmarshal([]byte(row.call), &call); err != nil {
+			t.Fatal(err)
+		}
+		presentation := ToolCallPresentation(&call)
+		item := core.TranscriptItem{
+			StableID:        "tool:terminal",
+			Position:        1,
+			CreatedAtMs:     1,
+			LastChangedAtMs: 1,
+			Body: core.TranscriptBodyTool{
+				Call:            core.OpaqueToolCallFromValue(json.RawMessage(row.call)),
+				Presentation:    &presentation,
+				TerminalOutputs: row.records,
+			},
+		}
+		fmt.Fprintf(&output, "\n=== %s (transcript row) ===\n%s\n", row.label, TranscriptItemText(&item))
+	}
 
 	assertTranscriptGolden(t, "transcript-tool-row-summary", output.String())
 }

@@ -132,7 +132,8 @@ type fakeSelectionBackend struct {
 	telemetryStore *accounts.QuotaTelemetryStore
 	config         core.SubagentConfig
 	candidates     accounts.SubagentCandidates
-	// candidatesErr, when set, is SessionProfileCandidates' error.
+	// candidatesErr, when set, is the error of SessionProfileCandidates and
+	// SubagentCandidates.
 	candidatesErr error
 }
 
@@ -240,6 +241,9 @@ func (b *fakeSelectionBackend) UnrestrictedProfileConfig(ctx context.Context, pr
 }
 
 func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	if b.candidatesErr != nil {
+		return accounts.SubagentCandidates{}, b.candidatesErr
+	}
 	return b.candidates, nil
 }
 

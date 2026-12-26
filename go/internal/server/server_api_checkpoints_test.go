@@ -152,6 +152,83 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 	if got := errorOf(answer); got != "the controller is unavailable" {
 		t.Fatalf("error = %q", got)
 	}
+
+	// A purge the controller could not finish reaches a browser as just that,
+	// in its language, without a host path or Git's output, and a terminal,
+	// which authenticates over loopback, as the failure itself. A handoff
+	// keeps the marks a browser asks again after.
+	const diagnostic = "inventory repository /home/private/project: git status failed"
+	server.options.SetLoopbackToken("terminal-token")
+	handler := serve(server.options)
+	for _, test := range []struct {
+		name          string
+		authorization string
+		failure       PurgeUntrackedFailure
+		status        int
+		body          string
+		upgrade       string
+	}{
+		{"could not complete", apiBearer["Authorization"], PurgeUntrackedFailureInternal{Message: diagnostic},
+			http.StatusServiceUnavailable, `{"error":"le contrôleur n'a pas pu purger les données non suivies"}`, ""},
+		{"terminal", "Bearer terminal-token", PurgeUntrackedFailureInternal{Message: diagnostic},
+			http.StatusInternalServerError, `{"error":"` + diagnostic + `"}`, ""},
+		{"handoff", apiBearer["Authorization"], PurgeUntrackedFailureUnavailable{Message: "the Mjolnir daemon is being replaced by an upgrade; ask again", Handoff: true},
+			http.StatusServiceUnavailable, `{"error":"le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande","code":"daemon_handoff"}`, "pending"},
+	} {
+		inFlight := spawnRequest(func() *httptest.ResponseRecorder {
+			return postJSON(handler, "/api/v1/checkpoints/purge-untracked",
+				map[string]string{"Authorization": test.authorization, "Accept-Language": "fr"}, `{"session_id": "session-1"}`)
+		})
+		nextPurgeCall(t, server).Reply.Send(InnerErr[PurgeUntrackedResponse](test.failure))
+		response := inFlight.Await(t)
+		if response.Code != test.status {
+			t.Fatalf("%s: status = %d, want %d: %s", test.name, response.Code, test.status, response.Body.String())
+		}
+		requireJSONEqual(t, response.Body.String(), test.body)
+		if got := response.Header().Get(UpgradeHeader); got != test.upgrade {
+			t.Errorf("%s: %s = %q, want %q", test.name, UpgradeHeader, got, test.upgrade)
+		}
+	}
+
+	// A batch row whose purge failed tells a browser only that, in its
+	// language; the rest of the report, the other rows' reasons and every
+	// warning stay as the daemon wrote them. A terminal reads the row's
+	// failure itself.
+	batch := func() PurgeUntrackedResponse {
+		busy, failure := "lifecycle operation in progress", diagnostic
+		return PurgeUntrackedResponse{
+			Sessions: []PurgeUntrackedSession{
+				{SessionID: "aaaaaaaa", Status: PurgeUntrackedStatusPurged, BytesReclaimed: 4096, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{"could not read one stash"}},
+				{SessionID: "bbbbbbbb", Status: PurgeUntrackedStatusFailed, Reason: &failure, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
+				{SessionID: "cccccccc", Status: PurgeUntrackedStatusSkipped, Reason: &busy, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
+			},
+			TotalBytesReclaimed: 4096,
+		}
+	}
+	report := func(failed string) string {
+		return `{"sessions":[` +
+			`{"session_id":"aaaaaaaa","status":"purged","bytes_reclaimed":4096,"reason":null,"stash_untracked_notes":[],"warnings":["could not read one stash"]},` +
+			`{"session_id":"bbbbbbbb","status":"failed","bytes_reclaimed":0,"reason":"` + failed + `","stash_untracked_notes":[],"warnings":[]},` +
+			`{"session_id":"cccccccc","status":"skipped","bytes_reclaimed":0,"reason":"lifecycle operation in progress","stash_untracked_notes":[],"warnings":[]}` +
+			`],"total_bytes_reclaimed":4096,"dry_run":false}`
+	}
+	for _, test := range []struct {
+		name, authorization, body string
+	}{
+		{"browser batch", apiBearer["Authorization"], report("le contrôleur n'a pas pu purger les données non suivies")},
+		{"terminal batch", "Bearer terminal-token", report(diagnostic)},
+	} {
+		inFlight := spawnRequest(func() *httptest.ResponseRecorder {
+			return postJSON(handler, "/api/v1/checkpoints/purge-untracked",
+				map[string]string{"Authorization": test.authorization, "Accept-Language": "fr"}, `{"all": true}`)
+		})
+		nextPurgeCall(t, server).Reply.Send(InnerOk[PurgeUntrackedResponse, PurgeUntrackedFailure](batch()))
+		response := inFlight.Await(t)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", test.name, response.Code, response.Body.String())
+		}
+		requireJSONEqual(t, response.Body.String(), test.body)
+	}
 }
 
 // nextPurgeCall is `client_state.recv().await.expect("purge request")`.

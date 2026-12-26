@@ -7,7 +7,7 @@ git -C /work/hel remote get-url origin
 git -C /work/hel remote
 git -C /work/hel remote get-url upstream
 === HTTP credentials ===
-Removed credentials from the HTTP Git URL. Configure Git credentials on the target.
+Removed credentials from the Git URL. Configure Git credentials on the target.
 No coding agent found yet. Mjolnir can install one and sign you in. Project: https://git.example.com/team/hel.git?ref=1#clone.
 git -C /work/hel remote get-url origin
 === relative remote ===

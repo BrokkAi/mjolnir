@@ -81,7 +81,9 @@ const adoptedWorkspaceGuessRevision int64 = ec2TerminatedOperationsRevision + 1
 const ec2ReplacementFencedRevision int64 = adoptedWorkspaceGuessRevision + 1
 const archiveRecoveryFailureRevision int64 = ec2ReplacementFencedRevision + 1
 const startupRefusalWordsRevision int64 = archiveRecoveryFailureRevision + 1
-const schemaVersion int64 = startupRefusalWordsRevision
+const unplacedWorkersIndexRevision int64 = startupRefusalWordsRevision + 1
+const projectOriginCredentialsRevision int64 = unplacedWorkersIndexRevision + 1
+const schemaVersion int64 = projectOriginCredentialsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.
@@ -129,21 +131,6 @@ func TestSession(id, bundle string) core.SessionRecord {
 			EventFrontier: 6,
 		},
 	}
-}
-
-// IsBusyError reports whether a failure is SQLite reporting another writer,
-// which a later trigger simply retries.
-func IsBusyError(err error) bool {
-	var failure *sqlite.Error
-	if !errors.As(err, &failure) {
-		return false
-	}
-	// rusqlite's DatabaseBusy and DatabaseLocked cover the extended codes.
-	switch failure.Code() & 0xff {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-		return true
-	}
-	return false
 }
 
 // IsLocalFailure reports whether err comes from a failed access to this

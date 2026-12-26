@@ -457,3 +457,23 @@ mj ec2 tune
 
 === non-execute tool title (transcript row) ===
 Read lib.rs
+
+=== codex terminal output (transcript row) ===
+cargo test
+tests passed
+exited 0
+
+=== codex terminal output without exit code (transcript row) ===
+cargo test
+tests passed
+
+=== terminal without output (transcript row) ===
+cargo test
+terminal exec-2
+
+=== running terminal without output (transcript row) ===
+cargo test
+
+=== running terminal (transcript row) ===
+cargo test
+compiling

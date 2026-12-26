@@ -1376,7 +1376,7 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 	spec := core.WorkerResolveBlockersSpec{Repositories: repositories}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return core.ResolveSuspendBlockersResponse{}, errors.New("unknown session")
+		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("unknown session")
 	}
 	var result core.WorkerResolveBlockersResult
 	remote := false
