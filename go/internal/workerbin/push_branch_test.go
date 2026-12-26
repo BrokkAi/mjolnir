@@ -99,6 +99,8 @@ exit 0
 			if test.fail {
 				hook = "#!/bin/sh\nprintf 'GH_TOKEN=%s\\n' \"$GH_TOKEN\" >&2\nexit 1\n"
 			} else if credentialFree || test.credential == "none" {
+				// A login that one gh call writes must not reach the next.
+				hook = strings.Replace(hook, "gh auth status", "gh auth login --with-token </dev/null\necho $? > .git/login\ngh auth status", 1)
 				hook = strings.TrimSuffix(hook, "exit 0\n") + "if gh auth token; then exit 1; fi\n"
 			}
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
@@ -113,7 +115,13 @@ printf 'token=%s\n' "${SLOPCOP_TOKEN-unset}"
 			} else {
 				core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
 if [ "${2-}" != git-credential ]; then
-    printf '%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}"
+    login=none
+    if [ -n "${GH_CONFIG_DIR-}" ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then login=stored; fi
+    if [ "${1-} ${2-}" = "auth login" ]; then
+        printf 'github.com:\n    oauth_token: written-login\n' > "$GH_CONFIG_DIR/hosts.yml"
+        exit 3
+    fi
+    printf '%s|%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}" "$login"
     exit 0
 fi
 [ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
@@ -237,18 +245,23 @@ fi
 			if !test.noGh {
 				got, err := os.ReadFile(filepath.Join(repository, ".git", "gh"))
 				token, config := test.password, ""
+				fields := strings.Split(strings.TrimSpace(string(got)), "|")
 				if credentialFree || test.credential == "none" {
-					token = "unset"
-					config = filepath.Join(root, string(setupName), "gh-without-credentials")
-					if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
-						t.Fatalf("empty gh config: %v %v", entries, err)
+					token, config = "unset", "fresh"
+					// Each gh call had a configuration directory of its own,
+					// gone when the call ended.
+					parent := filepath.Join(root, string(setupName), "gh-without-credentials")
+					if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+						t.Errorf("gh calls left %v (%v) in %s", entries, err, parent)
+					}
+					if len(fields) == 5 && filepath.Dir(filepath.Clean(fields[3])) == parent {
+						fields[3] = "fresh"
+					}
+					if status, err := os.ReadFile(filepath.Join(repository, ".git", "login")); err != nil || string(status) != "3\n" {
+						t.Errorf("the hook's gh auth login exited %q (%v), want gh's status 3", status, err)
 					}
 				}
-				want := "auth status|" + token + "|unset|" + config
-				fields := strings.Split(strings.TrimSpace(string(got)), "|")
-				if len(fields) == 4 && fields[3] != "" {
-					fields[3] = filepath.Clean(fields[3])
-				}
+				want := "auth status|" + token + "|unset|" + config + "|none"
 				if err != nil || strings.Join(fields, "|") != want {
 					t.Errorf("hook gh got %q (%v), want %.100q", got, err, want)
 				}

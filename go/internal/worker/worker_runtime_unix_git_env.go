@@ -401,6 +401,14 @@ esac
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
 // without GitHub credentials.
 //
+// Each call gets a new, empty configuration directory under
+// gh-without-credentials and removes it when gh exits, so a login that one
+// call writes, such as with `gh auth login`, reaches no later call (#3216).
+// The wrapper therefore runs gh as its child instead of replacing itself
+// with it. A signal sent to the process group, as harnesses and timeout
+// send, reaches gh at once; the wrapper then removes the directory and ends
+// by the same signal. runGh is the same rule for the Windows launcher.
+//
 // An empty configuration directory is not enough: `gh auth token` and `gh auth
 // git-credential` read the operating system's keyring (Windows Credential
 // Manager, the macOS Keychain, the Secret Service) whatever the directory
@@ -412,10 +420,14 @@ const githubCLICredentialFreeWrapper = `case "${1-} ${2-}" in
         exit 1 ;;
 esac
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-GH_CONFIG_DIR=$script_dir/../gh-without-credentials
+GH_CONFIG_DIR=$(mktemp -d "$script_dir/../gh-without-credentials/gh.XXXXXXXX")
 GH_PROMPT_DISABLED=1
 export GH_CONFIG_DIR GH_PROMPT_DISABLED
-exec gh "$@"
+trap 'rm -rf -- "$GH_CONFIG_DIR"' EXIT
+trap 'rm -rf -- "$GH_CONFIG_DIR"; trap - EXIT HUP; kill -HUP $$' HUP
+trap 'rm -rf -- "$GH_CONFIG_DIR"; trap - EXIT INT; kill -INT $$' INT
+trap 'rm -rf -- "$GH_CONFIG_DIR"; trap - EXIT TERM; kill -TERM $$' TERM
+gh "$@"
 `
 
 // ConfigureGithubCLI installs the session-owned GitHub wrapper and Git
@@ -486,11 +498,6 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 	config := filepath.Join(root, "gh-without-credentials")
 	if err := core.CreateOwnerOnlyDirectory(config); err != nil {
 		return err
-	}
-	// A login written here, such as by a hook during a branch push with no
-	// credential, must not outlive the launch.
-	if err := os.Remove(filepath.Join(config, "hosts.yml")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove session-owned GitHub login: %w", err)
 	}
 	if noGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
