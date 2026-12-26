@@ -1682,20 +1682,12 @@ func EffectiveSessionConfigFromOperational(values map[string]string, options []s
 // AcpSessionFactsFromOperational reads the facts out of one relay
 // operational snapshot.
 func AcpSessionFactsFromOperational(harnessKind HarnessKind, configuration map[string]string, configOptions []schema.SessionConfigOption, modes *schema.SessionModeState) AcpSessionFacts {
-	values := make(map[string]any, len(configuration))
-	for key, value := range configuration {
-		values[key] = value
-	}
-	surface := AcpSessionSurfaceFromConfiguration(values)
+	var surface AcpSessionSurface
 	surface.SetHarnessKind(harnessKind)
 	surface.SetConfigOptions(configOptions)
 	effective := EffectiveSessionConfigFromOperational(configuration, configOptions)
 	surface.setEffectiveSelectors(effective.Model, effective.Effort)
-	if modes != nil {
-		copied := *modes
-		modes = &copied
-	}
-	surface.SetSessionModes(modes)
+	surface.AdoptOperationalModes(configuration, modes)
 	return AcpSessionFacts{surface: surface}
 }
 

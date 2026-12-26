@@ -6152,7 +6152,7 @@ type RecoveryCandidate struct {
 	// no usable one and it was derived from its target's current
 	// workspace_prefix, else empty. That setting can differ from the one the
 	// session was created with, and closing the adopted session removes only
-	// the derived path.
+	// the derived path. Destroying the worker removes no files there.
 	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
 	// OtherTargets is the other configured targets that reach the worker, when
 	// a full scan could not list it under the one that created it. Its marker

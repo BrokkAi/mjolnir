@@ -337,7 +337,11 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
+// GitURLCredentialsRemoved tells the person that credentials were taken out
+// of a Git URL they gave. Routes word it for their reader; logs use English.
+func GitURLCredentialsRemoved() l10n.Message {
+	return l10n.Msg("Removed credentials from the Git URL. Configure Git credentials on the target.")
+}
 
 // networkURL validates a network Git URL. With stripCredentials it removes
 // what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
@@ -858,6 +862,12 @@ func GithubCredentialHelperConfig(helper string) [][2]string {
 	}
 	return entries
 }
+
+// BranchPushGithubCredentialEnv names, in a branch push's environment, the
+// BranchPushGithubCredential the push uses. The session's `gh` launcher
+// follows it instead of reading the stored token, so a hook that runs `gh`
+// uses the push's credential (#3200).
+const BranchPushGithubCredentialEnv = "MJ_BRANCH_PUSH_GITHUB_CREDENTIAL"
 
 // BranchPushGithubCredential is the GitHub credential the daemon gives a
 // branch push (`hel worker push-branch --github-credential`), in place of the

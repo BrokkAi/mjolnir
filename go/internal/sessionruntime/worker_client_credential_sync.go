@@ -3758,8 +3758,8 @@ func ReconcileGithubToken(ctx context.Context, relay *RelayClient, target *core.
 // reconcileGithubTokenObserved makes the session hold canonical: it installs
 // a token the session does not already hold, and removes the session's copy
 // when canonical is nil. observed is the session's prefetched token state,
-// nil to read it here. A worker that cannot report its state is skipped as
-// one that predates GitHub token sync.
+// nil to read it here. A worker too old to know GitHub token sync is skipped;
+// a current worker's refusal is returned.
 func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessionID string, canonical *string, observed *async.Result[core.RelayResponsePayload]) (*core.CredentialSyncAction, error) {
 	var session core.GithubTokenSnapshot
 	var err error
@@ -3773,7 +3773,7 @@ func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessi
 		session, err = relay.GithubTokenState(ctx)
 	}
 	if err != nil {
-		if SyncMethodUnsupported(err) {
+		if syncMethodUnsupported(relay, githubTokenSyncKnownProtocol, err) {
 			slog.Debug("worker predates GitHub token sync; skipping until the target is re-provisioned",
 				"session_id", sessionID)
 			return nil, nil
@@ -3898,7 +3898,7 @@ func reconcileSlopcopLoginObserved(ctx context.Context, relay *RelayClient, targ
 // reads and is sent in that format. Returns true when a push happened. Workers
 // old enough to predate skills sync answer the unknown method with
 // `InvalidRequest`; those sessions are skipped quietly until their target is
-// re-provisioned.
+// re-provisioned. A current worker's refusal is returned.
 func ReconcileSkills(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *core.SkillsArchive) (bool, error) {
 	return reconcileSkillsObserved(ctx, relay, target, canonical, nil)
 }
@@ -3917,7 +3917,7 @@ func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *co
 		session, err = relay.SkillsState(ctx)
 	}
 	if err != nil {
-		if SyncMethodUnsupported(err) {
+		if syncMethodUnsupported(relay, skillsSyncKnownProtocol, err) {
 			slog.Debug("worker predates skills sync; skipping until the target is re-provisioned",
 				"session_id", target.SessionID, "profile_id", target.ProfileID)
 			return false, nil
@@ -3938,9 +3938,23 @@ func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *co
 	return true, nil
 }
 
-// SyncMethodUnsupported is whether the worker answered the request with
-// `InvalidRequest`: it predates the method.
-func SyncMethodUnsupported(err error) bool {
+// The first relay protocol version whose workers know each sync method. Both
+// methods landed while an earlier version was current, and an older worker
+// answers an unknown method with `InvalidRequest`, the code a current worker
+// uses for a failed read. So the code alone does not tell them apart, but the
+// worker's protocol version does. Skills sync (202a92f096) came in at protocol 1
+// and the version rose to 2 after it (11997d6dd7); GitHub token sync
+// (7300a675b7) came in at protocol 5 and the version rose to 6 after it
+// (2ed710a2f2).
+const (
+	skillsSyncKnownProtocol      uint32 = 2
+	githubTokenSyncKnownProtocol uint32 = 6
+)
+
+// syncMethodUnsupported is whether the worker predates the method: it speaks a
+// protocol older than knownFrom and answered with `InvalidRequest`.
+func syncMethodUnsupported(relay *RelayClient, knownFrom uint32, err error) bool {
 	var rejected *RelayRejected
-	return errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidRequest
+	return relay.ProtocolVersion() < knownFrom &&
+		errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidRequest
 }

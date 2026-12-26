@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -772,6 +773,13 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	if got := sessionDraftInput(t, state); !strings.Contains(got, "late destination draft") {
 		t.Fatalf("draft = %q, want it to hold the late destination draft", got)
 	}
+	// The ready source records the cancelled Move's notice about the prompt it
+	// returned, and nothing else.
+	submit := startupTestRecvSubmit(t, manager, 10*time.Second, "the cancelled Move's notice")
+	if notice, isNotice := submit.Command.(core.RelayCommandRecordNotice); !isNotice || notice.Text != "A Move did not deliver your queued prompts; they were returned to your draft." {
+		t.Fatalf("submitted %#v, want the cancelled Move's notice", submit.Command)
+	}
+	startupTestAccept(submit.Reply, 1)
 	if !manager.noRequestWithin(200 * time.Millisecond) {
 		t.Fatal("late cancelled-origin enqueue reached the ready source")
 	}
@@ -1083,6 +1091,8 @@ func TestFailedMoveNoticeUsesTheSentenceTheOutcomeCarried(t *testing.T) {
 // agent does not offer, and a Move that fails before destination delivery tell
 // each reader why in their language: the reason inside the notice too, not
 // only the sentence around it. The stored reason keeps the whole English chain.
+// A Move's returned prompts are told to the conversation once, whether saving
+// the failed Move or the lifecycle that ran it returned them.
 func TestStartupRefusalNoticeLanguages(t *testing.T) {
 	t.Run("group", func(t *testing.T) {
 		if !startupPromptTestStore(t) {
@@ -1128,17 +1138,20 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			}
 		}
 	})
-	for _, path := range []string{"wake", "Move"} {
+	for _, path := range []string{"wake", "Move", "saved failure"} {
 		t.Run(path, func(t *testing.T) {
 			if !startupPromptTestStore(t) {
 				return
 			}
 			const id = "session-1"
+			// A saved Move keeps its raw diagnostic, which only the terminal
+			// that queued the prompt reads.
+			const raw = "ssh: exit status 255: /var/lib/mjolnir/workers/session-1"
 			state := durableRuntimeStateWithManager(t, newTestRemoteManager(t, id))
-			saveTopLevel(t, id, core.SessionStateParked)
+			record := saveTopLevel(t, id, core.SessionStateParked)
 			origin := "move-origin"
 			action := queuedPromptAction("question")
-			if path == "Move" {
+			if path != "wake" {
 				action.MoveOperationID = &origin
 			}
 			payload, err := core.SerdeJSON(store.StartupStepPrompt{Text: action.Text, Prompt: action.Prompt, EncodedDraft: &action.EncodedDraft, MoveOperationID: action.MoveOperationID})
@@ -1168,14 +1181,28 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
 					t.Fatal(err)
 				}
-			case "Move":
+			case "Move", "saved failure":
 				failure := fmt.Errorf("prepare destination: %w", refusal)
 				reason = "Move failed before destination delivery: " + errorChainText(failure)
+				if path == "saved failure" {
+					reason = "Move failed: " + raw
+				}
 				control := NewLifecycleControl()
 				watch, err := state.admitLifecycle(t.Context(), id, lifecycleKindMove, lifecycleStart{
 					origin: core.LifecycleOriginAutomatic, control: &control,
 					phase: lifecyclePhaseExecuting{}, moveOperationID: &origin,
 				}, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+					if path == "saved failure" {
+						// Saving the failed Move returns its prompts first.
+						operation := controller.SourceRecoveryOperation(&record)
+						operation.OperationID = origin
+						operation.Phase = core.MovePhaseFailed
+						detail := raw
+						operation.Error = &detail
+						if err := store.SaveMoveOperation(&operation); err != nil {
+							return nil, err
+						}
+					}
 					return nil, failure
 				})
 				if err != nil {
@@ -1193,13 +1220,23 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
 				words := refusal.Words().In(l)
-				want := l.F("A queued prompt was refused and returned to your draft: %s", words)
-				if path == "Move" {
-					want = l.F("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", l.F("Move failed before destination delivery: %s", words))
-				}
-				got := noticeTextsIn(state, l)
-				if !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
-					t.Errorf("%s notices = %q, want %q", lang, got, want)
+				switch path {
+				case "wake":
+					want := l.F("A queued prompt was refused and returned to your draft: %s", words)
+					if got := noticeTextsIn(state, l); !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
+						t.Errorf("%s notices = %q, want %q", lang, got, want)
+					}
+				case "Move", "saved failure":
+					want := l.T("A Move did not deliver your queued prompts; they were returned to your draft.")
+					got := storedNoticeTextsIn(t, id, l)
+					if told := slices.Index(got, want); told < 0 || slices.Contains(got[told+1:], want) {
+						t.Errorf("%s stored notices = %q, want %q once", lang, got, want)
+					}
+					for _, text := range got {
+						if strings.Contains(text, "/var/lib/mjolnir") || strings.Contains(text, "prepare destination") {
+							t.Errorf("%s stored notice %q shows the raw diagnostic", lang, text)
+						}
+					}
 				}
 			}
 			// The terminal reads the refusal from the stored outcome, which
@@ -1224,15 +1261,37 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
 				want := refusal.Words().In(l)
-				if path == "Move" {
+				switch path {
+				case "Move":
 					want = l.F("Move failed before destination delivery: %s", want)
+				case "saved failure":
+					want = l.F("Move failed: %s", raw)
 				}
-				if got := refused.ReasonIn(l); got != want || strings.Contains(got, refusal.Message()) {
+				if got := refused.ReasonIn(l); got != want || (path != "saved failure" && strings.Contains(got, refusal.Message())) {
 					t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
 				}
 			}
 		})
 	}
+}
+
+// storedNoticeTextsIn is every notice the session's conversation is still owed,
+// worded in l's language.
+func storedNoticeTextsIn(t *testing.T, sessionID string, l l10n.Localizer) []string {
+	t.Helper()
+	notices, err := store.LoadSessionNotices(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, notice := range notices {
+		text := notice.Text
+		if notice.Words != nil {
+			text = notice.Words.In(l)
+		}
+		texts = append(texts, text)
+	}
+	return texts
 }
 
 // noticeTextsIn is every notice the daemon holds, worded in l's language.
