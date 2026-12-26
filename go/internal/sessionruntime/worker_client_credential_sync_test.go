@@ -1369,8 +1369,9 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 	}
 }
 
-// An old worker may reject GitHub token sync. A periodic pass skips it,
-// but a push must try its write directly and report a refusal (#2783).
+// A push tries its write directly and reports a refusal (#2783). A periodic
+// pass reports a current worker's refusal too, and skips only a worker too old
+// to know GitHub token sync (#3217).
 func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
 	ctx := t.Context()
 	controller, worker := net.Pipe()
@@ -1408,9 +1409,34 @@ func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
 		}
 	}
 	target := core.CredentialSyncTarget{SessionID: SessionID, SyncGithubToken: true}
-	if action, err := ReconcileGithubToken(ctx, client, &target, new("replacement")); action != nil || err != nil {
-		t.Errorf("periodic sync = %v, %v, want unsupported worker skipped", action, err)
+	if action, err := ReconcileGithubToken(ctx, client, &target, new("replacement")); action != nil || err == nil || !strings.Contains(err.Error(), "token operation refused") {
+		t.Errorf("periodic sync = %v, %v, want the current worker's refusal", action, err)
 	}
 	client.Close()
+	<-done
+
+	// The same answer from a worker at protocol 5, which predates the method.
+	controller, worker = net.Pipe()
+	old := duplexRelayClientAt(controller, SessionID, 5)
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		defer worker.Close()
+		request, err := readRequestFrame(bufio.NewReader(worker))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+			RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+			Body: core.RelayError(core.RelayErrorCodeInvalidRequest, "unsupported method", false, nil),
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if action, err := ReconcileGithubToken(ctx, old, &target, new("replacement")); action != nil || err != nil {
+		t.Errorf("periodic sync of an old worker = %v, %v, want skipped", action, err)
+	}
+	old.Close()
 	<-done
 }
