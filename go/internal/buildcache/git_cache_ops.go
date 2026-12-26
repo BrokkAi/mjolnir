@@ -50,7 +50,7 @@ type gitCachePrepare struct {
 	// tokenSource gives the network Git commands the GitHub token; nothing
 	// else consults it, so a warm cache never looks the token up. It does not
 	// cross to an SSH host: the request says TokenPending instead, and the
-	// helper asks for the token (errTokenRequired) before its first network
+	// helper asks for the token (ErrGitCacheTokenRequired) before its first network
 	// command. The controller then sends Token, nil for no token, and the
 	// mirror generation the first request observed as ObservedGeneration, so
 	// a refresh that another preparation published in between still

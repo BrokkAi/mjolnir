@@ -934,10 +934,11 @@ func TestGithubCutoffLaunchOnlyNeedsCredentialsOnCacheMiss(t *testing.T) {
 
 // sshCacheHelper answers an SSH cache host's requests by running the real
 // mj-worker helper in this process, and records each command and request.
-// banner is what the host's shell prints before the helper runs; between
-// runs before the second request.
+// banner and footer are what the host's shell prints before and after the
+// helper runs; between runs before the second request.
 type sshCacheHelper struct {
 	banner   string
+	footer   string
 	between  func()
 	commands []core.CommandSpec
 	requests []gitCachePrepare
@@ -961,11 +962,18 @@ func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
 		// The controller keeps the helper's input open until it finishes.
 		open, keepOpen := io.Pipe()
 		defer keepOpen.Close()
-		reply := bytes.NewBufferString(h.banner)
-		if err := runGitCacheHelper(io.MultiReader(bytes.NewReader(input), open), reply); err != nil {
-			return core.CommandOutput{Status: 1, Stderr: []byte(err.Error())}, nil
+		stdout := bytes.NewBufferString(h.banner)
+		err := runGitCacheHelper(io.MultiReader(bytes.NewReader(input), open), stdout)
+		stdout.WriteString(h.footer)
+		// mj-worker's exit status for the helper's result (workerbin.Main).
+		switch {
+		case err == nil:
+			return core.CommandOutput{Stdout: stdout.Bytes()}, nil
+		case errors.Is(err, ErrGitCacheTokenRequired):
+			return core.CommandOutput{Status: GitCacheTokenRequiredExitCode, Stdout: stdout.Bytes()}, nil
+		default:
+			return core.CommandOutput{Status: 1, Stdout: stdout.Bytes(), Stderr: []byte(err.Error())}, nil
 		}
-		return core.CommandOutput{Stdout: reply.Bytes()}, nil
 	}}
 }
 
@@ -1014,13 +1022,17 @@ func (f sshCacheFixture) breakSource(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 }
 
-// The helper on an SSH cache host cannot ask the controller for the token
-// while it runs, so the controller sends none. A helper that reaches the
-// network asks for it and is run once more with the looked-up token; a warm
-// cache never asks. Text the host's shell prints first does not hide the
-// reply or fail a finished request.
+// The controller sends an SSH cache host's helper no token. A helper that
+// reaches the network stops to ask for it and is run once more with the
+// looked-up token; a warm cache never asks. Text the host's shell prints
+// before or after the helper neither hides the request nor turns it into a
+// finished preparation.
 func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
-	for name, banner := range map[string]string{"quiet": "", "banner": "Welcome to the host\n", "unterminated": "Welcome to the host"} {
+	for name, shell := range map[string]struct{ banner, footer string }{
+		"quiet":        {},
+		"banner":       {banner: "Welcome to the host\n", footer: "Goodbye\n"},
+		"unterminated": {banner: "Welcome to the host", footer: "Goodbye"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newSSHCacheFixture(t)
 			root := fixture.root
@@ -1038,7 +1050,7 @@ func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
 				}
 			}
 
-			helper := &sshCacheHelper{banner: banner}
+			helper := &sshCacheHelper{banner: shell.banner, footer: shell.footer}
 			calls, err := fixture.prepare(t, helper, "failing", cutoff, func() (*string, error) { return nil, unavailable })
 			if !errors.Is(err, unavailable) || calls != 1 || len(helper.requests) != 1 {
 				t.Fatalf("cold cache, failing lookup: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
@@ -1054,7 +1066,7 @@ func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
 				}
 			}
 
-			helper = &sshCacheHelper{banner: banner}
+			helper = &sshCacheHelper{banner: shell.banner, footer: shell.footer}
 			calls, err = fixture.prepare(t, helper, "cold", cutoff, core.FixedGithubToken(&token))
 			if err != nil || calls != 1 || len(helper.requests) != 2 {
 				t.Fatalf("cold cache: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
@@ -1068,7 +1080,7 @@ func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
 				t.Fatal("the cold preparation published no snapshot")
 			}
 
-			helper = &sshCacheHelper{banner: banner}
+			helper = &sshCacheHelper{banner: shell.banner, footer: shell.footer}
 			calls, err = fixture.prepare(t, helper, "warm", cutoff, func() (*string, error) { return nil, unavailable })
 			if err != nil || calls != 0 || len(helper.requests) != 1 {
 				t.Fatalf("warm cache: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
@@ -1114,6 +1126,33 @@ func TestSshCacheRetryKeepsTheMirrorGenerationItStartedFrom(t *testing.T) {
 			}
 			if observed := helper.requests[1].ObservedGeneration; observed == nil || *observed != started {
 				t.Fatalf("the retry starts from %v, not %q", observed, started)
+			}
+		})
+	}
+}
+
+// A token request whose reply is missing or damaged fails the preparation
+// rather than passing for a finished one, so Prepare publishes no reference
+// to the snapshot the helper never made.
+func TestSshCacheTokenRequestWithoutItsReplyFails(t *testing.T) {
+	for name, stdout := range map[string]string{
+		"missing": "Welcome to the host\n",
+		"damaged": "\n" + gitCacheReplyPrefix + "{\"observed_generation\":\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			requests := 0
+			asking := &funcExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+				requests++
+				return core.CommandOutput{Status: GitCacheTokenRequiredExitCode, Stdout: []byte(stdout)}, nil
+			}}
+			location := cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "cache.invalid"}}, worker: "bin/mj-worker"}
+			token := "github-token"
+			url := "https://github.com/example/app.git"
+			err := prepareRepository(location, root, "podman", repositoryCacheKey(url), url,
+				filepath.Join(root, "sessions", "session-12345678", "app.git"), nil, nil, core.FixedGithubToken(&token), asking)
+			if err == nil || requests != 1 {
+				t.Fatalf("err=%v requests=%d", err, requests)
 			}
 		})
 	}

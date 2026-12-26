@@ -67,18 +67,23 @@ func (r gitCacheRequest) operation() (gitCacheOperation, error) {
 	return nil, errors.New("the clone-cache request names no operation")
 }
 
-// errTokenRequired stops a helper's preparation at its first network command
-// when the request left the token pending.
-var errTokenRequired = errors.New("clone cache needs GitHub credentials")
+// ErrGitCacheTokenRequired stops a helper's preparation at its first network
+// command when the request left the token pending. mj-worker leaves with
+// GitCacheTokenRequiredExitCode for it.
+var ErrGitCacheTokenRequired = errors.New("clone cache needs GitHub credentials")
 
-// gitCacheReplyPrefix starts the line by which a helper asks for the token.
-// The reply is the last line of the helper's output: an SSH host's shell can
-// print its own text first, which the controller ignores.
+// GitCacheTokenRequiredExitCode is mj-worker's exit status when a clone-cache
+// preparation stopped to ask for the token. The status, not the output, says
+// so: an SSH host's shell can print its own text before and after the
+// helper's. Exit status 0 still means the preparation finished.
+const GitCacheTokenRequiredExitCode = 43
+
+// gitCacheReplyPrefix starts the line that carries a token request's
+// gitCacheReply, among whatever else the host's shell printed.
 const gitCacheReplyPrefix = "mj-git-cache-reply:"
 
-// gitCacheReply is a helper's request for the token.
+// gitCacheReply is what the retry of a token request needs from the helper.
 type gitCacheReply struct {
-	TokenRequired      bool   `json:"token_required"`
 	ObservedGeneration string `json:"observed_generation"`
 }
 
@@ -104,7 +109,7 @@ func runGitCacheHelper(input io.Reader, output io.Writer) error {
 			// The retry starts from the generation this request saw.
 			observed := p.observedGeneration()
 			p.ObservedGeneration = &observed
-			p.tokenSource = func() (*string, error) { return nil, errTokenRequired }
+			p.tokenSource = func() (*string, error) { return nil, ErrGitCacheTokenRequired }
 		} else {
 			p.tokenSource = core.FixedGithubToken(p.Token)
 		}
@@ -121,14 +126,16 @@ func runGitCacheHelper(input io.Reader, output io.Writer) error {
 		defer cancel()
 	}
 	err = operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
-	if errors.Is(err, errTokenRequired) {
-		reply, encodeErr := json.Marshal(gitCacheReply{TokenRequired: true, ObservedGeneration: *request.Prepare.ObservedGeneration})
+	if errors.Is(err, ErrGitCacheTokenRequired) {
+		reply, encodeErr := json.Marshal(gitCacheReply{ObservedGeneration: *request.Prepare.ObservedGeneration})
 		if encodeErr != nil {
 			return fmt.Errorf("encode the clone-cache reply: %w", encodeErr)
 		}
 		// The leading newline puts the reply on its own line after any text
 		// the host's shell printed without one.
-		_, err = fmt.Fprintf(output, "\n%s%s\n", gitCacheReplyPrefix, reply)
+		if _, writeErr := fmt.Fprintf(output, "\n%s%s\n", gitCacheReplyPrefix, reply); writeErr != nil {
+			return writeErr
+		}
 	}
 	return err
 }
@@ -265,28 +272,26 @@ func (l cacheLocation) runRemote(request gitCacheRequest, purpose string, execut
 	if err != nil {
 		return nil, err
 	}
-	if output.Status == 0 && request.Prepare != nil && request.Prepare.TokenPending {
+	if output.Status == GitCacheTokenRequiredExitCode && request.Prepare != nil && request.Prepare.TokenPending {
 		return parseGitCacheReply(output.Stdout)
 	}
 	_, err = checked(output, &command)
 	return nil, err
 }
 
-// parseGitCacheReply finds a helper's reply on the last line of its output.
-// Without one the request finished; a damaged reply is an error, never a
-// published snapshot.
+// parseGitCacheReply finds a token request's reply among the lines of the
+// helper's output. A missing or damaged reply fails the preparation.
 func parseGitCacheReply(stdout []byte) (*gitCacheReply, error) {
-	lines := strings.Split(strings.TrimRight(string(stdout), "\r\n"), "\n")
-	encoded, found := strings.CutPrefix(strings.TrimSuffix(lines[len(lines)-1], "\r"), gitCacheReplyPrefix)
-	if !found {
-		return nil, nil
+	for _, line := range strings.Split(string(stdout), "\n") {
+		encoded, found := strings.CutPrefix(strings.TrimSuffix(line, "\r"), gitCacheReplyPrefix)
+		if !found {
+			continue
+		}
+		var reply gitCacheReply
+		if err := json.Unmarshal([]byte(encoded), &reply); err != nil {
+			return nil, fmt.Errorf("decode the clone-cache helper reply: %w", err)
+		}
+		return &reply, nil
 	}
-	var reply gitCacheReply
-	if err := json.Unmarshal([]byte(encoded), &reply); err != nil {
-		return nil, fmt.Errorf("decode the clone-cache helper reply: %w", err)
-	}
-	if !reply.TokenRequired {
-		return nil, errors.New("the clone-cache helper reply asks for nothing")
-	}
-	return &reply, nil
+	return nil, errors.New("the clone-cache helper asked for GitHub credentials without its reply")
 }
