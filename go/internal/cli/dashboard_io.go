@@ -2283,8 +2283,8 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool
 // replaces the status instead of leading it, because the one-row footer
 // cuts an overflowing notice short to point to Recent messages, and that
 // would cut the change. The session row still shows the launch's progress.
-// The change goes back on the bar only: drainRuntimeNotices put it in Recent
-// messages, naming its session, when it arrived.
+// drainRuntimeNotices put the change in Recent messages when it arrived, so
+// showing it again adds an entry only if it has since dropped out of the log.
 func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
 	if changed, ok := c.reportedSessionNotice(sessionID); ok {
 		c.dashboard.ShowSessionNoticeAgain(sessionID, changed)

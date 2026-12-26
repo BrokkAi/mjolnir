@@ -1912,12 +1912,21 @@ func (n Notices) SetWithLog(notice, logged, sessionID string) NoticeID {
 	return slot.show(core.SanitizeTerminalLine(notice), now)
 }
 
-// ShowAgain is Set for a notice the log already holds: it puts notice back
-// on the bar and adds nothing to the log.
-func (n Notices) ShowAgain(notice string) NoticeID {
+// ShowAgain is SetWithLog for a notice shown before: it puts notice back on
+// the bar, and logs it only when the log no longer holds it about sessionID,
+// so the full text stays readable there without a second entry.
+func (n Notices) ShowAgain(notice, logged, sessionID string) NoticeID {
+	loggedText := core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
-	return slot.show(core.SanitizeTerminalLine(notice), n.Now())
+	now := n.Now()
+	held := slices.ContainsFunc(slot.history, func(record NoticeRecord) bool {
+		return record.Text == loggedText && record.sessionID == sessionID
+	})
+	if loggedText != "" && !held {
+		slot.record(loggedText, sessionID, now, false)
+	}
+	return slot.show(core.SanitizeTerminalLine(notice), now)
 }
 
 // show puts text on the bar as a routine notice set at now, unless a fresh

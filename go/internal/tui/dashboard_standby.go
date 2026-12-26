@@ -244,18 +244,27 @@ func (d *DashboardState) NoticeNamingWorkspace(sessionID string, text string) st
 // The log keeps the notice about each session even when two have the same
 // name, and drops only a repeat about the same session.
 func (d *DashboardState) SetSessionNotice(sessionID string, text string) chat.NoticeID {
-	logged := text
-	if sessionID != "" {
-		logged = l10n.F("Session %s: %s", d.SessionNoticeTitle(sessionID), text)
-	}
-	return d.notices.SetWithLog(d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged), sessionID)
+	bar, logged := d.sessionNoticeWording(sessionID, text)
+	return d.notices.SetWithLog(bar, logged, sessionID)
 }
 
 // ShowSessionNoticeAgain puts a daemon notice about sessionID that
-// SetSessionNotice already showed back on the bar, worded as that showed it,
-// without a second entry in Recent messages.
+// SetSessionNotice already showed back on the bar, worded the same way. Recent
+// messages gets no second entry, only the notice back once it has dropped
+// out of the log.
 func (d *DashboardState) ShowSessionNoticeAgain(sessionID string, text string) chat.NoticeID {
-	return d.notices.ShowAgain(d.NoticeNamingWorkspace(sessionID, text))
+	bar, logged := d.sessionNoticeWording(sessionID, text)
+	return d.notices.ShowAgain(bar, logged, sessionID)
+}
+
+// sessionNoticeWording is a daemon notice about sessionID as the bar shows it
+// and as Recent messages logs it.
+func (d *DashboardState) sessionNoticeWording(sessionID string, text string) (bar, logged string) {
+	logged = text
+	if sessionID != "" {
+		logged = l10n.F("Session %s: %s", d.SessionNoticeTitle(sessionID), text)
+	}
+	return d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged)
 }
 
 // TransitionFailureKind is the durable transition that failed before it

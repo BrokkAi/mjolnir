@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -376,6 +377,20 @@ func TestLaunchShowingItsChangeAgainAddsNoEntryAfterAnotherNotice(t *testing.T) 
 	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "daemon", Notices: published})
 	c.drainRuntimeNotices()
 	wantRecent("a later notice", first, second, first)
+
+	// Recent messages keeps the newest chat.NoticeHistory entries. A launch
+	// slow enough for that many to come after its notice shows the notice
+	// again while the daemon still holds it, and the footer, which may cut it
+	// short, points to Recent messages: the log gets it back, once.
+	var fillers []string
+	for index := range chat.NoticeHistory {
+		filler := fmt.Sprintf("Unrelated notice %d", index)
+		c.dashboard.SetNotice(filler)
+		fillers = append([]string{filler}, fillers...)
+	}
+	c.showLaunchStatus("first-session", "Session first-session is ready")
+	c.showLaunchStatus("first-session", "Session first-session is ready")
+	wantRecent("shown again after it left the log", append([]string{first}, fillers[:chat.NoticeHistory-1]...)...)
 }
 
 // Every daemon numbers its notices from one. A dashboard that outlives a

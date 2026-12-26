@@ -692,31 +692,49 @@ func TestAnOperationReachesOnlyItsOwnNotice(t *testing.T) {
 }
 
 // A notice shown again is already in the log, so the bar takes it and the log
-// does not; a fresh failure keeps the bar from it as from any routine notice.
+// does not, unless the notice has dropped out of the log since: then the log
+// gets it back, once. A fresh failure keeps the bar from it as from any
+// routine notice.
 func TestANoticeShownAgainLeavesTheLog(t *testing.T) {
 	clock := time.Now()
 	notices := NewNoticesWithClock(func() time.Time { return clock })
-	notices.SetWithLog("No Git commit yet", "Session A: No Git commit yet", "a")
+	const bar, logged = "No Git commit yet", "Session A: No Git commit yet"
+	notices.SetWithLog(bar, logged, "a")
 	notices.Set("Launching B…")
-	logged := notices.History()
+	history := notices.History()
+	requireLog := func(stage string, want []NoticeRecord) {
+		t.Helper()
+		if got := notices.History(); !slices.Equal(got, want) {
+			t.Fatalf("%s: Recent messages %+v, want %+v", stage, got, want)
+		}
+	}
 
-	shown := notices.ShowAgain("No Git commit yet")
-	if id, text := notices.Shown(); shown == 0 || id != shown || text != "No Git commit yet" {
+	shown := notices.ShowAgain(bar, logged, "a")
+	if id, text := notices.Shown(); shown == 0 || id != shown || text != bar {
 		t.Fatalf("bar %d %q, want the notice shown again as %d", id, text, shown)
 	}
-	if history := notices.History(); !slices.Equal(history, logged) {
-		t.Fatalf("Recent messages %+v, want %+v", history, logged)
+	requireLog("shown again", history)
+
+	for index := range NoticeHistory {
+		notices.Set(fmt.Sprintf("Unrelated notice %d", index))
 	}
+	notices.ShowAgain(bar, logged, "a")
+	history = notices.History()
+	if len(history) != NoticeHistory || history[0].Text != logged || history[1].Text != fmt.Sprintf("Unrelated notice %d", NoticeHistory-1) {
+		t.Fatalf("Recent messages %+v, want %q back newest", history, logged)
+	}
+	notices.Set("Launching C…")
+	history = notices.History()
+	notices.ShowAgain(bar, logged, "a")
+	requireLog("shown again while back in the log", history)
 
 	notices.SetFailure("Could not save the layout.")
-	logged = notices.History()
-	if refused := notices.ShowAgain("No Git commit yet"); refused != 0 {
+	history = notices.History()
+	if refused := notices.ShowAgain(bar, logged, "a"); refused != 0 {
 		t.Fatalf("ShowAgain returned %d over a fresh failure, want 0", refused)
 	}
 	requireCurrent(t, notices, "Could not save the layout.")
-	if history := notices.History(); !slices.Equal(history, logged) {
-		t.Fatalf("Recent messages %+v, want %+v", history, logged)
-	}
+	requireLog("over a fresh failure", history)
 }
 
 func TestAFreshFailureNoticeSurvivesRoutineBackgroundNotices(t *testing.T) {
