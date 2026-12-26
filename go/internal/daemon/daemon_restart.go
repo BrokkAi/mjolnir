@@ -140,8 +140,13 @@ func refuseRestartDuringMove(sessionID string) error {
 	return nil
 }
 
-// restartIntentRequestKey identifies work on one recorded Restart or upgrade.
+// restartIntentRequestKey identifies work carrying out one recorded Restart or upgrade.
 func restartIntentRequestKey(operationID string) string { return "recovery:" + operationID }
+
+// retireIntentRequestKey identifies work that ends one recorded upgrade without
+// carrying it out. A retry keyed by restartIntentRequestKey waits for retirement
+// to finish and checks what it left behind.
+func retireIntentRequestKey(operationID string) string { return "retire:" + operationID }
 
 // Recover an accepted Restart after a daemon replacement. Its durable
 // phase distinguishes a completed restore from a request that had only
@@ -206,8 +211,10 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
 		switch {
 		case superseded:
+			key = retireIntentRequestKey(intent.OperationID)
 			phase, work = lifecyclePhaseCancellingRestart{}, retireSupersededUpgrade(intent.OperationID)
 		case cancelRequested:
+			key = retireIntentRequestKey(intent.OperationID)
 			phase, work = lifecyclePhaseCancellingRestart{}, retireCancelledUpgrade(intent.OperationID)
 		case intent.IsCommittedContainerUpgrade():
 			phase = lifecyclePhaseRetiringContainer{}
@@ -254,7 +261,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 // retireCancelledUpgradeLocked starts the lifecycle that ends an upgrade whose
 // own lifecycle has already failed.
 func (r *RuntimeState) retireCancelledUpgradeLocked(owner *runtimeStateOwner, sessionID, intentID string) (startedLifecycle, error) {
-	key := "retire:" + intentID
+	key := retireIntentRequestKey(intentID)
 	start := lifecycleStartRequest(key, nil, nil).holdingThroughDrain()
 	start.phase = lifecyclePhaseCancellingRestart{}
 	return r.admitLifecycleLocked(owner, sessionID, lifecycleKindUpgradeContainer, start,
