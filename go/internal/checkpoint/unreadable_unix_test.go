@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1553,16 +1554,17 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				unreadable("export", err)
 			}
 			// Git cannot compare the index with the disk past a .git file it
-			// cannot open; any other failure of a scan stays Git's.
+			// cannot open, so that is refused before Git compares; a scan
+			// that runs keeps Git's failure.
 			gitFileRefused := !tc.folder && !tc.dangling && !tc.linkBelow
-			bogus := &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}
-			_, err = gitScanTracked(fileGit{}, r.checkout, bogus, "probe")
-			if _, ok := errors.AsType[*unreadableCheckoutError](err); ok != gitFileRefused || err == nil {
-				t.Errorf("failed tracked scan: error %v, want unreadable %t", err, gitFileRefused)
-			}
-			_, err = gitScanWorktree(fileGit{}, r.checkout, bogus, "probe")
-			if _, ok := errors.AsType[*unreadableCheckoutError](err); ok || err == nil {
-				t.Errorf("failed scan: error %v, want Git's failure", err)
+			logged := &commandLog{}
+			_, err = gitScanTracked(logged, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
+			_, refused := errors.AsType[*unreadableCheckoutError](err)
+			switch {
+			case gitFileRefused && (!refused || logged.ran("diff-files")):
+				t.Errorf("tracked scan: error %v, commands %q, want sub refused before diff-files", err, logged.commands)
+			case !gitFileRefused && (refused || err == nil):
+				t.Errorf("tracked scan: error %v, want Git's failure", err)
 			}
 			if !tc.dangling {
 				// The retained-files preview of a checkout that stays in
@@ -1698,6 +1700,103 @@ func TestAnUnreadableRepositoryAtAStaleWorktreePathIsNotUnreadable(t *testing.T)
 			}
 			if !slices.ContainsFunc(inv.Worktrees, func(nested NestedInventory) bool { return nested.Path == "ok" }) {
 				t.Errorf("worktrees %v, want ok inventoried", inv.Worktrees)
+			}
+		})
+	}
+}
+
+// commandLog is fileGit, recording the Git subcommands run.
+type commandLog struct {
+	mu       sync.Mutex
+	commands []string
+}
+
+func (l *commandLog) record(command *GitCommand) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for index, argument := range command.Arguments {
+		if index > 0 && command.Arguments[index-1] == "-c" || strings.HasPrefix(argument, "-") {
+			continue
+		}
+		l.commands = append(l.commands, argument)
+		return
+	}
+}
+
+func (l *commandLog) ran(subcommand string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.commands, subcommand)
+}
+
+func (l *commandLog) Run(path string, command *GitCommand) (GitOutput, error) {
+	l.record(command)
+	return fileGit{}.Run(path, command)
+}
+
+func (l *commandLog) RunToFile(path string, command *GitCommand, output *os.File) (GitOutput, error) {
+	l.record(command)
+	return fileGit{}.RunToFile(path, command, output)
+}
+
+// Git does not look up a gitlink marked skip-worktree or assume-unchanged,
+// so its unreadable .git file neither blocks a scan of the checkout nor
+// hides why a scan failed. A conflicted gitlink is looked up, so its
+// unreadable .git file is refused before Git runs.
+func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name    string
+		mark    string
+		refused bool
+	}{
+		{name: "compared gitlink", refused: true},
+		{name: "conflicted gitlink", mark: "conflict", refused: true},
+		{name: "skip-worktree gitlink", mark: "--skip-worktree"},
+		{name: "assume-unchanged gitlink", mark: "--assume-unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			sub := addSubmodule(r, newSnapRepo(t))
+			switch tc.mark {
+			case "":
+			case "conflict":
+				head := snapGit(sub, "rev-parse", "HEAD")
+				var stages strings.Builder
+				fmt.Fprintf(&stages, "0 %s 0\tsub\n", strings.Repeat("0", len(head)))
+				for stage := 1; stage <= 3; stage++ {
+					fmt.Fprintf(&stages, "160000 %s %d\tsub\n", head, stage)
+				}
+				output := snapMust(fileGit{}.Run(r.checkout, &GitCommand{Arguments: []string{"update-index", "--index-info"}, Stdin: []byte(stages.String())}))
+				if output.Status != 0 {
+					t.Fatalf("conflict the gitlink: %s", output.Stderr)
+				}
+			default:
+				snapGit(r.checkout, "update-index", tc.mark, "sub")
+			}
+			gitFile := filepath.Join(sub, ".git")
+			t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
+			snapMustDo(os.Chmod(gitFile, 0))
+			scan := func(arguments ...string) error {
+				_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: arguments}, "probe")
+				return err
+			}
+			for _, arguments := range [][]string{
+				{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"},
+				{"diff-files", "--no-such-option"},
+			} {
+				err := scan(arguments...)
+				problem, refused := errors.AsType[*unreadableCheckoutError](err)
+				switch {
+				case tc.refused && (!refused || !slices.Equal(problem.Folders, []string{"sub"})):
+					t.Errorf("%q: error %v, want sub refused", arguments, err)
+				case !tc.refused && refused:
+					t.Errorf("%q: error %v, want Git's own outcome", arguments, err)
+				case !tc.refused && (err == nil) != (arguments[1] == "--raw"):
+					t.Errorf("%q: error %v, want Git to fail only on the invalid option", arguments, err)
+				}
 			}
 		})
 	}

@@ -3,6 +3,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,6 +77,16 @@ func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, er
 	output, ok := g.answers[key]
 	if !ok {
 		return GitOutput{}, fmt.Errorf("unexpected Git command in %s: %q", repository, command.Arguments)
+	}
+	if key.command == "ls-files" && slices.Contains(arguments, "-v") {
+		// -v tags each entry; H is an ordinary cached entry.
+		var tagged []byte
+		for _, entry := range bytes.SplitAfter(output.Stdout, []byte{0}) {
+			if len(entry) != 0 {
+				tagged = append(append(tagged, "H "...), entry...)
+			}
+		}
+		output.Stdout = tagged
 	}
 	return output, nil
 }

@@ -4262,19 +4262,14 @@ type trackedChange struct {
 // assume-unchanged, so they are not looked up.
 //
 // Comparing the index with the disk, Git stops at a submodule whose .git
-// file it cannot open, even one it is told to ignore. A failed scan reports
-// such a submodule as unreadable instead.
+// file it cannot open, even one it is told to ignore, so such a submodule is
+// refused as unreadable before Git runs (unreadableGitFiles). A failure of
+// Git itself is always returned as Git's.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
-	run := func(command *GitCommand) (GitOutput, error) {
-		output, err := gitScanWorktree(runner, checkout, command, action)
-		if err != nil && output.Status != 0 {
-			if unreadable := unreadableGitFiles(runner, checkout, command.Env); unreadable != nil {
-				err = unreadable
-			}
-		}
-		return output, err
+	if err := unreadableGitFiles(runner, checkout, command.Env, action); err != nil {
+		return trackedScan{}, err
 	}
-	output, err := run(command)
+	output, err := gitScanWorktree(runner, checkout, command, action)
 	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
 		return scan, err
@@ -4282,42 +4277,16 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	// --stage lists every index entry once per stage, and --modified adds a
 	// record tagged C. The change check can run a filter, so only the output
 	// counts.
-	listing, err := run(&GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env})
+	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env}, action)
 	if err != nil {
 		return trackedScan{}, err
 	}
-	type entry struct {
-		raw              []byte
-		modified, hidden bool
-		gitlink          bool
-	}
-	var order []string
-	entries := map[string]*entry{}
-	for _, record := range snapshotNonEmptyFields(listing.Stdout, 0) {
-		tab := bytes.IndexByte(record, '\t')
-		fields := strings.Fields(string(record[:max(tab, 0)]))
-		if tab < 0 || len(fields) != 4 {
-			return trackedScan{}, fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
-		}
-		raw := record[tab+1:]
-		found := entries[string(raw)]
-		if found == nil {
-			found = &entry{raw: raw}
-			entries[string(raw)] = found
-			order = append(order, string(raw))
-		}
-		tag := fields[0]
-		switch {
-		case tag == "C":
-			found.modified = true
-		case tag == "S" || strings.ToLower(tag) == tag:
-			found.hidden = true
-		}
-		found.gitlink = found.gitlink || fields[1] == "160000"
+	entries, err := scannedIndexEntries(listing.Stdout, action)
+	if err != nil {
+		return trackedScan{}, err
 	}
 	folders := map[string]bool{}
-	for _, key := range order {
-		found := entries[key]
+	for _, found := range entries {
 		path, err := core.FromGitBytes(found.raw)
 		if err != nil {
 			return trackedScan{}, err
@@ -4346,6 +4315,48 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
 	return scan, nil
+}
+
+// indexEntry is one path of the output of `git ls-files -v --stage`, with
+// every stage of a conflicted path together.
+type indexEntry struct {
+	raw []byte
+	// modified is whether --modified listed it.
+	modified bool
+	// hidden is whether it is marked skip-worktree or assume-unchanged,
+	// which Git's scans do not look up.
+	hidden  bool
+	gitlink bool
+}
+
+// scannedIndexEntries reads the output of `git ls-files -v --stage -z`, with
+// or without --modified, in index order.
+func scannedIndexEntries(listed []byte, action string) ([]*indexEntry, error) {
+	var order []*indexEntry
+	entries := map[string]*indexEntry{}
+	for _, record := range snapshotNonEmptyFields(listed, 0) {
+		tab := bytes.IndexByte(record, '\t')
+		fields := strings.Fields(string(record[:max(tab, 0)]))
+		if tab < 0 || len(fields) != 4 {
+			return nil, fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
+		}
+		raw := record[tab+1:]
+		found := entries[string(raw)]
+		if found == nil {
+			found = &indexEntry{raw: raw}
+			entries[string(raw)] = found
+			order = append(order, found)
+		}
+		tag := fields[0]
+		switch {
+		case tag == "C":
+			found.modified = true
+		case tag == "S" || strings.ToLower(tag) == tag:
+			found.hidden = true
+		}
+		found.gitlink = found.gitlink || fields[1] == "160000"
+	}
+	return order, nil
 }
 
 // submoduleStatus asks a submodule whether it holds any change, untracked
